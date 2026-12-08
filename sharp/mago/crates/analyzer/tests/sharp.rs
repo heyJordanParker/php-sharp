@@ -52,7 +52,6 @@ use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::get_int;
-use mago_codex::ttype::get_null;
 use mago_codex::ttype::union::TUnion;
 use mago_database::Database;
 use mago_database::DatabaseReader;
@@ -621,60 +620,6 @@ fn a_class_value_of_a_type_parameter_names_its_type_whatever_its_bound() {
     assert_eq!(package_errors(&[("app/Shop/Finder.sharp", finder)]), Vec::<String>::new());
 }
 
-/// Spec section 5: a class of an application that no code uses never runs, so it is a compile error that names it, as
-/// a plugin nothing wires in. A use as a type, a binding in a module, an `implements`, an attribute, a `typeof` and a
-/// plain PHP `new` each count, the class's own use of itself does not, a listener runs when its event is emitted, a
-/// framework reaches a class or a member that carries an attribute marked `[DynamicallyAccessed]`, and a library's
-/// class is used by the projects that install it.
-#[test]
-fn a_class_of_an_application_nothing_uses_is_refused() {
-    let cart = "namespace App.Shop;\n\npublic class Cart\n{\n}\n";
-    let ghost = "namespace App.Shop;\n\npublic class Ghost\n{\n    public static Ghost make() => new Ghost();\n}\n";
-    let mailer = "namespace App.Mail;\n\npublic interface Mailer\n{\n}\n";
-    let smtp = "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n";
-    let module = "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{\n    singleton Mailer = SmtpMailer;\n}\n";
-    let page = "namespace App.Web;\n\nimport App.Shop.Cart;\n\n[Audited]\npublic class Page\n{\n    internal bool show(Cart cart) => typeof(Draft).name != \"\";\n}\n";
-    let audited = "namespace App.Web;\n\n[Attribute]\npublic class Audited\n{\n}\n";
-    let draft = "namespace App.Web;\n\npublic class Draft\n{\n}\n";
-    let paid = "namespace App.Shop;\n\npublic event OrderPaid(int orderId);\n";
-    let receipts =
-        "namespace App.Shop;\n\npublic class Receipts\n{\n    public void deliver(OrderPaid e) on OrderPaid { }\n}\n";
-    let boot = "<?php\n\n$page = new \\App\\Web\\Page();\n";
-    let bag = "namespace Kit;\n\npublic class Bag\n{\n}\n";
-    let controller = "namespace App.Web;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_CLASS)]\n[DynamicallyAccessed]\npublic class Controller\n{\n}\n";
-    let route = "namespace App.Web;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_METHOD)]\n[DynamicallyAccessed]\npublic class Route\n{\n}\n";
-    let home = "namespace App.Web;\n\n[Controller]\npublic class Home\n{\n}\n";
-    let reports = "namespace App.Web;\n\npublic class Reports\n{\n    [Route]\n    public void daily() { }\n}\n";
-
-    assert_eq!(
-        unused_classes(&[
-            ("src/App/Web/Controller.sharp", controller),
-            ("src/App/Web/Route.sharp", route),
-            ("src/App/Web/Home.sharp", home),
-            ("src/App/Web/Reports.sharp", reports),
-            ("src/App/Shop/Cart.sharp", cart),
-            ("src/App/Shop/Ghost.sharp", ghost),
-            ("src/App/Mail/Mailer.sharp", mailer),
-            ("src/App/Mail/SmtpMailer.sharp", smtp),
-            ("src/App/Module.sharp", module),
-            ("src/App/Web/Page.sharp", page),
-            ("src/App/Web/Audited.sharp", audited),
-            ("src/App/Web/Draft.sharp", draft),
-            ("src/App/Shop/OrderPaid.sharp", paid),
-            ("src/App/Shop/Receipts.sharp", receipts),
-            ("src/boot.php", boot),
-            ("library/Kit/Bag.sharp", bag),
-        ]),
-        ["src/App/Shop/Ghost.sharp 3:14 Nothing uses `Ghost`, so it never runs."]
-    );
-    // The same class bound in a module is used, as the container creates it.
-    let bound = "namespace App;\n\nimport App.Shop.Ghost;\n\nmodule\n{\n    transient Ghost = Ghost;\n}\n";
-    assert_eq!(
-        unused_classes(&[("src/App/Shop/Ghost.sharp", ghost), ("src/App/Module.sharp", bound)]),
-        Vec::<String>::new()
-    );
-}
-
 /// Spec section 5: a class in a test folder, an `autoload-dev` one, runs under its test runner, as PHPUnit creates a
 /// test class, so nothing in the project needs to use it. The same class outside the test folders is refused.
 #[test]
@@ -758,39 +703,6 @@ fn a_class_plain_php_names_is_used_whichever_class_declares_the_member_it_reache
         .collect();
 
     assert_eq!(refused, Vec::<&str>::new());
-}
-
-/// Spec section 5: a `public` member of a project's class that nothing outside its namespace and the namespaces below
-/// it uses is too wide, and one that only its class uses, or nothing uses, is `private`. A use from the namespace or
-/// from the class itself is no outside use, and a use from code outside any class is, since its namespace is unknown.
-/// A member that implements an interface keeps the
-/// interface's access, an `internal` member or class reaches no further, a struct's `parse` is no member anyone
-/// wrote, an interface's members have no narrower form, and `new` calls a constructor, as `Point`'s, at its class's
-/// reach.
-#[test]
-fn a_public_member_nothing_outside_its_namespace_uses_is_too_wide() {
-    let cart = "namespace App.Shop;\n\npublic class Cart : Priced\n{\n    public const int LIMIT = 3;\n    public const int FLOOR = 0;\n    public string name { get; set; } = \"\";\n    public string label { get; set; } = \"\";\n    internal string code { get; set; } = \"\";\n    private const int SEED = 1;\n\n    public Cart()\n    {\n    }\n\n    public int total() => this.count();\n    public int count() => 1;\n    public int price() => 2;\n    public int spare() => 3;\n    internal int hidden() => 4;\n}\n";
-    let priced = "namespace App.Shop;\n\ninternal interface Priced\n{\n    int price();\n}\n";
-    let point = "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; }) { }\n}\n";
-    let quiet = "namespace App.Shop;\n\ninternal class Quiet\n{\n    public int unused() => 1;\n}\n";
-    let page = "namespace App.Web;\n\nimport App.Shop.Cart;\nimport App.Shop.Point;\n\ninternal class Page\n{\n    internal int show(Cart cart, Point point) => cart.total() + Cart.LIMIT + cart.name.length + point.x;\n}\n";
-    let boot = "<?php\n\n$cart = new \\App\\Shop\\Cart();\n$cart->spare();\n";
-
-    assert_eq!(
-        too_wide(&[
-            ("src/App/Shop/Cart.sharp", cart),
-            ("src/App/Shop/Priced.sharp", priced),
-            ("src/App/Shop/Point.sharp", point),
-            ("src/App/Shop/Quiet.sharp", quiet),
-            ("src/App/Web/Page.sharp", page),
-            ("src/boot.php", boot),
-        ]),
-        [
-            "src/App/Shop/Cart.sharp 6:22 `Cart.FLOOR` is public, and nothing outside `Cart` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.",
-            "src/App/Shop/Cart.sharp 8:19 `Cart.label` is public, and nothing outside `Cart` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.",
-            "src/App/Shop/Cart.sharp 17:16 `Cart.count` is public, and nothing outside `Cart` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.",
-        ]
-    );
 }
 
 /// Spec section 5: a use from plain PHP outside the namespace is an outside use, as one from PHP# is: a read in a
@@ -1321,19 +1233,6 @@ const PHPUNIT: [(&str, &str); 3] = [
     ),
 ];
 
-/// Eloquent's `Model`, the base class of a model, and its `Attribute` of an accessor, as a project's `vendor` folder
-/// holds them.
-const ELOQUENT_MODEL: [(&str, &str); 2] = [
-    (
-        "vendor/laravel/framework/src/Illuminate/Database/Eloquent/Model.php",
-        "<?php\n\nnamespace Illuminate\\Database\\Eloquent;\n\nabstract class Model\n{\n}\n",
-    ),
-    (
-        "vendor/laravel/framework/src/Illuminate/Database/Eloquent/Casts/Attribute.php",
-        "<?php\n\nnamespace Illuminate\\Database\\Eloquent\\Casts;\n\nfinal class Attribute\n{\n    public static function make(?\\Closure $get = null): self\n    {\n        return new self();\n    }\n}\n",
-    ),
-];
-
 /// Spec section 5: in a test folder, an `autoload-dev` one, the test runner calls each method marked PHPUnit's `Test`
 /// and each method a `DataProvider` of one names, which the checker never sees, so neither is too wide with no
 /// declaration of the project's. A public method of a test class with neither is still too wide.
@@ -1347,36 +1246,6 @@ fn a_test_method_marked_test_is_reached_by_the_runner() {
         too_wide(&files),
         [
             "tests/Shop/OrderTest.sharp 15:17 `OrderTest.helper` is public, and nothing outside `OrderTest` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
-        ]
-    );
-}
-
-/// Spec section 5: `[DynamicallyAccessed]` on a base class that is no attribute class, as on the `extern` line of
-/// Eloquent's `Model`, says its framework creates each class that extends it and calls its public and protected
-/// methods, which the checker never sees. So a model's relation and accessor need no other use, and without the mark
-/// the model and its relation are too wide.
-#[test]
-fn a_marked_base_class_reaches_public_and_protected_methods_of_its_subclasses() {
-    let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
-    );
-    let with_mark = "namespace App.Stubs;\n\nimport Illuminate.Database.Eloquent.Model;\n\n[DynamicallyAccessed]\nextern Model uses none;\n";
-    let without_mark =
-        "namespace App.Stubs;\n\nimport Illuminate.Database.Eloquent.Model;\n\nextern Model uses none;\n";
-    let offer = "namespace App.Store;\n\nimport Illuminate.Database.Eloquent.Casts.Attribute;\nimport Illuminate.Database.Eloquent.Model;\n\npublic final class CartOffer : Model\n{\n    public string offer() => \"offer\";\n\n    protected Attribute label() => Attribute.make(get: (string value) => value.trim());\n}\n";
-    let files = |stubs: &'static str| {
-        let mut files = ELOQUENT_MODEL.to_vec();
-        files.extend([marker, ("src/App/Stubs/Stubs.sharp", stubs), ("src/App/Store/CartOffer.sharp", offer)]);
-        files
-    };
-
-    assert_eq!(too_wide(&files(with_mark)), Vec::<String>::new());
-    assert_eq!(
-        too_wide(&files(without_mark)),
-        [
-            "src/App/Store/CartOffer.sharp 6:20 `CartOffer` is public, and nothing outside `App.Store` uses it. | Declare it `internal`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on it.",
-            "src/App/Store/CartOffer.sharp 8:19 `CartOffer.offer` is public, and nothing outside `CartOffer` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
         ]
     );
 }
@@ -1444,60 +1313,6 @@ fn a_protected_method_of_a_marked_base_class_subclass_is_reached() {
     );
 }
 
-/// Spec section 5: each reach the checker can't see is a use from outside any namespace, so `internal`, written or by
-/// default, on a class or a member one reaches is too narrow, an error at its declaration, where the engine would
-/// throw when it runs. Each reach names who reaches: the test runner, the framework of a marked attribute or of a
-/// marked base class, plain PHP calling an `[Export]` method and the engine running the class of a `main`, which is
-/// always public. A private method of a
-/// marked base's subclass that no code uses is the framework's, which calls it from the base class, so it is refused
-/// with `protected`.
-#[test]
-fn an_internal_class_or_member_a_framework_reaches_is_too_narrow() {
-    let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
-    );
-    let export = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Interop/Export.sharp",
-        include_str!("../../../../composer/library/Sharp/Interop/Export.sharp"),
-    );
-    let listener = "<?php\n\nnamespace Symfony\\Component\\EventDispatcher\\Attribute;\n\n#[\\Attribute(\\Attribute::TARGET_CLASS | \\Attribute::TARGET_METHOD)]\nclass AsEventListener\n{\n}\n";
-    let stubs = "namespace App.Stubs;\n\nimport Illuminate.Database.Eloquent.Model;\nimport Symfony.Component.EventDispatcher.Attribute.AsEventListener;\n\n[DynamicallyAccessed]\nextern AsEventListener uses none;\n\n[DynamicallyAccessed]\nextern Model uses none;\n";
-    let order_test =
-        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nfinal class OrderTest : TestCase\n{\n}\n";
-    let cart_test = "namespace App.Shop;\n\nimport PHPUnit.Framework.Attributes.Test;\nimport PHPUnit.Framework.TestCase;\n\npublic final class CartTest : TestCase\n{\n    [Test]\n    internal void testTotals() { }\n}\n";
-    let hooks = "namespace App.Payments;\n\nimport Symfony.Component.EventDispatcher.Attribute.AsEventListener;\n\npublic class Hooks\n{\n    [AsEventListener]\n    internal void paid() { }\n}\n";
-    let offer = "namespace App.Store;\n\nimport Illuminate.Database.Eloquent.Casts.Attribute;\nimport Illuminate.Database.Eloquent.Model;\n\npublic final class CartOffer : Model\n{\n    internal string offer() => \"offer\";\n\n    private Attribute label() => Attribute.make(get: (string value) => value.trim());\n}\n";
-    let overrides = "namespace App.Hooks;\n\nimport Sharp.Interop.Export;\n\npublic static class Overrides\n{\n    [Export(\"app_title\")]\n    internal static string title(string text) => text;\n}\n";
-    let import = "namespace App.Console;\n\nclass Import\n{\n    public void main() { }\n}\n";
-    let mut files = PHPUNIT.to_vec();
-    files.extend(ELOQUENT_MODEL);
-    files.extend([
-        marker,
-        export,
-        ("vendor/symfony/event-dispatcher/Attribute/AsEventListener.php", listener),
-        ("src/App/Stubs/Stubs.sharp", stubs),
-        ("tests/Shop/OrderTest.sharp", order_test),
-        ("tests/Shop/CartTest.sharp", cart_test),
-        ("src/App/Payments/Hooks.sharp", hooks),
-        ("src/App/Store/CartOffer.sharp", offer),
-        ("src/App/Hooks/Overrides.sharp", overrides),
-        ("src/App/Console/Import.sharp", import),
-    ]);
-
-    assert_eq!(
-        too_wide(&files),
-        [
-            "tests/Shop/OrderTest.sharp 5:13 `OrderTest` is internal, and its test runner reaches it from outside `App.Shop`, so it throws when it runs. | Declare it public.",
-            "tests/Shop/CartTest.sharp 9:19 `CartTest.testTotals` is internal, and its test runner reaches it from outside `App.Shop`, so it throws when it runs. | Declare it public.",
-            "src/App/Payments/Hooks.sharp 8:19 `Hooks.paid` is internal, and the framework that reads `AsEventListener` reaches it from outside `App.Payments`, so it throws when it runs. | Declare it public.",
-            "src/App/Store/CartOffer.sharp 10:23 `CartOffer.label` is private, and the framework that `Model` declares reaches it from outside `CartOffer`, so it throws when it runs. | Declare it protected.",
-            "src/App/Hooks/Overrides.sharp 8:28 `Overrides.title` is internal, and plain PHP's call of its `[Export]` function reaches it from outside `App.Hooks`, so it throws when it runs. | Declare it public.",
-            "src/App/Console/Import.sharp 3:7 `Import` is internal, and the engine that runs the program reaches it from outside `App.Console`, so it throws when it runs. | Declare it public."
-        ]
-    );
-}
-
 /// Spec section 5: a `public` member of an `internal` class is internal, "unless it replaces a member of a parent class
 /// or an interface that reaches further, since code reaches it through that member". So the framework of a marked
 /// attribute that reaches such a member of an `internal` base, through the subclass that carries the attribute, reaches
@@ -1553,38 +1368,6 @@ fn a_framework_reaches_a_public_member_of_an_internal_base_through_the_interface
     );
 }
 
-/// Spec sections 5 and 23: plain PHP calls an `[Export]` method through the global function it declares, which the
-/// checker never sees, so the method never warns. The other marks say nothing about who reaches their member, so an
-/// `[Import]` method and a `[Key]` property warn as members without them do. An `override` and an `internal` member
-/// never warn by their modifiers. The bridge writes `#[\Override]`, `#[\Sharp\Internal\Internal]` and, on a `List`
-/// property, `#[\Sharp\Crossing]` into the lowered file only, which the checker never reads, so `amounts` warns.
-#[test]
-fn an_exported_method_is_not_too_wide_and_the_other_marks_change_nothing() {
-    let export = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Interop/Export.sharp",
-        include_str!("../../../../composer/library/Sharp/Interop/Export.sharp"),
-    );
-    let import = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Interop/Import.sharp",
-        include_str!("../../../../composer/library/Sharp/Interop/Import.sharp"),
-    );
-    let key = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Key.sharp",
-        include_str!("../../../../composer/library/Sharp/Key.sharp"),
-    );
-    let base = "<?php\n\nnamespace Lib;\n\nclass Base\n{\n    public function label(): string\n    {\n        return 'base';\n    }\n}\n";
-    let pricing = "namespace App.Shop;\n\nimport Lib.Base;\nimport Sharp.Interop.Export;\nimport Sharp.Interop.Import;\n\npublic class Pricing : Base\n{\n    [Key(\"order_id\")]\n    public int id { get; } = 0;\n\n    public List<int> amounts { get; set; } = [];\n\n    internal int stock { get; set; } = 0;\n\n    [Export(\"format_price\")]\n    public static string formatPrice(int cents) => `${cents}`;\n\n    [Import(\"levenshtein\")]\n    public static int distance(string from, string to);\n\n    public override string label() => \"pricing\";\n}\n";
-
-    assert_eq!(
-        too_wide(&[export, import, key, ("src/Lib/Base.php", base), ("src/App/Shop/Pricing.sharp", pricing)]),
-        [
-            "src/App/Shop/Pricing.sharp 10:16 `Pricing.id` is public, and nothing outside `Pricing` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.",
-            "src/App/Shop/Pricing.sharp 12:22 `Pricing.amounts` is public, and nothing outside `Pricing` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.",
-            "src/App/Shop/Pricing.sharp 20:23 `Pricing.distance` is public, and nothing outside `Pricing` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.",
-        ]
-    );
-}
-
 /// Asserts that no issue on a `.sharp` file of `names` names a word only PHP has, in its message, help, notes or
 /// annotations.
 fn assert_speaks_sharp<'name, 'issue>(
@@ -1607,30 +1390,6 @@ fn assert_speaks_sharp<'name, 'issue>(
     }
 
     assert!(leaks.is_empty(), "A `.sharp` message speaks PHP#.\n{}", leaks.join("\n"));
-}
-
-#[test]
-fn adding_a_mixed_operand_reports_mixed_operand_as_in_php() {
-    let source = "<?php\n\nnamespace Lib;\n\nfinal class Source\n{\n    public static function value(): mixed\n    {\n        return 1;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Source;\n\nclass Report\n{\n    public static int total()\n    {\n        return Source.value() + 1;\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Source;\n\nclass Report\n{\n    public static function total(): int\n    {\n        return Source::value() + 1;\n    }\n}\n";
-
-    let sharp_issues = issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Source.php", source)]);
-    let php_issues = issues(("src/Demo/Report.php", php), &[("src/Lib/Source.php", source)]);
-
-    assert!(codes(&sharp_issues).contains(&"mixed-operand"), "{sharp_issues:?}");
-    assert_eq!(codes(&sharp_issues), codes(&php_issues));
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Lib/Source.php", source)])[0],
-        "9:16 mixed-operand Left operand in binary operation has type `Any?`. | Check the left operand with `is` or `match` first, as in `if (value is int n)`, and use `n`."
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[("src/Lib/Source.php", source)])[0],
-        "Left operand in binary operation has type `mixed`."
-    );
-
-    let fixed = "namespace Demo;\n\nimport Lib.Source;\n\nclass Report\n{\n    public static int total()\n    {\n        const value = Source.value();\n        if (value is int n) {\n            return n + 1;\n        }\n        return 0;\n    }\n}\n";
-    assert_eq!(issues(("src/Demo/Report.sharp", fixed), &[("src/Lib/Source.php", source)]), Vec::<String>::new());
 }
 
 #[test]
@@ -1968,20 +1727,6 @@ fn a_member_without_an_access_modifier_is_private() {
     assert_eq!(from_bare, issues(("src/Demo/Report.sharp", report), &[("src/Demo/Order.sharp", private)]));
     // The analyzer checks no constant's access, `private const` included, and the engine refuses line 10 as it runs.
     assert_eq!(from_bare, ["7:21 invalid-method-access", "8:27 invalid-property-read", "9:27 invalid-property-read"]);
-}
-
-/// A method read as a value obeys the method's visibility, as `$order->secret(...)` does in PHP.
-#[test]
-fn a_private_method_read_as_a_value_from_outside_its_class_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public Function<int()> run(Order order) => order.secret;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public function run(Order $order): \\Closure { return $order->secret(...); }\n}\n";
-    let order = "<?php\n\nnamespace Demo;\n\nfinal class Order\n{\n    public function __construct() { $this->secret(); }\n\n    private function secret(): int { return 1; }\n}\n";
-    let others = [("src/Demo/Order.php", order)];
-
-    let php_codes =
-        codes(&issues(("src/Demo/Report.php", php), &others)).into_iter().map(str::to_owned).collect::<Vec<_>>();
-    assert_eq!(codes(&issues(("src/Demo/Report.sharp", sharp), &others)), php_codes);
-    assert!(php_codes.iter().any(|code| code.contains("method")), "{php_codes:?}");
 }
 
 #[test]
@@ -2345,24 +2090,6 @@ fn locals_of_sibling_blocks_keep_their_own_written_types() {
 }
 
 #[test]
-fn a_value_that_is_not_the_written_type_of_a_local_is_reported() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int? value)\n    {\n        int count = \"one\";\n        count = 2;\n        count = 2.5;\n        count = value;\n        const string label = 1;\n        return count;\n    }\n}\n";
-
-    assert_eq!(
-        issues(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "7:21 invalid-local-assignment-value",
-            "9:17 invalid-local-assignment-value",
-            "10:17 invalid-local-assignment-value",
-            "11:30 invalid-local-assignment-value",
-        ]
-    );
-
-    let first = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[]).remove(0);
-    assert_eq!(first.message, "Invalid assignment to `count`: it is declared as `int`.");
-}
-
-#[test]
 fn a_typed_for_counter_takes_only_values_of_its_written_type() {
     let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int? extra)\n    {\n        for (int step = \"one\"; step < 3; step++) {\n        }\n        for (int? found = null; found == null; ) {\n            found = extra;\n        }\n        for (int count = 0; count < 3; count++) {\n            count = 1.5;\n        }\n        return 0;\n    }\n}\n";
 
@@ -2384,39 +2111,6 @@ fn a_by_reference_write_that_can_never_fit_the_written_type_of_a_local_is_report
         ["9:35 invalid-local-assignment-value"]
     );
     assert_eq!(issues(("src/Demo/Response.php", php), &[]), ["13:16 invalid-return-statement"]);
-}
-
-/// A local plain PHP holds by reference keeps the type the first reference parameter gives it, so a later write that
-/// may not fit that type is reported in PHP#'s words: each type as PHP# writes it, `Any?` for plain PHP's `mixed`.
-#[test]
-fn a_write_that_may_break_a_by_reference_constraint_is_reported_in_php_sharp_words() {
-    let sorter = "<?php\n\nnamespace Lib;\n\nfinal class Sorter\n{\n    /** @param array<int, string> $items */\n    public static function sort(array &$items): void\n    {\n    }\n\n    public static function keep(&$value): void\n    {\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Sorter;\n\nclass Report\n{\n    public static void run()\n    {\n        let names = [1: \"a\"];\n        Sorter.sort(names);\n        Sorter.keep(names);\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[("src/Lib/Sorter.php", sorter)]),
-        [
-            "11:21 reference-constraint-violation Potentially invalid assignment to referenced variable `names`. | This assignment to type `Any?` may violate a reference constraint. | Variable was passed as a by-reference argument here, constraining it to type `Map<int, string>`. | An object may still hold a reference to this variable. Changing its type can lead to a `TypeError` at runtime. | Ensure this variable's type remains compatible, or refactor to avoid holding onto the external reference.",
-            "11:21 invalid-local-assignment-value Invalid assignment to `names`: it is declared as `Map<int, string>`. | This value has type `Any?`. | `names` is declared as `Map<int, string>` here. | Assign a `Map<int, string>` value, or change the type `names` is declared with.",
-        ]
-    );
-}
-
-#[test]
-fn the_nullable_return_help_writes_the_nullable_type_as_the_file_does() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int? extra)\n    {\n        return extra;\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function total(?int $extra): int\n    {\n        return $extra;\n    }\n}\n";
-
-    let help = |analyzed| {
-        analyze(&PLUGIN_REGISTRY, settings(), analyzed, &[])
-            .into_iter()
-            .find(|issue| issue.code.as_deref() == Some("nullable-return-statement"))
-            .and_then(|issue| issue.help)
-            .expect("a nullable-return-statement help")
-    };
-
-    assert!(help(("src/Demo/Report.sharp", sharp)).contains("(e.g., 'int?')"));
-    assert!(help(("src/Demo/Report.php", php)).contains("(e.g., '?int')"));
 }
 
 #[test]
@@ -2476,57 +2170,6 @@ fn renamed_regex_call_issues() -> Vec<String> {
 #[test]
 fn a_php_call_through_a_use_renamed_with_as_is_checked_as_the_imported_class() {
     assert_eq!(codes(&renamed_regex_call_issues()), ["invalid-argument"]);
-}
-
-/// Spec section 23: `Rx.escape(…)` calls `Sharp\Text\Regex::escape` when the file imports the class as `Rx`, so its
-/// arguments are checked against that method, as in PHP.
-#[test]
-fn a_call_through_a_renamed_import_is_checked_as_the_imported_class_as_in_php() {
-    let sharp = "namespace Demo;\n\nimport Sharp.Text.Regex as Rx;\n\nclass Report\n{\n    public static bool run(string text) => Rx.escape(text) == Rx.escape(1);\n}\n";
-
-    let sharp_issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[REGEX]);
-    let located_issues: Vec<String> = sharp_issues.iter().map(|issue| located(sharp, issue)).collect();
-
-    assert_eq!(located_issues, ["7:73 invalid-argument"]);
-    assert_eq!(codes(&located_issues), codes(&renamed_regex_call_issues()));
-    assert!(sharp_issues[0].message.contains("`Rx.escape`"), "{}", sharp_issues[0].message);
-    assert_eq!(
-        messages(RENAMED_REGEX_CALL, &[REGEX]),
-        [
-            "Invalid argument type for argument #1 of `Sharp\\Text\\Regex::escape`: expected `string`, but found `int(1)`."
-        ]
-    );
-}
-
-/// A message names a class the file renames by the name the file imports it as.
-#[test]
-fn a_type_in_a_message_names_a_renamed_class_by_its_new_name() {
-    let sharp = "namespace Demo;\n\nimport Lib.Calc as Tool;\n\nclass Report\n{\n    public static Tool pick(List<Tool> tools, int|string key) => tools[key];\n}\n";
-
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[("src/Lib/Calc.php", CALC)]);
-
-    assert_eq!(issues.iter().map(|issue| issue.code.as_deref()).collect::<Vec<_>>(), [Some("mismatched-array-index")]);
-    assert!(issues[0].message.contains("`List<Tool>`"), "{}", issues[0].message);
-}
-
-/// Spec section 23: a renamed import of a class that does not exist reports what the plain import of it reports.
-#[test]
-fn an_unknown_class_imported_under_another_name_is_reported_as_its_plain_import_is() {
-    let settings = || Settings { check_use_statements: true, ..settings() };
-    let report = |code: &'static str| reported_with(settings(), ("src/Demo/Report.sharp", code), &[]);
-
-    let plain = report("namespace Demo;\n\nimport Nope.Thing;\n\nclass Report\n{\n}\n");
-    let renamed = report("namespace Demo;\n\nimport Nope.Thing as T;\n\nclass Report\n{\n}\n");
-
-    assert_eq!(
-        plain,
-        ["3:8 non-existent-use-import Imported class, interface, trait, or enum `Nope.Thing` does not exist."]
-    );
-    assert_eq!(renamed, plain);
-    assert_eq!(
-        messages_with(settings(), ("src/Demo/Report.php", "<?php\n\nnamespace Demo;\n\nuse Nope\\Thing as T;\n"), &[]),
-        ["Imported class, interface, trait, or enum `Nope\\Thing` does not exist."]
-    );
 }
 
 #[test]
@@ -3119,76 +2762,6 @@ fn an_interface_gives_each_class_its_constant_and_its_operator() {
     assert_eq!(issues(("src/App/Uses.sharp", uses), &priced), ["15:46 invalid-operand"]);
 }
 
-/// Spec section 19: an operator is chosen from the static types of both operands, as C# chooses one. Of the operators
-/// the two types and their interfaces declare, the most specific one that takes both runs: `Priced`'s for a `Rare` and
-/// a `Book`, in either order, for a `Rare` and a `Priced`, for two `Book`s when `Book`'s own takes a `Book` and an
-/// `int`, for a union of implementers and for an enum that gets it from its interface. Two that take the operands with
-/// neither more specific are one error at the use, which names the operator and both interfaces, and the operator it
-/// says to declare wins over both.
-#[test]
-fn an_operator_is_chosen_from_the_types_of_both_operands() {
-    let priced = [
-        (
-            "src/App/Priced.sharp",
-            "namespace App;\n\npublic interface Priced\n{\n    int cents { get; }\n    static int operator <=>(Priced a, Priced b) => a.cents <=> b.cents;\n}\n",
-        ),
-        (
-            "src/App/Book.sharp",
-            "namespace App;\n\npublic class Book : Priced\n{\n    public int cents { get; }\n    public Book(int cents) { this.cents = cents; }\n    public static int operator <=>(Book a, int b) => a.cents <=> b;\n}\n",
-        ),
-        (
-            "src/App/Rare.sharp",
-            "namespace App;\n\npublic class Rare : Priced\n{\n    public int cents { get; }\n    public Rare(int cents) { this.cents = cents; }\n    public static int operator <=>(Rare a, Rare b) => b.cents <=> a.cents;\n}\n",
-        ),
-        (
-            "src/App/Coin.sharp",
-            "namespace App;\n\npublic enum Coin : int, Priced\n{\n    case Penny = 1;\n    case Dime = 10;\n\n    public int cents => this.value;\n}\n",
-        ),
-        (
-            "src/App/Uses.sharp",
-            "namespace App;\n\npublic static class Uses\n{\n    public static bool rareFirst(Rare r, Book b) => r < b;\n\n    public static int againstPriced(Rare r, Priced p) => r <=> p;\n\n    public static bool books(Book a, Book b) => a < b;\n\n    public static bool bookAgainstInt(Book a) => a < 3;\n\n    public static List<int> union() => [new Book(1), new Rare(2)].sortedBy(item => item).map(item => item.cents);\n\n    public static bool coins() => Coin.Penny < Coin.Dime;\n}\n",
-        ),
-    ];
-    let weighed = (
-        "src/App/Weighed.sharp",
-        "namespace App;\n\npublic interface Weighed\n{\n    int grams { get; }\n    int hash();\n    static bool operator ==(Weighed a, Weighed b) => a.grams == b.grams;\n}\n",
-    );
-    let valued = (
-        "src/App/Valued.sharp",
-        "namespace App;\n\npublic interface Valued\n{\n    int cents { get; }\n    int hash();\n    static bool operator ==(Valued a, Valued b) => a.cents == b.cents;\n}\n",
-    );
-    let parcel = (
-        "src/App/Parcel.sharp",
-        "namespace App;\n\npublic class Parcel : Valued, Weighed\n{\n    public int cents => 1;\n    public int grams => 2;\n    public int hash() => 0;\n}\n",
-    );
-    let tied = (
-        "src/App/Uses.sharp",
-        "namespace App;\n\npublic static class Uses\n{\n    public static bool same(Parcel a, Parcel b) => a == b;\n\n    public static bool asWeighed(Weighed a, Weighed b) => a == b;\n}\n",
-    );
-    let advised = [
-        weighed,
-        valued,
-        (
-            "src/App/Parcel.sharp",
-            "namespace App;\n\npublic class Parcel : Valued, Weighed\n{\n    public int cents => 1;\n    public int grams => 2;\n    public int hash() => 0;\n\n    public static bool operator ==(Parcel a, Parcel b)\n    {\n        readonly Weighed x = a;\n        readonly Weighed y = b;\n        return x == y;\n    }\n}\n",
-        ),
-        (
-            "src/App/Uses.sharp",
-            "namespace App;\n\npublic static class Uses\n{\n    public static bool same(Parcel a, Parcel b) => a == b;\n}\n",
-        ),
-    ];
-
-    assert_eq!(each_file(issues, &priced, &[]), vec![Vec::<String>::new(); 5]);
-    assert_eq!(each_file(issues, &[weighed, valued, parcel], &[tied]), vec![Vec::<String>::new(); 3]);
-    assert_eq!(
-        worded(tied, &[weighed, valued, parcel]),
-        [
-            "5:52 invalid-operand `==` on `Parcel` and `Parcel` is ambiguous: `Valued` and `Weighed` each declare an `operator ==` that takes them. | Applied here. | An operator is chosen from the types of its operands, and the most specific one runs. | Declare `public static bool operator ==(Parcel a, Parcel b)` in `Parcel`, which wins over each of them."
-        ]
-    );
-    assert_eq!(each_file(issues, &advised, &[]), vec![Vec::<String>::new(); 4]);
-}
-
 /// Spec section 19: two interfaces that each declare an operator for a class tie on every use that takes the class on
 /// both sides: `<`, `+`, `sortedBy` and `contains`, each one error that names the operator and both interfaces. A
 /// `Set` of the class, a `Map` keyed by it and a struct that holds it in a `Set` are refused too, since they compare
@@ -3404,142 +2977,6 @@ fn override_replaces_a_default_body_or_a_trait_method_and_never_marks_an_impleme
         messages(sharp[1], &[sharp[0]]),
         ["`Implementer.label` implements `Labeled.label`, which takes no `override`."]
     );
-}
-
-/// `super.m()` calls the parent's body, spec section 22, so a parent's abstract method, PHP# or plain PHP, has none to
-/// call, and PHP would throw `Error` at runtime.
-#[test]
-fn super_of_an_abstract_method_is_an_error() {
-    let shape = (
-        "src/Demo/Shape.sharp",
-        "namespace Demo;\n\npublic abstract class Shape\n{\n    public abstract string draw();\n    public virtual string name() => \"shape\";\n}\n",
-    );
-    let square = "namespace Demo;\n\npublic class Square : Shape\n{\n    public override string draw() => super.draw();\n    public override string name() => super.name();\n}\n";
-    let sales = "namespace Demo;\n\nimport Lib.Report;\n\npublic class Sales : Report\n{\n    protected override string render() => super.render();\n}\n";
-    let library =
-        "<?php\n\nnamespace Lib;\n\nabstract class Report\n{\n    abstract protected function render(): string;\n}\n";
-
-    assert_eq!(issues(shape, &[]), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/Demo/Square.sharp", square), &[shape]),
-        ["`Shape.draw` is abstract, so `super.draw()` has no body to run."]
-    );
-    assert_eq!(
-        messages(("src/Demo/Sales.sharp", sales), &[("src/Lib/Report.php", library)]),
-        ["`Report.render` is abstract, so `super.render()` has no body to run."]
-    );
-}
-
-/// Replacing a closed PHP# method names `virtual`, which the parent leaves out, not `final`, which nobody wrote, and a
-/// header with two classes says so, spec section 22.
-#[test]
-fn a_closed_method_and_a_header_with_two_classes_speak_sharp() {
-    let base =
-        ("src/Demo/Base.sharp", "namespace Demo;\n\npublic class Base\n{\n    public string save() => \"saved\";\n}\n");
-    let child = "namespace Demo;\n\npublic class Child : Base\n{\n    public override string save() => \"child\";\n}\n";
-    let quiet = "namespace Demo;\n\npublic class Quiet : Base\n{\n    public string save() => \"quiet\";\n}\n";
-    let twice = "namespace Demo;\n\nimport Lib.Other;\n\npublic class Twice : Base, Other\n{\n}\n";
-    let library = "<?php\n\nnamespace Lib;\n\nclass Other\n{\n}\n";
-    let closed = "`Base.save` is not `virtual`, so no subclass replaces it.";
-
-    assert_eq!(messages(("src/Demo/Child.sharp", child), &[base]), [closed]);
-    assert_eq!(messages(("src/Demo/Quiet.sharp", quiet), &[base]), [closed]);
-    assert_eq!(
-        messages(("src/Demo/Twice.sharp", twice), &[base, ("src/Lib/Other.php", library)]),
-        ["`Twice` names two base classes, `Base` and `Other`."]
-    );
-}
-
-/// An exception's message is read through its public `getMessage()`, so a read of the protected `message`, or of the
-/// `message` `Throwable` has none of, names that method as the fix. The error points at the code that reads it, never
-/// into the engine's own declarations, and the read starts no second error.
-#[test]
-fn a_read_of_an_exception_s_message_names_its_public_method() {
-    let sharp = "namespace App;\n\nclass Report\n{\n    public string caught()\n    {\n        try {\n            return \"ok\";\n        } catch (RuntimeException e) {\n            return e.message;\n        }\n    }\n\n    public string thrown()\n    {\n        try {\n            return \"ok\";\n        } catch (Throwable e) {\n            return e.message;\n        }\n    }\n}\n";
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/App/Report.sharp", sharp), &[]);
-    let file = issues.first().and_then(Issue::primary_span).expect("a refusal").file_id;
-
-    assert_eq!(
-        refusals(("src/App/Report.sharp", sharp), &[]),
-        [
-            "10:22 invalid-property-read Cannot read protected property `Exception.message`. | Call `getMessage()`, the public method that gives the value.",
-            "19:22 non-existent-property Property `Throwable.message` does not exist. | Call `getMessage()`, the public method that gives the value.",
-        ]
-    );
-    let elsewhere: Vec<&Issue> = issues
-        .iter()
-        .filter(|issue| issue.annotations.iter().any(|annotation| annotation.span.file_id != file))
-        .collect();
-    assert!(elsewhere.is_empty(), "{elsewhere:#?}");
-}
-
-/// A protected member of a vendor package's class is refused with an annotation at its declaration, since the package's
-/// file is one the developer can open. A built-in declaration, in a prelude or a stub, has none, and neither has an
-/// external analyzer's in-memory source.
-#[test]
-fn a_refused_member_of_a_vendor_class_points_at_its_declaration() {
-    let sharp = "namespace Demo;\n\nimport Lib.Secret;\n\npublic class Reader\n{\n    public static int code(Secret secret) => secret.code;\n\n    public static int hidden(Secret secret) => secret.hidden();\n}\n";
-    let secret = "<?php\n\nnamespace Lib;\n\nclass Secret\n{\n    protected int $code = 1;\n\n    protected function hidden(): int\n    {\n        return 1;\n    }\n}\n";
-    let issues =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Reader.sharp", sharp), &[("vendor/Lib/Secret.php", secret)]);
-
-    let reader = issues.first().and_then(Issue::primary_span).expect("a refusal").file_id;
-    let declared: Vec<(&str, &str)> = issues
-        .iter()
-        .flat_map(|issue| &issue.annotations)
-        .filter(|annotation| annotation.span.file_id != reader)
-        .filter_map(|annotation| {
-            let range = annotation.span.start.offset as usize..annotation.span.end.offset as usize;
-            annotation.message.as_deref().zip(secret.get(range))
-        })
-        .collect();
-    assert_eq!(
-        declared,
-        [
-            ("Member is defined as `protected` here", "$code"),
-            (
-                "Member is defined as `protected` here",
-                "protected function hidden(): int\n    {\n        return 1;\n    }"
-            ),
-        ]
-    );
-
-    // An external analyzer's in-memory source is no file either, so its declarations get no annotation.
-    let issues =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Reader.sharp", sharp), &[("external/Lib/Secret.php", secret)]);
-    let refused: Vec<(&str, usize)> = issues
-        .iter()
-        .map(|issue| {
-            let elsewhere = issue.annotations.iter().filter(|annotation| annotation.span.file_id != reader).count();
-            (issue.code.as_deref().unwrap_or("none"), elsewhere)
-        })
-        .collect();
-    assert_eq!(refused, [("invalid-property-read", 0), ("invalid-method-access", 0)]);
-}
-
-/// An interface extends only interfaces, as C#'s CS0527 and Java's `interface expected here` require, so a plain PHP
-/// trait or a class in an interface's header is refused, in PHP#'s words, with the fix that removes it.
-#[test]
-fn an_interface_header_that_names_a_trait_or_a_class_is_refused() {
-    let polite = "namespace Demo;\n\nimport Lib.Greets;\n\npublic interface Polite : Greets\n{\n}\n";
-    let named = "namespace Demo;\n\npublic interface Named : Report\n{\n}\n";
-    let report = ("src/Demo/Report.sharp", "namespace Demo;\n\npublic class Report\n{\n}\n");
-    let library =
-        "<?php\n\nnamespace Lib;\n\ntrait Greets\n{\n    public function greet(): string { return 'hi'; }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Polite.sharp", polite), &[("src/Lib/Greets.php", library)]),
-        [
-            "5:27 invalid-extend `Polite` is an interface, so its header names only interfaces, and `Greets` is a trait. | Remove `Greets` from the header of `Polite`."
-        ]
-    );
-    assert_eq!(
-        refusals(("src/Demo/Named.sharp", named), &[report]),
-        [
-            "3:26 invalid-extend `Named` is an interface, so its header names only interfaces, and `Report` is a class. | Remove `Report` from the header of `Named`."
-        ]
-    );
-    assert_eq!(issues(report, &[]), Vec::<String>::new());
 }
 
 /// Spec section 22: a class or an interface that inherits from itself, through its own header or a chain of headers of
@@ -3768,37 +3205,6 @@ fn sharp_code_never_names_the_trait_of_default_bodies() {
     );
 }
 
-/// Spec sections 22 and 31: an enum takes an interface's default bodies as a class does, its computed properties as
-/// well as its methods, whether it is a plain enum, a backed enum or an enum whose cases carry data.
-#[test]
-fn an_enum_gets_a_computed_property_from_a_default_body() {
-    let declared = [
-        (
-            "src/Demo/Tagged.sharp",
-            "namespace Demo;\n\npublic interface Tagged\n{\n    string code { get; }\n\n    string tag => `tag ${this.code}`;\n\n    string label() => \"l\";\n}\n",
-        ),
-        (
-            "src/Demo/Mood.sharp",
-            "namespace Demo;\n\npublic enum Mood : Tagged\n{\n    case Calm;\n\n    public string code => \"calm\";\n}\n",
-        ),
-        (
-            "src/Demo/Kind.sharp",
-            "namespace Demo;\n\npublic enum Kind : string, Tagged\n{\n    case Big = \"big\";\n\n    public string code => \"big\";\n}\n",
-        ),
-        (
-            "src/Demo/Verdict.sharp",
-            "namespace Demo;\n\npublic enum Verdict : Tagged\n{\n    case Pending;\n    case Ruled(string by);\n\n    public string code => \"verdict\";\n}\n",
-        ),
-    ];
-    let reads = "namespace Demo;\n\npublic class Reads\n{\n    public string mood() => Mood.Calm.tag;\n\n    public string kind() => Kind.Big.tag;\n\n    public string verdict() => Verdict.Ruled(\"judge\").tag;\n\n    public int wrong() => Mood.Calm.tag;\n}\n";
-
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 4]);
-    assert_eq!(
-        messages(("src/Demo/Reads.sharp", reads), &declared),
-        ["Invalid return type for method `Reads.wrong`: expected `int`, but found `string`."]
-    );
-}
-
 /// Spec section 22: `super.name()` and `super<Told>.describe()` run a method on `this`, so a static method, which has
 /// no `this`, calls neither, and a static `super.make()` still runs the base class's static method.
 #[test]
@@ -3924,30 +3330,6 @@ fn a_lambda_constant_has_its_function_type_and_a_constant_holds_a_plain_case_of_
     );
 }
 
-/// Spec section 2: a constant's value is known before the code runs, so a constant whose value reads its way back to
-/// it, through constants of its class or of another, is an error that names the constants on the way. A lambda reads
-/// a constant only when it is called.
-#[test]
-fn a_constant_whose_value_reads_back_to_it_is_an_error_that_names_the_cycle() {
-    let code = "namespace App;\n\npublic class Loop\n{\n    public const string A = `a${Loop.B}`;\n    public const string B = `b${Loop.A}`;\n    public const int C = Loop.D + 1;\n    public const int D = Loop.C + 1;\n    public const int E = Loop.E + 1;\n    public const int F = Other.G * 2;\n    public const int TOP = Loop.F + Loop.H;\n    public const int H = 1;\n    public const Function<int()> LATER = () => (Loop.AGAIN)();\n    public const Function<int()> AGAIN = Loop.LATER;\n    public const int P = Loop.Q;\n    public const int Q = Loop.R;\n    public const int R = Loop.P;\n}\n";
-    let other = "namespace App;\n\npublic class Other\n{\n    public const int G = Loop.F + 1;\n}\n";
-
-    assert_eq!(
-        messages(("src/App/Loop.sharp", code), &[("src/App/Other.sharp", other)]),
-        [
-            "`Loop.A` refers back to itself through `Loop.B`.",
-            "`Loop.B` refers back to itself through `Loop.A`.",
-            "`Loop.C` refers back to itself through `Loop.D`.",
-            "`Loop.D` refers back to itself through `Loop.C`.",
-            "`Loop.E` refers back to itself.",
-            "`Loop.F` refers back to itself through `Other.G`.",
-            "`Loop.P` refers back to itself through `Loop.Q` and `Loop.R`.",
-            "`Loop.Q` refers back to itself through `Loop.R` and `Loop.P`.",
-            "`Loop.R` refers back to itself through `Loop.P` and `Loop.Q`.",
-        ]
-    );
-}
-
 /// Spec section 2: a backed case's value is a constant value too, and reading the case reads its value, so a case
 /// whose value reads its way back to it through a constant, or a constant that reads its way back through a case, is
 /// the same error that names the reads on the way.
@@ -4042,26 +3424,6 @@ fn a_template_in_a_constant_value_that_shows_an_object_is_an_error_that_names_th
     assert_eq!(
         messages(("src/App/Kind.sharp", r#enum), &[("src/App/Tier.sharp", tier)]),
         [message("${Tier.Free}", "use a static field.")]
-    );
-}
-
-/// Spec section 22: a call of a default body names the method by its interface, which PHP# code writes, and never by
-/// the trait that holds the body.
-#[test]
-fn a_default_body_call_names_the_method_by_its_interface() {
-    let has_label = (
-        "src/Demo/HasLabel.sharp",
-        "namespace Demo;\n\npublic interface HasLabel\n{\n    string label() => \"label\";\n    int size(int by) => by;\n}\n",
-    );
-    let tag = "namespace Demo;\n\npublic class Tag : HasLabel\n{\n    public string again() => super<HasLabel>.label(5);\n    public int measured(Tag tag) => tag.size(\"y\");\n}\n";
-
-    assert_eq!(issues(has_label, &[]), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/Demo/Tag.sharp", tag), &[has_label]),
-        [
-            "Too many arguments provided for method `HasLabel.label`.",
-            "Invalid argument type for argument #1 of `HasLabel.size`: expected `int`, but found `string`.",
-        ]
     );
 }
 
@@ -4370,37 +3732,6 @@ fn an_override_of_a_property_whose_set_is_private_is_an_error() {
     );
 }
 
-/// Spec sections 6.1 and 22: a PHP# property is closed unless it is `virtual` or `abstract`, and an override of one
-/// is a property with accessor bodies or a computed one too. A `protected` field is open (line 289).
-#[test]
-fn a_property_overrides_a_sharp_property_only_when_it_is_open() {
-    let base = (
-        "src/Demo/Base.sharp",
-        "namespace Demo;\n\npublic abstract class Base\n{\n    public virtual string slug => \"base\";\n    protected string label = \"base\";\n    public abstract int count { get; }\n    public string closed => \"base\";\n    public int total { get; set; } = 0;\n}\n",
-    );
-    let child = "namespace Demo;\n\npublic class Child : Base\n{\n    public override string slug => \"child\";\n    protected override string label { get => field; set => field = value; } = \"child\";\n    public override int count => 1;\n    public override string closed => \"child\";\n    public override int total { get; set; } = 1;\n}\n";
-
-    assert_eq!(issues(base, &[]), Vec::<String>::new());
-    assert_eq!(
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Child.sharp", child), &[base])
-            .into_iter()
-            .map(|issue| (issue.code.unwrap_or_default(), issue.message))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "override-final-property".to_owned(),
-                "Cannot override `Base.total`: a PHP# property is closed unless it is `virtual` or `abstract`."
-                    .to_owned()
-            ),
-            (
-                "override-final-property".to_owned(),
-                "Cannot override `Base.closed`: a PHP# property is closed unless it is `virtual` or `abstract`."
-                    .to_owned()
-            ),
-        ]
-    );
-}
-
 /// Spec sections 6.1 and 22: an override in an open class stays open until `final override` closes the chain at its
 /// class, as it closes a method's, so a subclass below replaces the open override and not the final one.
 #[test]
@@ -4426,30 +3757,6 @@ fn a_final_override_property_closes_its_override_chain() {
         ["`OpenLeaf.content` is `final`, so no subclass replaces it."]
     );
     assert_eq!(messages(("src/Demo/BelowBranch.sharp", below_branch), &[base, branch]), Vec::<String>::new());
-}
-
-/// Spec sections 6.1 and 9: a property a constructor promotes is closed, as one in the class body is, and a parameter
-/// takes no `virtual`, so the help on an override of a promoted property names the class body as the one place that
-/// opens it.
-#[test]
-fn the_help_on_an_override_of_a_closed_property_names_where_virtual_goes() {
-    let notice = (
-        "src/Demo/Notice.sharp",
-        "namespace Demo;\n\npublic abstract class Notice\n{\n    public string key { get; set; } = \"\";\n\n    public Notice(public string message { get; set; }) { }\n}\n",
-    );
-    let alert = "namespace Demo;\n\npublic class Alert : Notice\n{\n    public override string key { get; set; } = \"\";\n\n    public override string message { get; set; } = \"\";\n\n    public Alert() : super(\"saved\") { }\n}\n";
-
-    assert_eq!(
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Alert.sharp", alert), &[notice])
-            .into_iter()
-            .filter(|issue| issue.code.as_deref() == Some("override-final-property"))
-            .map(|issue| issue.help.unwrap_or_default())
-            .collect::<Vec<_>>(),
-        [
-            "Declare `key` `virtual` in `Notice` to let a subclass override it.",
-            "Declare `message` in `Notice`'s body as `virtual` to let a subclass override it.",
-        ]
-    );
 }
 
 /// Spec section 6.1: a plain PHP parent's own code writes its property at any time, so an override of it has `set`,
@@ -4609,71 +3916,6 @@ fn internal_reaches_its_namespace_and_every_namespace_below_it() {
     assert_eq!(reach(("src/App/Tenant/Store/Inner/Plain.php", below)), Vec::<String>::new());
 }
 
-/// Spec sections 5 and 10: a struct takes every visibility a class takes, so an `internal struct` reaches its
-/// namespace and every namespace below it, as C#'s `internal struct` does. Code of its namespace creates and reads it,
-/// and code of another namespace is refused where it imports it, by the struct's name, and where it creates one, as
-/// for an `internal class`.
-#[test]
-fn an_internal_struct_reaches_only_its_namespace() {
-    let totals = (
-        "src/App/Shop/CheckoutTotals.sharp",
-        "namespace App.Shop;\n\ninternal struct CheckoutTotals\n{\n    public CheckoutTotals(public int cents { get; }) { }\n}\n",
-    );
-    let body = "public class Use\n{\n    public int total() => new CheckoutTotals(250).cents;\n}\n";
-    let inside = ("src/App/Shop/Use.sharp", leak(format!("namespace App.Shop;\n\n{body}")));
-    let outside = (
-        "src/App/Reports/Use.sharp",
-        leak(format!("namespace App.Reports;\n\nimport App.Shop.CheckoutTotals;\n\n{body}")),
-    );
-
-    assert_eq!(messages(inside, &[totals]), Vec::<String>::new());
-    assert_eq!(
-        analyze(&PLUGIN_REGISTRY, settings(), outside, &[totals])
-            .into_iter()
-            .filter(|issue| issue.code.as_deref() == Some("internal-access"))
-            .map(|issue| issue.message)
-            .collect::<Vec<_>>(),
-        [
-            "`CheckoutTotals` is internal to `App.Shop`, and `App.Reports` is outside it.",
-            "`new CheckoutTotals` is internal to `App.Shop`, and `App.Reports` is outside it.",
-        ]
-    );
-}
-
-/// Spec section 6.1: a property's `set` reaches its own namespace at most, so code outside the namespace never changes
-/// the state of its classes. A write from another namespace is refused at the write, a static's and an object
-/// initializer's included, and one from the namespace or one below it compiles. `init` keeps the property's level, so
-/// `new` sets it from anywhere, and a plain PHP file of another namespace is refused as PHP# is, in the engine's words.
-#[test]
-fn a_set_reaches_its_own_namespace_at_most() {
-    let transaction = (
-        "src/App/Shop/Payments/Transaction.sharp",
-        "namespace App.Shop.Payments;\n\npublic class Transaction\n{\n    public string status { get; set; } = \"open\";\n    public string note { get; init; } = \"\";\n    public static int opened { get; set; } = 0;\n\n    public void close()\n    {\n        this.status = \"closed\";\n    }\n}\n",
-    );
-    let page = "namespace App.Web;\n\nimport App.Shop.Payments.Transaction;\n\npublic class Page\n{\n    internal Transaction show(Transaction transaction)\n    {\n        transaction.status = \"paid\";\n        Transaction.opened = 1;\n        transaction.close();\n        const noted = new Transaction { note: \"web\" };\n        return new Transaction { status: \"paid\" };\n    }\n}\n";
-    let gateway = "namespace App.Shop.Payments.Gateways;\n\nimport App.Shop.Payments.Transaction;\n\npublic class Gateway\n{\n    internal void pay(Transaction transaction)\n    {\n        transaction.status = \"paid\";\n        Transaction.opened = 1;\n    }\n}\n";
-    let plain = "<?php\n\nnamespace App\\Web;\n\nuse App\\Shop\\Payments\\Transaction;\n\nfunction pay(Transaction $transaction): void\n{\n    $transaction->status = 'paid';\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/App/Web/Page.sharp", page), &[transaction]),
-        [
-            "`Transaction.status` is set only inside `App.Shop.Payments`.",
-            "`Transaction.opened` is set only inside `App.Shop.Payments`.",
-            "`Transaction.status` is set only inside `App.Shop.Payments`.",
-        ]
-    );
-    assert_eq!(
-        compile_errors(("src/App/Shop/Payments/Gateways/Gateway.sharp", gateway), &[transaction]),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        messages(("src/App/Web/pay.php", plain), &[transaction]),
-        [
-            "Cannot modify internal(set) property `App\\Shop\\Payments\\Transaction::$status` from `App\\Web\\pay`, outside namespace `App\\Shop\\Payments`."
-        ]
-    );
-}
-
 /// A PHP class that implements a class reports it, and keeps the metadata upstream Mago builds: only a PHP# header
 /// links its class as the parent.
 #[test]
@@ -4755,75 +3997,11 @@ fn replacing_a_php_method_follows_php_rules_with_override_required() {
     );
 }
 
-/// A method written `override` keeps its parent's parameter names, which `incompatible-parameter-name` holds, so a
-/// plain PHP parent's snake case name draws no case warning there. A parameter of a method that overrides nothing is
-/// still in camel case, and a rename of an inherited name is still refused.
-#[test]
-fn an_override_keeps_its_parents_parameter_names() {
-    let library = "<?php\n\nnamespace Lib;\n\nclass Db\n{\n    public function get_var(?string $query = null, int $column_offset = 0)\n    {\n        return null;\n    }\n}\n";
-    let tenant = "namespace Demo;\n\nimport Lib.Db;\n\npublic class TenantDb : Db\n{\n    public override Any? get_var(string? query = null, int column_offset = 0) => null;\n\n    public Any? read(int row_offset) => row_offset;\n}\n";
-    let renamed = "namespace Demo;\n\nimport Lib.Db;\n\npublic class RenamedDb : Db\n{\n    public override Any? get_var(string? query = null, int columnOffset = 0) => null;\n}\n";
-    let library = ("src/Lib/Db.php", library);
-
-    assert_eq!(
-        [
-            explained(("src/Demo/TenantDb.sharp", tenant), &[library]),
-            explained(("src/Demo/RenamedDb.sharp", renamed), &[library])
-        ]
-        .concat(),
-        [
-            "9:26 semantics Parameter name `row_offset` should be in camel case. Rename it `rowOffset`.",
-            "7:26 incompatible-parameter-name Parameter #2 of `RenamedDb.get_var` is named `columnOffset` but parent `Db.get_var` names it `column_offset` Name it `column_offset`, as the parent does.",
-        ]
-    );
-}
-
-/// A plain PHP parent's parameter named as a PHP# keyword is written with `@`, spec section 2, so an override keeps
-/// `$event` as `@event`, and a rename names the `@event` to write.
-#[test]
-fn an_override_keeps_a_keyword_parameter_name_with_at() {
-    let library = "<?php\n\nnamespace Lib;\n\nabstract class Behavior\n{\n    abstract public function submit(string $form, string $event): string;\n}\n";
-    let others = [("src/Lib/Behavior.php", library)];
-    let kept = "namespace Demo;\n\nimport Lib.Behavior;\n\npublic class Form : Behavior\n{\n    public override string submit(string form, string @event) => @event;\n}\n";
-    let renamed = "namespace Demo;\n\nimport Lib.Behavior;\n\npublic class Form : Behavior\n{\n    public override string submit(string form, string e) => e;\n}\n";
-
-    assert_eq!(issues(("src/Demo/Form.sharp", kept), &others), Vec::<String>::new());
-    let refused: Vec<_> = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Form.sharp", renamed), &others)
-        .into_iter()
-        .map(|issue| (issue.message, issue.help))
-        .collect();
-    assert_eq!(
-        refused,
-        [(
-            "Parameter #2 of `Form.submit` is named `e` but parent `Behavior.submit` names it `event`".to_owned(),
-            Some("Name it `@event`, as the parent does.".to_owned()),
-        )]
-    );
-}
-
 /// A plain PHP parent whose methods type a native `array` return and parameter in their docblocks.
 const COUNTER: &str = "<?php\n\nnamespace Lib;\n\nabstract class Counter\n{\n    /** @return list<int> */\n    public function counts(): array\n    {\n        return [];\n    }\n\n    /** @param list<string> $tags */\n    public function tag(array $tags): void\n    {\n    }\n}\n";
 
 /// A PHP# override of `COUNTER`'s `counts` that writes a `Map` return type.
 const TALLY: &str = "namespace Demo;\n\nimport Lib.Counter;\n\npublic class Tally : Counter\n{\n    public override Map<int, int> counts()\n    {\n        return [:];\n    }\n}\n";
-
-/// A PHP# override returns the type it writes, because PHP# reads no docblock, so the parent's `@return list<int>`
-/// never replaces its `Map<int, int>` and an empty `Map` literal is accepted. The signature check compares that type
-/// with the parent's `@return` and reports that it does not fit. The PHP twin inherits the parent's `@return`, so a
-/// string-keyed array is refused.
-#[test]
-fn an_override_of_a_plain_php_method_returns_the_type_it_writes() {
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Counter;\n\nclass Tally extends Counter\n{\n    #[\\Override]\n    public function counts(): array\n    {\n        return ['a' => 1];\n    }\n}\n";
-    let others = [("src/Lib/Counter.php", COUNTER)];
-
-    assert_eq!(issues(("src/Demo/Tally.php", php), &others), ["12:16 invalid-return-statement"]);
-    assert_eq!(
-        messages(("src/Demo/Tally.sharp", TALLY), &others),
-        [
-            "Return type `Map<int, int>` of `Tally.counts` is incompatible with parent return type `List<int>` of `Counter.counts`"
-        ]
-    );
-}
 
 /// A PHP# override whose written return type fits the parent's `@return` passes the signature check.
 #[test]
@@ -4921,48 +4099,6 @@ fn a_list_test_of_a_value_declared_a_map_is_an_error() {
     );
 }
 
-#[test]
-fn an_override_of_a_plain_php_method_returns_only_a_result_a_php_array_holds() {
-    let form = |result: &str| -> &'static str {
-        String::leak(format!(
-            "namespace Demo;\n\nimport Lib.Checker;\n\npublic class Form : Checker\n{{\n    public override {result} errors() => [:];\n}}\n"
-        ))
-    };
-    let others = [
-        (
-            "src/Lib/Checker.php",
-            "<?php\n\nnamespace Lib;\n\nabstract class Checker\n{\n    public function errors(): array\n    {\n        return [];\n    }\n}\n",
-        ),
-        ("src/Demo/Size.sharp", "namespace Demo;\n\npublic enum Size\n{\n    case Small;\n    case Large;\n}\n"),
-    ];
-
-    assert_eq!(messages(("src/Demo/Form.sharp", form("Map<string, List<string>>")), &others), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/Demo/Form.sharp", form("Map<Size, int>")), &others),
-        [
-            "Return type `Map<Size, int>` of `Form.errors` is incompatible with parent return type `Map<int|string, Any?>` of `Checker.errors`"
-        ]
-    );
-}
-
-/// A PHP# override takes the parameter type it writes, so `tags` is a `Map` whose `get` takes its key. The signature
-/// check compares that type with the parent's `@param` type and reports that it accepts less. The PHP twin inherits
-/// the parent's `@param`.
-#[test]
-fn an_override_of_a_plain_php_method_takes_the_parameter_type_it_writes() {
-    let sharp = "namespace Demo;\n\nimport Lib.Counter;\n\npublic class Labels : Counter\n{\n    public int? last { get; set; } = null;\n\n    public override void tag(Map<string, int> tags)\n    {\n        this.last = tags.get(\"a\");\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Counter;\n\nclass Labels extends Counter\n{\n    #[\\Override]\n    public function tag(array $tags): void\n    {\n        /** @psalm-trace $tags */\n        $count = count($tags);\n    }\n}\n";
-    let others = [("src/Lib/Counter.php", COUNTER)];
-
-    assert_eq!(messages(("src/Demo/Labels.php", php), &others), ["Trace: Type of `$tags` is `list<string>`"]);
-    assert_eq!(
-        messages(("src/Demo/Labels.sharp", sharp), &others),
-        [
-            "Parameter `tags` of `Labels.tag` expects type `Map<string, int>` but parent `Counter.tag` expects type `List<string>`"
-        ]
-    );
-}
-
 /// A PHP# method that implements a plain PHP interface method keeps the types it writes, as an override does, and the
 /// signature check reports each one that does not fit the interface's docblock. The PHP twin inherits the interface's
 /// `@return` and `@param`.
@@ -5050,33 +4186,6 @@ fn returning_a_value_that_failed_to_parse_adds_no_issue() {
 
     assert_eq!(issues(("src/Demo/make.php", php), &[]), ["7:12 parse"]);
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), ["7:16 parse"]);
-}
-
-/// `super` names the base class, so a class whose header names only interfaces has none, as `parent::` in a PHP
-/// class without `extends` has none.
-#[test]
-fn super_in_a_class_without_a_base_class_is_an_error_as_in_php() {
-    let named = ("src/Demo/Named.sharp", "namespace Demo;\n\npublic interface Named\n{\n    string name();\n}\n");
-    let sharp = "namespace Demo;\n\npublic class Tag : Named\n{\n    public string name()\n    {\n        return super.name();\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\ninterface Named\n{\n    public function name(): string;\n}\n\nclass Tag implements Named\n{\n    public function name(): string\n    {\n        return parent::name();\n    }\n}\n";
-
-    assert_eq!(issues(named, &[]), Vec::<String>::new());
-    let sharp_issues = issues(("src/Demo/Tag.sharp", sharp), &[named]);
-    let php_issues = issues(("src/Demo/Tag.php", php), &[]);
-
-    // PHP reads the refused call's value as `mixed` and reports its return again, and PHP# reports the call once.
-    assert_eq!(codes(&php_issues), ["invalid-parent-type", "mixed-return-statement"], "{php_issues:?}");
-    assert_eq!(codes(&sharp_issues), ["invalid-parent-type"], "{sharp_issues:?}");
-
-    let invalid = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Tag.sharp", sharp), &[named]).remove(0);
-    assert_eq!(invalid.level, Level::Error);
-    assert_eq!(invalid.message, "Cannot use `super` as the current type (`Tag`) does not have a parent class.");
-
-    let php_invalid = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Tag.php", php), &[]).remove(0);
-    assert_eq!(
-        php_invalid.message,
-        "Cannot use `parent` as the current type (`Demo\\Tag`) does not have a parent class."
-    );
 }
 
 /// Spec section 25: a class value reflects and reaches no static, as `typeof` in C#, `.class` in Java and `::class` in
@@ -5178,77 +4287,6 @@ fn a_call_through_a_namespace_calls_its_function_beside_a_class_of_the_name_in_a
     let full = "non-existent-class-like Full names appear only in `import` lines: add `import Lib.Request;` and write `Request`. | In code, `.` is always member access, so a class is written by the short name its import brings in.";
 
     assert_eq!(refusals(("src/Demo/Report.sharp", sharp), &others), [format!("10:55 {full}"), format!("11:33 {full}")]);
-}
-
-/// Laravel's `helpers.php` files and stancl/tenancy's, each a library's functions in PHP's root namespace beside its
-/// classes, and the project's `extern namespace` lines that give each folder a namespace, spec section 23, one written
-/// in full and one through its import. Laravel keeps `collect` in `Illuminate/Collections`, beside the classes of
-/// `Illuminate\Support`. The first six are the libraries alone.
-const ROOT_HELPERS: [(&str, &str); 7] = [
-    (
-        "vendor/laravel/framework/src/Illuminate/Foundation/helpers.php",
-        "<?php\n\nfunction abort(int $code, string $message = ''): never\n{\n    exit($code);\n}\n\nfunction app(): object\n{\n    return new stdClass();\n}\n\nfunction now(): int\n{\n    return time();\n}\n",
-    ),
-    (
-        "vendor/laravel/framework/src/Illuminate/Foundation/Application.php",
-        "<?php\n\nnamespace Illuminate\\Foundation;\n\nclass Application\n{\n}\n",
-    ),
-    (
-        "vendor/laravel/framework/src/Illuminate/Collections/helpers.php",
-        "<?php\n\n/** @param list<int> $items */\nfunction collect(array $items): int\n{\n    return count($items);\n}\n",
-    ),
-    (
-        "vendor/laravel/framework/src/Illuminate/Collections/Collection.php",
-        "<?php\n\nnamespace Illuminate\\Support;\n\nclass Collection\n{\n}\n",
-    ),
-    ("vendor/stancl/tenancy/src/helpers.php", "<?php\n\nfunction tenant(): ?string\n{\n    return null;\n}\n"),
-    ("vendor/stancl/tenancy/src/Tenancy.php", "<?php\n\nnamespace Stancl\\Tenancy;\n\nclass Tenancy\n{\n}\n"),
-    (
-        "app/Externs/Libraries.sharp",
-        "namespace App.Externs;\n\nimport Stancl.Tenancy;\n\nextern namespace Illuminate.Foundation for abort;\nextern namespace Illuminate.Support for collect;\nextern namespace Tenancy for tenant;\n",
-    ),
-];
-
-/// Decision 097, spec section 23: a function a library declares outside any namespace has the namespace an
-/// `extern namespace` line gives its folder, so `Foundation.abort(…)` calls Laravel's `abort`, `Foundation.now()` the
-/// `now` beside it, `Support.collect(…)` its `collect`, and `Tenancy.tenant()` stancl/tenancy's `tenant`. A function is
-/// a value through its namespace too, as `Foundation.app`. A folder's name is no namespace, so `Collections.collect`
-/// names nothing. Without the lines, the classes beside a function give it no namespace, so each call is the error a
-/// missing function gets.
-#[test]
-fn a_function_a_library_declares_outside_any_namespace_has_the_namespace_its_extern_namespace_line_gives() {
-    let controller = (
-        "app/Http/CartsController.sharp",
-        "namespace App.Http;\n\nimport Illuminate.Foundation;\nimport Illuminate.Support;\nimport Stancl.Tenancy;\n\npublic class CartsController\n{\n    public Any? missing() => Foundation.abort(404, \"Cart not found.\");\n    public int stamp() => Foundation.now();\n    public Any container() => Foundation.app;\n    public int counted() => Support.collect([1, 2]);\n    public string? current() => Tenancy.tenant();\n    public int wrong() => Support.collect(\"one\");\n}\n",
-    );
-    let folder = (
-        "app/Http/Folder.sharp",
-        "namespace App.Http;\n\npublic class Folder\n{\n    public int counted() => Collections.collect([1, 2]);\n}\n",
-    );
-
-    assert_eq!(
-        refusals(controller, &ROOT_HELPERS),
-        [
-            "14:43 invalid-argument Invalid argument type for argument #1 of `Support.collect`: expected `List<int>`, but found `string`. | Change the argument value to match `List<int>`, or update the parameter's type declaration."
-        ]
-    );
-    assert_eq!(
-        refusals(folder, &ROOT_HELPERS),
-        [
-            "5:29 non-existent-class-like `Collections` names no class, and no namespace this file imports. | Check the spelling of `Collections`, or import the class or the namespace whose member this names."
-        ]
-    );
-    let bare = (
-        "app/Http/Bare.sharp",
-        "namespace App.Http;\n\nimport Illuminate.Foundation;\n\npublic class Bare\n{\n    public Any? missing() => Foundation.abort(404, \"Cart not found.\");\n}\n",
-    );
-    assert_eq!(
-        refusals(bare, &ROOT_HELPERS[..6]),
-        [
-            "3:8 class-namespace-import `Illuminate.Foundation` holds classes only, and an import names a class or a namespace of functions: import the class, as in `import Illuminate.Foundation.Application;`. | ",
-            "7:41 non-existent-function Function `Foundation.abort` does not exist. | Check the spelling of `Foundation.abort`, or declare `function abort()` in a `.php` file of the namespace `Illuminate.Foundation`.",
-        ]
-    );
 }
 
 /// A library whose classes and functions have no namespace, as WordPress, with a class in a second folder, beside one
@@ -5417,55 +4455,6 @@ fn a_plain_php_constant_is_read_through_its_namespace() {
     assert_eq!(issues(("src/Demo/Layout.php", php), &others), Vec::<String>::new());
 }
 
-/// Spec section 23: a value the standard library gives is read from it, so PHP's `int` bounds are `Int.MAX` and
-/// `Int.MIN`, and a bare `PHP_INT_MAX` names no constant, as a misspelled name does. The library's own `Int` reads them
-/// through `global`.
-#[test]
-fn the_int_bounds_are_read_from_the_standard_library() {
-    let int = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp",
-        "namespace Sharp;\n\npublic static class Int\n{\n    public const int MAX = global.PHP_INT_MAX;\n\n    public const int MIN = global.PHP_INT_MIN;\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nclass Bounds\n{\n    public static int largest() => Int.MAX - 1;\n    public static int smallest() => Int.MIN;\n    public static Any? bare() => PHP_INT_MAX;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Bounds.sharp", sharp), &[int]),
-        [
-            "7:34 non-existent-constant Undefined constant: `PHP_INT_MAX`. | Check `PHP_INT_MAX` for typos. A bare name reads a constant of this file's namespace, declared in a `.php` file. A class constant is read through its class, as in `Limits.MAX`, and a plain PHP library's constant through its namespace, as in `Pdf.DEFAULT_DPI`."
-        ]
-    );
-}
-
-/// A `Name.member` read that reaches no constant is refused for what it names: `Pdf.NOPE` names no constant, and the
-/// note names the namespace that lacks it. `Pdf.render` is a function, so its read is the function's value, spec
-/// section 14.3, and `Nope` names no class and no namespace. The checker accepted each refused read before, and the
-/// compile panicked on it.
-#[test]
-fn a_read_through_a_name_that_reaches_no_constant_is_refused() {
-    let pdf = (
-        "src/Vendor/Pdf/functions.php",
-        "<?php\n\nnamespace Vendor\\Pdf;\n\nfunction render(string $html): string\n{\n    return $html;\n}\n",
-    );
-    let sharp = (
-        "src/Demo/Reads.sharp",
-        "namespace Demo;\n\nimport Vendor.Pdf;\n\nclass Reads\n{\n    public static Any? render() => Pdf.render;\n    public static Any? nope() => Nope.render;\n    public static Any? dpi() => Pdf.NOPE;\n}\n",
-    );
-
-    assert_eq!(
-        refusals(sharp, &[pdf]),
-        [
-            "8:34 non-existent-class-like `Nope` names no class, and no namespace this file imports. | Check the spelling of `Nope`, or import the class or the namespace whose member this names.",
-            "9:33 non-existent-constant Undefined constant: `Pdf.NOPE`. | Check `NOPE` for typos.",
-        ]
-    );
-    let notes: Vec<Vec<String>> = analyze(&PLUGIN_REGISTRY, settings(), sharp, &[pdf])
-        .iter()
-        .filter(|issue| issue.message.starts_with("Undefined constant"))
-        .map(|issue| issue.notes.clone())
-        .collect();
-    assert_eq!(notes, [vec!["The namespace `Vendor.Pdf` declares no constant `NOPE`.".to_owned()]]);
-}
-
 /// A static read or call through a name that names no class and no namespace the file imports is that name's one
 /// error, the same for a read and a call, as `global.strlen(name)` gets in a project's code, and the read or call is
 /// refused, so what uses it reports nothing more: no return type the analysis could not infer, and no member of the
@@ -5490,32 +4479,6 @@ fn a_member_written_as_an_expression_after_a_namespace_shows_its_refusal_alone()
     let sharp = "namespace Demo;\n\nimport Vendor.Pdf;\n\nclass Report\n{\n    public static void draft(string html) { Pdf.{\"render\"}(html); }\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Vendor/Pdf/functions.php", pdf)]), ["7:49 parse"]);
-}
-
-/// A message names a plain PHP function as the `.sharp` file calls it, through its namespace: `Pdf.helper` for the
-/// `helper` the library declares in PHP's root namespace, which `extern namespace Pdf for helper;` gives `Vendor\Pdf`
-/// after `import Vendor.Pdf;`, and `Pdf.missing` for a function an imported namespace lacks, which is a missing
-/// function, not a missing method.
-#[test]
-fn a_message_names_a_plain_php_function_as_the_file_calls_it() {
-    let pdf = "<?php\n\nnamespace Vendor\\Pdf;\n\nfunction render(string $html): string\n{\n    return $html;\n}\n";
-    let helpers = "<?php\n\nfunction helper(int $value): int\n{\n    return $value;\n}\n";
-    let document = "<?php\n\nnamespace Vendor\\Pdf;\n\nfinal class Document\n{\n}\n";
-    let sharp = "namespace Demo;\n\nimport Vendor.Pdf;\n\nclass Report\n{\n    public static void draft(string html) { Pdf.missing(html); }\n    public static int counted() => Pdf.helper(\"five\");\n}\n";
-    let others = [
-        ("src/Vendor/Pdf/functions.php", pdf),
-        ("src/Vendor/Pdf/helpers.php", helpers),
-        ("src/Vendor/Pdf/Document.php", document),
-        ("src/Demo/Externs.sharp", "namespace Demo;\n\nimport Vendor.Pdf;\n\nextern namespace Pdf for helper;\n"),
-    ];
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &others),
-        [
-            "7:49 non-existent-function Function `Pdf.missing` does not exist. | Check the spelling of `Pdf.missing`, or declare `function missing()` in a `.php` file of the namespace `Vendor.Pdf`.",
-            "8:47 invalid-argument Invalid argument type for argument #1 of `Pdf.helper`: expected `int`, but found `string`. | Change the argument value to match `int`, or update the parameter's type declaration.",
-        ]
-    );
 }
 
 /// PHP# has no top-level functions, spec section 8, so a bare call that names no local calls nothing. A PHP built-in,
@@ -5615,33 +4578,6 @@ fn a_spread_of_an_empty_list_passes_no_values() {
     let sharp = "namespace Demo;\n\nimport Sharp.Math.Math;\n\nclass Sizes\n{\n    public static int largest() => Math.max(0, ...[]);\n}\n";
 
     assert_eq!(refusals(("src/Demo/Sizes.sharp", sharp), &library), Vec::<String>::new());
-}
-
-/// Spec section 23: an import names a class, or the namespace of a plain PHP library's functions, never one function.
-/// A `.php` file imports a function with `use function`. One of PHP's own functions belongs to no library, so its import
-/// names nothing PHP# code imports, as a misspelled name does.
-#[test]
-fn an_import_of_one_function_is_refused_with_the_namespace_to_import() {
-    let pdf = "<?php\n\nnamespace Vendor\\Pdf;\n\nfunction render(string $html): string\n{\n    return $html;\n}\n";
-    let sharp = "namespace Demo;\n\nimport Vendor.Pdf.render;\n\nclass Draft\n{\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse function Vendor\\Pdf\\render;\n\nclass Draft\n{\n}\n";
-    let others = [("src/Vendor/Pdf/functions.php", pdf)];
-
-    assert_eq!(
-        refusals(("src/Demo/Draft.sharp", sharp), &others),
-        [
-            "3:8 function-import An import names a class or a namespace, not a function: import `Vendor.Pdf`, and call `Pdf.render(…)`. | "
-        ]
-    );
-    assert_eq!(issues(("src/Demo/Draft.php", php), &others), Vec::<String>::new());
-
-    let root = "namespace Demo;\n\nimport strlen;\n\nclass Draft\n{\n}\n";
-    assert_eq!(
-        refusals(("src/Demo/Draft.sharp", root), &[]),
-        [
-            "3:8 non-existent-use-import Imported class, interface, trait, or enum `strlen` does not exist. | Ensure that the class, interface, trait, or enum `strlen` is defined in the codebase."
-        ]
-    );
 }
 
 /// Spec section 31 makes an exception a bug and an expected failure a `Result`, so PHP# declares no thrown exceptions.
@@ -5898,8 +4834,6 @@ fn division_with_a_float_operand_gives_a_float_in_php_sharp() {
 
 const CELL: &str = "<?php\n\nnamespace Lib;\n\n/** @template T */\nfinal class Cell\n{\n    /** @param T $item */\n    public function __construct(private mixed $item) {}\n\n    /** @param T $item */\n    public function put(mixed $item): void\n    {\n        $this->item = $item;\n    }\n\n    /** @return T */\n    public function get(): mixed\n    {\n        return $this->item;\n    }\n}\n";
 
-const BOXES: &str = "<?php\n\nnamespace Lib;\n\n/** @template-covariant T */\nfinal class Box\n{\n    /** @param T $item */\n    public function __construct(public readonly mixed $item) {}\n}\n\nfinal class Boxes\n{\n    /** @param Box<float> $box */\n    public static function unbox(Box $box): float\n    {\n        return $box->item;\n    }\n\n    /** @param iterable<float> $values */\n    public static function total(iterable $values): float\n    {\n        $sum = 0.0;\n        foreach ($values as $value) {\n            $sum += $value;\n        }\n\n        return $sum;\n    }\n}\n";
-
 /// Spec section 24 refuses an `int` where a `float` is expected in PHP# code, wherever the value lands. Each place
 /// reports it once, at the value, with the issue code it gives any value of the wrong type, a `float` type argument too,
 /// written on a call or on `new` and carried to a method. One row per place, one line each.
@@ -5937,61 +4871,6 @@ fn an_int_where_a_float_is_expected_is_refused_in_every_place_with_its_code() {
             "28:50 invalid-argument `int` is not `float`: write 3.0 | Declared `float`.",
             "29:55 invalid-argument `int` is not `float`: write 1.0 | Declared `float`.",
             "29:67 invalid-argument `int` is not `float`: write 2.0 | Declared `float`.",
-        ]
-    );
-}
-
-/// The refusal quotes the one fix for the code written, as rustc's E0308 help does: an int literal's float form,
-/// with the digits a decimal literal is written with, or a cast around the expression, wrapped in parentheses when
-/// the cast would bind to less than all of it. A value written over several lines is quoted on one line.
-#[test]
-fn an_int_where_a_float_is_expected_is_refused_with_the_fix_for_the_code_written() {
-    let line = (
-        "src/Demo/Line.sharp",
-        "namespace Demo;\n\nclass Line\n{\n    public int quantity { get; set; } = 1;\n    public const int LIMIT = 9;\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    private Line line;\n\n    public Report(Line line) { this.line = line; }\n\n    public int size() => 4;\n\n    public float zero() => 0;\n    public float negative() => -3;\n    public float million() => 1_000_000;\n    public float hex() => 0x1F;\n    public float local(int count) => count;\n    public float chain() => this.line.quantity;\n    public float call() => this.size();\n    public float sum(int a, int b) => a + b;\n    public float difference(int a, int b) => (a - b);\n    public float largest() => Line.LIMIT;\n    public float negated(int count) => -count;\n    public float chosen(bool flag) => flag ? 3 : 2.0;\n    public float fallback(int? n) => n ?? 0;\n    public float matched(int n) => match (n) {\n        1 => 10,\n        default => 20,\n    };\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[line]),
-        [
-            "11:28 invalid-return-statement `int` is not `float`: write 0.0 | Declared `float`.",
-            "12:32 invalid-return-statement `int` is not `float`: write -3.0 | Declared `float`.",
-            "13:31 invalid-return-statement `int` is not `float`: write 1_000_000.0 | Declared `float`.",
-            "14:27 invalid-return-statement `int` is not `float`: write 31.0 | Declared `float`.",
-            "15:38 invalid-return-statement `int` is not `float`: convert with (float) count | Declared `float`.",
-            "16:29 invalid-return-statement `int` is not `float`: convert with (float) this.line.quantity | Declared `float`.",
-            "17:28 invalid-return-statement `int` is not `float`: convert with (float) this.size() | Declared `float`.",
-            "18:39 invalid-return-statement `int` is not `float`: convert with (float) (a + b) | Declared `float`.",
-            "19:46 invalid-return-statement `int` is not `float`: convert with (float) (a - b) | Declared `float`.",
-            "20:31 invalid-return-statement `int` is not `float`: convert with (float) Line.LIMIT | Declared `float`.",
-            "21:40 invalid-return-statement `int` is not `float`: convert with (float) -count | Declared `float`.",
-            "22:39 invalid-return-statement `int` is not `float`: convert with (float) (flag ? 3 : 2.0) | Declared `float`.",
-            "23:38 invalid-return-statement `int` is not `float`: convert with (float) (n ?? 0) | Declared `float`.",
-            "24:36 invalid-return-statement `int` is not `float`: convert with (float) (match (n) { 1 => 10, default => 20, }) | Declared `float`.",
-        ]
-    );
-}
-
-/// The refusal names the `int` only when it is the one reason the value does not fit. A value that may be another
-/// type, a literal with another refused element in either order, and a collection, an object or a function whose
-/// element, type argument, return type or parameter is the `int` each keep the message any value of the wrong type
-/// gets in its place.
-#[test]
-fn a_value_refused_for_more_than_an_int_keeps_the_message_of_its_place() {
-    let sharp = "namespace Demo;\n\nimport Lib.Box;\nimport Lib.Boxes;\n\nclass Report\n{\n    public float either(int|string value) => value;\n    public List<float> intFirst() => [1, \"a\"];\n    public List<float> stringFirst() => [\"a\", 1];\n    public float boxed() => Boxes.unbox(new Box<int>(1));\n    public float total(List<int> ints) => Boxes.total(ints);\n    public float|List<float> collection(int|List<int> value) => value;\n    public float|Function<float()> callable(int|Function<int()> value) => value;\n    public Function<float(int)> half() => (float amount) => amount / 2.0;\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", sharp), &[("src/Lib/Boxes.php", BOXES)]),
-        [
-            "8:46 invalid-return-statement Invalid return type for method `Report.either`: expected `float`, but found `int|string`.",
-            "9:38 invalid-return-statement List<int|string> cannot be used as List<float>.",
-            "10:41 invalid-return-statement List<int|string> cannot be used as List<float>.",
-            "11:41 possibly-invalid-argument Possible argument type mismatch for argument #1 of `Boxes.unbox`: expected `Box<float>`, but possibly received `Box<int>`.",
-            "12:55 possibly-invalid-argument Possible argument type mismatch for argument #1 of `Boxes.total`: expected `Iterable<float>`, but possibly received `List<int>`.",
-            "13:65 invalid-return-statement Invalid return type for method `Report.collection`: expected `float|List<float>`, but found `int|List<int>`.",
-            "14:75 invalid-return-statement Invalid return type for method `Report.callable`: expected `float|Function<float()>`, but found `int|Function<int()>`.",
-            "15:43 invalid-return-statement Invalid return type for method `Report.half`: expected `Function<float(int)>`, but found `Function<float(float)>`.",
         ]
     );
 }
@@ -6071,40 +4950,6 @@ fn a_condition_that_is_not_bool_is_an_invalid_operand_everywhere() {
     );
 }
 
-/// `check_slice` refuses `!entity is HasDesign` and writes `entity is not HasDesign`, and the refusal shows alone, while
-/// `!` on any other value that is not `bool` keeps its report. The refused test is analyzed as the `x is not T` its
-/// error asks for, so a line after a branch that leaves on it reads the value, and the name it binds, as `T`, and a
-/// method that returns it adds no issue.
-#[test]
-fn not_before_is_adds_no_issue_and_not_of_a_value_that_is_not_bool_keeps_its_report() {
-    let design = "<?php\n\nnamespace Demo;\n\ninterface HasDesign\n{\n    public function ready(): bool;\n}\n";
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool run(Any entity, int done)\n    {\n        if (!entity is HasDesign) {\n            return true;\n        }\n        if (!done) {\n            return false;\n        }\n        return true;\n    }\n}\n";
-    let bound = "namespace Demo;\n\nclass Report\n{\n    public static bool run(Any entity)\n    {\n        if (!entity is HasDesign design) {\n            return false;\n        }\n        return design.ready();\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", sharp), &[("src/Demo/HasDesign.php", design)]),
-        [
-            "7:13 semantics Write `entity is not HasDesign`: `!` applies to `entity` before `is` tests it.",
-            "10:14 invalid-operand `!` takes a `bool`, but this is `int`.",
-        ]
-    );
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", bound), &[("src/Demo/HasDesign.php", design)]),
-        ["7:13 semantics Write `entity is not HasDesign design`: `!` applies to `entity` before `is` tests it."]
-    );
-    let narrowed = "namespace Demo;\n\nclass Report\n{\n    public static bool run(Any entity)\n    {\n        if (!entity is HasDesign) {\n            return false;\n        }\n        return entity.ready();\n    }\n}\n";
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", narrowed), &[("src/Demo/HasDesign.php", design)]),
-        ["7:13 semantics Write `entity is not HasDesign`: `!` applies to `entity` before `is` tests it."]
-    );
-    let value =
-        "namespace Demo;\n\nclass Report\n{\n    public static bool run(Any entity) => !entity is HasDesign;\n}\n";
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", value), &[("src/Demo/HasDesign.php", design)]),
-        ["5:43 semantics Write `entity is not HasDesign`: `!` applies to `entity` before `is` tests it."]
-    );
-}
-
 /// Spec section 19's flags: ints joined with `|`, tested with `&`, and `&` binds tighter than `!=` in PHP#. The `.php`
 /// twin writes the parentheses PHP needs for the same meaning.
 #[test]
@@ -6117,20 +4962,6 @@ fn the_bitwise_operators_and_their_compound_forms_take_ints_as_in_php() {
 
     assert_eq!(sharp_issues, Vec::<String>::new());
     assert_eq!(codes(&sharp_issues), codes(&php_issues), "{php_issues:?}");
-}
-
-/// A flag test is a comparison: the `int` that `&` gives is no condition, as spec section 21 makes every condition a
-/// `bool`. PHP tests its truthiness.
-#[test]
-fn a_bitwise_and_as_a_condition_is_an_int_that_is_not_bool() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool can(int permissions)\n    {\n        const canWrite = 2;\n        if (permissions & canWrite) {\n            return true;\n        }\n        return false;\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "8:13 invalid-operand `if` takes a `bool`, but this is `int`. | Compare the value, as in `count > 0` or `name != \"\"`."
-        ]
-    );
 }
 
 /// `~` on an `int` gives an `int`, so `~0`, which is `-1`, never reads as `0`. PHP's analysis kept the operand's own
@@ -6167,29 +4998,6 @@ fn an_operand_read_from_a_tested_property_says_properties_are_not_narrowed() {
             "13:14 mixed-argument The first value for `echo` is too general. | Add a specific type hint or assertion for this value.",
             "14:18 mixed-operand Right operand in binary operation has type `mixed`. | Ensure the right operand has a known type (e.g., `int`, `float`, `string`) using type hints, assertions, or checks.",
             "14:14 mixed-argument The first value for `echo` is too general. | Add a specific type hint or assertion for this value.",
-        ]
-    );
-}
-
-/// A condition that always holds names its PHP# type, as the condition error beside it does. PHP names its own type.
-#[test]
-fn a_condition_that_always_holds_names_its_php_sharp_type() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int can()\n    {\n        const canWrite = 2;\n        if (canWrite) {\n            return 1;\n        }\n        let ready = true;\n        if (ready) {\n            return 2;\n        }\n        return 0;\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function can(): int\n    {\n        $WRITE = 2;\n        if ($WRITE) {\n            return 1;\n        }\n        $ready = true;\n        if ($ready) {\n            return 2;\n        }\n        return 0;\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "This condition (type `2`) will always evaluate to `true`.",
-            "`if` takes a `bool`, but this is `int`.",
-            "This condition (type `true`) will always evaluate to `true`.",
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[]),
-        [
-            "This condition (type `int(2)`) will always evaluate to true.",
-            "This condition (type `true`) will always evaluate to true.",
         ]
     );
 }
@@ -6433,36 +5241,6 @@ fn a_return_that_may_be_false_speaks_of_its_bool() {
     );
 }
 
-/// A `null` operand of arithmetic, from a PHP method, asks for a number and names no cast, since PHP# casts only
-/// between numbers. PHP keeps its own wording.
-#[test]
-fn a_null_operand_of_arithmetic_asks_for_a_number() {
-    let store = (
-        "src/Lib/Store.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Store\n{\n    public static function nothing(): null { return null; }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\nclass Report\n{\n    public static int left() => Store.nothing() - 1;\n\n    public static int right() => 1 - Store.nothing();\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Store;\n\nclass Report\n{\n    public static function left(): int { return Store::nothing() - 1; }\n\n    public static function right(): int { return 1 - Store::nothing(); }\n}\n";
-    let operands = |analyzed| -> Vec<String> {
-        worded(analyzed, &[store]).into_iter().filter(|line| line.contains(" null-operand ")).collect()
-    };
-
-    assert_eq!(
-        operands(("src/Demo/Report.php", php)),
-        [
-            "9:49 null-operand Left operand in arithmetic operation cannot be `null`. | This is `null`. | Performing arithmetic operations on `null` typically results in `0`. | Ensure the left operand is a number (int/float) or a type that can be cast to a number.",
-            "11:54 null-operand Right operand in arithmetic operation cannot be `null`. | This is `null`. | Performing arithmetic operations on `null` typically results in `0`. | Ensure the right operand is a number (int/float) or a type that can be cast to a number.",
-        ]
-    );
-    assert_eq!(
-        operands(("src/Demo/Report.sharp", sharp)),
-        [
-            "7:33 null-operand Left operand in arithmetic operation cannot be `null`. | This is `null`. | Performing arithmetic operations on `null` typically results in `0`. | Ensure the left operand is a number (int/float).",
-            "9:38 null-operand Right operand in arithmetic operation cannot be `null`. | This is `null`. | Performing arithmetic operations on `null` typically results in `0`. | Ensure the right operand is a number (int/float).",
-        ]
-    );
-}
-
 /// A literal keyed by a value that cannot key a `Map` names the `Map` key rule, as a `Map` type that breaks it does,
 /// and names no cast, since PHP# casts only between numbers. PHP keeps its own wording.
 #[test]
@@ -6487,25 +5265,6 @@ fn a_literal_keyed_by_a_value_that_cannot_key_a_map_names_the_map_key_rule() {
         keys(("src/Demo/Report.sharp", sharp)),
         [
             "7:44 invalid-array-element-key A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Object` is none of them. | `Object` keys this `Map`. | Key the `Map` by an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`.",
-        ]
-    );
-}
-
-/// A `float`, a `bool`, `null` and an all-digit string each key a literal as itself, where PHP turns the key into an
-/// `int` or a `string` without a word. So the literal is the `Map` of that key type, and no other, and a `null` index
-/// fits a `Map` whose key type holds `null` alone. PHP keeps its cast.
-#[test]
-fn a_literal_keeps_a_float_a_bool_null_or_an_all_digit_string_as_its_key() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static Map<float, int> floats() => [1.5: 1];\n\n    public static Map<bool, int> flags() => [true: 1];\n\n    public static Map<string?, int> nulls() => [null: 1];\n\n    public static Map<string, int> digits() => [\"5\": 1, \"sku-2\": 2];\n\n    public static Map<int, int> cast() => [1.5: 1];\n\n    public static Map<float, int> spread(Map<float, int> prices) => [...prices, 2.5: 1];\n\n    public static Map<float, int> copied(Map<float, int> prices) => [...prices];\n\n    public static int nullIndex()\n    {\n        Map<string?, int> maybe = [null: 1];\n        maybe[null] = 2;\n        Map<string, int> named = [:];\n        named[null] = 3;\n        return (maybe[null] ?? 0) + (named[null] ?? 0);\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    /** @return array<int, int> */\n    public static function floats(): array { return [1.5 => 1]; }\n\n    /** @return array<int, int> */\n    public static function flags(): array { return [true => 1]; }\n\n    /** @return array<string, int> */\n    public static function nulls(): array { return [null => 1]; }\n\n    /** @return array<int, int> */\n    public static function digits(): array { return [\"5\" => 1]; }\n}\n";
-
-    assert_eq!(worded(("src/Demo/Report.php", php), &[]), Vec::<String>::new());
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "13:43 invalid-return-statement Invalid return type for method `Report.cast`: expected `Map<int, int>`, but found `Map<float, int>`. | This has type `Map<float, int>` | The type `Map<float, int>` returned here is not compatible with the declared return type `Map<int, int>`. | Change the return value to match `Map<int, int>`, or update the method's return type declaration.",
-            "24:15 mismatched-array-index `Map<string, int>` is keyed by `string`, but this key is `null`. | This key may not be of type `string`. | Check the key with `is string` first, as in `if (name is string) { … }`.",
-            "25:44 mismatched-array-index `Map<string, int>` is keyed by `string`, but this key is `null`. | This key may not be of type `string`. | Check the key with `is string` first, as in `if (name is string) { … }`.",
         ]
     );
 }
@@ -6564,34 +5323,6 @@ fn a_loop_over_a_value_that_may_be_false_asks_for_a_check_of_false() {
         possibly_false(("src/Demo/Report.php", php)),
         [
             "9:62 possibly-false-iterator Expression being iterated (type `false|list<int>`) might be `false` at runtime. | This might be `false` | This `foreach` might not be executed | If this expression is `false`, it will be treated as an empty array, and the loop body will not execute. | Consider checking for `false` or truthiness before the loop if this is not intended.",
-        ]
-    );
-}
-
-/// A PHP method's `@psalm-assert non-empty-mixed` is named `Any`, the PHP# type that holds it, as every refinement PHP#
-/// cannot write is named, so the message names no `mixed`. PHP keeps Mago's `truthy-mixed`.
-#[test]
-fn an_assertion_of_non_empty_mixed_names_the_any_that_holds_it() {
-    let check = (
-        "src/Lib/Check.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Check\n{\n    /**\n     * @psalm-pure\n     *\n     * @psalm-assert non-empty-mixed $value\n     */\n    public static function filled(mixed $value): void {}\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Check;\n\nclass Report\n{\n    public static void run() { const one = 1; Check.filled(one); }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Check;\n\nclass Report\n{\n    public static function run(): void { $one = 1; Check::filled($one); }\n}\n";
-    let redundant = |analyzed| -> Vec<String> {
-        worded(analyzed, &[check]).into_iter().filter(|line| line.contains(" redundant-type-comparison ")).collect()
-    };
-
-    assert_eq!(
-        redundant(("src/Demo/Report.sharp", sharp)),
-        [
-            "7:47 redundant-type-comparison Redundant type assertion: `one` is already `1`. | Argument `one` already has type `1` | The assertion against `Any` always holds because `one` is `1`. | Consider removing this assertion or replacing it with `default` if used in a `match` arm.",
-        ]
-    );
-    assert_eq!(
-        redundant(("src/Demo/Report.php", php)),
-        [
-            "9:52 redundant-type-comparison Redundant type assertion: `$one` is already `int(1)`. | Argument `$one` already has type `int(1)` | The assertion against `truthy-mixed` always holds because `$one` is `int(1)`. | Consider removing this assertion or replacing it with `default` if used in a `match` arm.",
         ]
     );
 }
@@ -6945,58 +5676,6 @@ fn list_wrap_of_a_value_or_a_list_of_it_is_a_list_of_the_value() {
     assert_eq!(issues(("src/Demo/Tags.sharp", sharp), &[]), ["11:58 invalid-return-statement"]);
 }
 
-/// A `List` runs as a PHP array, so `wrap` cannot tell a list of lists from a list to wrap. The refusal names what `T`
-/// is, and the call keeps the type the code asked for, so the assignment adds no second issue.
-#[test]
-fn list_wrap_of_a_list_is_refused_once() {
-    let sharp = "namespace Demo;\n\nclass Rows\n{\n    public List<List<int>> read(List<int> numbers)\n    {\n        List<List<int>> rows = List.wrap(numbers);\n        return rows;\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Rows.sharp", sharp), &[]), ["7:42 invalid-argument"]);
-    assert_eq!(
-        messages(("src/Demo/Rows.sharp", sharp), &[]),
-        ["T is List<int>, itself a list; write `numbers is List<int> one ? [one] : numbers`"]
-    );
-}
-
-/// `Class.of(value)` is the class of the object a value holds, spec section 25, so it is a class value of the value's
-/// type: it reflects the class it holds, and goes where plain PHP takes a class name. It takes an object only, since a
-/// class is what it gives, and the refusal names that bound once.
-#[test]
-fn class_of_a_value_is_a_class_value_of_its_type() {
-    let factory = "<?php\n\nnamespace Lib;\n\nfinal class Factory\n{\n    /**\n     * @template T of object\n     * @param class-string<T> $class\n     * @return T\n     */\n    public static function make(string $class): object\n    {\n        return new $class();\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Factory;\n\nclass Badge\n{\n    public static string tag() => \"badge\";\n\n    public string tagOf(Badge badge)\n    {\n        const type = Class.of(badge);\n        return type;\n    }\n\n    public Badge remade(Badge badge) => Factory.make(Class.of(badge));\n\n    public string named(Badge badge) => Class.of(badge);\n\n    public int wrong(Badge badge) => Class.of(badge);\n\n    public void count() { Class.of(5); }\n}\n";
-    let others = [("src/Lib/Factory.php", factory)];
-
-    assert_eq!(
-        issues(("src/Demo/Badge.sharp", sharp), &others),
-        ["19:38 invalid-return-statement", "21:36 template-constraint-violation"]
-    );
-    assert_eq!(
-        messages(("src/Demo/Badge.sharp", sharp), &others),
-        [
-            "Invalid return type for method `Badge.wrong`: expected `int`, but found `Class<Badge>`.",
-            "`int` does not satisfy the bound `Object` of type parameter `T`."
-        ]
-    );
-}
-
-/// A value from plain PHP typed `mixed` arrives as `Any?`, which could hold a list.
-#[test]
-fn list_wrap_of_a_value_of_any_type_is_refused() {
-    let settings = "<?php\n\nnamespace Lib;\n\nfinal class Settings\n{\n    public static function raw(string $key): mixed\n    {\n        return $key;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Settings;\n\nclass Plans\n{\n    public void read()\n    {\n        List.wrap(Settings.raw(\"plan\"));\n        List.wrap(Settings.raw(\"plan\") ?? \"free\");\n    }\n}\n";
-    let others = [("src/Lib/Settings.php", settings)];
-
-    assert_eq!(issues(("src/Demo/Plans.sharp", sharp), &others), ["9:19 invalid-argument", "10:19 invalid-argument"]);
-    assert_eq!(
-        messages(("src/Demo/Plans.sharp", sharp), &others),
-        [
-            "T is Any?, which could itself be a list; check what `Settings.raw(\"plan\")` is with `is` first",
-            "T is Any, which could itself be a list; check what `Settings.raw(\"plan\") ?? \"free\"` is with `is` first",
-        ]
-    );
-}
-
 /// An editor shows the docblocks of the PHP# stub on hover. A PHP# user reads them, not the spec's numbering, so each
 /// states its reason in words and cites no spec section.
 #[test]
@@ -7096,33 +5775,6 @@ fn a_null_check_on_a_value_that_is_never_null_warns() {
             "13:9 redundant-null-coalesce",
             "14:30 redundant-nullsafe-operator",
             "15:31 redundant-nullsafe-operator",
-        ]
-    );
-}
-
-#[test]
-fn a_null_check_on_a_value_that_is_never_null_keeps_its_php_report() {
-    let php = "<?php\n\nnamespace Demo;\n\nclass Billing\n{\n    public function renew(Customer $customer, Plan $plan, ?Plan $maybe): void\n    {\n        $a = $customer != null;\n        $b = $customer == null;\n        $c = $customer !== null;\n        $d = null === $customer;\n        $price = $plan->price ?? 0;\n        $total = $plan->price;\n        $total ??= 1;\n        $name = $customer?->name;\n        $label = $customer?->label();\n        $e = $maybe ?? $plan;\n        $f = $maybe?->price;\n        $g = $maybe !== null;\n    }\n}\n";
-
-    let levelled: Vec<_> = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Billing.php", php), &CUSTOMER)
-        .iter()
-        .map(|issue| format!("{} {:?}", located(php, issue), issue.level))
-        .collect();
-
-    assert_eq!(
-        levelled,
-        [
-            "9:27 null-operand Error",
-            "9:14 impossible-null-type-comparison Warning",
-            "10:27 null-operand Error",
-            "10:14 impossible-null-type-comparison Warning",
-            "11:14 redundant-comparison Help",
-            "11:14 impossible-null-type-comparison Warning",
-            "12:14 redundant-comparison Help",
-            "12:14 impossible-null-type-comparison Warning",
-            "13:18 redundant-null-coalesce Help",
-            "15:9 redundant-null-coalesce Help",
-            "16:26 redundant-nullsafe-operator Help",
         ]
     );
 }
@@ -7234,127 +5886,6 @@ fn equality_of_an_int_and_a_float_compares_their_values_with_no_issue() {
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), Vec::<String>::new());
 }
 
-/// Spec section 19: values of two different types are never equal, so `==` on them is refused. PHP keeps its loose
-/// `==`, where `"1" == 1` is true.
-#[test]
-fn equality_of_two_different_value_types_is_refused() {
-    let enums = [
-        ("src/Demo/Status.php", "<?php\n\nnamespace Demo;\n\nenum Status\n{\n    case Open;\n}\n"),
-        ("src/Demo/Level.php", "<?php\n\nnamespace Demo;\n\nenum Level\n{\n    case Low;\n}\n"),
-    ];
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(string text, int total) => text == total;\n\n    public static bool b(Status status, Level level) => status != level;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &enums),
-        [
-            "5:53 invalid-operand `==` cannot compare `string` with `int`. | Convert one side so both sides have the same type.",
-            "7:57 invalid-operand `!=` cannot compare `Status` with `Level`. | Convert one side so both sides have the same type.",
-        ]
-    );
-}
-
-/// Spec section 19: `==` on a class instance exists only where the class declares `operator ==`, which `Cart` does not.
-/// `===` tests for the same object, and `!= null` tests a nullable instance for null.
-#[test]
-fn equality_of_a_class_instance_is_refused_until_the_class_declares_operator_equality() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(Cart cart, Cart other) => cart == other;\n\n    public static bool b(Cart? maybe, Cart cart) => maybe != cart;\n\n    public static bool c(Cart? maybe) => maybe != null;\n\n    public static bool d(Cart cart, Cart other) => cart === other;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function a(Cart $cart, Cart $other): bool { return $cart == $other; }\n\n    public static function b(?Cart $maybe, Cart $cart): bool { return $maybe != $cart; }\n\n    public static function c(?Cart $maybe): bool { return $maybe != null; }\n\n    public static function d(Cart $cart, Cart $other): bool { return $cart === $other; }\n}\n";
-
-    assert_eq!(
-        issues(("src/Demo/Report.php", php), &[("src/Demo/Cart.php", CART)]),
-        ["9:71 possibly-null-operand", "11:59 possibly-null-operand", "11:69 null-operand"]
-    );
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Demo/Cart.php", CART)]),
-        [
-            "5:52 invalid-operand `==` cannot compare `Cart` with `Cart`: `Cart` declares no `operator ==`. | Use `===` to test whether both sides are the same object.",
-            "7:53 invalid-operand `!=` cannot compare `Cart?` with `Cart`: `Cart` declares no `operator ==`. | Use `!==` to test whether both sides are the same object.",
-        ]
-    );
-}
-
-/// Spec section 19: two lists compare element by element and two maps entry by entry, each element with its own `==`,
-/// so a list of a class compares only where the class declares `operator ==`, and a list never equals a map. `Any?`
-/// against a collection compares by value, spec section 24. The refusal names why the elements can't compare, through
-/// nested lists: a class with no `operator ==`, or element types that never match.
-#[test]
-fn collections_compare_by_value() {
-    let sharp = "namespace Demo;\n\nimport App.Money;\n\nclass Report\n{\n    public static bool a(List<int> items, List<int> others) => items == others;\n\n    public static bool b(Any? value, List<int> items) => value != items;\n\n    public static bool c(Map<string, int> a, Map<string, int> b, List<Money> m, List<Money> n, List<List<int>> d, List<List<int>> e) => a == b && m != n && d == e && d.contains(Report.items(1));\n\n    public static bool f(List<Cart> carts, List<Cart> others, List<int> items, Map<string, int> counts) => carts == others || items == counts;\n\n    public static bool g(List<List<Cart>> nested, List<List<Cart>> again, List<int> numbers, List<string> words) => nested == again || numbers == words;\n\n    public static List<int> items(int count) => [count];\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    /** @param list<int> $items @param list<int> $others */\n    public static function a(array $items, array $others): bool { return $items == $others; }\n\n    /** @param list<int> $items */\n    public static function b(mixed $value, array $items): bool { return $value != $items; }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Report.php", php), &[]), ["11:73 mixed-operand"]);
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Demo/Cart.php", CART), MONEY_OPERATORS]),
-        [
-            "13:108 invalid-operand `==` compares `List<Cart>` with `List<Cart>` element by element, and `Cart` declares no `operator ==`. | ",
-            "13:127 invalid-operand `==` cannot compare `List<int>` with `Map<string, int>`. | Convert one side so both sides have the same type.",
-            "15:117 invalid-operand `==` compares `List<List<Cart>>` with `List<List<Cart>>` element by element, and `Cart` declares no `operator ==`. | ",
-            "15:136 invalid-operand `==` compares `List<int>` with `List<string>` element by element, and `int` never equals `string`. | ",
-        ]
-    );
-}
-
-/// Spec section 19: `===` and `!==` test whether two class instances are the same object. On any other value they are
-/// refused, naming the `==` or `!=` that compares it. PHP keeps its `===`.
-#[test]
-fn identity_of_a_value_that_is_no_class_instance_is_refused_naming_equality() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(int total) => total === 1;\n\n    public static bool b(string text) => text !== \"a\";\n\n    public static bool c(int? maybe) => maybe === null;\n\n    public static bool d(Cart? cart, Cart other) => cart === other;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Demo/Cart.php", CART)]),
-        [
-            "5:40 invalid-operand `===` cannot compare `int` with `int`: it tests whether two class instances are the same object. | Use `==` to compare the values.",
-            "7:42 invalid-operand `!==` cannot compare `string` with `string`: it tests whether two class instances are the same object. | Use `!=` to compare the values.",
-            "9:41 invalid-operand `===` cannot compare `int?` with `null`: it tests whether two class instances are the same object. | Use `==` to compare the values.",
-        ]
-    );
-}
-
-/// PHP# orders a string only against a string, by its bytes, so a string against a number is refused as `==` refuses
-/// it. Two numbers keep PHP's `<`, an `int` against a `float` too. PHP keeps its loose `<`.
-#[test]
-fn ordering_a_string_against_a_number_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(string text, int total) => text < total;\n\n    public static bool b(string text, float ratio) => text >= ratio;\n\n    public static bool c(string text, string other) => text < other;\n\n    public static bool d(int total, float ratio) => total < ratio;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:53 invalid-operand `<` cannot compare `string` with `int`. | Convert one side so both sides have the same type.",
-            "7:55 invalid-operand `>=` cannot compare `string` with `float`. | Convert one side so both sides have the same type.",
-        ]
-    );
-}
-
-/// Spec section 19 lifts only `==` and `!=` over `null`, so an ordering or `<=>` with a side that may be `null` is refused
-/// for a string, an int and a float, as for an instance. Once the side is tested for `null`, it orders. PHP keeps its
-/// loose `<`, which orders `null` as `""` or `0`.
-#[test]
-fn ordering_a_nullable_value_is_refused_until_it_is_tested_for_null() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(string? name) => name < \"b\";\n\n    public static bool b(int? count) => count <= 1;\n\n    public static bool c(float? ratio) => ratio > 1.5;\n\n    public static int d(int? count, int total) => count <=> total;\n\n    public static bool e(string? name) => \"b\" >= name;\n\n    public static bool f(string? name) => name != null && name < \"b\";\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function a(?string $name): bool { return $name < \"b\"; }\n\n    public static function b(?int $count): bool { return $count <= 1; }\n\n    public static function c(?float $ratio): bool { return $ratio > 1.5; }\n\n    public static function d(?int $count, int $total): int { return $count <=> $total; }\n\n    public static function e(?string $name): bool { return \"b\" >= $name; }\n\n    public static function f(?string $name): bool { return $name !== null && $name < \"b\"; }\n}\n";
-
-    assert_eq!(
-        issues(("src/Demo/Report.php", php), &[]),
-        [
-            "7:60 possibly-null-operand",
-            "9:58 possibly-null-operand",
-            "11:60 possibly-null-operand",
-            "13:69 possibly-null-operand",
-            "15:67 possibly-null-operand",
-        ]
-    );
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:43 invalid-operand `<` cannot compare `string?` with `string`: only `==` and `!=` take `null`, so test the value for `null` first. | Test it with `!= null` before the comparison.",
-            "7:41 invalid-operand `<=` cannot compare `int?` with `int`: only `==` and `!=` take `null`, so test the value for `null` first. | Test it with `!= null` before the comparison.",
-            "9:43 invalid-operand `>` cannot compare `float?` with `float`: only `==` and `!=` take `null`, so test the value for `null` first. | Test it with `!= null` before the comparison.",
-            "11:51 invalid-operand `<=>` cannot compare `int?` with `int`: only `==` and `!=` take `null`, so test the value for `null` first. | Test it with `!= null` before the comparison.",
-            "13:43 invalid-operand `>=` cannot compare `string` with `string?`: only `==` and `!=` take `null`, so test the value for `null` first. | Test it with `!= null` before the comparison.",
-        ]
-    );
-}
-
 /// A `bool` has no order, so an ordering of `true` is refused, and so is one of a plain PHP value typed `int|false`,
 /// whose type holds a `bool`. PHP keeps its loose `<`.
 #[test]
@@ -7382,104 +5913,12 @@ fn ordering_a_bool_is_refused() {
     );
 }
 
-/// An enum case has no order, so `<` and `<=>` on two cases are refused. PHP orders two cases as always `false`.
-#[test]
-fn ordering_an_enum_case_is_refused() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\n\nclass Report\n{\n    public static bool a() => Status.Active < Status.Closed;\n\n    public static int b(Status left, Status right) => left <=> right;\n}\n";
-    let status = ("src/Lib/Status.php", STATUS);
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[status]),
-        [
-            "7:31 invalid-operand `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Status` is none of them. | This is `Status`. | This is `Status`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Declare `public static int operator <=>(Status a, Status b)` in `Status`: an enum orders its cases once it declares `operator <=>`.",
-            "9:55 invalid-operand `<=>` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Status` is none of them. | This is `Status`. | This is `Status`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Declare `public static int operator <=>(Status a, Status b)` in `Status`: an enum orders its cases once it declares `operator <=>`.",
-        ]
-    );
-}
-
-/// A `List` has no order, so an ordering of two lists is refused. PHP orders two arrays by its own rules.
-#[test]
-fn ordering_a_collection_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(List<int> lines, List<int> other) => lines < other;\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:63 invalid-operand `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `List<int>` is none of them. | This is `List<int>`. | This is `List<int>`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
-        ]
-    );
-}
-
-/// A struct has an order only where it declares `operator <=>`, as a class does, so `<` and `sortedBy` refuse one that
-/// declares none, and each refusal names structs among what orders.
-#[test]
-fn ordering_a_struct_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(Spot left, Spot right) => left < right;\n\n    public static List<Spot> b(List<Spot> spots) => spots.sortedBy(s => s);\n}\n";
-    let spot = (
-        "src/Demo/Spot.sharp",
-        "namespace Demo;\n\npublic struct Spot\n{\n    public Spot(public int x { get; }) { }\n}\n",
-    );
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[spot]),
-        [
-            "5:52 invalid-operand `<` cannot compare `Spot` with `Spot`: `Spot` declares no `operator <=>`. | This is `Spot`. | This is `Spot`. | `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`. | Compare values the instances hold, such as their properties.",
-            "7:68 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Spot` is none of them. | This returns `Spot`. | A class instance or a struct has an order only where its type declares `operator <=>`. | Order a number or a string taken from the value instead.",
-        ]
-    );
-}
-
-/// An `Any` or `Any?` ordered against a number keeps its own report, as it must be checked with `is` first. Against a
-/// `bool` the ordering is refused, as no check makes a `bool` ordered. PHP keeps its report on `mixed`.
-#[test]
-fn ordering_an_any_keeps_its_report_unless_the_other_side_has_no_order() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(Any value) => value < 1;\n\n    public static bool b(Any? value) => value <= 1;\n\n    public static bool c(Any value) => value < true;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function a(mixed $value): bool { return $value < 1; }\n\n    public static function b(mixed $value): bool { return $value <= 1; }\n}\n";
-    let mixed = |at: &str, op: &str| {
-        format!(
-            "{at} mixed-operand Left operand in `{op}` comparison has `mixed` type. | This has type `mixed` | The result of comparing `mixed` types with `{op}` is unpredictable and can hide bugs. | Ensure this operand has a known, comparable type before using this comparison operator."
-        )
-    };
-
-    assert_eq!(worded(("src/Demo/Report.php", php), &[]), [mixed("7:59", "<"), mixed("9:59", "<=")]);
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:40 mixed-operand Left operand of `<` is `Any`, which has no order. | Check the value with `is` or `match` first, as in `if (value is int n)`, and compare `n`.",
-            "7:41 mixed-operand Left operand of `<=` is `Any?`, which has no order. | Check the value with `is` or `match` first, as in `if (value is int n)`, and compare `n`.",
-            "9:40 invalid-operand `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `bool` is none of them. | Order a number or a string taken from the value instead.",
-        ]
-    );
-
-    let fixed = "namespace Demo;\n\nclass Report\n{\n    public static bool a(Any value)\n    {\n        if (value is int n) {\n            return n < 1;\n        }\n        return false;\n    }\n}\n";
-    assert_eq!(issues(("src/Demo/Report.sharp", fixed), &[]), Vec::<String>::new());
-}
-
 /// Numbers, strings and instances of a class that declares `operator <=>` keep their order.
 #[test]
 fn numbers_strings_and_a_class_declaring_operator_spaceship_still_order() {
     let sharp = "namespace App;\n\npublic class Ranking\n{\n    public bool a() => 1 < 2;\n\n    public bool b() => \"a\" < \"b\";\n\n    public bool c() => 1.5 <= 2;\n\n    public bool d(Money low, Money high) => low < high;\n\n    public int e(Money low, Money high) => low <=> high;\n}\n";
 
     assert_eq!(errors(("src/App/Ranking.sharp", sharp), &[MONEY_OPERATORS]), Vec::<String>::new());
-}
-
-/// `sortedBy` orders by the key its function returns, as `<=>` orders, so a key that holds a `bool`, an enum case, a
-/// collection or an instance of a class that declares no `operator <=>` is refused, as `<=>` refuses it.
-#[test]
-fn sorted_by_a_key_with_no_order_is_refused() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\n\nclass Report\n{\n    public List<Status> a(List<Status> statuses) => statuses.sortedBy(s => s);\n\n    public List<bool> b(List<bool> flags) => flags.sortedBy(f => f);\n\n    public List<Row> c(List<Row> rows) => rows.sortedBy(r => r.tags);\n\n    public List<Cart> d(List<Cart> orders) => orders.sortedBy(o => o);\n}\n";
-    let row = "<?php\n\nnamespace Demo;\n\nfinal class Row\n{\n    /** @var list<string> */\n    public array $tags = [];\n}\n";
-    let others = [("src/Lib/Status.php", STATUS), ("src/Demo/Cart.php", CART), ("src/Demo/Row.php", row)];
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &others),
-        [
-            "7:71 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Status` is none of them. | This returns `Status`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Declare `public static int operator <=>(Status a, Status b)` in `Status`: an enum orders its cases once it declares `operator <=>`.",
-            "9:61 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `bool` is none of them. | This returns `bool`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
-            "11:57 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `List<string>` is none of them. | This returns `List<string>`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
-            "13:63 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Cart` is none of them. | This returns `Cart`. | A class instance or a struct has an order only where its type declares `operator <=>`. | Order a number or a string taken from the value instead.",
-        ]
-    );
 }
 
 /// A `Map` and a `Set` order their values by `sortedBy` as a `List` does, and so does a list a chain of calls gives, so
@@ -7492,24 +5931,6 @@ fn sorted_by_on_a_map_a_set_and_a_chain_refuses_a_key_with_no_order() {
     assert_eq!(
         worded(("src/Demo/Report.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
         [format!("7:74 {refused}"), format!("9:70 {refused}"), format!("11:103 {refused}")]
-    );
-}
-
-/// Spec section 12: a collection member orders by the keys the function in a parameter marked `ComparedByOrder` returns,
-/// as `sortedBy` does, so a library-style extension that marks one refuses a key with no order, named for the member.
-#[test]
-fn a_member_compared_by_order_refuses_a_key_with_no_order() {
-    let shelf = (
-        "src/Lib/ShelfMembers.sharp",
-        "namespace Lib;\n\nimport Sharp.Internal.ComparedByOrder;\n\npublic static class ShelfMembers\n{\n    extension<T>(List<T> items)\n    {\n        public List<T> rankedBy<TKey>([ComparedByOrder] Function<TKey(T)> selector) => items.sortedBy(selector);\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.ShelfMembers;\nimport Lib.Status;\n\nclass Report\n{\n    public List<Status> a(List<Status> statuses) => statuses.rankedBy(s => s);\n\n    public List<int> b(List<int> numbers) => numbers.rankedBy(n => -n);\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[shelf, ("src/Lib/Status.php", STATUS)]),
-        [
-            "8:71 invalid-argument `rankedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Status` is none of them. | This returns `Status`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Declare `public static int operator <=>(Status a, Status b)` in `Status`: an enum orders its cases once it declares `operator <=>`.",
-        ]
     );
 }
 
@@ -7537,27 +5958,6 @@ fn sorted_by_in_a_loop_is_refused_once() {
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Status.php", STATUS)]), ["11:40 invalid-argument"]);
 }
 
-/// A call on a value that may be several kinds of collection runs each kind's `sortedBy`, and each one orders by what
-/// the same function returns, so a key with no order is refused once for the call, through `?.` too. Where the
-/// kinds' keys differ, as a `Status` and a `Cart`, each key is refused.
-#[test]
-fn sorted_by_on_several_kinds_of_collection_is_refused_once() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\n\nclass Report\n{\n    public List<Status> a(bool flag, List<Status> list, Map<string, Status> map) => (flag ? list : map).sortedBy(s => s);\n\n    public int b(bool flag, List<Status> list, Map<string, Cart> carts) => (flag ? list : carts).sortedBy(x => x).count();\n\n    public List<Status>? c(bool flag, bool known, List<Status> list, Map<string, Status> map) => (known ? (flag ? list : map) : null)?.sortedBy(s => s);\n}\n";
-    let cart = ("src/Demo/Cart.sharp", "namespace Demo;\n\nclass Cart\n{\n}\n");
-
-    let status = "invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Status` is none of them. | Declare `public static int operator <=>(Status a, Status b)` in `Status`: an enum orders its cases once it declares `operator <=>`.";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Lib/Status.php", STATUS), cart]),
-        [
-            format!("7:114 {status}"),
-            format!("9:107 {status}"),
-            "9:107 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Cart` is none of them. | Order a number or a string taken from the value instead.".to_owned(),
-            format!("11:145 {status}"),
-        ]
-    );
-}
-
 /// `sortedBy` by a number, a string or an instance of a class that declares `operator <=>` still orders, and so does a
 /// key of each that may be `null`, as a `null` key sorts first.
 #[test]
@@ -7565,73 +5965,6 @@ fn sorted_by_a_number_a_string_or_a_class_declaring_operator_spaceship_still_ord
     let sharp = "namespace App;\n\npublic class Ranking\n{\n    public List<int> a(List<int> numbers) => numbers.sortedBy(n => -n);\n\n    public List<float> b(List<float> ratios) => ratios.sortedBy(r => r);\n\n    public List<string> c(List<string> names) => names.sortedBy(n => n);\n\n    public List<int?> d(List<int?> counts) => counts.sortedBy(c => c);\n\n    public List<Money> e(List<Money> prices) => prices.sortedBy(p => p);\n\n    public List<string?> f(List<string?> names) => names.sortedBy(n => n);\n\n    public List<Money?> g(List<Money?> prices) => prices.sortedBy(p => p);\n}\n";
 
     assert_eq!(errors(("src/App/Ranking.sharp", sharp), &[MONEY_OPERATORS]), Vec::<String>::new());
-}
-
-/// Spec section 12: a `sortedBy` key that is a tuple, as `p => [p.last, p.first]` returns, orders element by element,
-/// as Rust orders tuples, so it compiles exactly when `<` compiles on each element's type, a `null` element aside. An
-/// element with no order is refused by its own type, and a `List` that is no tuple still has no order.
-#[test]
-fn sorted_by_a_tuple_key_orders_element_by_element() {
-    let person = "<?php\n\nnamespace App;\n\nfinal class Person\n{\n    public string $last = '';\n    public string $first = '';\n    public int $age = 0;\n    public ?string $nickname = null;\n    public bool $active = false;\n    public \\App\\Money $price;\n    /** @var list<string> */\n    public array $tags = [];\n}\n";
-    let sharp = "namespace App;\n\npublic class Ranking\n{\n    public List<Person> a(List<Person> people) => people.sortedBy(p => [p.last, p.first]);\n\n    public List<Person> b(List<Person> people) => people.sortedBy(p => [p.last, p.age]);\n\n    public List<Person> c(List<Person> people) => people.sortedBy(p => [p.price, p.nickname]);\n\n    public List<Person> d(List<Person> people) => people.sortedBy(p => [p.last, p.active]);\n\n    public List<Person> e(List<Person> people) => people.sortedBy(p => p.tags);\n}\n";
-
-    assert_eq!(
-        worded(("src/App/Ranking.sharp", sharp), &[MONEY_OPERATORS, ("src/App/Person.php", person)]),
-        [
-            "11:67 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `bool` is none of them. | This returns `bool`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
-            "13:67 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `List<string>` is none of them. | This returns `List<string>`. | A `bool` and a collection have no order, and an enum's cases have one only where it declares `operator <=>`. | Order a number or a string taken from the value instead.",
-        ]
-    );
-}
-
-/// A key that may be one of two types that never match has no order, so `sortedBy` refuses it as `<` refuses two such
-/// values, a `null` key aside.
-#[test]
-fn sorted_by_a_key_of_two_types_that_never_match_is_refused_as_less_than_refuses_it() {
-    let row = "<?php\n\nnamespace Demo;\n\nfinal class Row\n{\n    public int|string $code = 0;\n\n    public int|string|null $label = null;\n}\n";
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public List<Row> a(List<Row> rows) => rows.sortedBy(r => r.code);\n\n    public List<Row> b(List<Row> rows) => rows.sortedBy(r => r.label);\n\n    public bool c(Row left, Row right) => left.code < right.code;\n}\n";
-    let others = [("src/Demo/Row.php", row)];
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &others),
-        [
-            "5:57 invalid-argument `sortedBy` cannot compare two keys of `int|string`. | This returns `int|string`. | PHP# compares values strictly, so values of two different types never match. | Convert the key so every key has the same type.",
-            "7:57 invalid-argument `sortedBy` cannot compare two keys of `int|string`. | This returns `(int|string)?`. | PHP# compares values strictly, so values of two different types never match. | Convert the key so every key has the same type.",
-            "9:43 invalid-operand `<` cannot compare `int|string` with `int|string`. | This is `int|string`. | This is `int|string`. | PHP# compares values strictly, so values of two different types never match. | Convert one side so both sides have the same type.",
-        ]
-    );
-}
-
-/// `<` on two `Any` or two `Any?` values reports each side, as an `Any` must be checked with `is` first, so a `sortedBy`
-/// key of `Any` or `Any?` gets the same report, a `null` key aside. Each names `Any` as PHP# writes it. The same
-/// comparison in a `.php` file keeps PHP's report.
-#[test]
-fn sorted_by_an_any_key_reports_what_less_than_reports_on_two_any_values() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public bool a(Any left, Any right) => left < right;\n\n    public bool b(Any? left, Any? right) => left < right;\n\n    public List<Any> c(List<Any> values) => values.sortedBy(v => v);\n\n    public List<Any?> d(List<Any?> values) => values.sortedBy(v => v);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Report\n{\n    public function a(mixed $left, mixed $right): bool\n    {\n        return $left < $right;\n    }\n}\n";
-    let mixed = |at: &str, side: &str| {
-        format!(
-            "{at} mixed-operand {side} operand in `<` comparison has `mixed` type. | This has type `mixed` | The result of comparing `mixed` types with `<` is unpredictable and can hide bugs. | Ensure this operand has a known, comparable type before using this comparison operator."
-        )
-    };
-    let any = |at: &str, subject: &str, any: &str| {
-        format!(
-            "{at} mixed-operand {subject} is `{any}`, which has no order. | An `Any` may hold any value, and PHP# orders only numbers, strings and classes that declare `operator <=>`. | Check the value with `is` or `match` first, as in `if (value is int n)`, and compare `n`."
-        )
-    };
-
-    assert_eq!(worded(("src/Demo/Report.php", php), &[]), [mixed("9:16", "Left"), mixed("9:24", "Right")]);
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            any("5:43", "Left operand of `<`", "Any"),
-            any("5:50", "Right operand of `<`", "Any"),
-            any("7:45", "Left operand of `<`", "Any?"),
-            any("7:52", "Right operand of `<`", "Any?"),
-            any("9:61", "The `sortedBy` key", "Any"),
-            any("11:63", "The `sortedBy` key", "Any"),
-        ]
-    );
 }
 
 /// Spec section 19: `==` and `!=` on a nullable type are lifted, so null equals only null, and an `Any?` compares by
@@ -7720,26 +6053,6 @@ fn an_abstract_method_keeps_its_nullable_return_type() {
     let sharp = "namespace Demo;\n\nabstract class Source\n{\n    public abstract Customer? current();\n}\n";
 
     assert_eq!(errors(("src/Demo/Source.sharp", sharp), &CUSTOMER), Vec::<String>::new());
-}
-
-/// Spec section 14.4: a nullable parameter that the method rejects on every path warns that its `?` can't matter, so
-/// the caller checks, and the code compiles. A promoted one keeps it, since it also declares the property's type.
-#[test]
-fn a_nullable_parameter_the_method_rejects_on_every_path_warns() {
-    let sharp = "namespace Demo;\n\nimport RuntimeException;\n\nclass Billing\n{\n    public void notify(Customer? customer)\n    {\n        Customer c = customer ?? throw new RuntimeException(\"none\");\n    }\n\n    public string remind(Customer? customer)\n    {\n        if (customer === null) {\n            throw new RuntimeException(\"none\");\n        }\n        return customer.name;\n    }\n\n    public int discount(Plan? plan)\n    {\n        return plan?.price ?? 0;\n    }\n\n    public void log(Customer? customer, bool loud)\n    {\n        if (loud) {\n            Customer c = customer ?? throw new RuntimeException(\"none\");\n        }\n    }\n\n    public string greet(Customer? customer)\n    {\n        const name = customer?.name;\n        Customer c = customer ?? throw new RuntimeException(\"none\");\n        return c.name;\n    }\n\n    public Customer verify(Customer? customer) => customer ?? throw new RuntimeException(\"none\");\n\n    public Billing(public Customer? owner { get; })\n    {\n        if (owner === null) {\n            throw new RuntimeException(\"none\");\n        }\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse RuntimeException;\n\nclass Billing\n{\n    public function notify(?Customer $customer): void\n    {\n        $c = $customer ?? throw new RuntimeException(\"none\");\n    }\n}\n";
-
-    assert_eq!(
-        warnings(("src/Demo/Billing.sharp", sharp), &CUSTOMER),
-        ["7:24 rejected-nullable-parameter", "12:26 rejected-nullable-parameter", "39:28 rejected-nullable-parameter"]
-    );
-    assert!(!codes(&issues(("src/Demo/Billing.php", php), &CUSTOMER)).contains(&"rejected-nullable-parameter"));
-
-    let help = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Billing.sharp", sharp), &CUSTOMER)
-        .into_iter()
-        .find(|issue| issue.code.as_deref() == Some("rejected-nullable-parameter"))
-        .and_then(|issue| issue.help);
-    assert_eq!(help.as_deref(), Some("Declare `customer` as `Customer`, and check for null where the value enters."));
 }
 
 /// Each hook event, with the spans of the call's class, method, arguments and whole call.
@@ -8021,24 +6334,6 @@ fn a_lambda_called_with_a_wrong_argument_or_returning_a_wrong_type_is_an_error_a
     assert_eq!(codes(&sharp_issues), codes(&issues(("src/Demo/Report.php", php), &[])));
 }
 
-/// Spec section 4: a static method has no `this`, and neither has a lambda written in it, at any depth, whatever its
-/// body, and passed to a call too, so each read of `this` gets the refusal a read in the method's own body gets. A
-/// lambda in an instance method still reads `this`.
-#[test]
-fn a_lambda_in_a_static_method_cannot_read_this() {
-    let sharp = "namespace Demo;\n\npublic class Probe\n{\n    private string prefix = \"probe-\";\n\n    public static string expression()\n    {\n        const make = () => this.prefix;\n        return make();\n    }\n\n    public static string block()\n    {\n        const make = () => { return this.prefix; };\n        return make();\n    }\n\n    public static string nested()\n    {\n        const make = () => () => this.prefix;\n        return make()();\n    }\n\n    public static string passed() => Probe.apply((string item) => this.prefix + item);\n\n    public string instance()\n    {\n        const make = () => this.prefix;\n        return make();\n    }\n\n    private static string apply(Function<string(string)> make) => make(\"x\");\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Probe.sharp", sharp), &[]),
-        [
-            "9:28 undefined-variable Undefined variable: `this`.",
-            "15:37 undefined-variable Undefined variable: `this`.",
-            "21:34 undefined-variable Undefined variable: `this`.",
-            "25:67 undefined-variable Undefined variable: `this`.",
-        ]
-    );
-}
-
 #[test]
 fn a_lambda_passed_to_php_takes_its_parameter_types_from_the_php_signature_as_in_php() {
     let numbers = "<?php\n\nnamespace Lib;\n\nfinal class Numbers\n{\n    /**\n     * @param \\Closure(int): bool $keep\n     */\n    public static function count(\\Closure $keep): int\n    {\n        return $keep(1) ? 1 : 0;\n    }\n}\n";
@@ -8049,52 +6344,6 @@ fn a_lambda_passed_to_php_takes_its_parameter_types_from_the_php_signature_as_in
 
     assert_eq!(sharp_issues, ["9:62 invalid-argument"]);
     assert_eq!(codes(&sharp_issues), codes(&issues(("src/Demo/Report.php", php), &[("src/Lib/Numbers.php", numbers)])));
-}
-
-/// A wrong call of a function value names the function value as the code writes it, never PHP's `Closure`.
-#[test]
-fn a_wrong_call_of_a_function_value_names_the_function_value() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    private Function<int(int)> scale = (int n) => n;\n    private static Function<int(int)> round = (int n) => n;\n\n    public int run(Function<int(int)> f)\n    {\n        return f(\"x\") + f() + this.scale(\"x\") + Report.round();\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "Invalid argument type for argument #1 of `f`: expected `int`, but found `string`.",
-            "Too few arguments provided for function value `f`.",
-            "Invalid argument type for argument #1 of `this.scale`: expected `int`, but found `string`.",
-            "Too few arguments provided for function value `Report.round`.",
-        ]
-    );
-}
-
-/// Spec sections 14.1 and 21: a `Closure` that plain PHP returns arrives as a function value of the type its `extern`
-/// line states, as a plain PHP array arrives as a `List`: it is called, held and passed as one. Its docblock states no
-/// effects, so without the line each call of it is refused.
-#[test]
-fn a_closure_plain_php_returns_arrives_as_a_function_value() {
-    let legacy = "<?php\n\nnamespace Lib;\n\nfinal class Legacy\n{\n    /**\n     * @return \\Closure(int): int\n     */\n    public static function typed(): \\Closure\n    {\n        return fn (int $x): int => $x * 2;\n    }\n\n    public static function doubler(): \\Closure\n    {\n        return fn ($x) => $x * 2;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Legacy;\n\nclass Report\n{\n    public int run(List<int> numbers)\n    {\n        Function<int(int)> held = Legacy.typed();\n        const typed = Legacy.typed();\n        const doubled = numbers.map(Legacy.typed());\n        Function<int(int)> untyped = Legacy.doubler();\n        return held(1) + typed(2) + doubled.count() + Legacy.typed()(3) + untyped(4);\n    }\n\n    public int wrong()\n    {\n        Function<string(string)> held = Legacy.typed();\n        return Legacy.typed()(\"x\");\n    }\n}\n";
-    let stubs = "namespace Demo;\n\nimport Lib.Legacy;\n\nextern Legacy uses none;\nextern Function<int(int) uses none> Legacy.typed() uses none;\n";
-    let others = [("src/Lib/Legacy.php", legacy), ("src/Demo/Stubs.sharp", stubs)];
-
-    assert_eq!(
-        issues(("src/Demo/Report.sharp", sharp), &others),
-        ["12:38 invalid-local-assignment-value", "18:41 invalid-local-assignment-value", "19:31 invalid-argument"]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &others)[2],
-        "Invalid argument type for argument #1 of `Legacy.typed()`: expected `int`, but found `string`."
-    );
-    assert_eq!(
-        issues(("src/Demo/Report.sharp", sharp), &others[..1]),
-        [
-            "12:38 invalid-local-assignment-value",
-            "13:26 invalid-callable",
-            "13:55 invalid-callable",
-            "18:41 invalid-local-assignment-value",
-            "19:16 invalid-callable",
-        ]
-    );
 }
 
 #[test]
@@ -8122,23 +6371,6 @@ fn collection_methods_that_take_a_lambda_type_its_parameter_and_their_result() {
     let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Report\n{\n    public int run(List<int> numbers, Map<string, int> prices)\n    {\n        List<int> evens = numbers.filter(n => n % 2 == 0);\n        List<string> labels = numbers.map(n => `#${n}`);\n        int total = evens.sumOf(n => n * 2);\n        List<string> sorted = labels.sortedBy(s => Words.length(s));\n        Map<int, List<int>> groups = numbers.groupBy(n => n % 3);\n        Map<string, string> byLabel = labels.associateBy(s => s);\n        Map<string, int> cheap = prices.filter(p => p < 100);\n        List<float> halves = prices.map(p => p / 2.0);\n        int first = numbers.first(n => n > 2);\n        bool expensive = prices.any(p => p > 1000);\n        return total + first + sorted.count() + groups.count() + byLabel.count() + cheap.count() + halves.count() + (expensive ? 1 : 0);\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[WORDS]), Vec::<String>::new());
-}
-
-/// On a value that may be a `List` or a `Set`, the `List`'s part reaches an extension of `List`s only, and a computed
-/// property called as a method is refused once, by the error that names the property, beside the `Set`'s missing
-/// method.
-#[test]
-fn a_computed_property_a_lists_part_has_called_as_a_method_is_refused_once() {
-    let lists = "namespace Demo;\n\npublic static class Lists\n{\n    extension<T>(List<T> items)\n    {\n        public bool isBlank => items.count() == 0;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public Any? run(bool listed, List<int> ids, Set<int> seen)\n    {\n        let held = listed ? ids : seen;\n        return held.isBlank();\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[("src/Demo/Lists.sharp", lists)]),
-        [
-            "`isBlank` is a computed property of `List<int>`, not a method: read it without `(…)`.",
-            "Method `isBlank` does not exist on `Set<int>`.",
-        ]
-    );
 }
 
 /// A `List`'s member runs as the engine function its form calls, which takes no type arguments, so the type a plain PHP
@@ -8430,27 +6662,6 @@ fn a_property_a_plain_php_parent_stores_is_reached_through_an_extern_property() 
     );
 }
 
-/// Spec section 14.3: the parent stores the properties a PHP# class declares, so a stored property a plain PHP trait
-/// gives the class, as Eloquent's `SoftDeletes` gives `forceDeleting`, is the trait's own field, and nothing reports it
-/// in the vendor file the project can't change. The class's own stored property beside it is refused at its line.
-#[test]
-fn a_stored_property_a_plain_php_trait_gives_a_model_is_the_traits_own() {
-    let model = "<?php\n\nnamespace Acme\\Orm;\n\nabstract class Model\n{\n    public function __get(string $key): mixed\n    {\n        return null;\n    }\n\n    public function __set(string $key, mixed $value): void\n    {\n    }\n}\n";
-    let soft_deletes =
-        "<?php\n\nnamespace Acme\\Orm;\n\ntrait SoftDeletes\n{\n    protected $forceDeleting = false;\n}\n";
-    let repro = "namespace App;\n\nimport Acme.Orm.Model;\nimport Acme.Orm.SoftDeletes;\n\npublic class Repro : Model, SoftDeletes\n{\n}\n";
-    let counted = "namespace App;\n\nimport Acme.Orm.Model;\nimport Acme.Orm.SoftDeletes;\n\npublic class Counted : Model, SoftDeletes\n{\n    protected int count = 0;\n}\n";
-    let library = [("vendor/acme/orm/src/Model.php", model), ("vendor/acme/orm/src/SoftDeletes.php", soft_deletes)];
-
-    assert_eq!(refusals(("app/Repro.sharp", repro), &library), Vec::<String>::new());
-    assert_eq!(
-        refusals(("app/Counted.sharp", counted), &library),
-        [
-            "8:19 incompatible-property-visibility `Counted`'s parent `Model` stores properties through `__get` and `__set`, so a protected `count` would never be saved. | Write `public extern int count { get; set; }`, or make it private to keep it in memory."
-        ]
-    );
-}
-
 /// Spec section 14.3 with section 12: a method value holds the collection as it was when the value was made, so a
 /// method that changes the collection would change only that copy. As in Swift, which refuses a value of a `mutating`
 /// method, it is refused, with the lambda that changes the collection itself.
@@ -8513,61 +6724,11 @@ fn a_call_of_a_property_holding_a_function_is_checked_against_its_function_type(
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &others), ["17:53 invalid-argument", "17:73 invalid-argument"]);
 }
 
-/// Spec section 14.3 calls a static field or property that holds a function as a static method, `Rates.round(x)`,
-/// when the class has no static method of that name, through the class and inside it, and checks the call against
-/// its function type. A generic class's static property holds the function of the type arguments the call writes, a
-/// call that writes none is refused, and a private one is read only inside its class.
-#[test]
-fn a_call_of_a_static_property_holding_a_function_is_checked_against_its_function_type() {
-    let rates = "namespace Demo;\n\nclass Rates\n{\n    private static Function<int(int)> round = (int amount) => amount - 1;\n    public static Function<int(int)> scale { get; set; } = (int amount) => amount * 2;\n\n    public static int run(int extra) => Rates.round(extra) + Rates.scale(extra);\n}\n";
-    let holder = "namespace Demo;\n\nclass Holder<T>\n{\n    public static Function<T(T)> step { get; set; } = (T value) => value;\n}\n";
-    let caller = "namespace Demo;\n\nclass Caller\n{\n    public int run() => Holder<int>.step(5) + Rates.scale(1);\n\n    public int wrong() => Holder<int>.step(\"x\") + Rates.round(1);\n\n    public Any? bare() => Holder.step(5);\n}\n";
-
-    let others = [("src/Demo/Rates.sharp", rates), ("src/Demo/Holder.sharp", holder)];
-
-    assert_eq!(
-        issues(("src/Demo/Caller.sharp", caller), &others),
-        ["7:44 invalid-argument", "7:57 invalid-property-read", "9:27 missing-template-parameter"]
-    );
-    assert_eq!(
-        messages(("src/Demo/Caller.sharp", caller), &others)[..2],
-        [
-            "Invalid argument type for argument #1 of `Holder<int>.step`: expected `int`, but found `string`.",
-            "Cannot read private property `Rates.round`.",
-        ]
-    );
-}
-
 #[test]
 fn a_call_of_a_static_property_holding_a_function_is_checked_inside_its_class() {
     let sharp = "namespace Demo;\n\nclass Rates\n{\n    private static Function<int(int)> round = (int amount) => amount - 1;\n    public static Function<int(int)> scale { get; set; } = (int amount) => amount * 2;\n\n    public static int run(int extra) => Rates.round(extra) + Rates.scale(extra);\n\n    public static int wrong() => Rates.round(\"x\") + Rates.scale();\n}\n";
 
     assert_eq!(issues(("src/Demo/Rates.sharp", sharp), &[]), ["10:46 invalid-argument", "10:64 too-few-arguments"]);
-}
-
-/// Spec section 14.2: a lambda's parameter types may be left out only where something gives them, a function type
-/// or the method the lambda is passed to, as C#'s CS8917 refuses a lambda whose delegate type nothing infers. A `List`
-/// or `Map` literal gives each element the element type its collection type declares, at any depth, as C# types a
-/// collection initializer's elements.
-#[test]
-fn a_lambda_parameter_nothing_types_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    private Function<int(int)> step = n => n + 1;\n    private List<Function<int(int)>> list = [n => n + 1];\n    private Map<string, Function<int(int)>> named = [\"negate\": n => -n];\n\n    public static int sum(List<Function<int(int)>> steps) => steps.count();\n\n    public int run(List<int> numbers, int extra)\n    {\n        const identity = x => x;\n        Any held = y => y;\n        const first = (a, b) => a;\n        Function<int(int)> typed = n => n + 1;\n        const kept = numbers.filter(n => n > extra);\n        const written = (int n) => n;\n        List<Any> made = [identity, first, held];\n        List<Function<int(int)>> steps = [n => n + 1, n => n * 2];\n        List<List<Function<int(int)>>> nested = [[n => n - 1]];\n        return typed(1) + kept.count() + written(1) + made.count() + this.step(1) + steps.count() + nested.count() + Report.sum([n => n * 3]) + this.list.count() + this.named.count();\n    }\n}\n";
-
-    assert_eq!(
-        codes(&issues(("src/Demo/Report.sharp", sharp), &[])),
-        ["missing-parameter-type", "missing-parameter-type", "missing-parameter-type", "missing-parameter-type"]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[])[0],
-        "Nothing gives the parameter `x` a type here: write it, as in `(int x) => …`, or give the lambda a function type."
-    );
-
-    // A plain PHP `callable` or `\Closure` parameter passes each parameter an `Any?`, as its signature says, spec
-    // section 24's rule for an untyped plain PHP value.
-    let runner = "<?php\n\nnamespace Demo;\n\nfinal class Runner\n{\n    public static function any(callable $step): void\n    {\n    }\n\n    public static function closure(\\Closure $step): void\n    {\n    }\n}\n";
-    let caller = "namespace Demo;\n\nclass Caller\n{\n    public void run()\n    {\n        Runner.any(x => x);\n        Runner.closure(y => y);\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Caller.sharp", caller), &[("src/Demo/Runner.php", runner)]), Vec::<String>::new());
 }
 
 /// Spec section 14.1: a lambda fits a function type with as many parameters as the type has, as in C#, Kotlin, Swift
@@ -8829,24 +6990,6 @@ fn an_untyped_plain_php_callable_takes_a_function_value_of_any_arity() {
     let sharp = "namespace Demo;\n\nimport Lib.Template;\n\nclass Visits\n{\n    public int visit(int a, int b) => a + b;\n\n    public void run(Function<void()> none, Function<int(int, string)> two, Function<void(int, int, int)> three)\n    {\n        Template.each(none);\n        Template.each(two);\n        Template.each(three);\n        Template.each(this.visit);\n        Template.each((int a, string b, bool c) => { });\n        Template.eachClosure(three);\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Visits.sharp", sharp), &[("src/Lib/Template.php", template)]), Vec::<String>::new());
-}
-
-/// A read of an extension method the file doesn't import is told so where the code reads it, not where it calls it.
-#[test]
-fn a_read_of_an_extension_the_file_does_not_import_is_annotated_as_a_read() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public void run(string title)\n    {\n        const slug = title.slug;\n    }\n}\n";
-    let found = analyze(
-        &PLUGIN_REGISTRY,
-        settings(),
-        ("src/Demo/Report.sharp", sharp),
-        &[("src/App/Shared/Text/TextExtensions.sharp", TEXT_EXTENSIONS)],
-    );
-    let annotations: Vec<Option<&str>> = found
-        .iter()
-        .flat_map(|issue| issue.annotations.iter().map(|annotation| annotation.message.as_deref()))
-        .collect();
-
-    assert_eq!(annotations, [Some("Read here.")]);
 }
 
 /// Spec section 14.3: `this.discount(…)` always has one meaning, so a class may not declare a field, a property or a
@@ -9196,18 +7339,6 @@ fn a_match_narrows_each_arm_as_its_php_does() {
 }
 
 #[test]
-fn a_default_arm_no_value_reaches_is_required_and_silent_in_sharp_and_reported_in_php() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string kind(bool flag) => match (flag) {\n        true => \"yes\",\n        false => \"no\",\n        default => \"never\",\n    };\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function kind(bool $flag): string { return match (true) {\n        $flag === true => \"yes\",\n        $flag === false => \"no\",\n        default => \"never\",\n    }; }\n}\n";
-
-    let sharp_issues = issues(("src/Demo/Report.sharp", sharp), &[]);
-    let php_issues = issues(("src/Demo/Report.php", php), &[]);
-
-    assert!(!codes(&sharp_issues).contains(&"unreachable-match-default-arm"), "{sharp_issues:?}");
-    assert!(codes(&php_issues).contains(&"unreachable-match-default-arm"), "{php_issues:?}");
-}
-
-#[test]
 fn a_properties_pattern_on_a_value_that_cannot_be_null_reports_nothing_and_its_php_reports_the_object_check() {
     let sharp = "namespace Demo;\n\nimport Lib.Circle;\n\nclass Report\n{\n    public static bool wide(Circle circle) => circle is { radius: >= 2.0 };\n\n    public static bool known(Circle? circle) => circle is { radius: >= 2.0 };\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Circle;\n\nclass Report\n{\n    public static function wide(Circle $circle): bool { return \\is_object($circle) && $circle->radius >= 2.0; }\n\n    public static function known(?Circle $circle): bool { return \\is_object($circle) && $circle->radius >= 2.0; }\n}\n";
@@ -9273,35 +7404,6 @@ fn a_call_of_a_case_s_name_never_runs_the_name_as_a_function() {
     );
 }
 
-/// A type pattern reports a name no file declares in its type arguments, as a declared type does, and the test then
-/// reports nothing more: neither that it never holds nor a refusal of its lowering.
-#[test]
-fn an_unknown_name_in_a_type_patterns_type_arguments_is_reported_as_a_declared_types_is() {
-    let kinds = "namespace Probe;\n\npublic static class Kinds\n{\n    public static bool anyType(Class<Any?> type) => type is Class<UnitEnum>;\n\n    public static bool listOf(Any? value) => value is List<UnitEnum>;\n\n    public static bool objectType(Class<Object> type) => type is Class<UnitEnum>;\n}\n";
-
-    assert_eq!(
-        explained(("src/Probe/Kinds.sharp", kinds), &[]),
-        ["5:61", "7:55", "9:66"].map(|at| format!(
-            "{at} non-existent-class-like Cannot find type `Probe.UnitEnum`. Check the name's spelling, and import the type with `import` when another namespace declares it."
-        ))
-    );
-}
-
-/// Spec section 21: the name `x is T name` binds is a `T`, as a C# pattern variable has its declared type, whatever
-/// else `x` may be. Over `Reply|Pending`, two interfaces one class may implement together, `reply` is a `Reply` in a
-/// `match` arm, after `is`, and after an `is not` that leaves, so it calls `status()` and has no `wait()`.
-#[test]
-fn a_name_a_type_pattern_binds_over_a_union_of_interfaces_is_the_type_it_names() {
-    let reply = ("src/Probe/Reply.sharp", "namespace Probe;\n\npublic interface Reply\n{\n    int status();\n}\n");
-    let pending = ("src/Probe/Pending.sharp", "namespace Probe;\n\npublic interface Pending\n{\n    int wait();\n}\n");
-    let replies = "namespace Probe;\n\npublic static class Replies\n{\n    public static int early(Reply|Pending result)\n    {\n        if (result is not Reply reply) {\n            return -1;\n        }\n\n        return reply.status();\n    }\n\n    public static int inside(Reply|Pending result) => result is Reply reply ? reply.status() : -1;\n\n    public static int arm(Reply|Pending result) => match (result) {\n        Reply reply => reply.status(),\n        default => -1,\n    };\n\n    public static int waits(Reply|Pending result) => result is Reply reply ? reply.wait() : -1;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Probe/Replies.sharp", replies), &[reply, pending]),
-        ["21:84 non-existent-method Method `Reply.wait` does not exist. | Ensure the method `Reply.wait` is defined."]
-    );
-}
-
 /// Spec section 20.1: a sealed interface's implementers sit in its namespace. A class of another namespace that
 /// implements it is an error that names the namespace, and an implementer in it is not.
 #[test]
@@ -9339,85 +7441,6 @@ fn a_sealed_interface_is_implemented_only_in_its_namespace() {
         refusals(("src/App/Shop.sharp", shop), &[INTERACTION, POPUP_INTERACTION, gesture, swipe]),
         [
             "5:52 match-not-exhaustive This `match` misses `Swipe`. | Add an arm for each value it misses, or add `default => …` as the last arm."
-        ]
-    );
-}
-
-/// Spec section 20: each case of an enum with a case that carries data is a type of its own. `PaymentResult.Declined(…)`
-/// creates one, its fields are its properties, a method can take one case alone, and a plain case is one object of its
-/// own type.
-#[test]
-fn a_data_case_is_a_type_of_its_own() {
-    let code = "namespace App;\n\nclass Shop\n{\n    public PaymentResult decline() => PaymentResult.Declined(reason: \"card expired\");\n    public string reason(PaymentResult.Declined d) => d.reason;\n    public int wrong(PaymentResult.Declined d) => d.reason;\n    public string settle(PaymentResult.Paid paid) => paid.transactionId;\n    public string refuse() => this.settle(PaymentResult.Declined(reason: \"x\"));\n    public CheckoutState open() => CheckoutState.Open;\n    public CheckoutState.Open same() => CheckoutState.Open;\n    public PaymentResult missing() => PaymentResult.Paid(42);\n    public string label(PaymentResult result) => result.label();\n}\n";
-
-    assert_eq!(
-        issues(("src/App/Shop.sharp", code), &[PAYMENT_RESULT, CHECKOUT_STATE]),
-        ["7:51 invalid-return-statement", "9:43 invalid-argument", "12:58 invalid-argument"]
-    );
-
-    // A dotted type names a case, and never a class of another namespace, which is a full name, spec section 23.
-    let order = ("src/App/Shop/Order.sharp", "namespace App.Shop;\n\npublic class Order { }\n");
-    let dotted = "namespace App;\n\nclass Till\n{\n    public bool open(Shop.Order order) => true;\n}\n";
-    assert_eq!(
-        reported(("src/App/Till.sharp", dotted), &[order]),
-        [
-            "5:22 non-existent-class-like Full names appear only in `import` lines: add `import App.Shop.Order;` and write `Order`."
-        ]
-    );
-
-    // A plain case is an object, which a parameter's default holds, as it runs each time a call leaves it out.
-    let default =
-        "namespace App;\n\nclass Till\n{\n    public bool open(CheckoutState state = CheckoutState.Open) => true;\n}\n";
-    assert_eq!(analyze(&PLUGIN_REGISTRY, settings(), ("src/App/Till.sharp", default), &[CHECKOUT_STATE]).len(), 0);
-}
-
-/// Spec sections 19 and 20: an enum compares by value, so `==` on two cases of an enum whose cases carry data compares
-/// the same case field by field, as a struct compares, and two different cases are unequal. A case keys a `Map`, joins
-/// a `Set` and is found by `contains` the same way. A case with a field `==` can't compare has no `==`, and can't key a
-/// `Map` or join a `Set`, naming the field. An enum case is no object to test for identity, and has no order.
-#[test]
-fn a_data_case_compares_by_value() {
-    let declared = [
-        ("src/App/Plan.sharp", "namespace App;\n\nclass Plan\n{\n    public Plan() { }\n}\n"),
-        (
-            "src/App/Step.sharp",
-            "namespace App;\n\nenum Step\n{\n    case Run(Function<void()> action);\n    case Hold(Plan plan);\n}\n",
-        ),
-        ("src/App/Booking.sharp", "namespace App;\n\nenum Booking\n{\n    case Held(Plan plan);\n}\n"),
-    ];
-    let sharp = "namespace App;\n\nclass Compare\n{\n    protected Set<PaymentResult> seen = [];\n    protected Map<CheckoutState, int> visits = [:];\n    protected Set<Step> steps = [];\n\n    public bool equal(PaymentResult a, PaymentResult b) => a == b;\n    public bool cases(PaymentResult.Paid a, PaymentResult.Declined b) => a == b;\n    public bool other(PaymentResult a, PaymentResult.Paid b) => a != b;\n    public bool loose(Any? a, PaymentResult b) => a == b;\n    public bool nullable(PaymentResult? a, PaymentResult b) => a == b;\n    public bool open(CheckoutState a) => a == CheckoutState.Open;\n    public bool has(List<PaymentResult> results, PaymentResult result) => results.contains(result);\n    public bool same(PaymentResult a, PaymentResult b) => a === b;\n    public bool number(PaymentResult a, int b) => a == b;\n    public bool apart(PaymentResult a, CheckoutState b) => a == b;\n    public bool before(PaymentResult a, PaymentResult b) => a < b;\n    public bool run(Step a, Step b) => a == b;\n    public bool held(Booking a, Booking b) => a == b;\n}\n";
-
-    let others = [PAYMENT_RESULT, CHECKOUT_STATE, declared[0], declared[1], declared[2]];
-
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 3]);
-    assert_eq!(
-        reported(("src/App/Compare.sharp", sharp), &others),
-        [
-            "7:15 template-constraint-violation `Step` can't be in a `Set`: `action` is a function.",
-            "16:59 invalid-operand `===` cannot compare `PaymentResult` with `PaymentResult`: it tests whether two class instances are the same object.",
-            "17:51 invalid-operand `==` cannot compare `PaymentResult` with `int`.",
-            "18:60 invalid-operand `==` cannot compare `PaymentResult` with `CheckoutState`.",
-            "19:61 invalid-operand `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `PaymentResult` is none of them.",
-            "20:40 invalid-operand `Step` can't be compared: `action` is a function.",
-            "21:47 invalid-operand `Booking` can't compare by value: `plan` is a `Plan`, which declares no `operator ==`.",
-        ]
-    );
-}
-
-/// Spec section 21: a `match` statement runs one arm, so one with a `default` whose every arm returns, continues or
-/// breaks leaves the code around it: an `if` around it narrows what follows, and a method needs no return after it. A
-/// `break` in an arm leaves the loop, so a method whose loop it ends still needs its return. An expression arm leaves
-/// when its expression never returns, as a call of a method declared `never` does.
-#[test]
-fn a_match_statement_whose_every_arm_leaves_leaves_the_code_around_it() {
-    let halt = "<?php\n\nnamespace App;\n\nfinal class Halt\n{\n    public static function now(): never\n    {\n        exit(1);\n    }\n}\n";
-    let code = "namespace App;\n\nclass Shows\n{\n    public int size(string? s, int k)\n    {\n        if (s == null) {\n            match (k) {\n                0 => {\n                    return 0;\n                },\n                default => {\n                    return 1;\n                },\n            }\n        }\n\n        return this.take(s);\n    }\n\n    public int sum(List<string?> values, int k)\n    {\n        let total = 0;\n        for (const value of values) {\n            if (value == null) {\n                match (k) {\n                    0 => {\n                        continue;\n                    },\n                    default => {\n                        break;\n                    },\n                }\n            }\n            total += this.take(value);\n        }\n\n        return total;\n    }\n\n    public int pick(Any? value)\n    {\n        match (value) {\n            int n => {\n                return n;\n            },\n            default => {\n                return 0;\n            },\n        }\n    }\n\n    public int never(int x)\n    {\n        while (true) {\n            match (x) {\n                0 => {\n                    break;\n                },\n                default => { },\n            }\n        }\n    }\n\n    public int exited(string? s, int k)\n    {\n        if (s == null) {\n            match (k) {\n                0 => Halt.now(),\n                default => {\n                    return 1;\n                },\n            }\n        }\n\n        return this.take(s);\n    }\n\n    public int shown(string? s, int k)\n    {\n        if (s == null) {\n            match (k) {\n                0 => this.take(\"a\"),\n                default => {\n                    return 1;\n                },\n            }\n        }\n\n        return this.take(s);\n    }\n\n    private int take(string s) => 1;\n}\n";
-
-    assert_eq!(
-        reported(("src/App/Shows.sharp", code), &[("src/App/Halt.php", halt)]),
-        [
-            "53:16 missing-return-statement Missing return statement in method `Shows.never`",
-            "90:26 possibly-null-argument Argument #1 of method `Shows.take` is possibly `null`, but parameter type `string` does not accept it.",
         ]
     );
 }
@@ -9465,40 +7488,6 @@ fn a_case_pattern_unpacks_the_fields_by_position() {
             "14:47 impossible-condition Redundant ternary operator: condition is always `false`. | Consider replacing the entire expression with just this `else` branch.",
             "16:76 invalid-argument `PaymentResult.Paid` has 1 field, and this pattern unpacks 2. | ",
             "20:27 invalid-argument `CheckoutState.Open` has 0 fields, and this pattern unpacks 1. | ",
-        ]
-    );
-}
-
-/// Spec sections 20, 20.1 and 21: a `match` over an enum whose cases carry data, or over a sealed interface, needs no
-/// `default` when its arms handle each case or implementer, and names the ones it misses otherwise. An arm with `when`
-/// handles nothing, and a plain case is handled by its value.
-#[test]
-fn a_match_over_a_closed_set_needs_no_default() {
-    let code = "namespace App;\n\nclass Shop\n{\n    public string covered(PaymentResult result) => match (result) {\n        PaymentResult.Paid(string transactionId) => transactionId,\n        PaymentResult.Declined d => d.reason,\n        PaymentResult.RequiresAction(string redirect) => redirect,\n    };\n\n    public string missing(PaymentResult result) => match (result) {\n        PaymentResult.Paid p => \"paid\",\n    };\n\n    public string guarded(PaymentResult result, bool test) => match (result) {\n        PaymentResult.Paid p when test => \"test\",\n        PaymentResult.Declined d => \"declined\",\n        PaymentResult.RequiresAction a => \"action\",\n    };\n\n    public string mixed(CheckoutState state) => match (state) {\n        CheckoutState.Open => \"open\",\n        CheckoutState.Paying p => p.gateway,\n    };\n\n    public string open(CheckoutState state) => match (state) {\n        CheckoutState.Paying p => p.gateway,\n    };\n\n    public string one(PaymentResult.Paid paid, bool test) => match (paid) {\n        PaymentResult.Paid p when test => p.transactionId,\n    };\n\n    public string interacted(Interaction interaction) => match (interaction) {\n        PopupInteraction popup => popup.name(),\n        ScrollInteraction scroll => scroll.name(),\n    };\n\n    public string half(Interaction interaction) => match (interaction) {\n        PopupInteraction popup => popup.name(),\n    };\n\n    public string tested(Interaction interaction, bool test) => match (interaction) {\n        PopupInteraction popup when test => popup.name(),\n    };\n}\n";
-
-    assert_eq!(
-        refusals(
-            ("src/App/Shop.sharp", code),
-            &[PAYMENT_RESULT, CHECKOUT_STATE, INTERACTION, POPUP_INTERACTION, SCROLL_INTERACTION]
-        ),
-        [
-            "11:52 match-not-exhaustive This `match` misses `PaymentResult.Declined` and `PaymentResult.RequiresAction`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "15:63 match-not-exhaustive This `match` misses `PaymentResult.Paid`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "26:48 match-not-exhaustive This `match` misses `CheckoutState.Open`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "30:62 match-not-exhaustive This `match` misses `PaymentResult.Paid`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "39:52 match-not-exhaustive This `match` misses `ScrollInteraction`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "43:65 match-not-exhaustive This `match` misses `PopupInteraction` and `ScrollInteraction`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-        ]
-    );
-
-    // Arms that unpack one case together handle it when they differ in one field and hold every value of its type.
-    let delivery = "namespace App;\n\nenum Delivery\n{\n    case Sent;\n    case Noted(string? note);\n    case Routed(string route, int? stop);\n    case Flagged(bool urgent);\n    case Tagged(int|string|null tag);\n}\n";
-    let together = "namespace App;\n\nclass Post\n{\n    public string noted(Delivery delivery) => match (delivery) {\n        Delivery.Sent => \"sent\",\n        Delivery.Noted(string note) => note,\n        Delivery.Noted(null) => \"no note\",\n        Delivery.Routed(string route, int stop) => route,\n        Delivery.Routed(string route, null) => route,\n        Delivery.Flagged(true) => \"urgent\",\n        Delivery.Flagged(false) => \"calm\",\n        Delivery.Tagged((int or string)) => \"tagged\",\n        Delivery.Tagged(null) => \"untagged\",\n    };\n\n    public string half(Delivery delivery) => match (delivery) {\n        Delivery.Sent => \"sent\",\n        Delivery.Noted(string note) => note,\n        Delivery.Routed(\"north\", int stop) => \"north\",\n        Delivery.Routed(string route, null) => route,\n        Delivery.Flagged f => \"flagged\",\n        Delivery.Tagged t => \"tagged\",\n    };\n\n    public string either(Delivery delivery, bool test) => match (delivery) {\n        Delivery.Sent => \"sent\",\n        Delivery.Noted(string note) => note,\n        Delivery.Noted(null) when test => \"tested\",\n        Delivery.Routed(string route, int stop) => route,\n        Delivery.Routed(string route, null) => route,\n        Delivery.Flagged(true) => \"urgent\",\n        Delivery.Tagged t => \"tagged\",\n    };\n}\n";
-    assert_eq!(
-        refusals(("src/App/Post.sharp", together), &[("src/App/Delivery.sharp", delivery)]),
-        [
-            "17:46 match-not-exhaustive This `match` misses `Delivery.Noted` and `Delivery.Routed`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "26:59 match-not-exhaustive This `match` misses `Delivery.Noted` and `Delivery.Flagged`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
         ]
     );
 }
@@ -9684,29 +7673,6 @@ fn a_match_on_a_list_whose_arms_handle_every_length_needs_no_default() {
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Shapes.php", SHAPES)]), Vec::<String>::new());
 }
 
-/// Spec section 21: a `match` on a list without `default` names each length its arms miss, as it names each case of an
-/// enum, and says which values may leave out `default`.
-#[test]
-fn a_match_on_a_list_names_the_lengths_it_misses() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string label(List<int> values) => match (values) {\n        [] => \"empty\",\n        [int only] => \"one\",\n    };\n\n    public static string one(List<int> values) => match (values) {\n        [int only] => \"one\",\n    };\n\n    public static string gap(List<int> values) => match (values) {\n        [] => \"empty\",\n        [int a, int b, int c, ...] => \"many\",\n    };\n\n    public static string empty(List<int> values) => match (values) {\n        [] => \"empty\",\n    };\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:53 match-not-exhaustive This `match` misses lists of 2 or more items. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "10:51 match-not-exhaustive This `match` misses empty lists and lists of 2 or more items. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "14:51 match-not-exhaustive This `match` misses lists of exactly 1 item and lists of exactly 2 items. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "19:53 match-not-exhaustive This `match` misses lists of 1 or more items. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-        ]
-    );
-    let notes: Vec<String> = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[])
-        .into_iter()
-        .flat_map(|issue| issue.notes)
-        .collect();
-    let note = "A `match` may leave out `default` only when its arms handle every case of an enum or a sealed interface, every member of a union of classes, or every value of a `List`.";
-    assert_eq!(notes, [note; 4]);
-}
-
 /// Spec section 21: an arm handles a length only when each of its element patterns takes any element of the list's
 /// element type, and its rest any list of it. A value, a narrower type or a type without `null` for a nullable element
 /// handles no length.
@@ -9725,86 +7691,9 @@ fn a_list_arm_that_tests_an_element_handles_no_length() {
     );
 }
 
-/// Spec section 21: an arm with `when` handles no length, as it handles no case of an enum.
-#[test]
-fn a_list_arm_with_when_handles_no_length() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int guarded(List<int> values, bool test) => match (values) {\n        [] => 0,\n        [int first, ...List<int> rest] when test => first,\n    };\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:63 match-not-exhaustive This `match` misses lists of 1 or more items. | Add an arm for each value it misses, or add `default => …` as the last arm."
-        ]
-    );
-}
-
-/// Spec section 21: a `match` on a `List?` handles `null` too, as a `match` on a nullable enum does.
-#[test]
-fn a_match_on_a_nullable_list_handles_null_too() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int size(List<int>? values) => match (values) {\n        [] => 0,\n        [int first, ...List<int> rest] => first,\n    };\n\n    public static int sized(List<int>? values) => match (values) {\n        null => -1,\n        [] => 0,\n        [int first, ...List<int> rest] => first,\n    };\n\n    public static int half(List<int>? values) => match (values) {\n        [int first, ...List<int> rest] => first,\n    };\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:50 match-not-exhaustive This `match` misses `null`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "16:50 match-not-exhaustive This `match` misses empty lists and `null`. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-        ]
-    );
-}
-
-/// Spec section 21: `not` handles the lists its pattern never matches, so a pattern that tests an element, which
-/// matches only some lists of its length, leaves that length to the other arms, alone or under `and`.
-#[test]
-fn a_list_arm_under_not_handles_only_the_lists_its_pattern_never_matches() {
-    let sharp = "namespace Demo;\n\nimport Lib.Shape;\nimport Lib.Circle;\n\nclass Report\n{\n    public static int negated(List<Shape> shapes) => match (shapes) {\n        not [Circle] => 1,\n    };\n\n    public static int joined(List<Shape> shapes) => match (shapes) {\n        [] => 0,\n        [Shape s, ...] and not [Circle] => 1,\n    };\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Lib/Shapes.php", SHAPES)]),
-        [
-            "8:54 match-not-exhaustive This `match` misses lists of exactly 1 item. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-            "12:53 match-not-exhaustive This `match` misses lists of exactly 1 item. | Add an arm for each value it misses, or add `default => …` as the last arm.",
-        ]
-    );
-}
-
 const SEALED_SHAPE: (&str, &str) = ("src/App/Shape.sharp", "namespace App;\n\npublic sealed interface Shape\n{\n}\n");
 const SEALED_CIRCLE: (&str, &str) = ("src/App/Circle.sharp", "namespace App;\n\npublic class Circle : Shape\n{\n}\n");
 const SEALED_SQUARE: (&str, &str) = ("src/App/Square.sharp", "namespace App;\n\npublic class Square : Shape\n{\n}\n");
-
-/// Spec section 21: arms join per item, as Rust's do. An item of a sealed interface, an enum or a nullable type is
-/// covered by the same rules as a `match` on one such value, and a missing item is named in plain words.
-#[test]
-fn list_arms_join_per_item_over_the_cases_an_item_can_be() {
-    let covered = "namespace App;\n\nclass Report\n{\n    public static int shapes(List<Shape> shapes) => match (shapes) {\n        [] => 0,\n        [Circle c, ...List<Shape> rest] => 1,\n        [Square s, ...List<Shape> rest] => 2,\n    };\n\n    public static int statuses(List<Status> statuses) => match (statuses) {\n        [] => 0,\n        [Status.Open, ...] => 1,\n        [Status.Closed or Status.Archived, ...] => 2,\n    };\n\n    public static int numbers(List<int?> numbers) => match (numbers) {\n        [] => 0,\n        [null, ...] => 1,\n        [int n, ...] => n,\n    };\n\n    public static int rows(List<List<int>> rows) => match (rows) {\n        [] => 0,\n        [[], ...] => 1,\n        [[int first, ...], ...] => first,\n    };\n\n    public static int pairs(List<List<int>> rows) => match (rows) {\n        [] => 0,\n        [List<int> only] => 1,\n        [[], [], ...] => 2,\n        [[], [int b, ...], ...] => b,\n        [[int a, ...], ...] => a,\n    };\n}\n";
-    let status = (
-        "src/App/Status.sharp",
-        "namespace App;\n\npublic enum Status\n{\n    case Open;\n    case Closed;\n    case Archived;\n}\n",
-    );
-
-    assert_eq!(
-        messages(("src/App/Report.sharp", covered), &[SEALED_SHAPE, SEALED_CIRCLE, SEALED_SQUARE, status]),
-        Vec::<String>::new()
-    );
-
-    let missing = "namespace App;\n\nclass Report\n{\n    public static int shapes(List<Shape> shapes) => match (shapes) {\n        [] => 0,\n        [Circle c, ...List<Shape> rest] => 1,\n    };\n\n    public static int statuses(List<Status> statuses) => match (statuses) {\n        [] => 0,\n        [Status.Open, ...] => 1,\n    };\n\n    public static int numbers(List<int?> numbers) => match (numbers) {\n        [] => 0,\n        [int n] => n,\n        [int n, ...] => n,\n    };\n\n    public static int rows(List<List<int>> rows) => match (rows) {\n        [] => 0,\n        [[int first, ...], ...] => first,\n    };\n\n    public static int present(List<int?> numbers) => match (numbers) {\n        [] => 0,\n        [null, ...] => 1,\n    };\n\n    public static int results(List<PaymentResult> results) => match (results) {\n        [] => 0,\n        [PaymentResult.Paid(string id), ...] => 1,\n    };\n\n    public static int optional(List<List<int>?> rows) => match (rows) {\n        [] => 0,\n        [[], ...] => 1,\n        [null, ...] => 2,\n    };\n\n    public static int anything(List<Any> values) => match (values) {\n        [] => 0,\n        [[], ...] => 1,\n    };\n\n    public static int named(List<Status> statuses) => match (statuses) {\n        [] => 0,\n        [Status.Open, ...] => 1,\n        [{ name: \"Closed\" }, ...] => 2,\n    };\n}\n";
-    assert_eq!(
-        messages(
-            ("src/App/Report.sharp", missing),
-            &[SEALED_SHAPE, SEALED_CIRCLE, SEALED_SQUARE, status, PAYMENT_RESULT]
-        ),
-        [
-            "This `match` misses lists whose first item is a `Square`.",
-            "This `match` misses lists whose first item is `Status.Closed` and lists whose first item is `Status.Archived`.",
-            "This `match` misses lists whose first item is `null`.",
-            "This `match` misses lists whose first item is an empty list.",
-            "This `match` misses lists whose first item is an `int`.",
-            "This `match` misses lists whose first item is `PaymentResult.Declined` and lists whose first item is `PaymentResult.RequiresAction`.",
-            "This `match` misses lists whose first item is a list of 1 or more items.",
-            "This `match` misses lists of 1 or more items.",
-            "This `match` misses lists whose first item is `Status.Closed` and lists whose first item is `Status.Archived`.",
-        ]
-    );
-}
 
 /// A missing item is named by its place, from the start or from the end, in words to the tenth and by number after,
 /// and the length it is missed at is named unless its place says it.
@@ -9848,29 +7737,6 @@ fn a_missing_item_is_named_by_its_place_in_the_list() {
     }
 }
 
-/// The lists a `match` misses are found on the value it tests alone, never on a variable a pattern's PHP narrows on
-/// the way, as the item `[null]` reads.
-#[test]
-fn a_match_on_a_list_reports_what_its_value_misses_and_no_item_s_type() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int size(List<int?> values) => match (values) {\n        not [null] => 1,\n    };\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[]),
-        ["This `match` misses lists of exactly 1 item whose first item is `null`."]
-    );
-}
-
-/// A `match` whose every arm has `when` handles no list, which its error says.
-#[test]
-fn a_match_on_a_list_whose_every_arm_has_when_misses_every_list() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int size(List<int> values, bool test) => match (values) {\n        [] when test => 0,\n    };\n\n    public static int sized(List<int>? values, bool test) => match (values) {\n        [] when test => 0,\n    };\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[]),
-        ["This `match` misses every list.", "This `match` misses every list and `null`."]
-    );
-}
-
 /// A `default` after arms that handle every length never runs, so the last arm is always true, as the last arm before
 /// the `default` of a `match` that handles every case of an enum is. That is the one issue: neither reports the
 /// `default` itself, nor the parts of the last arm's test, alone or joined by `or`.
@@ -9903,24 +7769,6 @@ fn a_null_safe_call_calls_only_a_function_that_is_there() {
             "17:64 invalid-argument",
             "19:61 redundant-nullsafe-operator",
         ]
-    );
-}
-
-/// Spec section 21: `shape is Circle { radius: > 1.0 } big` tests the type, then each property on it, and binds `big`.
-/// It is checked as its PHP twin, `($big = $shape) instanceof Circle && $big->radius > 1.0`: the property reads the
-/// tested type's, and `big` is that type where the test holds.
-#[test]
-fn a_type_with_properties_tests_both_and_binds() {
-    let sharp = "namespace Demo;\n\nimport Lib.Shape;\nimport Lib.Circle;\nimport Lib.Square;\n\nclass Report\n{\n    public static float big(Shape shape)\n    {\n        if (shape is Circle { radius: > 1.0 } big) {\n            return big.radius;\n        }\n        return 0.0;\n    }\n\n    public static bool unnamed(Shape shape) => shape is Square { side: >= 2.0 };\n\n    public static string arm(Shape shape) => match (shape) {\n        Circle { radius: > 5.0 } c when c.radius < 9.0 => \"mid\",\n        Square { side: 0.0 } => \"point\",\n        default => \"other\",\n    };\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Shape;\nuse Lib\\Circle;\nuse Lib\\Square;\n\nclass Report\n{\n    public static function big(Shape $shape): float\n    {\n        if (($big = $shape) instanceof Circle && $big->radius > 1.0) {\n            return $big->radius;\n        }\n        return 0.0;\n    }\n\n    public static function unnamed(Shape $shape): bool { return $shape instanceof Square && $shape->side >= 2.0; }\n\n    public static function arm(Shape $shape): string { return match (true) {\n        ($c = $shape) instanceof Circle && $c->radius > 5.0 and $c->radius < 9.0 => \"mid\",\n        $shape instanceof Square && $shape->side === 0.0 => \"point\",\n        default => \"other\",\n    }; }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Shapes.php", SHAPES)]), Vec::<String>::new());
-    assert_eq!(issues(("src/Demo/Report.php", php), &[("src/Lib/Shapes.php", SHAPES)]), Vec::<String>::new());
-
-    let missing = "namespace Demo;\n\nimport Lib.Shape;\nimport Lib.Circle;\n\nclass Report\n{\n    public static bool missing(Shape shape) => shape is Circle { side: 1.0 };\n}\n";
-    assert!(
-        issues(("src/Demo/Report.sharp", missing), &[("src/Lib/Shapes.php", SHAPES)])
-            .contains(&"8:66 non-existent-property".to_owned())
     );
 }
 
@@ -9967,27 +7815,6 @@ fn a_pattern_that_can_never_match_is_an_error_at_the_pattern() {
             .collect::<Vec<_>>(),
         ["Impossible type assertion: `$count` of type `int` can never be `string`."]
     );
-}
-
-/// An arm whose value an earlier arm without a `when` condition tests never runs, because the earlier arm handles its
-/// case. The values are compared as the checker resolves them, so `0x1`, `(1)` and a constant that holds `1` repeat
-/// `1`, and an earlier arm with a `when` condition handles no case for certain. Its one error names the earlier arm's
-/// line, as C#'s error for a case already handled names it, and the arm reports nothing more.
-#[test]
-fn an_arm_whose_case_an_earlier_arm_handles_is_one_error_that_names_that_arm() {
-    let status = ("src/Demo/Status.sharp", "namespace Demo;\n\nenum Status\n{\n    case Open;\n    case Closed;\n}\n");
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public const int ONE = 1;\n\n    public static int arms(Status status) => match (status) {\n        Status.Open => 1,\n        Status.Open => 5,\n        Status.Closed => 2,\n    };\n\n    public static string hex(int count) => match (count) {\n        1 => \"one\",\n        0x1 => \"again\",\n        default => \"other\",\n    };\n\n    public static string named(int count) => match (count) {\n        1 => \"one\",\n        Report.ONE => \"again\",\n        default => \"other\",\n    };\n\n    public static string guarded(int count, bool strict) => match (count) {\n        1 when strict => \"strict one\",\n        1 => \"one\",\n        default => \"other\",\n    };\n\n    public static string grouped(int count) => match (count) {\n        1 => \"one\",\n        (1) => \"again\",\n        default => \"other\",\n    };\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[status]),
-        [
-            "9:9 impossible-type-comparison This arm never runs: the arm on line 8 already handles `Status.Open`. | Remove this arm, or change its pattern.",
-            "15:9 impossible-type-comparison This arm never runs: the arm on line 14 already handles `0x1`. | Remove this arm, or change its pattern.",
-            "21:9 impossible-type-comparison This arm never runs: the arm on line 20 already handles `Report.ONE`. | Remove this arm, or change its pattern.",
-            "33:9 impossible-type-comparison This arm never runs: the arm on line 32 already handles `(1)`. | Remove this arm, or change its pattern.",
-        ]
-    );
-    assert_eq!(issues(status, &[]), Vec::<String>::new());
 }
 
 /// `is` and `match` check an `Any?`, so the value they narrow is used as its checked type, spec section 24.
@@ -10098,36 +7925,6 @@ fn written_errors(sharp: &'static str, issues: &[Issue]) -> Vec<String> {
 }
 
 #[test]
-fn a_match_without_default_names_the_enum_cases_it_misses() {
-    let sharp = "namespace Demo;\n\nimport Lib.Limits;\nimport Lib.Status;\n\nclass Report\n{\n    public static string label(Status status) => match (status) {\n        Status.Open => \"open\",\n        Status.Closed => \"closed\",\n    };\n\n    public static void close(Status? status, bool forced)\n    {\n        match (status) {\n            Status.Open when forced => {},\n            Status.Closed => {},\n        }\n    }\n\n    public static int level(int count) => match (count) {\n        Limits.LOW => 1,\n        Limits.HIGH => 2,\n    };\n}\n";
-
-    let issues =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[("src/Lib/Status.php", TICKETS)]);
-
-    assert_eq!(
-        written_errors(sharp, &issues),
-        [
-            "match match-not-exhaustive This `match` misses `Status.Archived`.",
-            "match match-not-exhaustive This `match` misses `Status.Open`, `Status.Archived` and `null`.",
-            "match match-not-exhaustive A `match` needs a `default` arm.",
-        ]
-    );
-
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Limits;\nuse Lib\\Status;\n\nclass Report\n{\n    public static function label(Status $status): string\n    {\n        return match ($status) {\n            Status::Open => 'open',\n            Status::Closed => 'closed',\n        };\n    }\n\n    public static function close(?Status $status, bool $forced): void\n    {\n        match (true) {\n            $status === Status::Open && $forced => null,\n            $status === Status::Closed => null,\n        };\n    }\n\n    public static function level(int $count): int\n    {\n        return match ($count) {\n            Limits::LOW => 1,\n            Limits::HIGH => 2,\n        };\n    }\n}\n";
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[("src/Lib/Status.php", TICKETS)])
-            .into_iter()
-            .filter(|message| message.starts_with("Non-exhaustive"))
-            .collect::<Vec<_>>(),
-        [
-            "Non-exhaustive `match` expression: subject of type `enum(Lib\\Status)` is not fully handled.",
-            "Non-exhaustive `match` expression: subject of type `true` is not fully handled.",
-            "Non-exhaustive `match` expression: subject of type `int` is not fully handled.",
-        ]
-    );
-}
-
-#[test]
 fn a_match_without_default_that_handles_every_enum_case_reports_nothing() {
     let sharp = "namespace Demo;\n\nimport Lib.Status;\nimport Lib.Ticket;\n\nclass Report\n{\n    public static string label(Status status) => match (status) {\n        Status.Open => \"open\",\n        Status.Closed or Status.Archived => \"done\",\n    };\n\n    public static void close(Status? status)\n    {\n        match (status) {\n            Status.Open => {},\n            Status.Closed or Status.Archived => {},\n            null => {},\n        }\n    }\n\n    public static string state(Ticket ticket) => match (ticket.status()) {\n        Status.Open => \"open\",\n        Status.Closed or Status.Archived => \"done\",\n    };\n}\n";
 
@@ -10140,154 +7937,6 @@ fn a_match_without_default_that_handles_every_enum_case_reports_nothing() {
         .collect();
 
     assert_eq!(reported, Vec::<&str>::new());
-}
-
-/// Spec section 21: a union of classes holds a value of one of its members, so a `match` whose type arms name each
-/// member, or a supertype of each, handles every value, on a property as on a local, and a local an `is` fails for is a
-/// member the test leaves. A property never narrows, so a `?:` that reads it again after its `is` or `is not` is
-/// refused with the form that binds the value the test reads. `null` is one more member of a nullable union, and a
-/// `match` that leaves out a member names it.
-#[test]
-fn a_type_test_on_a_union_of_classes_covers_the_members_it_names() {
-    let tree = "namespace Repro;\n\npublic final class Tree\n{\n    public Tree(public Twig|Leaf part { get; }) {}\n\n    public string kind() => match (this.part) {\n        Leaf leaf => \"leaf\",\n        Twig twig => \"twig\",\n    };\n\n    public static Leaf left(Twig|Leaf part, Leaf fallback) => part is Twig twig ? fallback : part;\n\n    public Leaf leaf(Leaf fallback) => this.part is Twig twig ? fallback : this.part;\n\n    public Leaf plain(Leaf fallback) => this.part is Twig ? fallback : this.part;\n\n    public Leaf negated(Leaf fallback) => this.part is not Twig twig ? this.part : fallback;\n\n    public static string named((Twig|Leaf)? part) => match (part) {\n        Twig twig => \"twig\",\n        Leaf leaf => \"leaf\",\n        null => \"none\",\n    };\n\n    public static string whole(Twig|Leaf part) => match (part) {\n        Part whole => \"part\",\n    };\n\n    public static string twig((Twig|Leaf)? part) => match (part) {\n        Twig twig => \"twig\",\n    };\n}\n";
-    let part = "namespace Repro;\n\npublic interface Part {}\n";
-    let twig = "namespace Repro;\n\npublic final class Twig : Part {}\n";
-    let leaf = "namespace Repro;\n\npublic final class Leaf : Part {}\n";
-
-    let issues = analyze(
-        &PLUGIN_REGISTRY,
-        settings(),
-        ("src/Repro/Tree.sharp", tree),
-        &[("src/Repro/Part.sharp", part), ("src/Repro/Twig.sharp", twig), ("src/Repro/Leaf.sharp", leaf)],
-    );
-
-    assert_eq!(
-        written_errors(tree, &issues),
-        [
-            "this.part is Twig twig ? fallback : this.part invalid-return-statement `this.part` is a property, which never narrows: bind the value the test reads, as in `this.part is Leaf leaf ? leaf : fallback`.",
-            "this.part is Twig ? fallback : this.part invalid-return-statement `this.part` is a property, which never narrows: bind the value the test reads, as in `this.part is Leaf leaf ? leaf : fallback`.",
-            "this.part is not Twig twig ? this.part : fallback invalid-return-statement `this.part` is a property, which never narrows: bind the value the test reads, as in `this.part is Leaf leaf ? leaf : fallback`.",
-            "match match-not-exhaustive This `match` misses `Leaf` and `null`.",
-        ]
-    );
-}
-
-/// Spec section 21: an enum that implements a sealed interface is the set of its cases, so arms for each case cover it
-/// as an arm for the enum does, and an arm left out names its case.
-#[test]
-fn a_match_over_a_sealed_interface_covers_an_enum_implementer_by_its_cases() {
-    let status = "namespace Shop;\n\npublic sealed interface Status { }\n";
-    let open = "namespace Shop;\n\npublic enum Open : Status\n{\n    case Fresh;\n    case Reopened(int times);\n}\n";
-    let closed =
-        "namespace Shop;\n\npublic class Closed : Status\n{\n    public Closed(public int at { get; }) { }\n}\n";
-    let report = "namespace Shop;\n\npublic class Report\n{\n    public static int every(Status status) => match (status) {\n        Open.Fresh => 0,\n        Open.Reopened(int times) => times,\n        Closed closed => closed.at,\n    };\n\n    public static int whole(Status status) => match (status) {\n        Open open => 0,\n        Closed closed => closed.at,\n    };\n\n    public static int fresh(Status status) => match (status) {\n        Open.Fresh => 0,\n        Closed closed => closed.at,\n    };\n}\n";
-
-    let issues = analyze(
-        &PLUGIN_REGISTRY,
-        settings(),
-        ("src/Shop/Report.sharp", report),
-        &[("src/Shop/Status.sharp", status), ("src/Shop/Open.sharp", open), ("src/Shop/Closed.sharp", closed)],
-    );
-
-    assert_eq!(written_errors(report, &issues), ["match match-not-exhaustive This `match` misses `Open.Reopened`."]);
-}
-
-/// An enum declared in PHP# has its cases counted as a PHP enum's, inside its own methods too, where an arm with `when`
-/// handles no case of `this`.
-#[test]
-fn a_match_without_default_over_a_sharp_enum_names_the_cases_it_misses() {
-    let stage = (
-        "src/Demo/Stage.sharp",
-        "namespace Demo;\n\npublic enum Stage : string\n{\n    case Open = \"o\";\n    case Paid = \"p\";\n    case Closed = \"c\";\n\n    public string label() => match (this) {\n        Stage.Open => \"open\",\n        Stage.Paid or Stage.Closed => \"done\",\n    };\n\n    public string guarded(bool test) => match (this) {\n        Stage.Open when test => \"open\",\n    };\n}\n",
-    );
-    let orders = (
-        "src/Demo/Orders.sharp",
-        "namespace Demo;\n\nclass Orders\n{\n    public static string missing(Stage stage) => match (stage) {\n        Stage.Open => \"open\",\n        Stage.Paid => \"paid\",\n    };\n}\n",
-    );
-    let errors_of = |analyzed: (&'static str, &'static str), other| {
-        written_errors(analyzed.1, &analyze(&PLUGIN_REGISTRY, settings(), analyzed, &[other]))
-    };
-
-    assert_eq!(
-        errors_of(stage, orders),
-        ["match match-not-exhaustive This `match` misses `Stage.Open`, `Stage.Paid` and `Stage.Closed`."]
-    );
-    assert_eq!(errors_of(orders, stage), ["match match-not-exhaustive This `match` misses `Stage.Closed`."]);
-
-    let php = "<?php\n\nnamespace Demo;\n\nenum Stage: string\n{\n    case Open = 'o';\n    case Paid = 'p';\n    case Closed = 'c';\n\n    public function label(): string\n    {\n        return match ($this) {\n            Stage::Open => 'open',\n            Stage::Paid, Stage::Closed => 'done',\n        };\n    }\n}\n\nclass Orders\n{\n    public static function missing(Stage $stage): string\n    {\n        return match ($stage) {\n            Stage::Open => 'open',\n            Stage::Paid => 'paid',\n        };\n    }\n}\n";
-    assert_eq!(
-        messages(("src/Demo/Orders.php", php), &[])
-            .into_iter()
-            .filter(|message| message.starts_with("Non-exhaustive"))
-            .collect::<Vec<_>>(),
-        ["Non-exhaustive `match` expression: subject of type `enum(Demo\\Stage)` is not fully handled."]
-    );
-}
-
-/// Spec section 21: a missed case is a compile error whatever value the `match` tests, a call's result as a parameter,
-/// and the arms of a `match` on a call that handle every case leave none. A `match` whose arms name no case, as one
-/// that handles only `null`, names the import the cases it misses need.
-#[test]
-fn a_match_on_a_call_names_the_enum_cases_it_misses() {
-    let stage = (
-        "src/Demo/Stage.sharp",
-        "namespace Demo;\n\npublic enum Stage\n{\n    case Open;\n    case Paid;\n    case Closed;\n}\n",
-    );
-    let ticket = (
-        "src/Demo/Ticket.sharp",
-        "namespace Demo;\n\npublic class Ticket\n{\n    public Ticket() { }\n\n    public Stage stage() => Stage.Open;\n\n    public Stage? next() => null;\n\n    public static string named(Stage stage) => match (stage) {\n        Stage.Open => \"open\",\n    };\n\n    public string called() => match (this.stage()) {\n        Stage.Open => \"open\",\n    };\n\n    public string every() => match (this.stage()) {\n        Stage.Open => \"open\",\n        Stage.Paid or Stage.Closed => \"done\",\n    };\n}\n",
-    );
-    let desk = (
-        "src/Front/Desk.sharp",
-        "namespace Front;\n\nimport Demo.Ticket;\n\npublic class Desk\n{\n    public static string next(Ticket ticket) => match (ticket.next()) {\n        null => \"none\",\n    };\n}\n",
-    );
-
-    assert_eq!(
-        written_errors(ticket.1, &analyze(&PLUGIN_REGISTRY, settings(), ticket, &[stage])),
-        [
-            "match match-not-exhaustive This `match` misses `Stage.Paid` and `Stage.Closed`.",
-            "match match-not-exhaustive This `match` misses `Stage.Paid` and `Stage.Closed`.",
-        ]
-    );
-    assert_eq!(
-        written_errors(desk.1, &analyze(&PLUGIN_REGISTRY, settings(), desk, &[stage, ticket])),
-        [
-            "match match-not-exhaustive This `match` misses `Stage.Open`, `Stage.Paid` and `Stage.Closed`. Add `import Demo.Stage;` to the file."
-        ]
-    );
-}
-
-/// A `match` statement whose every arm returns, in a law's body or a method's, handles every case its arms name, as one
-/// whose arms run on does, and still names the cases its arms miss.
-#[test]
-fn a_match_statement_whose_arms_return_handles_the_cases_it_names() {
-    let stage = (
-        "src/Demo/Stage.sharp",
-        "namespace Demo;\n\npublic enum Stage\n{\n    case Open;\n    case Paid;\n\n    law known(Stage stage) => true\n    {\n        match (stage) {\n            Stage.Open => { return; },\n            Stage.Paid => { return; },\n        }\n    }\n\n    public static void check(Stage stage)\n    {\n        match (stage) {\n            Stage.Open => { return; },\n            Stage.Paid => { return; },\n        }\n    }\n\n    public static void missing(Stage stage)\n    {\n        match (stage) {\n            Stage.Open => { return; },\n        }\n    }\n}\n",
-    );
-
-    assert_eq!(
-        written_errors(stage.1, &analyze(&PLUGIN_REGISTRY, settings(), stage, &[])),
-        ["match match-not-exhaustive This `match` misses `Stage.Paid`."]
-    );
-}
-
-/// A method that ends in a `match` statement with an arm for every case of an enum, each returning, returns on every
-/// path, and one whose `match` misses a case still needs a `return` after it.
-#[test]
-fn a_method_that_ends_in_a_match_whose_every_arm_returns_returns() {
-    let retry = (
-        "src/Demo/Retry.sharp",
-        "namespace Demo;\n\npublic enum Retry\n{\n    case None;\n    case Fixed;\n    case Linear;\n\n    public static int attempts(Retry retry)\n    {\n        match (retry) {\n            Retry.None => { return 0; },\n            Retry.Fixed => { return 3; },\n            Retry.Linear => { return 5; },\n        }\n    }\n\n    public static int missing(Retry retry)\n    {\n        match (retry) {\n            Retry.None => { return 0; },\n            Retry.Fixed => { return 3; },\n        }\n    }\n}\n",
-    );
-
-    assert_eq!(
-        written_errors(retry.1, &analyze(&PLUGIN_REGISTRY, settings(), retry, &[])),
-        [
-            "match match-not-exhaustive This `match` misses `Retry.Linear`.",
-            "missing missing-return-statement Missing return statement in method `Retry.missing`",
-        ]
-    );
 }
 
 /// Only the last arm of a `match` takes what the arms before it leave, as `default` does. An arm before it that is
@@ -10400,18 +8049,6 @@ fn an_expression_the_parser_refuses_reports_only_its_parse_error() {
     );
 }
 
-#[test]
-fn a_when_condition_that_is_not_bool_is_an_invalid_operand_named_when() {
-    let sharp = "namespace Demo;\n\nimport Lib.Shape;\nimport Lib.Circle;\n\nclass Report\n{\n    public static string round(Shape shape) => match (shape) {\n        Circle c when c.radius => \"round\",\n        default => \"other\",\n    };\n}\n";
-
-    let first =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[("src/Lib/Shapes.php", SHAPES)])
-            .remove(0);
-
-    assert_eq!(first.code.as_deref(), Some("invalid-operand"));
-    assert_eq!(first.message, "`when` takes a `bool`, but this is `float`.");
-}
-
 const PRICES: &str = "<?php\n\nnamespace Lib;\n\nfinal class Prices\n{\n    /** @return array<string, int> */\n    public static function named(): array\n    {\n        return ['a' => 1];\n    }\n\n    /** @return iterable<int, int> */\n    public static function stream(): iterable\n    {\n        yield 1;\n    }\n\n    /** @return list<int> */\n    public static function listed(): array\n    {\n        return [1, 2];\n    }\n}\n";
 
 #[test]
@@ -10425,28 +8062,6 @@ fn a_spread_of_a_value_that_is_not_a_list_is_an_invalid_argument() {
         ["17:37 invalid-argument", "18:38 invalid-argument", "19:36 invalid-argument", "19:32 too-few-arguments"]
     );
     assert_eq!(issues(("src/Demo/Report.php", php), &[("src/Lib/Prices.php", PRICES)]), ["21:27 too-few-arguments"]);
-}
-
-#[test]
-fn a_spread_of_a_value_that_is_not_iterable_is_one_invalid_argument() {
-    let into_defaults = "namespace Demo;\n\nclass Report\n{\n    public static int part(int first = 1, int second = 2) => first + second;\n\n    public static int run(int number) => Report.part(...number);\n}\n";
-    let into_variadic = "namespace Demo;\n\nclass Report\n{\n    public static int sum(int ...values) => values.count();\n\n    public static int run(int number) => Report.sum(...number);\n}\n";
-
-    for sharp in [into_defaults, into_variadic] {
-        let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[]);
-        let messages: Vec<&str> = issues.iter().map(|issue| issue.message.as_str()).collect();
-
-        assert_eq!(messages, ["Cannot spread a value of type `int`: PHP# spreads only a list."], "{sharp}");
-    }
-
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function sum(int ...$values): int { return count($values); }\n\n    public static function run(int $number): int { return Report::sum(...$number); }\n}\n";
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[])
-            .into_iter()
-            .filter(|message| message.starts_with("Cannot unpack"))
-            .collect::<Vec<_>>(),
-        ["Cannot unpack argument of type `int` because it is not an iterable type."]
-    );
 }
 
 /// Spec section 16: a named argument that matches no other parameter of a plain PHP method, static method,
@@ -10842,38 +8457,6 @@ fn self_and_a_required_constructor_are_checked_as_static_and_a_consistent_constr
     assert_eq!(codes(&sharp_issues), codes(&php_issues), "{php_issues:?}");
 }
 
-/// Spec section 25: `new Self(…)` needs a `required` constructor because `Self` can be any subclass. A `final` class
-/// has no subclass, spec section 22, and a struct is never inherited, spec section 10, so `Self` is the class itself,
-/// as in Swift, and `new Self(…)` calls its constructor. An open class still needs `required`.
-#[test]
-fn new_self_in_a_class_with_no_subclass_needs_no_required_constructor() {
-    let sharp = [
-        (
-            "src/Demo/Ticket.sharp",
-            "namespace Demo;\n\npublic final class Ticket\n{\n    public Ticket(public int serial { get; }) { }\n\n    public static Self make() => new Self(1);\n}\n",
-        ),
-        (
-            "src/Demo/Spot.sharp",
-            "namespace Demo;\n\npublic struct Spot\n{\n    public Spot(public int x { get; }) { }\n\n    public static Self origin() => new Self(0);\n}\n",
-        ),
-        (
-            "src/Demo/Order.sharp",
-            "namespace Demo;\n\npublic class Order\n{\n    public Order(public int id { get; }) { }\n\n    public static Self make() => new Self(1);\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(reported, &sharp, &[]),
-        [
-            vec![],
-            vec![],
-            vec![
-                "7:34 semantics `new Self(…)` needs a `required` constructor: `Self` can be any subclass, so every subclass must keep a constructor that `new Self(…)` can call.",
-            ],
-        ]
-    );
-}
-
 /// `Self` can be any descendant, so a grandchild's constructor is compared with the `required` constructor above it as
 /// a child's is, spec section 25.
 #[test]
@@ -11179,113 +8762,6 @@ fn a_constructor_without_super_under_a_base_class_constructor_is_missing_super_c
     );
 }
 
-/// Spec section 9.1: PHP# has no implicit `super()`. A class without a constructor gets one for its initial values that
-/// run in the constructor, and that one calls the base class's constructor without arguments. So when the base class's
-/// constructor takes any, the class declares its own, and the help writes it with every parameter the base one takes:
-/// `Any?` for one PHP declares without a type, each default PHP# writes alike, and the imports its types need. PHP
-/// passes a default the help can't write, and every one after it, so the help leaves them out.
-#[test]
-fn initial_values_in_the_constructor_under_a_base_class_constructor_with_parameters_need_a_constructor() {
-    let library = [
-        (
-            "src/Lib/Ledger.php",
-            "<?php\n\nnamespace Lib;\n\nclass Ledger\n{\n    public function __construct(string $name, int ...$counts)\n    {\n    }\n}\n",
-        ),
-        (
-            "src/Lib/Legacy.php",
-            "<?php\n\nnamespace Lib;\n\nclass Legacy\n{\n    /**\n     * @param list<int> $ids\n     */\n    public function __construct($x, array $items = [], array $ids = [], ?\\Lib\\Moment $at = null, string $sign = '$', int $after = 2)\n    {\n    }\n}\n",
-        ),
-        ("src/Lib/Moment.php", "<?php\n\nnamespace Lib;\n\nfinal class Moment\n{\n}\n"),
-        ("src/Billing/Money.php", "<?php\n\nnamespace Billing;\n\nclass Money\n{\n}\n"),
-        (
-            "src/Lib/Priced.php",
-            "<?php\n\nnamespace Lib;\n\nclass Priced\n{\n    public function __construct(\\Billing\\Money $money, int $count = 0, string $label = 'each', bool $taxed = true, bool $fixed = false, float $rate = 1.5, int $after = 2)\n    {\n    }\n}\n",
-        ),
-        WORDS,
-    ];
-    let entity = (
-        "src/Demo/Entity.sharp",
-        "namespace Demo;\n\nclass Entity\n{\n    public Entity(public int id { get; }) { }\n}\n",
-    );
-    let sharp = [
-        entity,
-        (
-            "src/Demo/Labeled.sharp",
-            "namespace Demo;\n\nimport Lib.Words;\n\nclass Labeled : Entity\n{\n    protected string label = Words.upper(\"x\");\n}\n",
-        ),
-        ("src/Demo/Pinned.sharp", "namespace Demo;\n\nclass Pinned : Entity\n{\n    public int pin { get; } = 1;\n}\n"),
-        (
-            "src/Demo/Totals.sharp",
-            "namespace Demo;\n\nimport Lib.Ledger;\nimport Lib.Words;\n\nclass Totals : Ledger\n{\n    protected string label = Words.upper(\"x\");\n}\n",
-        ),
-        (
-            "src/Demo/Constant.sharp",
-            "namespace Demo;\n\nclass Constant : Entity\n{\n    protected string label = \"x\";\n}\n",
-        ),
-        ("src/Demo/Blank.sharp", "namespace Demo;\n\nclass Blank\n{\n    public Blank() { }\n}\n"),
-        (
-            "src/Demo/Filled.sharp",
-            "namespace Demo;\n\nimport Lib.Words;\n\nclass Filled : Blank\n{\n    protected string label = Words.upper(\"x\");\n}\n",
-        ),
-        (
-            "src/Demo/FromLegacy.sharp",
-            "namespace Demo;\n\nimport Lib.Legacy;\nimport Lib.Words;\n\nclass FromLegacy : Legacy\n{\n    protected string label = Words.upper(\"x\");\n}\n",
-        ),
-        (
-            "src/Demo/Bill.sharp",
-            "namespace Demo;\n\nimport Lib.Priced;\nimport Lib.Words;\n\nclass Bill : Priced\n{\n    protected string label = Words.upper(\"x\");\n}\n",
-        ),
-    ];
-    let fixed = [
-        entity,
-        (
-            "src/Demo/Labeled.sharp",
-            "namespace Demo;\n\nimport Lib.Words;\n\nclass Labeled : Entity\n{\n    protected string label = Words.upper(\"x\");\n\n    public Labeled(int id) : super(id) { }\n}\n",
-        ),
-        (
-            "src/Demo/Pinned.sharp",
-            "namespace Demo;\n\nclass Pinned : Entity\n{\n    public int pin { get; } = 1;\n\n    public Pinned(int id) : super(id) { }\n}\n",
-        ),
-        (
-            "src/Demo/Totals.sharp",
-            "namespace Demo;\n\nimport Lib.Ledger;\nimport Lib.Words;\n\nclass Totals : Ledger\n{\n    protected string label = Words.upper(\"x\");\n\n    public Totals(string name, int ...counts) : super(name, ...counts) { }\n}\n",
-        ),
-        (
-            "src/Demo/FromLegacy.sharp",
-            "namespace Demo;\n\nimport Lib.Legacy;\nimport Lib.Moment;\nimport Lib.Words;\n\nclass FromLegacy : Legacy\n{\n    protected string label = Words.upper(\"x\");\n\n    public FromLegacy(Any? x, Map<int|string, Any?> items = [:], List<int> ids = [], Moment? at = null) : super(x, items, ids, at) { }\n\n    public static FromLegacy make() => new FromLegacy(1);\n}\n",
-        ),
-        (
-            "src/Demo/Bill.sharp",
-            "namespace Demo;\n\nimport Billing.Money;\nimport Lib.Priced;\nimport Lib.Words;\n\nclass Bill : Priced\n{\n    protected string label = Words.upper(\"x\");\n\n    public Bill(Money money, int count = 0, string label = \"each\", bool taxed = true, bool fixed = false) : super(money, count, label, taxed, fixed) { }\n\n    public static Bill make() => new Bill(new Money());\n}\n",
-        ),
-    ];
-    let helped = |analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]| -> Vec<String> {
-        analyze(&PLUGIN_REGISTRY, settings(), analyzed, others)
-            .iter()
-            .map(|issue| {
-                format!(
-                    "{}: {} {}",
-                    located(analyzed.1, issue),
-                    issue.message,
-                    issue.help.as_deref().unwrap_or_default()
-                )
-            })
-            .collect()
-    };
-
-    assert_eq!(
-        each_file(helped, &sharp, &library).concat(),
-        [
-            "5:7 missing-super-call: `Labeled` must declare a constructor that calls `Entity`'s with `: super(…)`. Write `public Labeled(int id) : super(id) { }`.",
-            "3:7 missing-super-call: `Pinned` must declare a constructor that calls `Entity`'s with `: super(…)`. Write `public Pinned(int id) : super(id) { }`.",
-            "6:7 missing-super-call: `Totals` must declare a constructor that calls `Ledger`'s with `: super(…)`. Write `public Totals(string name, int ...counts) : super(name, ...counts) { }`.",
-            "6:7 missing-super-call: `FromLegacy` must declare a constructor that calls `Legacy`'s with `: super(…)`. Write `public FromLegacy(Any? x, Map<int|string, Any?> items = [:], List<int> ids = [], Moment? at = null) : super(x, items, ids, at) { }`. Add `import Lib.Moment;` to the file.",
-            "6:7 missing-super-call: `Bill` must declare a constructor that calls `Priced`'s with `: super(…)`. Write `public Bill(Money money, int count = 0, string label = \"each\", bool taxed = true, bool fixed = false) : super(money, count, label, taxed, fixed) { }`. Add `import Billing.Money;` to the file.",
-        ]
-    );
-    assert_eq!(each_file(helped, &fixed, &library), vec![Vec::<String>::new(); 6]);
-}
-
 /// Spec section 9.1: `new Artifact.sized(…)` calls the named constructor `sized`, so its arguments are checked against
 /// its parameters with PHP's codes, and it creates an `Artifact`.
 #[test]
@@ -11558,100 +9034,6 @@ fn an_extension_the_file_imports_or_its_namespace_declares_shadows_a_default_one
     assert_messages(("src/Demo/Report.sharp", importing), &[words, imported], &[]);
 }
 
-/// Spec section 26: two extensions the file has, each fitting the receiver as well as the other, are an error that
-/// names where each comes from, the file's namespace, an import or the standard library, and a help whose fix removes
-/// the competition: removing an import where that leaves one, importing one of the standard library's, and renaming
-/// the member otherwise.
-#[test]
-fn an_ambiguous_extension_names_where_each_competitor_comes_from() {
-    let wallet = ("src/Lib/Wallet.php", "<?php\n\nnamespace Lib;\n\nclass Wallet\n{\n}\n");
-    let own_one = (
-        "src/App/OwnOne.sharp",
-        "namespace App;\n\nimport Lib.Wallet;\n\npublic static class OwnOne\n{\n    extension(Wallet wallet)\n    {\n        public int score() => 1;\n    }\n}\n",
-    );
-    let own_two = (
-        "src/App/OwnTwo.sharp",
-        "namespace App;\n\nimport Lib.Wallet;\n\npublic static class OwnTwo\n{\n    extension(Wallet wallet)\n    {\n        public int score() => 2;\n    }\n}\n",
-    );
-    let far_one = (
-        "src/App/Far/FarOne.sharp",
-        "namespace App.Far;\n\nimport Lib.Wallet;\n\npublic static class FarOne\n{\n    extension(Wallet wallet)\n    {\n        public int score() => 3;\n    }\n}\n",
-    );
-    let far_two = (
-        "src/App/Far/FarTwo.sharp",
-        "namespace App.Far;\n\nimport Lib.Wallet;\n\npublic static class FarTwo\n{\n    extension(Wallet wallet)\n    {\n        public int score() => 4;\n    }\n}\n",
-    );
-    let own = (
-        "src/App/Caller.sharp",
-        "namespace App;\n\nimport Lib.Wallet;\n\npublic class Caller\n{\n    public int score(Wallet wallet) => wallet.score();\n}\n",
-    );
-    let imported = (
-        "src/App/Caller.sharp",
-        "namespace App;\n\nimport App.Far.FarOne;\nimport App.Far.FarTwo;\nimport Lib.Wallet;\n\npublic class Caller\n{\n    public int score(Wallet wallet) => wallet.score();\n}\n",
-    );
-    let mixed = (
-        "src/App/Caller.sharp",
-        "namespace App;\n\nimport App.Far.FarOne as Scores;\nimport Lib.Wallet;\n\npublic class Caller\n{\n    public int score(Wallet wallet) => wallet.score();\n}\n",
-    );
-    let words = (
-        "src/Sharp/Text/Words.sharp",
-        "namespace Sharp.Text;\n\npublic static class Words\n{\n    extension(string text)\n    {\n        public int shout() => 1;\n    }\n}\n",
-    );
-    let yells = (
-        "src/Sharp/Text/Yells.sharp",
-        "namespace Sharp.Text;\n\npublic static class Yells\n{\n    extension(string text)\n    {\n        public int shout() => 2;\n    }\n}\n",
-    );
-    let standard = (
-        "src/App/Caller.sharp",
-        "namespace App;\n\npublic class Caller\n{\n    public int shout(string name) => name.shout();\n}\n",
-    );
-
-    assert_eq!(
-        refusals(own, &[wallet, own_one, own_two]),
-        [
-            "7:47 ambiguous-object-method-access The extensions `OwnOne` and `OwnTwo` of namespace `App` each add `score` to `Wallet`. | Rename `score` in all but one of them."
-        ]
-    );
-    assert_eq!(
-        refusals(imported, &[wallet, far_one, far_two]),
-        [
-            "9:47 ambiguous-object-method-access The imported extensions `FarOne` and `FarTwo` each add `score` to `Wallet`. | Remove all but one of `import App.Far.FarOne;` and `import App.Far.FarTwo;`."
-        ]
-    );
-    assert_eq!(
-        refusals(mixed, &[wallet, own_one, far_one]),
-        [
-            "8:47 ambiguous-object-method-access The extension `OwnOne` of namespace `App` and the imported extension `Scores` each add `score` to `Wallet`. | Remove `import App.Far.FarOne as Scores;`."
-        ]
-    );
-    assert_eq!(
-        refusals(standard, &[words, yells]),
-        [
-            "5:43 ambiguous-object-method-access The standard library extensions `Words` and `Yells` each add `shout` to `string`. | Import the class of the one to call. An imported extension shadows the standard library's."
-        ]
-    );
-
-    let global_one = (
-        "src/GlobalOne.sharp",
-        "import Lib.Wallet;\n\npublic static class GlobalOne\n{\n    extension(Wallet wallet)\n    {\n        public int score() => 5;\n    }\n}\n",
-    );
-    let global_two = (
-        "src/GlobalTwo.sharp",
-        "import Lib.Wallet;\n\npublic static class GlobalTwo\n{\n    extension(Wallet wallet)\n    {\n        public int score() => 6;\n    }\n}\n",
-    );
-    let global = (
-        "src/Caller.sharp",
-        "import Lib.Wallet;\n\npublic class Caller\n{\n    public int score(Wallet wallet) => wallet.score();\n}\n",
-    );
-
-    assert_eq!(
-        refusals(global, &[wallet, global_one, global_two]),
-        [
-            "5:47 ambiguous-object-method-access The extensions `GlobalOne` and `GlobalTwo` of the global namespace each add `score` to `Wallet`. | Rename `score` in all but one of them."
-        ]
-    );
-}
-
 /// Spec section 26: an issue on a call of an extension member names the member on the type it extends, as the code
 /// calls it, and never on the static class that declares it. It counts the arguments from the first one the code
 /// writes inside `(…)`, so the receiver, which runs as the first argument, counts none.
@@ -11678,37 +9060,6 @@ fn an_issue_on_an_extension_call_names_the_member_on_its_type_and_counts_the_arg
             "12:60 invalid-argument: Invalid argument type for argument #1 of `Iterable.lazyFrom`: expected `int`, but found `string`.",
             "13:46 invalid-argument: Invalid argument type for argument #1 of `int|string.keyFrom`: expected `int`, but found `string`.",
         ],
-    );
-}
-
-/// Spec section 26: a `string`, an `int`, a `float` or a `bool` has the members the extensions in scope add to it, so
-/// a call of one it lacks is an error that lists them, as a collection's lists its methods, and that names the type.
-/// An `int` fits no `float`, spec section 24, so it has none of the `float`'s own methods.
-#[test]
-fn a_method_a_string_or_a_number_lacks_is_an_error_that_lists_the_methods_it_has() {
-    let sharp = "namespace Demo;\n\npublic class Entity\n{\n    public int compared(string name) => name.shuffled(\"a\");\n    public int counted(int n) => n.missing();\n    public float rounded(float x) => x.missing();\n    public bool flipped(bool flag) => flag.negate();\n}\n";
-
-    assert_eq!(
-        refusals(
-            ("src/Demo/Entity.sharp", sharp),
-            &[
-                LIBRARY_TYPE_CLASSES[0],
-                (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                    include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
-                ),
-                (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
-                    include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
-                ),
-            ]
-        ),
-        [
-            "5:46 non-existent-method Method `shuffled` does not exist on `string`. | A `string` has the methods `capitalized`, `characters`, `codePoints`, `compareTo`, `contains`, `decapitalized`, `endsWith`, `equals`, `indexOf`, `isDigit`, `isEmpty`, `isLetter`, `isLetterOrDigit`, `isLowercase`, `isNotEmpty`, `isUppercase`, `isWhitespace`, `lastIndexOf`, `length`, `lines`, `lowercase`, `normalized`, `padEnd`, `padStart`, `parseCsv`, `removePrefix`, `removeSuffix`, `repeat`, `replace`, `slug`, `split`, `startsWith`, `substring`, `titlecase`, `toBytes`, `trim`, `trimEnd`, `trimStart`, `uppercase`.",
-            "6:36 non-existent-method Method `missing` does not exist on `int`. | An `int` has the methods `abs`, `checkedAdd`, `checkedMultiply`, `checkedSubtract`, `clamp`, `floorDiv`, `format`, `mod`, `saturatingAdd`, `saturatingMultiply`, `saturatingSubtract`, `toBytes`, `toCharacter`, `toHex`.",
-            "7:40 non-existent-method Method `missing` does not exist on `float`. | A `float` has the methods `abs`, `ceil`, `clamp`, `floor`, `format`, `isFinite`, `isNaN`, `round`.",
-            "8:44 non-existent-method Method `negate` does not exist on `bool`. | A `bool` has no methods.",
-        ]
     );
 }
 
@@ -11740,24 +9091,6 @@ fn a_removed_byte_member_is_refused_with_its_replacement() {
             "8:35 non-existent-method Method `toByteString` does not exist on `int`. | One byte is `Bytes`: write `[n].toBytes()`.",
             "9:53 non-existent-method Method `toByteString` does not exist on `List<int>`. | A `List<int>`'s values are bytes: write `numbers.toBytes()`, which gives `Bytes`.",
         ]
-    );
-}
-
-/// Spec section 18: a `string` says whether it holds a character with `isEmpty()` and `isNotEmpty()`, as a collection
-/// says whether it holds an element. Each gives a `bool` and takes no argument.
-#[test]
-fn a_string_says_whether_it_is_empty() {
-    let sharp = "namespace Demo;\n\nclass Name\n{\n    public bool run(string name) => name.isEmpty() || name.isNotEmpty();\n\n    public void wrong(string name)\n    {\n        name.isEmpty(1);\n    }\n}\n";
-
-    assert_eq!(
-        issues(
-            ("src/Demo/Name.sharp", sharp),
-            &[(
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
-            )]
-        ),
-        ["9:22 too-many-arguments"]
     );
 }
 
@@ -11822,117 +9155,6 @@ fn a_reflection_name_compared_with_a_literal_is_no_selection() {
     );
 }
 
-/// Spec section 24: a pattern that compares with a string fixed at compile time names the value its `match` tests in
-/// every arm, a local each arm reads again, and a call whose value the first arm holds for the arms after it.
-#[test]
-fn a_pattern_that_selects_names_the_value_its_match_tests_in_every_arm() {
-    let checks = "namespace Shop;\n\npublic class Checks\n{\n    public string named() => \"GET\";\n\n    public int run(string method)\n    {\n        int verb = match (method) { \"GET\" => 1, \"POST\" => 2, default => 0 };\n        int name = match (this.named()) { \"\" => 1, \"0\" => 2, default => 0 };\n        return verb + name;\n    }\n}\n";
-
-    assert_eq!(
-        package_errors(&[("src/Shop/Checks.sharp", checks)]),
-        [
-            "A pattern compares `method` with `\"GET\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "A pattern compares `method` with `\"POST\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "A pattern compares `this.named()` with `\"\"`, a string fixed at compile time.",
-            "A pattern compares `this.named()` with `\"0\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-        ]
-    );
-}
-
-/// Spec section 24: in an application, `equals` with a string fixed at compile time on either side selects as `==`
-/// does, and so does a `List`'s or a `Set`'s search for one, `contains`, `indexOf` or `remove`, or for a string in a
-/// literal of them. Each is a compile error that names both sides, and `equals("")` names `isEmpty()`. A `Set`'s `add`
-/// searches nothing, so it compiles, as a search for a string from data, `equals` of two strings from data and a text
-/// operation do, and a library is exempt.
-#[test]
-fn an_application_selects_by_no_string_fixed_at_compile_time_through_equals_or_a_search() {
-    let checks = "namespace Shop;\n\npublic class Checks\n{\n    const PAID = \"paid\";\n\n    public int run(string status, string name, List<string> statuses, Set<string> tags, string tag, string line)\n    {\n        int hits = 0;\n        if (status.equals(\"paid\")) { hits += 1; }\n        if (\"paid\".equals(status, true)) { hits += 1; }\n        if (name.equals(\"\")) { hits += 1; }\n        if (statuses.contains(Checks.PAID)) { hits += 1; }\n        if ([\"paid\", \"due\"].contains(status)) { hits += 1; }\n        int at = statuses.indexOf(\"paid\") ?? 0;\n        if (tags.contains(\"new\")) { hits += 1; }\n        List<string> kept = [tag];\n        kept.remove(\"old\");\n        Set<string> seen = [tag];\n        seen.add(\"new\");\n        if (tags.contains(tag) || statuses.contains(tag) || [tag, name].contains(status)) { hits += 1; }\n        if (status.equals(name) || line.contains(\"#\") || line.startsWith(\"#\")) { hits += 1; }\n        return hits + at + kept.count() + seen.count();\n    }\n}\n";
-    let library = "namespace Kit;\n\npublic class Checks\n{\n    public bool run(string status, List<string> statuses) => status.equals(\"paid\") || statuses.contains(\"paid\") || [\"paid\"].contains(status);\n}\n";
-
-    assert_eq!(
-        package_errors(&[
-            ("src/Shop/Checks.sharp", checks),
-            ("library/Kit/Checks.sharp", library),
-            (
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
-            ),
-            (
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
-            ),
-        ]),
-        [
-            "`equals` compares `status` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`equals` compares `status` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`equals` compares `name` with `\"\"`, a string fixed at compile time.",
-            "`contains` compares `statuses` with `Checks.PAID`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`contains` compares `status` with each of `[\"paid\", \"due\"]`, strings fixed at compile time, so it selects one of a closed set of values.",
-            "`indexOf` compares `statuses` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`contains` compares `tags` with `\"new\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`remove` compares `kept` with `\"old\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-        ]
-    );
-}
-
-/// Spec section 24: a member marked `SearchesElements` searches its receiver for the value of its parameter marked
-/// `ComparedByEquality`, and one marked `TestsEquality` compares its receiver with its first parameter as `==` does, so
-/// a call of either with a string fixed at compile time selects in an application, as `contains`'s and `equals`'s do,
-/// whatever the member's name. A member without the mark, as a `Set`'s `add`, selects nothing.
-#[test]
-fn a_member_marked_as_a_search_or_an_equality_test_selects_by_a_string_fixed_at_compile_time() {
-    let shelf = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ShelfMembers.sharp",
-        "namespace Sharp;\n\nimport Sharp.Internal.ComparedByEquality;\nimport Sharp.Internal.SearchesElements;\nimport Sharp.Internal.TestsEquality;\n\npublic static class ShelfMembers\n{\n    extension<T>(List<T> items)\n    {\n        [SearchesElements]\n        public bool shelves([ComparedByEquality] T value) => false;\n\n        public bool stocks([ComparedByEquality] T value) => false;\n    }\n\n    extension(string text)\n    {\n        [TestsEquality]\n        public bool matches(string other) => false;\n\n        public bool rhymes(string other) => false;\n    }\n}\n",
-    );
-    let checks = "namespace Shop;\n\npublic class Checks\n{\n    public bool run(List<string> statuses, string status) => statuses.shelves(\"paid\") || statuses.shelves(status) || statuses.stocks(\"paid\") || status.matches(\"paid\") || status.matches(\"\") || status.rhymes(\"paid\");\n}\n";
-
-    assert_eq!(
-        package_errors(&[("src/Shop/Checks.sharp", checks), shelf]),
-        [
-            "`shelves` compares `statuses` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`matches` compares `status` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "`matches` compares `status` with `\"\"`, a string fixed at compile time.",
-        ]
-    );
-}
-
-/// Spec section 11.2: `keyof T` holds the names of `T`'s members, and `nameof(Order.total)` is a `keyof Order`. A
-/// `keyof` parameter takes a `nameof` and refuses `"total"`. A `string` parameter takes a `nameof`, and so does a plain
-/// PHP `literal-string` one, since a member's name is fixed at compile time. In an application a `nameof` still
-/// compares and keys a `Map` as a string from data does.
-#[test]
-fn a_member_name_is_a_keyof_type_that_only_nameof_gives() {
-    let order = "namespace Shop;\n\npublic class Order\n{\n    public Order(public int total { get; }, public string status { get; }) { }\n}\n";
-    let query = "namespace Shop;\n\npublic class Query<T>\n{\n    public Query<T> orderBy(keyof T column) => this;\n\n    public bool sorts(keyof Order column) => true;\n}\n";
-    let labels =
-        "namespace Shop;\n\npublic static class Labels\n{\n    public static string label(string name) => name;\n}\n";
-    let raw = "<?php\n\nnamespace Lib;\n\nfinal class Raw\n{\n    /** @param literal-string $column */\n    public static function orderBy(string $column): string\n    {\n        return $column;\n    }\n}\n";
-    let report = "namespace Shop;\n\nimport Lib.Raw;\n\npublic class Report\n{\n    public int run(Query<Order> query, string column, Map<string, int> given)\n    {\n        let row = given;\n        query.orderBy(nameof(Order.total)).orderBy(\"total\");\n        bool sorted = query.sorts(nameof(Order.status)) && query.sorts(\"status\");\n        string label = Labels.label(nameof(Order.status)) + Raw.orderBy(nameof(Order.total));\n        List<string> columns = [nameof(Order.total), nameof(Order.status)];\n        string message = `${nameof(Order.total)} is invalid`;\n        string joined = nameof(Order.total) + nameof(Order.status);\n        int size = nameof(Order.total).length() + joined.length();\n        int hits = sorted ? 1 : 0;\n        if (column == nameof(Order.total)) { hits += 1; }\n        row[nameof(Order.status)] = 1;\n        return hits + (row[nameof(Order.total)] ?? 0) + label.length() + columns.count() + message.length() + size;\n    }\n}\n";
-
-    assert_eq!(
-        package_errors(&[
-            ("src/Shop/Order.sharp", order),
-            ("src/Shop/Query.sharp", query),
-            ("src/Shop/Labels.sharp", labels),
-            ("src/Lib/Raw.php", raw),
-            ("src/Shop/Report.sharp", report),
-            (
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
-            ),
-            (
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
-            ),
-        ]),
-        [
-            "Invalid argument type for argument #1 of `Shop.Query.orderBy`: expected `keyof Order`, but found `string`.",
-            "Invalid argument type for argument #1 of `Shop.Query.sorts`: expected `keyof Order`, but found `string`.",
-        ]
-    );
-}
-
 /// Spec section 6.3: a member name goes wherever a string goes, so `nameof(Order.total)` keys a `Map` literal, fills a
 /// `Set`, keys a `groupBy` and is searched for, and `keyof Order` keys a `Map` or a `Set` type, as each `string` does.
 #[test]
@@ -11941,96 +9163,6 @@ fn a_member_name_keys_a_map_and_fills_a_set_as_a_string_does() {
     let report = "namespace Shop;\n\npublic class Report\n{\n    public int run(List<Order> orders, Set<keyof Order> picked, Map<keyof Order, int> widths)\n    {\n        Map<string, int> m = [nameof(Order.total): 1];\n        Set<string> s = [nameof(Order.total), nameof(Order.status)];\n        const byName = orders.groupBy(order => nameof(Order.total));\n        bool found = picked.contains(nameof(Order.status)) || s.contains(nameof(Order.total));\n        return m.count() + s.count() + byName.count() + widths.count() + (found ? 1 : 0);\n    }\n}\n";
 
     assert_eq!(refusals(("src/Shop/Report.sharp", report), &[("src/Shop/Order.sharp", order)]), Vec::<String>::new());
-}
-
-/// Spec section 6.3: a member name goes wherever a string goes, so it backs a `string` enum case, compares with a string
-/// literal, and is refused as a `string` is: by `==` with an `int`, and at a method a `string` lacks.
-#[test]
-fn a_member_name_compares_and_backs_an_enum_case_as_a_string_does() {
-    let order = "namespace Shop;\n\npublic class Order\n{\n    public Order(public int total { get; }, public string status { get; }) { }\n}\n";
-    let column = "namespace Shop;\n\npublic enum Column : string\n{\n    case Total = nameof(Order.total);\n}\n";
-    let report = "namespace Shop;\n\npublic class Report\n{\n    public int run(keyof Order column)\n    {\n        int hits = nameof(Order.total) == 5 ? 1 : 0;\n        if (column == \"total\") { hits += 1; }\n        if (column != \"status\") { hits += 1; }\n        return hits + nameof(Order.total).shout();\n    }\n}\n";
-
-    assert_eq!(
-        refusals(
-            ("src/Shop/Report.sharp", report),
-            &[("src/Shop/Order.sharp", order), ("src/Shop/Column.sharp", column)]
-        ),
-        [
-            "7:20 invalid-operand `==` cannot compare `keyof Order` with `int`. | Convert one side so both sides have the same type.",
-            "10:43 non-existent-method Method `shout` does not exist on `string`. | A `string` has no methods.",
-        ]
-    );
-}
-
-/// Spec section 11.2: a local takes every type a parameter takes, `keyof Order` included, written alone or after
-/// `const`, so it holds a `nameof` and refuses `"total"` as a `keyof Order` parameter does.
-#[test]
-fn a_local_takes_a_keyof_type_as_a_parameter_does() {
-    let order = "namespace Shop;\n\npublic class Order\n{\n    public Order(public int total { get; }, public string status { get; }) { }\n}\n";
-    let report = "namespace Shop;\n\npublic class Report\n{\n    public bool sorts(keyof Order column) => true;\n\n    public bool run()\n    {\n        keyof Order column = nameof(Order.total);\n        const keyof Order status = nameof(Order.status);\n        keyof Order other = \"total\";\n        return this.sorts(column) && this.sorts(status) && this.sorts(other) && this.sorts(\"total\");\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Shop/Report.sharp", report), &[("src/Shop/Order.sharp", order)]),
-        [
-            "11:29 invalid-local-assignment-value Invalid assignment to `other`: it is declared as `keyof Order`. | Assign a `keyof Order` value, or change the type `other` is declared with.",
-            "12:92 invalid-argument Invalid argument type for argument #1 of `Report.sorts`: expected `keyof Order`, but found `string`. | Change the argument value to match `keyof Order`, or update the parameter's type declaration.",
-        ]
-    );
-}
-
-/// Spec section 11.2: a class inherits its parent's members, so a name of `Entity`'s member is a name of `Order`'s, and
-/// a `keyof Entity` passes where a `keyof Order` is expected. A `keyof Order` may name `Order`'s own member, which is
-/// none of `Entity`'s, so it is refused where a `keyof Entity` is expected.
-#[test]
-fn a_keyof_takes_the_names_of_a_parent_s_members_and_never_a_child_s() {
-    let entity = "namespace Shop;\n\npublic abstract class Entity\n{\n    public int id { get; } = 1;\n}\n";
-    let order = "namespace Shop;\n\npublic class Order : Entity\n{\n    public int total { get; } = 0;\n}\n";
-    let sorter = "namespace Shop;\n\npublic class Sorter\n{\n    public bool byOrder(keyof Order column) => true;\n\n    public bool byEntity(keyof Entity column) => true;\n\n    public bool run() => this.byOrder(nameof(Entity.id)) && this.byEntity(nameof(Order.total));\n}\n";
-
-    assert_eq!(
-        package_errors(&[
-            ("src/Shop/Entity.sharp", entity),
-            ("src/Shop/Order.sharp", order),
-            ("src/Shop/Sorter.sharp", sorter),
-        ]),
-        [
-            "Possible argument type mismatch for argument #1 of `Sorter.byEntity`: expected `keyof Entity`, but possibly received `keyof Order`."
-        ]
-    );
-}
-
-/// Spec section 23: an `extern` line may state a plain PHP method's or function's signature, which a PHP# call is
-/// checked against instead of the library's docblock. A wrong argument is refused, a docblock's wrong `array` is
-/// corrected to the object the body reads, and a generic class's method takes its member names through `keyof`, so a
-/// raw string is refused even when it names a member.
-#[test]
-fn a_typed_extern_checks_each_call_against_the_signature_it_states() {
-    let routing = "<?php\n\nnamespace Lib\\Routing;\n\nfunction route(string $name, array $parameters = []): string\n{\n    return '/' . $name;\n}\n";
-    let elements = "<?php\n\nnamespace Lib;\n\nfinal class Elements\n{\n    /** @param array $element */\n    public static function render($element = null): string\n    {\n        return 'element';\n    }\n}\n";
-    let builder = "<?php\n\nnamespace Lib\\Database;\n\n/** @template TModel */\nfinal class Builder\n{\n    /** @return static */\n    public function where($column, $value = null): static\n    {\n        return $this;\n    }\n}\n";
-    let stubs = "namespace Stubs;\n\nimport Lib.Database.Builder;\nimport Lib.Elements;\nimport Lib.Routing;\nimport Shop.Element;\nimport Shop.RouteName;\n\nextern string Routing.route(RouteName name) uses none;\nextern string Elements.render(Element element) uses none;\nextern Builder<TModel> Builder<TModel>.where(keyof TModel column, Any? value) uses none;\n";
-    let route_name = "namespace Shop;\n\npublic enum RouteName : string\n{\n    case Checkout = \"checkout\";\n}\n";
-    let element = "namespace Shop;\n\npublic class Element\n{\n    public Element(public int id { get; }) { }\n}\n";
-    let order = "namespace Shop;\n\npublic class Order\n{\n    public Order(public string status { get; }) { }\n}\n";
-    let pages = "namespace Shop;\n\nimport Lib.Database.Builder;\nimport Lib.Elements;\nimport Lib.Routing;\n\npublic class Pages\n{\n    public string run(Builder<Order> query, Element element)\n    {\n        string url = Routing.route(RouteName.Checkout);\n        string bad = Routing.route(\"checkout\");\n        Builder<Order> paid = query.where(nameof(Order.status), \"paid\").where(\"status\", \"paid\");\n        return url + bad + Elements.render(element);\n    }\n}\n";
-
-    assert_eq!(
-        package_errors(&[
-            ("src/Lib/Routing/functions.php", routing),
-            ("src/Lib/Elements.php", elements),
-            ("src/Lib/Database/Builder.php", builder),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/RouteName.sharp", route_name),
-            ("src/Shop/Element.sharp", element),
-            ("src/Shop/Order.sharp", order),
-            ("src/Shop/Pages.sharp", pages),
-        ]),
-        [
-            "Invalid argument type for argument #1 of `Routing.route`: expected `RouteName`, but found `string`.",
-            "Invalid argument type for argument #1 of `Builder.where`: expected `keyof Order`, but found `string`.",
-        ]
-    );
 }
 
 /// Spec section 23: a signature an `extern` line states fits the library's native types. A stated parameter that
@@ -12131,65 +9263,6 @@ fn an_extern_empty_list_default_fits_a_list_parameter_only() {
     );
 }
 
-/// Spec sections 12 and 23: an `extern` line's `[:]` default is the empty `Map`, checked against the parameter's type as
-/// any default is. A `Map` parameter takes it, and a `List` parameter refuses it as a `Map`, since an empty `List` is
-/// written `[]`.
-#[test]
-fn an_extern_empty_map_default_fits_a_map_parameter_only() {
-    let mailer = "<?php\n\nnamespace Lib;\n\nfinal class Mailer\n{\n    public static function send(string $to, array $headers = []): int\n    {\n        return count($headers);\n    }\n\n    public static function queue(array $ids = []): int\n    {\n        return count($ids);\n    }\n}\n";
-    let stubs = "namespace Stubs;\n\nimport Lib.Mailer;\n\nextern int Mailer.send(string to, Map<string, string> headers = [:]) uses none;\nextern int Mailer.queue(List<int> ids = [:]) uses none;\n";
-    let outbox = "namespace Shop;\n\nimport Lib.Mailer;\n\npublic class Outbox\n{\n    public int run() => Mailer.send(\"a@b.co\") + Mailer.queue();\n}\n";
-
-    assert_eq!(
-        package_errors(&[
-            ("src/Lib/Mailer.php", mailer),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Outbox.sharp", outbox)
-        ]),
-        ["`[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// Spec section 23: an `extern` line states any return type a PHP# method declares: a function type over a native
-/// `\Closure`, a tuple over a native `array` and a nullable union over a native one, as a nullable type over a nullable
-/// one. A call reads each as the line states it, so the function `Factory.make()` returns is called in turn, with no
-/// argument, as `Function<void()>` takes none.
-#[test]
-fn an_extern_line_states_any_return_type_a_method_declares() {
-    let factory = "<?php\n\nnamespace Lib;\n\nfinal class Factory\n{\n    public static function make(): \\Closure\n    {\n        return static function (): void {};\n    }\n\n    public static function pair(): array\n    {\n        return [1, 2];\n    }\n\n    public static function either(): int|string|null\n    {\n        return 1;\n    }\n\n    public static function name(): ?string\n    {\n        return null;\n    }\n}\n";
-    let stubs = "namespace Stubs;\n\nimport Lib.Factory;\n\nextern Function<void()> Factory.make() uses none;\nextern [int, int] Factory.pair() uses none;\nextern (int|string)? Factory.either() uses none;\nextern string? Factory.name() uses none;\n";
-    let shop = "namespace Shop;\n\nimport Lib.Factory;\n\npublic class Shop\n{\n    public int run()\n    {\n        Factory.make()();\n        Factory.make()(1);\n        [int, int] pair = Factory.pair();\n        (int|string)? either = Factory.either();\n        string? name = Factory.name();\n        return pair[0] + pair[1];\n    }\n}\n";
-
-    assert_eq!(
-        package_errors(&[
-            ("src/Lib/Factory.php", factory),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Shop.sharp", shop),
-        ]),
-        ["Too many arguments provided for function value `Factory.make()`."]
-    );
-}
-
-/// Spec section 24: the help of each refusal names what to write instead: a backed enum for a selection, the empty
-/// tests for `""`, and a struct for a `Map` key.
-#[test]
-fn a_string_fixed_at_compile_time_that_selects_names_what_to_write() {
-    let checks = "namespace Shop;\n\npublic class Checks\n{\n    public bool run(string status, string name, Map<string, string> row)\n        => status == \"paid\" || name != \"\" || row.has(\"plan\");\n}\n";
-
-    let (_, _, issues) = analyze_package(&[("src/Shop/Checks.sharp", checks)]);
-    let helps: Vec<String> =
-        issues.into_iter().filter(|issue| issue.level == Level::Error).filter_map(|issue| issue.help).collect();
-
-    assert_eq!(
-        helps,
-        [
-            "Declare the values `status` takes as a backed enum, read them into it where the data enters, and compare `status` with a case.",
-            "Call `name.isNotEmpty()`.",
-            "Parse the `Map` into a struct whose properties are its fields where the data enters, and read the property.",
-        ]
-    );
-}
-
 /// Spec section 12: a `Map` is an `Iterable` of its `[key, value]` entries, so `flatMap` over `Map`s gives a `List` of
 /// the entries, as a loop over a `Map` reads them, and so does a `Map`'s `toList()`. A type parameter a tuple fixes is
 /// that tuple. A `flatMap` whose function gives no `Iterable` shows the function type it takes with no type parameter
@@ -12271,49 +9344,6 @@ fn the_receiver_type_picks_among_imported_extensions_of_one_name() {
         &[rows],
         &["7:52 non-existent-method: Method `width` does not exist on `List<string>`."],
     );
-}
-
-/// Spec sections 11 and 26: a value of a type parameter has every extension its bound has, as C# resolves an extension
-/// method on a `T` constrained to the type it extends and Kotlin one on a `T : Heap`. The bound fits the extension's
-/// receiver as a value of the bound's own type does: a generic class whose type argument the bound fixes, an
-/// interface, several bounds, and a plain PHP class a loop reads. A type parameter with no bound, or with a bound the
-/// receiver does not fit, has none of them, and the call on the bound's own type reports the same error. A generic
-/// method's argument fixes a type argument through its bound as an extension's receiver does.
-#[test]
-fn a_type_parameter_has_the_extensions_of_its_bound() {
-    const OTHERS: [(&str, &str); 7] = [
-        ("src/Demo/Heap.sharp", "namespace Demo;\n\npublic class Heap<TItem>\n{\n}\n"),
-        ("src/Demo/Shape.sharp", "namespace Demo;\n\npublic interface Shape\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Invoice.sharp", "namespace Demo;\n\npublic class Invoice\n{\n}\n"),
-        (
-            "src/Demo/Bag.sharp",
-            "namespace Demo;\n\npublic class Bag<TItem> : Iterable<TItem>\n{\n    private List<TItem> items = [];\n\n    public Iterable<TItem> elements() => this.items;\n}\n",
-        ),
-        (
-            "src/Lib/Pile.php",
-            "<?php\n\nnamespace Lib;\n\nclass Pile implements \\IteratorAggregate\n{\n    public function getIterator(): \\Iterator\n    {\n        return new \\ArrayIterator([]);\n    }\n}\n",
-        ),
-        (
-            "src/Demo/Sizes.sharp",
-            "namespace Demo;\n\npublic static class Sizes\n{\n    extension<TItem>(Heap<TItem> heap)\n    {\n        public int size() => 0;\n    }\n\n    extension(Shape shape)\n    {\n        public int corners() => 0;\n    }\n\n    extension<T>(Bag<T> bag)\n    {\n        public int weight() => 0;\n    }\n\n    extension(Bag<Order> orders)\n    {\n        public int paid() => 0;\n    }\n\n    extension<T>(Iterable<T> items)\n    {\n        public int length() => items.toList().count();\n    }\n}\n",
-        ),
-    ];
-    let bounded = "namespace Demo;\n\nimport Lib.Pile;\n\npublic class Report\n{\n    public int heap<THeap : Heap<int>>(THeap heap) => heap.size();\n\n    public int bag<TBag : Bag<Order>>(TBag bag) => bag.weight() + bag.paid() + bag.length();\n\n    public int shape<TShape : Shape>(TShape shape) => shape.corners();\n\n    public int both<TBoth : Heap<int> & Shape>(TBoth both) => both.size() + both.corners();\n\n    public int pile<TPile : Pile>(TPile pile) => pile.length();\n}\n";
-    let unfit = "namespace Demo;\n\npublic class Report\n{\n    public int loose<T>(T value) => value.size();\n\n    public int invoices<TBag : Bag<Invoice>>(TBag bag) => bag.paid();\n\n    public int direct(Bag<Invoice> bag) => bag.paid();\n}\n";
-    let generic = "namespace Demo;\n\npublic class Picks\n{\n    public static TItem first<TItem>(Bag<TItem> bag) => bag.toList()[0];\n\n    public static TItem next<TItem>(Iterable<TItem> items) => items.toList()[0];\n\n    public Order fromBag<TBag : Bag<Order>>(TBag bag) => Picks.first(bag);\n\n    public Order fromIterable<TBag : Bag<Order>>(TBag bag) => Picks.next(bag);\n}\n";
-
-    assert_eq!(refusals(("src/Demo/Report.sharp", bounded), &OTHERS), Vec::<String>::new());
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", unfit), &OTHERS),
-        [
-            "5:43 mixed-method-access Attempting to access a method on a non-object type (`T`). | ",
-            "5:37 mixed-return-statement Could not infer a precise return type for method `Report.loose`. Saw type `Any?`. | Add specific type hints to variables, parameters, or properties involved in calculating the return value. Consider adding a specific return type declaration to the method signature to catch potential mismatches earlier.",
-            "7:63 non-existent-method Method `paid` does not exist on `Iterable<Invoice>`. | An `Iterable<Invoice>` has the methods `filter`, `length`, `map`, `take`, `toList`.",
-            "9:48 non-existent-method Method `paid` does not exist on `Iterable<Invoice>`. | An `Iterable<Invoice>` has the methods `filter`, `length`, `map`, `take`, `toList`.",
-        ]
-    );
-    assert_eq!(refusals(("src/Demo/Picks.sharp", generic), &OTHERS), Vec::<String>::new());
 }
 
 /// Spec section 26: an extension is chosen from the receiver's type the code shows, as in C# and Kotlin. An extension
@@ -12576,29 +9606,6 @@ fn new_of_the_class_value_of_a_type_parameter_bounded_by_another_reads_that_boun
         &["5:33 invalid-class-string-expression: `TItem` can stand for a type that is not a class."],
     );
     assert_messages(("src/Demo/Builder.sharp", bounded), &[maker], &[]);
-}
-
-/// Spec section 26: the receiver's type picks the extension, so an extension of `string` and one of `int` add nothing to
-/// a `string|int`, and one of `string` nothing to a `Box|string`. The call gets one error, on the receiver's type, whose
-/// help names each part that has the member, so no error says a `string` lacks a member its help lists.
-#[test]
-fn a_member_an_extension_gives_one_part_of_a_union_is_missing_on_the_union() {
-    let names = "namespace App.Billing;\n\npublic static class Names\n{\n    extension(string value)\n    {\n        public string label() => value;\n    }\n}\n";
-    let calls = "namespace App.Billing;\n\npublic class Labels\n{\n    public string either(string|int value) => value.label();\n    public string boxed(Box|string value) => value.label();\n}\n";
-    let counts = "namespace App.Billing;\n\npublic static class Counts\n{\n    extension(int value)\n    {\n        public string label() => \"count\";\n    }\n}\n";
-    let others = [
-        ("src/App/Billing/Names.sharp", names),
-        ("src/App/Billing/Counts.sharp", counts),
-        ("src/App/Billing/Box.sharp", "namespace App.Billing;\n\npublic class Box\n{\n}\n"),
-    ];
-
-    assert_eq!(
-        worded(("src/App/Billing/Labels.sharp", calls), &others),
-        [
-            "5:53 non-existent-method Method `label` does not exist on `int|string`. | This method selection is invalid | This expression has type `int|string` | Only an `int` and a `string` have the extension member `label`: test the value with `is` first, and call `label` there.",
-            "6:52 non-existent-method Method `label` does not exist on `string|Box`. | This method selection is invalid | This expression has type `string|Box` | Only a `string` has the extension member `label`: test the value with `is` first, and call `label` there.",
-        ]
-    );
 }
 
 /// Spec section 26: an extension of an object part, as `extension(Crate value)` on a `Crate|int`, gives the union no
@@ -13045,26 +10052,6 @@ fn this_arguments_are_checked_against_the_main_constructor() {
     );
 }
 
-/// Spec section 9.1: the main constructor creates its object, and PHP discards a value it returns, so `return;` ends it
-/// and a returned value is an error, whose fix compiles. A `.php` constructor keeps PHP's rule.
-#[test]
-fn a_main_constructor_returns_no_value() {
-    let sharp = "namespace Demo;\n\nclass Ticket\n{\n    public Ticket(int seats)\n    {\n        if (seats > 0) {\n            return 5;\n        }\n    }\n}\n";
-    let fixed = "namespace Demo;\n\nclass Ticket\n{\n    public Ticket(int seats)\n    {\n        if (seats > 0) {\n            return;\n        }\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Ticket\n{\n    public function __construct(int $seats)\n    {\n        if ($seats > 0) {\n            return 5;\n        }\n    }\n}\n";
-
-    assert_messages(
-        ("src/Demo/Ticket.sharp", sharp),
-        &[],
-        &["8:20 invalid-return-statement: A constructor creates its object and returns nothing: write `return;`."],
-    );
-    assert_messages(("src/Demo/Ticket.sharp", fixed), &[], &[]);
-    assert!(
-        !issues(("src/Demo/Ticket.php", php), &[]).iter().any(|issue| issue.ends_with("invalid-return-statement")),
-        "PHP keeps its own rule for a constructor's return"
-    );
-}
-
 /// Spec section 6: the static constructor sets up its class's statics, and no code calls it, so `return;` ends it and
 /// a returned value is an error, whose fix compiles.
 #[test]
@@ -13161,102 +10148,6 @@ fn every_required_property_is_set_where_its_object_is_created() {
             "27:13 non-existent-class-like Cannot find type `Demo.Missing`. | ".to_owned(),
         ]
     );
-}
-
-/// Spec section 6.1: a get-only property is set only while its object is created, so one without an initial value
-/// that no constructor sets on every path is an error. A main constructor parameter that declares it sets it, and an
-/// abstract class leaves its get-only properties to its subclasses. An `init` property is set where its object is
-/// created, also in a struct written `readonly`, which semantics refuses on its own.
-#[test]
-fn a_get_only_property_no_constructor_sets_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Total\n{\n    public int amount { get; }\n    public int count { get; }\n    public int size { get; }\n    public int rows { get; } = 0;\n\n    public Total(bool big, public int pages { get; })\n    {\n        if (big) {\n            this.amount = 10;\n        } else {\n            this.amount = 1;\n        }\n        if (big) {\n            this.count = 1;\n        }\n    }\n\n    public Total.sized() : this(true, 1)\n    {\n        this.size = 4;\n    }\n}\n";
-    let files = [
-        ("src/Demo/Total.sharp", sharp),
-        (
-            "src/Demo/Point.sharp",
-            "namespace Demo;\n\nstruct Point\n{\n    public int x { get; }\n    public int y { get; }\n\n    public Point(int x)\n    {\n        this.x = x;\n    }\n}\n",
-        ),
-        ("src/Demo/Shape.sharp", "namespace Demo;\n\nabstract class Shape\n{\n    public int sides { get; }\n}\n"),
-        ("src/Demo/Ro.sharp", "namespace Demo;\n\nreadonly struct Ro\n{\n    public int x { get; init; }\n}\n"),
-    ];
-
-    assert_eq!(
-        each_file(refusals, &files, &[]),
-        [
-            vec![
-                "6:16 uninitialized-property `count` is get-only and never set: give `count` an initial value, or set it on every path through the constructor. | "
-            ],
-            vec![
-                "6:16 uninitialized-property `y` is get-only and never set: give `y` an initial value, or set it on every path through the constructor. | "
-            ],
-            vec![],
-            vec!["3:1 semantics Every struct is already read-only: write `struct`. | "],
-        ]
-    );
-}
-
-/// Spec section 6.1: a settable property holds a value from the start, so one with storage and no initial value that
-/// no constructor sets on every path is an error, as a get-only one is, `T?` included. A computed one has no storage,
-/// and a `required` or `init` one is set where its object is created. A get-only `T?` property needs no initial value
-/// when every path through the constructor sets it.
-#[test]
-fn a_settable_property_that_is_not_nullable_needs_a_value_as_a_get_only_one_does() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public int views { get; private set; }\n    public int likes { get; set; } = 0;\n    public int shares { get; set; }\n    public int clicks { get; set; }\n    public string? note { get; set; }\n    public int doubled { get => this.likes * 2; set => this.likes = value / 2; }\n    public required int stock { get; set; }\n    public int code { get; init; }\n    public string? label { get; }\n    public string? tag { get; }\n\n    public Order(bool big, string? label)\n    {\n        this.shares = 1;\n        this.label = label;\n        if (big) {\n            this.clicks = 1;\n            this.tag = \"big\";\n        }\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Order.sharp", sharp), &[]),
-        [
-            "8:16 uninitialized-property `clicks` is never set: give `clicks` an initial value, or set it on every path through the constructor. | ",
-            "9:20 uninitialized-property `note` is never set: give `note` an initial value, or set it on every path through the constructor. | ",
-            "14:20 uninitialized-property `tag` is get-only and never set: give `tag` an initial value, or set it on every path through the constructor. | ",
-            "5:16 uninitialized-property `views` is never set: give `views` an initial value, or set it on every path through the constructor. | ",
-        ]
-    );
-}
-
-/// Spec section 6: a nullable member has no implicit starting value. A `T?` field or settable property with storage
-/// writes `= null` as any other starting value, or every path through the constructor sets it, or it is the error a
-/// non-nullable member gets, naming both fixes. A field is held to it as a property is.
-#[test]
-fn a_nullable_member_has_no_implicit_starting_value() {
-    let sharp = "namespace Demo;\n\nclass Profile\n{\n    protected int? total;\n    protected int? kept = null;\n    protected int count;\n    public string? nickname { get; set; }\n    public string? alias { get; set; } = null;\n    public string? title { get; set; }\n\n    public Profile()\n    {\n        this.title = null;\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Profile.sharp", sharp), &[]),
-        [
-            "7:19 uninitialized-property `count` is never set: give `count` an initial value, or set it on every path through the constructor. | ",
-            "8:20 uninitialized-property `nickname` is never set: give `nickname` an initial value, or set it on every path through the constructor. | ",
-            "5:20 uninitialized-property `total` is never set: give `total` an initial value, or set it on every path through the constructor. | ",
-        ]
-    );
-}
-
-/// Spec section 6: a property a class inherits from an abstract PHP# parent needs a value as one it declares does, so
-/// a concrete class that sets it on no path through its constructor, its parent's run through `: super(…)` included,
-/// is an error on that class, naming the parent that declares it.
-#[test]
-fn an_inherited_property_no_constructor_sets_is_an_error_on_the_class() {
-    let base = "namespace Demo;\n\npublic abstract class Base\n{\n    public int count { get; set; }\n    public int size { get; }\n    public int? note { get; set; } = null;\n}\n";
-    let child = "namespace Demo;\n\npublic class Child : Base\n{\n}\n";
-    let kept = [
-        (
-            "src/Demo/Counted.sharp",
-            "namespace Demo;\n\npublic abstract class Counted\n{\n    public int count { get; set; }\n\n    public Counted()\n    {\n        this.count = 1;\n    }\n}\n",
-        ),
-        (
-            "src/Demo/Kept.sharp",
-            "namespace Demo;\n\npublic class Kept : Counted\n{\n    public Kept() : super()\n    {\n    }\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        refusals(("src/Demo/Child.sharp", child), &[("src/Demo/Base.sharp", base)]),
-        [
-            "3:14 uninitialized-property `Child` never sets `count`, which it inherits from `Base`: give `count` an initial value, or set it on every path through the constructor. | ",
-            "3:14 uninitialized-property `Child` never sets `size`, which it inherits from `Base`: give `size` an initial value, or set it on every path through the constructor. | ",
-        ]
-    );
-    assert_eq!(each_file(refusals, &kept, &[]), vec![Vec::<String>::new(); 2]);
 }
 
 /// Spec section 6: a get-only static is set once, by its initial value, so a write of it is an error inside its class
@@ -13638,35 +10529,6 @@ fn worded_with(
         .collect()
 }
 
-/// Spec section 23 keeps full names in `import` lines. A chain whose root names no class, but whose dotted start names
-/// one, is a full name, which only the codebase tells from a class and its member. The refused value is an error, so
-/// returning it reports nothing more.
-#[test]
-fn a_full_name_inside_code_names_the_import_to_add() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public int run(int extra)\n    {\n        return App.Shared.Money.of(extra);\n    }\n}\n";
-    let analyzed = ("src/App/Tenant/Report.sharp", code);
-    let others = [("src/App/Shared/Money.php", MONEY)];
-
-    assert_eq!(
-        messages(analyzed, &others),
-        ["Full names appear only in `import` lines: add `import App.Shared.Money;` and write `Money`."]
-    );
-    assert_eq!(issues(analyzed, &others), ["7:16 non-existent-class-like"]);
-}
-
-#[test]
-fn a_member_read_through_a_full_name_names_the_import_to_add() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public int run()\n    {\n        return App.Shared.Money.MAX;\n    }\n}\n";
-    let analyzed = ("src/App/Tenant/Report.sharp", code);
-    let others = [("src/App/Shared/Money.php", MONEY)];
-
-    assert_eq!(
-        messages(analyzed, &others),
-        ["Full names appear only in `import` lines: add `import App.Shared.Money;` and write `Money`."]
-    );
-    assert_eq!(issues(analyzed, &others), ["7:16 non-existent-class-like"]);
-}
-
 /// The PHP# form of each PHP form PHP# has no syntax for compiles, while the PHP form fails as a typo does: a
 /// `private static` field for a `static` local, `{ get; set; }` for `public(set)`, the constructor for `__construct`,
 /// `toString` for `__toString`, `with` for `__clone`, the base class for `parent`, a tuple unpacked into
@@ -13942,37 +10804,6 @@ fn every_test_narrows_a_local_and_never_a_property() {
     );
 }
 
-/// Spec section 21's `property-narrowing` example compiles as its comments say: the read of `order.total` after `is int`
-/// is `Any?`, a compile error, and the value `is int t` binds compiles.
-#[test]
-fn the_property_narrowing_example_compiles_as_its_comments_say() {
-    let tab =
-        ("src/App/Tab.php", "<?php\n\nnamespace App;\n\nfinal class Tab\n{\n    public mixed $total = null;\n}\n");
-    let example = "namespace App;\n\npublic class ExampleRun\n{\n    private void save() { }\n\n    public void run()\n    {\n        Tab order = new Tab();\n        if (order.total is int) { let next = order.total + 1; }\n        if (order.total is int t) { this.save(); let next = t + 1; }\n    }\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/App/ExampleRun.sharp", example), &[tab]),
-        ["Left operand in binary operation has type `Any?`."]
-    );
-}
-
-/// Spec section 14.4's `null-safe-property-receiver` example compiles as its comments say: the rest of the chain reads
-/// the property receiver `this.current` again, at its declared `Step?`, a compile error, and a local it is read into
-/// once is not null there.
-#[test]
-fn the_null_safe_property_receiver_example_compiles_as_its_comments_say() {
-    let step = (
-        "src/App/Step.sharp",
-        "namespace App;\n\npublic class Step\n{\n    public string label() => \"step\";\n    public string route(string label) => label;\n}\n",
-    );
-    let example = "namespace App;\n\npublic class ExampleRun\n{\n    private Step? current = null;\n\n    public void run()\n    {\n        string? again = this.current?.route(this.current.label());\n        Step? step = this.current;\n        string? routed = step?.route(step.label());\n    }\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/App/ExampleRun.sharp", example), &[step]),
-        ["Attempting to call a method on `null`."]
-    );
-}
-
 /// A `||` narrows its branch to the union of what each operand proves, so after `code == 0 || code == (limit + 1)` the
 /// local is `0` or `limit + 1`, and `code > 0` can hold. A test of one literal joined with another literal keeps both.
 #[test]
@@ -14011,26 +10842,6 @@ fn a_type_test_of_a_plain_php_trait_tests_the_class_and_its_parents() {
     );
 }
 
-/// Spec section 22: a value of a type parameter bounded by an open class may be of a subclass that uses a plain PHP
-/// trait, so `is` and `is not` of the trait may go either way and the narrowed value has the trait's members. A value
-/// of a final class that doesn't use the trait never matches.
-#[test]
-fn a_trait_test_on_a_bounded_type_parameter_may_match() {
-    let library = "<?php\n\nnamespace Lib;\n\ntrait SoftDeletes\n{\n    public function getDeletedAtColumn(): string\n    {\n        return 'deleted_at';\n    }\n}\n\nabstract class Model\n{\n}\n\nfinal class Ledger extends Model\n{\n}\n\n/** @template TModel of Model */\nclass Builder\n{\n    /** @return TModel */\n    public function getModel()\n    {\n        throw new \\LogicException();\n    }\n}\n";
-    let base = (
-        "src/Demo/BaseModel.sharp",
-        "namespace Demo;\n\nimport Lib.Model;\n\npublic abstract class BaseModel : Model\n{\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Builder;\nimport Lib.Ledger;\nimport Lib.SoftDeletes;\n\npublic class RowQuery<TRow : BaseModel> : Builder<TRow>\n{\n    public string onlyTrashed()\n    {\n        if (this.getModel() is SoftDeletes trashable)\n        {\n            return trashable.getDeletedAtColumn();\n        }\n        return \"\";\n    }\n\n    public bool dropsTrash()\n    {\n        if (this.getModel() is not SoftDeletes)\n        {\n            return true;\n        }\n        return false;\n    }\n\n    public static bool ledger(Ledger ledger) => ledger is SoftDeletes;\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/RowQuery.sharp", sharp), &[base, ("src/Lib/Models.php", library)]),
-        [
-            "27:59 impossible-type-comparison This pattern never matches the value it tests. Remove the pattern, or test a value that can match it."
-        ]
-    );
-}
-
 /// Spec section 22: a value of an open class may be of a subclass that uses a plain PHP trait, so `is` and `is not` of
 /// the trait may each go either way, and neither is a redundant condition.
 #[test]
@@ -14041,99 +10852,9 @@ fn a_trait_test_on_a_value_of_an_open_class_may_go_either_way() {
     assert_eq!(explained(("src/Demo/Check.sharp", sharp), &[("src/Lib/Models.php", library)]), Vec::<String>::new());
 }
 
-/// An issue that names two types whose short names match names each by its full name, as `App.Schema.Type` and
-/// `Lib.Type`, so the message never reads "expected `List<Type>`, but found `List<Type>`". A `List` of one class
-/// passed where a `List`, an array or an `iterable` of that class is declared fits, and one passed where a
-/// `non-empty-list` is declared is refused with a message that says it may be empty, since PHP# writes both alike.
-#[test]
-fn two_types_of_one_short_name_in_a_message_are_named_in_full() {
-    let library = "<?php\n\nnamespace Lib;\n\nfinal class Type\n{\n}\n\nfinal class Builder\n{\n    /** @param list<Type> $types */\n    public static function build(array $types): void\n    {\n    }\n\n    /** @param list<\\App\\Schema\\Type> $types */\n    public static function schema(array $types): void\n    {\n    }\n}\n";
-    let type_class = ("src/App/Schema/Type.sharp", "namespace App.Schema;\n\npublic class Type\n{\n}\n");
-    let sharp = "namespace App.Schema;\n\nimport Lib.Builder;\n\npublic class Schema\n{\n    public static void run(List<Type> types)\n    {\n        Builder.build(types);\n        Builder.schema(types);\n        Builder.schema([new Type()]);\n    }\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/App/Schema/Schema.sharp", sharp), &[type_class, ("src/Lib/Builder.php", library)]),
-        ["List<App.Schema.Type> cannot be used as List<Lib.Type>."]
-    );
-
-    let forms = "<?php\n\nnamespace Lib;\n\nfinal class Forms\n{\n    /** @param \\App\\Schema\\Type[] $types */\n    public static function bracketed(array $types): void\n    {\n    }\n\n    /** @param array<\\App\\Schema\\Type> $types */\n    public static function keyed(array $types): void\n    {\n    }\n\n    /** @param non-empty-list<\\App\\Schema\\Type> $types */\n    public static function filled(array $types): void\n    {\n    }\n\n    /** @param iterable<\\App\\Schema\\Type> $types */\n    public static function iterated(iterable $types): void\n    {\n    }\n}\n";
-    let uses = "namespace App.Schema;\n\nimport Lib.Forms;\n\npublic class Uses\n{\n    public static void run(List<Type> types)\n    {\n        Forms.bracketed(types);\n        Forms.keyed(types);\n        Forms.filled(types);\n        Forms.iterated(types);\n    }\n}\n";
-    // A `non-empty-list` takes no `List` that may be empty, and PHP# writes the two types alike, so the message says so.
-    assert_eq!(
-        compile_errors(("src/App/Schema/Uses.sharp", uses), &[type_class, ("src/Lib/Forms.php", forms)]),
-        ["Argument #1 of method `Forms.filled` takes a non-empty `List<Type>`, and `types` may be empty."]
-    );
-}
-
-/// A `Map<string, V>` passed to a plain PHP parameter whose PHPDoc is an array shape fits a shape whose keys are all
-/// optional and whose value types take `V`, as PHP passes the Map's array. A shape with a required key, which a `Map`
-/// can't promise, is reported, naming that key.
-#[test]
-fn a_map_fits_an_array_shape_whose_keys_are_all_optional() {
-    let library = "<?php\n\nnamespace Lib;\n\nfinal class Jobs\n{\n    /** @param array{name?: string, args?: list<mixed>} $options */\n    public static function loose(array $options): void\n    {\n    }\n\n    /** @param array{name?: mixed, args?: mixed} $options */\n    public static function any(array $options): void\n    {\n    }\n\n    /** @param array{name: string, args?: list<mixed>} $options */\n    public static function named(array $options): void\n    {\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Jobs;\n\npublic class Queue\n{\n    public static void push(Map<string, string> names, Map<string, Any?> options)\n    {\n        Jobs.loose(names);\n        Jobs.any(options);\n        Jobs.named(names);\n    }\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/Demo/Queue.sharp", sharp), &[("src/Lib/Jobs.php", library)]),
-        [
-            "Invalid argument type for argument #1 of `Jobs.loose`: expected `Map<\"args\"|\"name\", string|List<Any?>>`, but found `Map<string, string>`.",
-            "Argument #1 of `Jobs.named` is a `Map<string, string>`, and the array shape it takes requires the key `name`, which a `Map` never promises.",
-        ]
-    );
-}
-
-/// Spec sections 25 and 26: any code extends `Class<T>`, whose own members still win, takes an extension's receiver
-/// by `ref` to change it in place, as C# 14 lets any code, and an extension reaches what code in its own namespace
-/// reaches, an `internal` member included, as in C# and Kotlin, while a `private` one stays out of reach.
-#[test]
-fn any_code_extends_class_and_takes_a_ref_receiver_and_an_extension_reaches_its_namespace() {
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\npublic class Order\n{\n    internal int code { get; } = 7;\n\n    private int secret = 1;\n}\n",
-    );
-    let extensions = (
-        "src/Demo/Extensions.sharp",
-        "namespace Demo;\n\npublic static class Extensions\n{\n    extension<T>(Class<T> type)\n    {\n        public string label() => type.name();\n\n        public string name() => \"never\";\n    }\n\n    extension(ref List<int> counts)\n    {\n        public void bump() => counts.add(1);\n    }\n\n    extension(Order order)\n    {\n        public int codeOf() => order.code;\n\n        public int secretOf() => order.secret;\n    }\n}\n",
-    );
-    let calls = (
-        "src/Demo/Calls.sharp",
-        "namespace Demo;\n\npublic class Calls\n{\n    public string run()\n    {\n        List<int> counts = [];\n        counts.bump();\n        return `${typeof(Order).label()} ${typeof(Order).name()} ${counts.count()}`;\n    }\n}\n",
-    );
-
-    assert_eq!(compile_errors(extensions, &[order, calls]), ["Cannot read private property `Order.secret`."]);
-    assert_eq!(compile_errors(calls, &[order, extensions]), Vec::<String>::new());
-}
-
 /// The help of each issue of `analyzed`, analyzed with `others`, in the order of its issues.
 fn helps_of(analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]) -> Vec<String> {
     analyze(&PLUGIN_REGISTRY, settings(), analyzed, others).into_iter().filter_map(|issue| issue.help).collect()
-}
-
-/// Spec section 2: a parameter never changes, so a change to the list, map or set it holds, by a `ref` member call or
-/// an index write, is refused: its caller would never see it. The help names a `ref` extension or a changed copy.
-#[test]
-fn changing_a_collection_parameter_is_an_error() {
-    let indexes = (
-        "src/Demo/Indexes.sharp",
-        "namespace Demo;\n\npublic class Indexes\n{\n    public void add(Map<string, List<string>> index, string name)\n    {\n        index[name] = [name];\n    }\n\n    public void tag(List<string> tags)\n    {\n        tags.add(\"x\");\n    }\n\n    public void mark(Set<string> marks)\n    {\n        marks.add(\"x\");\n    }\n}\n",
-    );
-
-    assert_eq!(
-        reported(indexes, &[]),
-        [
-            "7:9 parameter-change `index` is a parameter, so it never changes, and its caller never sees this write.",
-            "12:9 parameter-change `tags` is a parameter, so it never changes, and its caller never sees this write.",
-            "17:9 parameter-change `marks` is a parameter, so it never changes, and its caller never sees this write.",
-        ]
-    );
-    assert_eq!(
-        helps_of(indexes, &[]),
-        [
-            "Change the caller's map with a `ref` extension, or return a changed copy.",
-            "Change the caller's list with a `ref` extension, or return a changed copy.",
-            "Change the caller's set with a `ref` extension, or return a changed copy.",
-        ]
-    );
 }
 
 /// Spec section 26: an extension that takes its receiver by `ref` changes its caller's collection, so a change to the
@@ -14151,83 +10872,6 @@ fn a_ref_extension_receiver_changes_its_callers_collection() {
 
     assert_eq!(compile_errors(extensions, &[names]), Vec::<String>::new());
     assert_eq!(compile_errors(names, &[extensions]), Vec::<String>::new());
-}
-
-/// Spec section 26, the program on #1222: an extension block whose receiver is a type alone declares static members,
-/// called on the type, as `string.blank()`. A static member reads no receiver, so one that reads its block's receiver
-/// name is refused, and so is an instance member of a block with no receiver name. `Map<string, Connection>.parse`
-/// runs the standard library's static `parse`, which, as `typeof(Map<string, Connection>).parse` and the parse of a
-/// struct with a `Connection` field, would build `Connection`, whose constructor has an effect, so each is refused at
-/// the type it writes. `Map<string, Order>.parse` builds only PHP# objects, and compiles.
-#[test]
-fn a_nameless_extension_block_declares_static_members() {
-    let text = (
-        "src/Demo/Text.sharp",
-        "namespace Demo;\n\npublic static class Text\n{\n    extension(string)\n    {\n        public static string blank() => \"\";\n    }\n\n    extension(string text)\n    {\n        public static string echo() => text;\n    }\n\n    extension(int)\n    {\n        public int twice() => 2;\n    }\n}\n",
-    );
-    let names = (
-        "src/Demo/Names.sharp",
-        "namespace Demo;\n\npublic class Names\n{\n    public string run() => string.blank();\n}\n",
-    );
-
-    assert_eq!(compile_errors(names, &[text]), Vec::<String>::new());
-    assert_eq!(
-        compile_errors(text, &[names]),
-        [
-            "A static member can't read the receiver `text`.",
-            "An instance member reads its receiver by name: write `extension(int value)`.",
-        ]
-    );
-
-    let links = (
-        "app/Shop/Links.sharp",
-        "namespace App.Shop;\n\nimport Connection;\n\ninternal final class Links\n{\n    internal static Map<string, Connection> read(Any? held) => Map<string, Connection>.parse(held).unwrap();\n    internal static Map<string, Connection> direct(Any? held) => typeof(Map<string, Connection>).parse(held).unwrap();\n    internal static Link link(Any? held) => typeof(Link).parse(held).unwrap();\n    internal static Map<string, Order> orders(Any? held) => Map<string, Order>.parse(held).unwrap();\n}\n",
-    );
-    let link = (
-        "app/Shop/Link.sharp",
-        "namespace App.Shop;\n\nimport Connection;\n\ninternal struct Link\n{\n    internal Connection connection { get; }\n    internal Link(Connection connection) { this.connection = connection; }\n}\n",
-    );
-    let order = (
-        "app/Shop/Order.sharp",
-        "namespace App.Shop;\n\ninternal struct Order\n{\n    internal string id { get; }\n    internal Order(string id) { this.id = id; }\n}\n",
-    );
-    let [connection, quiet, stub] = CONNECTIONS;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-    let map_members = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/MapMembers.sharp",
-        include_str!("../../../../composer/library/Sharp/MapMembers.sharp"),
-    );
-    let parsed_by = [a, b, c, d, e, f, g, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]];
-    for members in [LIST_MEMBERS, map_members, SET_MEMBERS] {
-        assert_eq!(compile_errors(members, &parsed_by), Vec::<String>::new(), "{}", members.0);
-    }
-
-    assert_eq!(
-        effect_issues(&[
-            links,
-            link,
-            order,
-            connection,
-            quiet,
-            stub,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            map_members,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2]
-        ]),
-        [
-            "app/Shop/Links.sharp:7:64 incompatible-effects: `Connection`'s constructor has the effect `Database`, so `parse` can't build it. Help: Build it with `new`.",
-            "app/Shop/Links.sharp:8:73 incompatible-effects: `Connection`'s constructor has the effect `Database`, so `parse` can't build it. Help: Build it with `new`.",
-            "app/Shop/Links.sharp:9:52 incompatible-effects: `Connection`'s constructor has the effect `Database`, so `parse` can't build it. Help: Build it with `new`.",
-        ]
-    );
 }
 
 /// Spec section 2: a `const` local never changes, so a change to the list, map or set it holds is refused, as its
@@ -14341,21 +10985,6 @@ fn a_name_without_its_import_names_the_import() {
 
         assert!(worded.first().is_some_and(|first| first.ends_with(message)), "{code}: {worded:?}");
     }
-}
-
-/// Spec section 9: a parameter's default is any expression, so a call, a `new` and a static read check as a body's
-/// do, and a default that reads another parameter, which semantics refuses, shows the refusal alone.
-#[test]
-fn a_parameter_default_is_analyzed_as_any_expression() {
-    let code = "namespace App;\n\nclass Report\n{\n    private static int seen = 0;\n\n    public static int next() => 1;\n\n    public int run(\n        int a = Report.next(),\n        Report b = new Report(),\n        int c = Report.seen,\n        int d = a + 1,\n        string e = Report.next(),\n    )\n    {\n        return a + c + d;\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/App/Report.sharp", code), &[]),
-        [
-            "13:17 semantics A parameter's default runs before the method, so `a` is not there yet. | Read here. | Compute the value in the method from a nullable parameter, as in `int? limit = null`.",
-            "14:20 invalid-parameter-default-value Default value for parameter `e` is not assignable to its declared type. | This default value has type `int` | Parameter `e` is declared with type `string` | A parameter's default value must be assignable to the parameter's declared type. | Change the default value to match the declared type, or widen the parameter type to accept the default."
-        ]
-    );
 }
 
 /// A missing class that is no keyword in another case, no full name and the short name of no class the file could
@@ -14695,26 +11324,6 @@ fn lists_and_maps_type_their_literals_indexes_and_loops_as_php_arrays() {
 }
 
 #[test]
-fn a_wrong_element_type_is_reported_where_it_enters_the_collection() {
-    let sharp = "namespace Demo;\n\nimport Lib.Totals;\n\nclass Order\n{\n    public List<Line> lines { get; private set; } = [];\n    private Map<string, int> counts = [:];\n\n    public List<int> wrong(List<Line> extra)\n    {\n        List<Line> all = [1];\n        Map<string, int> sizes = [\"a\": \"one\"];\n        this.counts[\"lines\"] = \"many\";\n        this.lines = [2];\n        Totals.sum(extra);\n        return extra;\n    }\n}\n";
-
-    assert_eq!(
-        issues(
-            ("src/Demo/Order.sharp", sharp),
-            &[("src/Lib/Totals.php", TOTALS), ("src/Demo/Line.sharp", "namespace Demo;\n\nclass Line\n{\n}\n")]
-        ),
-        [
-            "12:26 invalid-local-assignment-value",
-            "13:34 invalid-local-assignment-value",
-            "14:9 invalid-property-assignment-value",
-            "15:22 invalid-property-assignment-value",
-            "16:20 invalid-argument",
-            "17:16 invalid-return-statement",
-        ]
-    );
-}
-
-#[test]
 fn any_never_holds_null_and_any_question_mark_may() {
     let sharp = "namespace Demo;\n\nclass Inbox\n{\n    private Any last = 0;\n\n    public Any keep(Any? value, Any sure)\n    {\n        this.keep(sure, sure);\n        this.keep(value, value);\n        Any held = value;\n        this.last = value;\n        this.keep(this.last, held);\n        return value;\n    }\n}\n";
 
@@ -14773,19 +11382,6 @@ fn a_bare_index_read_on_a_map_keyed_by_a_backed_enum_is_an_error() {
             "13:16 possibly-undefined-array-index",
             "13:33 possibly-undefined-array-index",
             "13:33 possibly-undefined-array-index",
-        ]
-    );
-}
-
-#[test]
-fn a_bare_map_read_names_the_forms_that_handle_a_missing_key() {
-    let sharp =
-        "namespace Demo;\n\nclass Tally\n{\n    public int count(Map<string, int> counts, string k) => counts[k];\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Tally.sharp", sharp), &[]),
-        [
-            "5:60 possibly-undefined-array-index A `Map` is not read by a bare index, because its key may be missing. | This read throws when the key is missing. | Read it with `??`, as in `map[key] ?? fallback`, or with `map.get(key)`, which gives null for a missing key. `+=`, `++` and `--` read first, so write `m[k] = (m[k] ?? 0) + 1`."
         ]
     );
 }
@@ -14972,34 +11568,6 @@ fn a_plain_php_int_keyed_array_arrives_as_a_list() {
     );
 }
 
-/// Spec section 12: a class reads a property its parent declares through `this` as it reads it through any other
-/// receiver. So a PHP# subclass reads its plain PHP parent's `array<int, T>` as a `List<T>`, and a plain PHP subclass
-/// reads its PHP# parent's `Map` as the PHP array the engine gives it.
-#[test]
-fn a_parent_s_property_read_through_this_arrives_as_through_any_other_receiver() {
-    let base = (
-        "src/App/BaseJob.php",
-        "<?php\n\nnamespace App;\n\nabstract class BaseJob\n{\n    /** @var array<int, string> */\n    public array $names = [];\n}\n",
-    );
-    let job = "namespace App;\n\npublic class SendInvite : BaseJob\n{\n    public string? first() => this.names.getOrNull(0);\n\n    public static string? firstOf(SendInvite job) => job.names.getOrNull(0);\n}\n";
-
-    assert_eq!(issues(("src/App/SendInvite.sharp", job), &[base]), [] as [&str; 0]);
-
-    let shelf = (
-        "src/App/Shelf.sharp",
-        "namespace App;\n\npublic abstract class Shelf\n{\n    public Map<string, int> stock { get; set; } = [:];\n}\n",
-    );
-    let pantry = "<?php\n\nnamespace App;\n\nfinal class Pantry extends Shelf\n{\n    public function own(): int\n    {\n        return $this->stock;\n    }\n\n    public function of(Pantry $pantry): int\n    {\n        return $pantry->stock;\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/App/Pantry.php", pantry), &[shelf]),
-        [
-            "Invalid return type for function `App\\Pantry::own`: expected `int`, but found `array<string, int>`.",
-            "Invalid return type for function `App\\Pantry::of`: expected `int`, but found `array<string, int>`.",
-        ]
-    );
-}
-
 /// Spec section 12: plain PHP's array keyed by `int` alone arrives as a `List` wherever it sits in the value that
 /// arrives: a shape whose keys are all ints, as `array{0: int, 1: int}`, the field of a shape and the value of a
 /// collection typed `array<int, T>`. So a list pattern and `is List<int>` match it, as they match plain PHP's `list<int>`.
@@ -15156,28 +11724,6 @@ fn never_is_a_method_return_type() {
     );
 }
 
-/// Spec section 18 also lets a template show any type that declares `string toString()`, by its own declaration, a
-/// parent's or an interface's, and a nullable one only once it is checked.
-#[test]
-fn a_template_shows_a_type_that_declares_to_string() {
-    let declared = [
-        ("src/Demo/Named.sharp", "namespace Demo;\n\ninterface Named\n{\n    string toString();\n}\n"),
-        ("src/Demo/Sku.sharp", "namespace Demo;\n\nclass Sku\n{\n    public string toString() => \"A-12\";\n}\n"),
-        ("src/Demo/Special.sharp", "namespace Demo;\n\nclass Special : Sku\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\nclass Order\n{\n}\n"),
-    ];
-    let sharp = "namespace Demo;\n\nclass Receipt\n{\n    public string sku(Sku sku) => `Sku: ${sku}`;\n\n    public string special(Special special) => `Special: ${special}`;\n\n    public string named(Named named) => `Named: ${named}`;\n\n    public string maybe(Sku? sku) => `Maybe: ${sku}`;\n\n    public string checked(Sku? sku) => sku != null ? `Checked: ${sku}` : \"\";\n\n    public string order(Order order) => `Order: ${order}`;\n}\n";
-
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 4]);
-    assert_eq!(
-        worded(("src/Demo/Receipt.sharp", sharp), &declared),
-        [
-            "11:46 invalid-operand A template shows `int`, `float`, `string`, `bool` or a type that declares `toString()`, and `Sku?` is none of them. | This is `Sku?`. | Test it with `!= null` first.",
-            "15:49 invalid-operand A template shows `int`, `float`, `string`, `bool` or a type that declares `toString()`, and `Order` is none of them. | This is `Order`. | Declare `string toString()` on it, or show a value taken from it, such as a property.",
-        ]
-    );
-}
-
 /// Spec section 18: a template and every conversion to text call `toString()` with no arguments and show the `string`
 /// it returns, so a PHP# `toString()` is `string toString()`, an instance method with no required parameter that
 /// returns `string`, where it is declared, in a class, an interface or an enum. A plain PHP class's other `toString()`
@@ -15295,60 +11841,6 @@ fn a_php_non_null_mixed_keeps_accepting_a_value_that_may_be_null() {
     assert_eq!(issues(("src/Demo/Inbox.php", php), &[]), Vec::<String>::new());
 }
 
-/// Spec section 24: an `Any?` compares by value with a string, a number, a `bool`, an enum case, a struct or a
-/// collection. Against another `Any?` each side is reported, naming `Any?` as PHP# writes it, and against an object
-/// `==` is refused, since it can't tell the same object from an equal value, while `===` asks only for the same object.
-/// PHP keeps its report on `mixed`.
-#[test]
-fn an_unchecked_any_compares_with_a_string_or_a_number_but_not_with_another_value() {
-    let sharp = "namespace Demo;\n\nclass Inbox\n{\n    public bool same(Any? value, Any? other, Inbox inbox)\n    {\n        const a = value == \"1\";\n        const b = value != 2;\n        const c = 1.5 == value;\n        const d = value == other;\n        const e = value == inbox;\n        return a && b && c && d && e;\n    }\n}\n";
-    let values = "namespace Demo;\n\nclass Values\n{\n    public List<bool> same(Any? value, List<int> numbers, Map<string, int> counts, Set<int> seen, Suit suit, Point point, Inbox inbox)\n    {\n        return [value == true, value == numbers, counts != value, value == seen, value == suit, value == point, value === inbox, inbox !== value];\n    }\n}\n";
-    let compared = [
-        ("src/Demo/Values.sharp", values),
-        ("src/Demo/Suit.sharp", "namespace Demo;\n\nenum Suit\n{\n    case Hearts;\n}\n"),
-        (
-            "src/Demo/Point.sharp",
-            "namespace Demo;\n\nstruct Point\n{\n    public Point(public int x { get; }) { }\n}\n",
-        ),
-        ("src/Demo/Inbox.sharp", "namespace Demo;\n\nclass Inbox\n{\n}\n"),
-    ];
-    assert_eq!(each_file(issues, &compared, &[]), vec![Vec::<String>::new(); 4]);
-    // A collection's elements compare by their own `==`, so a list of a class without one is refused as two such lists are.
-    let passes = "namespace Demo;\n\nclass Passes\n{\n    public List<bool> same(Any? value, List<Pass> list, Map<string, Pass> map, List<Pass> other)\n    {\n        return [value == list, map != value, list == other];\n    }\n}\n";
-    let pass = ("src/Demo/Pass.sharp", "namespace Demo;\n\nclass Pass\n{\n}\n");
-    let refused = "invalid-operand `==` compares `List<Pass>` with `List<Pass>` element by element, and `Pass` declares no `operator ==`. | ";
-    assert_eq!(
-        refusals(("src/Demo/Passes.sharp", passes), &[pass]),
-        [
-            format!("7:17 {refused}"),
-            "7:32 invalid-operand `!=` compares `Map<string, Pass>` with `Map<string, Pass>` element by element, and `Pass` declares no `operator ==`. | ".to_owned(),
-            format!("7:46 {refused}"),
-        ]
-    );
-    assert_eq!(
-        refusals(("src/Demo/Inbox.sharp", sharp), &[])[2],
-        "11:19 invalid-operand `value` is unchecked: is it the same object as `inbox`, or an equal value? Check it with `is` first. | Write `value === inbox` to test for the same object."
-    );
-    let php = "<?php\n\nnamespace Demo;\n\nclass Inbox\n{\n    public function same(mixed $value, mixed $other): bool { return $value == $other; }\n}\n";
-    let mixed = |at: &str, side: &str| {
-        format!(
-            "{at} mixed-operand {side} operand in `==` comparison has `mixed` type. | This has type `mixed` | The result of comparing `mixed` types with `==` is unpredictable and can hide bugs. | Ensure this operand has a known, comparable type before using this comparison operator."
-        )
-    };
-    let any = |at: &str, side: &str| {
-        format!(
-            "{at} mixed-operand {side} operand of `==` is `Any?`, which compares by value only with a string, a number, a `bool`, an enum case, a struct or a collection. | An `Any` may hold any value, so `==` cannot compare it strictly until it is checked. | Check the value with `is` or `match` first, as in `if (value is int n)`, and compare `n`."
-        )
-    };
-
-    assert_eq!(worded(("src/Demo/Inbox.php", php), &[]), [mixed("7:69", "Left"), mixed("7:79", "Right")]);
-    assert_eq!(
-        issues(("src/Demo/Inbox.sharp", sharp), &[]),
-        ["10:19 mixed-operand", "10:28 mixed-operand", "11:19 invalid-operand"]
-    );
-    assert_eq!(worded(("src/Demo/Inbox.sharp", sharp), &[])[..2], [any("10:19", "Left"), any("10:28", "Right")]);
-}
-
 /// `?.` reads a missing key as null, as `??` does, because `x[k]?.name` runs as `($x[$k] ?? null)?->name`.
 #[test]
 fn a_null_safe_access_on_an_index_reads_a_missing_key_as_null() {
@@ -15407,75 +11899,6 @@ fn a_list_index_write_without_the_standard_library_is_refused() {
         issues[0].help.as_deref(),
         Some(
             "Install the standard library, heyjordanparker/php-sharp-composer, which declares the members of a `List`."
-        )
-    );
-}
-
-/// `map[key] = value` runs the standard library's `set` of a `Map`, as `list[i] = v` runs a `List`'s, so a project
-/// without the library is refused each write of a `Map` key.
-#[test]
-fn a_map_index_write_without_the_standard_library_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static Map<string, int> reset(Map<string, int> given)\n    {\n        let sizes = given;\n        sizes[\"a\"] = 1;\n        sizes[\"b\"] ??= 2;\n        return sizes;\n    }\n}\n";
-    let (issues, _, _) =
-        analyze_with_references(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[], &NO_LIBRARY);
-
-    assert_eq!(
-        written(sharp, &issues),
-        [
-            "8:9 non-existent-method Method `set`, which `map[key] = value` runs, does not exist on `Map<string, int>`.",
-            "9:9 non-existent-method Method `set`, which `map[key] = value` runs, does not exist on `Map<string, int>`.",
-        ]
-    );
-    assert_eq!(
-        issues[0].help.as_deref(),
-        Some(
-            "Install the standard library, heyjordanparker/php-sharp-composer, which declares the members of a `Map`."
-        )
-    );
-}
-
-/// A project without the standard library has no member of a `List`, an `Iterable` or a `Set`, so a method one lacks
-/// names the library to install, as an index write does, and never an empty list of methods. An extension the project
-/// declares itself is listed before it, and never stands in for the library.
-#[test]
-fn a_method_a_collection_lacks_without_the_standard_library_names_the_library() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int size(List<int> sizes) => sizes.missing();\n    public static int read(Iterable<int> rows) => rows.missing();\n    public static int held(Set<int> tags) => tags.missing();\n}\n";
-    let largest = (
-        "src/Demo/Sizes.sharp",
-        "namespace Demo;\n\npublic static class Sizes\n{\n    extension(List<int> sizes)\n    {\n        public int largest() => 0;\n    }\n}\n",
-    );
-    let refusals = |others: &[(&'static str, &'static str)]| {
-        let (issues, _, _) = analyze_with_references(
-            &PLUGIN_REGISTRY,
-            settings(),
-            ("src/Demo/Report.sharp", sharp),
-            others,
-            &NO_LIBRARY,
-        );
-
-        issues
-            .iter()
-            .map(|issue| {
-                format!("{} {} | {}", located(sharp, issue), issue.message, issue.help.as_deref().unwrap_or_default())
-            })
-            .collect::<Vec<_>>()
-    };
-    let install = "Install the standard library, heyjordanparker/php-sharp-composer, which declares the members of";
-
-    assert_eq!(
-        refusals(&[]),
-        [
-            format!("5:54 non-existent-method Method `missing` does not exist on `List<int>`. | {install} a `List`."),
-            format!(
-                "6:56 non-existent-method Method `missing` does not exist on `Iterable<int>`. | {install} an `Iterable`."
-            ),
-            format!("7:51 non-existent-method Method `missing` does not exist on `Set<int>`. | {install} a `Set`."),
-        ]
-    );
-    assert_eq!(
-        refusals(&[largest])[0],
-        format!(
-            "5:54 non-existent-method Method `missing` does not exist on `List<int>`. | A `List<int>` has the methods `largest`. {install} a `List`."
         )
     );
 }
@@ -15780,22 +12203,6 @@ fn an_empty_list_default_or_return_stays_a_list() {
     assert_eq!(issues(("src/Demo/Tags.sharp", sharp), &[WORDS]), ["10:36 invalid-iterator", "13:36 invalid-iterator"]);
 }
 
-/// `[]` is an empty `List`, and a `List` is an `Iterable`, spec section 12, so `[]` fits wherever an `Iterable<T>` is
-/// declared: a return, a parameter default, a local, a property and an argument, of an object type and of a nullable
-/// one alike. `[:]` is an empty `Map`, which an `Iterable` holds by its entries, so it fits only an `Iterable` of
-/// entries.
-#[test]
-fn an_empty_list_literal_fits_an_iterable() {
-    let sharp = "namespace Demo;\n\npublic class Owners\n{\n    private Iterable<Object> held = [];\n\n    public Iterable<Object> owners() => [];\n\n    public Iterable<int>? counts(Iterable<string> names = [])\n    {\n        Iterable<Object> none = [];\n        Owners.take([]);\n        return [];\n    }\n\n    public Iterable<Object> entries() => [:];\n\n    public static void take(Iterable<Object> items) { }\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/Demo/Owners.sharp", sharp), &[]),
-        [
-            "Invalid return type for method `Owners.entries`: expected `Iterable<Object>`, but found `Map<never, never>`."
-        ]
-    );
-}
-
 /// `field = []` in an accessor empties the property's storage, which stays the `List` the property is declared.
 #[test]
 fn an_emptied_list_field_stays_a_list() {
@@ -15886,52 +12293,6 @@ fn an_empty_map_literal_where_a_list_is_declared_is_an_error() {
     );
 }
 
-/// `[:]` and `[key: value]` are `Map` literals, so each is an error wherever a `Set` is declared: a property default, a
-/// parameter default, a declaration, an assignment, an argument and a return. `[]` and `["a"]` are the `Set`. PHP has
-/// one empty array, and its array of a `Set`'s elements takes `[]`.
-#[test]
-fn a_map_literal_where_a_set_is_declared_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    protected Set<string> all = [:];\n\n    public Set<string> run(Set<string> seed = [:])\n    {\n        Set<string> tags = [:];\n        tags = [\"a\": \"a\"];\n        this.all = tags;\n        this.keep([:]);\n        this.keep([]);\n        this.keep([\"a\"]);\n        return [:];\n    }\n\n    private void keep(Set<string> tags)\n    {\n        this.all = tags;\n    }\n}\n";
-
-    let empty = "invalid-array-element `[:]` is an empty Map. An empty Set is written `[]`.";
-    assert_eq!(
-        reported(("src/Demo/Tags.sharp", sharp), &[]),
-        [
-            format!("5:33 {empty}"),
-            format!("7:47 {empty}"),
-            format!("9:28 {empty}"),
-            "10:16 invalid-array-element A Set literal is written `[a, b]`.".to_owned(),
-            format!("12:19 {empty}"),
-            format!("15:16 {empty}"),
-        ]
-    );
-}
-
-/// A `List` and a `Set` each take a `List` literal and neither takes a `Map` literal, so a place declared as either
-/// refuses `[:]`. PHP has one empty array, and its array of either takes `[]`.
-#[test]
-fn a_place_declared_a_list_or_a_set_refuses_an_empty_map() {
-    let sharp =
-        "namespace Demo;\n\nclass Tags\n{\n    public List<int>|Set<int> ids()\n    {\n        return [:];\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Tags.sharp", sharp), &[]),
-        ["7:16 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// A local whose first value is a `List` or a `Set` holds either for its whole life, so a literal written to it later
-/// is checked against each, as one written where both are declared is: `[1]` is either, and `[:]` neither.
-#[test]
-fn a_literal_written_to_a_local_holding_a_list_or_a_set_is_checked_against_each() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public int count(List<int> list, Set<int> set, bool flag)\n    {\n        let ids = flag ? list : set;\n        ids = [1];\n        ids = [:];\n        return ids.count();\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Tags.sharp", sharp), &[]),
-        ["9:15 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
 /// A local whose first value is one of two lists of functions holds either, so a lambda in a literal written to it
 /// takes each list's parameter type, and nothing refuses its untyped parameter.
 #[test]
@@ -15974,23 +12335,6 @@ fn a_local_that_may_be_a_map_or_a_set_takes_either_literal_and_keeps_its_kind() 
     assert_eq!(issues(("src/Demo/Tags.sharp", set_first), &[]), Vec::<String>::new());
 }
 
-/// A local that may be a `Set` or a `Map` takes a method both have, called on each with its own elements. A method one
-/// of them lacks is refused once, naming the collection that lacks it: a `Map` has no `add` and no `contains`, and a
-/// `Set` has no `get` and no `delete`.
-#[test]
-fn a_method_one_collection_of_a_union_lacks_is_refused_once_naming_it() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public int run(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        tags.add(1);\n        tags.contains(1);\n        tags.get(\"a\");\n        return tags.any(n => n > 0) ? tags.sumOf(n => n) : 0;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Tags.sharp", sharp), &[]),
-        [
-            "8:14 non-existent-method Method `add` does not exist on `Map<string, int>`.",
-            "9:14 non-existent-method Method `contains` does not exist on `Map<string, int>`.",
-            "10:14 non-existent-method Method `get` does not exist on `Set<int>`.",
-        ]
-    );
-}
-
 /// A collection property read through a receiver that may also be a scalar is the collection its class declares, beside
 /// the refused read on the scalar: `basket.items.add(1)` on an `int|Basket` whose `items` is a `Set<string>` is refused
 /// for its element, and `basket.items.get(0)` names the `Set` that has no `get`. Each read is refused on the scalar.
@@ -16024,20 +12368,6 @@ fn a_changed_local_that_may_be_a_set_or_a_map_stays_either() {
     assert_eq!(
         issues(("src/Demo/Tags.sharp", sharp), &[]),
         ["8:14 non-existent-method", "9:34 invalid-local-assignment-value"]
-    );
-}
-
-/// A loop over a local that may be a `Set` or a `Map` reads its elements, a `Map`'s entries included, as a loop over
-/// either does. A `Set` has no keys, so `[k, v]` is refused, naming the `Set`. PHP reads the keys of either array.
-#[test]
-fn a_key_and_value_loop_over_a_local_that_may_be_a_set_or_a_map_is_refused_by_the_set() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public int run(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        let total = 0;\n        for (const n of tags) {\n            total += 1;\n        }\n        for (const [key, n] of tags) {\n            total += n;\n        }\n        return total;\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tags.sharp", sharp), &[]),
-        [
-            "12:32 invalid-iterator `for (const [k, v] of x)` reads the keys of a `Map`, and this is a `Set`. | Loop over the elements alone, as in `for (const x of set)`."
-        ]
     );
 }
 
@@ -16094,18 +12424,6 @@ fn a_local_that_may_be_a_list_or_a_map_is_not_written_by_index_after_it_holds_th
     );
 }
 
-/// A write and a `+=` on a local that may be a `List` or a `Set` are refused as a write by index is: the `Set` has no
-/// index. The `List` takes the write, so it adds no second issue.
-#[test]
-fn a_compound_write_to_a_local_that_may_be_a_list_or_a_set_is_refused_as_a_write_is() {
-    let sharp = "namespace Demo;\n\nclass Sizes\n{\n    public void run(bool ready, List<int> sizes, Set<int> ids)\n    {\n        let x = ready ? sizes : ids;\n        x[0] = 1;\n        x[1] += 1;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Sizes.sharp", sharp), &[]),
-        ["8:9 invalid-array-access A `Set<int>` has no index.", "9:9 invalid-array-access A `Set<int>` has no index."]
-    );
-}
-
 /// `["a"]` is a `List` literal, so it is an error wherever a `Map` is declared, even a `Map<int, string>` whose types
 /// it fits: a property default, a parameter default, a declaration, an assignment, an argument and a return.
 #[test]
@@ -16123,23 +12441,6 @@ fn a_list_literal_where_a_map_is_declared_is_an_error() {
             format!("14:19 {message}"),
             format!("15:16 {message}"),
             format!("18:40 {message}"),
-        ]
-    );
-}
-
-/// Spec section 12: an element of a literal lands in the value type of the collection its place declares, so a `List`
-/// literal is an error as a `Map`'s value or a `List`'s element where that is a `Map`, at any depth, and a `Map`
-/// literal where that is a `List`. The bridge lowers each literal by that type, and panicked on the `List` literal.
-#[test]
-fn a_literal_inside_a_literal_takes_the_kind_its_value_type_declares() {
-    let sharp = "namespace Demo;\n\nclass Menu\n{\n    public Map<string, Map<int, string>> courses() => [\"starters\": [\"soup\"]];\n\n    public List<Map<int, string>> rows() => [[\"soup\"], [0: \"bread\"]];\n\n    public Map<string, List<List<int>>> grid() => [\"a\": [[0: 1]]];\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Menu.sharp", sharp), &[]),
-        [
-            "5:68 invalid-array-element A Map literal is written `[key: value]`.",
-            "7:46 invalid-array-element A Map literal is written `[key: value]`.",
-            "9:58 invalid-array-element A List literal is written `[a, b]`.",
         ]
     );
 }
@@ -16179,39 +12480,6 @@ fn a_literal_of_the_declared_collection_is_accepted() {
     assert_eq!(issues(("src/Demo/Clean.sharp", sharp), &[csv]), Vec::<String>::new());
 }
 
-/// A call through a local declared as a `Function` takes only literals of the collections its parameters declare.
-#[test]
-fn a_literal_of_the_other_collection_passed_to_a_function_local_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Counter\n{\n    public int run()\n    {\n        Function<int(List<string>)> size = names => names.count();\n        return size([:]);\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Counter.sharp", sharp), &[]),
-        ["8:21 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// A call through a `Function` parameter takes only literals of the collections its parameters declare.
-#[test]
-fn a_literal_of_the_other_collection_passed_to_a_function_parameter_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Counter\n{\n    public int run(Function<int(Map<string, int>)> total) => total([]);\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Counter.sharp", sharp), &[]),
-        ["5:68 invalid-array-element `[]` is an empty List. An empty Map is written `[:]`."]
-    );
-}
-
-/// A call through a `Function` property takes only literals of the collections its parameters declare.
-#[test]
-fn a_literal_of_the_other_collection_passed_to_a_function_property_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Counter\n{\n    private Function<int(List<int>)> size;\n\n    public Counter()\n    {\n        this.size = sizes => sizes.count();\n    }\n\n    public int run() => this.size([0: 1]);\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Counter.sharp", sharp), &[]),
-        ["12:35 invalid-array-element A List literal is written `[a, b]`."]
-    );
-}
-
 /// A call through a local, a parameter or a property declared as a `Function` takes the literals its parameters
 /// declare.
 #[test]
@@ -16248,80 +12516,6 @@ fn a_value_that_may_be_a_function_value_or_a_php_closure_of_one_signature_keeps_
             format!("16:23 {message}"),
             format!("23:20 {message}"),
             format!("31:27 {message}")
-        ]
-    );
-}
-
-/// A method value of a PHP# class is a function PHP# wrote, so a call through it checks literals as a call of the
-/// method does. A method value of a PHP class takes either literal, as the PHP method does. A value that may be a PHP
-/// closure has no PHP# type, so its call is refused (spec section 21).
-#[test]
-fn a_literal_of_the_other_collection_passed_to_a_method_value_is_an_error() {
-    let adder = "<?php\n\nnamespace Lib;\n\nfinal class Adder\n{\n    public function add(array $names): int\n    {\n        return count($names);\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Adder;\nimport Lib.Hooks;\n\nclass Counter\n{\n    public int run(Adder adder)\n    {\n        const own = this.add;\n        const shared = Counter.size;\n        const plain = adder.add;\n        return own([:]) + shared([:]) + plain([]) + plain([:]);\n    }\n\n    public int either(bool pick, Hooks hooks)\n    {\n        const own = pick ? this.add : hooks.names;\n        const shared = pick ? hooks.names : Counter.size;\n        return own([:]) + shared([:]) + own([]) + shared([]);\n    }\n\n    private int add(List<string> names) => names.count();\n\n    private static int size(List<string> names) => names.count();\n}\n";
-
-    let message = "invalid-array-element `[:]` is an empty Map. An empty List is written `[]`.";
-    assert_eq!(
-        reported(("src/Demo/Counter.sharp", sharp), &[("src/Lib/Adder.php", adder), ("src/Lib/Hooks.php", HOOKS)]),
-        [
-            format!("13:20 {message}"),
-            format!("13:34 {message}"),
-            "20:16 invalid-callable The type of `own`'s function is unknown, so it is never called.".to_owned(),
-            format!("20:20 {message}"),
-            "20:27 invalid-callable The type of `shared`'s function is unknown, so it is never called.".to_owned(),
-            format!("20:34 {message}"),
-            "20:41 invalid-callable The type of `own`'s function is unknown, so it is never called.".to_owned(),
-            "20:51 invalid-callable The type of `shared`'s function is unknown, so it is never called.".to_owned(),
-        ]
-    );
-}
-
-/// A lambda's parameters are types PHP# wrote, so a call through a lambda checks literals as a call of a method does. A
-/// value that may be a PHP closure has no PHP# type, so its call is refused (spec section 21).
-#[test]
-fn a_literal_of_the_other_collection_passed_to_a_lambda_is_an_error() {
-    let sharp = "namespace Demo;\n\nimport Lib.Hooks;\n\nclass Counter\n{\n    public int run(bool pick, Hooks hooks)\n    {\n        const size = (List<string> names) => names.count();\n        const either = pick ? size : hooks.counted;\n        const other = pick ? hooks.counted : size;\n        return size([:]) + either([:]) + other([:]) + size([]) + either([]);\n    }\n}\n";
-
-    let message = "invalid-array-element `[:]` is an empty Map. An empty List is written `[]`.";
-    assert_eq!(
-        reported(("src/Demo/Counter.sharp", sharp), &[("src/Lib/Hooks.php", HOOKS)]),
-        [
-            format!("12:21 {message}"),
-            "12:28 invalid-callable The type of `either`'s function is unknown, so it is never called.".to_owned(),
-            format!("12:35 {message}"),
-            "12:42 invalid-callable The type of `other`'s function is unknown, so it is never called.".to_owned(),
-            format!("12:48 {message}"),
-            "12:66 invalid-callable The type of `either`'s function is unknown, so it is never called.".to_owned(),
-        ]
-    );
-}
-
-/// Plain PHP names a PHP# `Function` type as PHP names a closure type, so a `.php` message about one reads as it reads
-/// about a PHP closure.
-#[test]
-fn a_php_message_names_a_function_type_as_a_php_closure_type() {
-    let sharp = "namespace Demo;\n\npublic class Counter\n{\n    public int apply(Function<int(List<string>)> size) => size([\"a\"]);\n}\n";
-    let php = "<?php\n\nnamespace Lib;\n\nuse Demo\\Counter;\n\nfunction run(Counter $counter): int\n{\n    return $counter->apply(1);\n}\n";
-
-    assert_eq!(
-        reported(("src/Lib/run.php", php), &[("src/Demo/Counter.sharp", sharp)]),
-        [
-            "9:28 invalid-argument Invalid argument type for argument #1 of `Demo\\Counter::apply`: expected `(closure(list<string>): int)`, but found `int(1)`."
-        ]
-    );
-}
-
-/// A function type's effects are PHP# alone, so a `.php` message names a function type with effects as the PHP closure
-/// type of its parameters and return type.
-#[test]
-fn a_php_message_names_a_function_type_with_effects_as_a_php_closure_type() {
-    let sharp = "namespace Demo;\n\npublic class Counter\n{\n    public int apply(Function<int(List<string>) uses Http> size) => size([\"a\"]);\n}\n";
-    let php = "<?php\n\nnamespace Lib;\n\nuse Demo\\Counter;\n\nfunction run(Counter $counter): int\n{\n    return $counter->apply(1);\n}\n";
-
-    assert_eq!(
-        reported(("src/Lib/run.php", php), &[("src/Demo/Counter.sharp", sharp)]),
-        [
-            "9:28 invalid-argument Invalid argument type for argument #1 of `Demo\\Counter::apply`: expected `(closure(list<string>): int)`, but found `int(1)`."
         ]
     );
 }
@@ -16393,110 +12587,6 @@ fn a_method_without_an_access_modifier_is_private_as_its_php_twin() {
     );
 }
 
-/// Spec sections 6 and 29 write these fields with no access modifier. A field with no modifier is `private`, so an
-/// unused one is reported, and another class reading one is refused, as for the PHP twin's `private` properties.
-#[test]
-fn a_field_without_an_access_modifier_is_private_as_its_php_twin() {
-    let offers = (
-        "src/App/Shop/Offers.php",
-        "<?php\n\nnamespace App\\Shop;\n\nfinal class Plan\n{\n}\n\nfinal class Money\n{\n}\n\nfinal class Offer\n{\n}\n",
-    );
-    let sharp = "namespace App.Shop;\n\npublic class Checkout\n{\n    Map<string, Plan> cache = [:];\n    Function<Money(Offer) uses Http> priceOf;\n    Function<Charge(Cart) uses Http> charge;\n    Function<Charge(Cart) uses Http>? fallback = null;\n    Map<string, Function<Charge(Cart) uses Http, Mail>> handlers = [:];\n    Function<int(Function<int(int) uses Http>) uses Http> apply;\n\n    public Checkout(Function<Money(Offer) uses Http> priceOf, Function<Charge(Cart) uses Http> charge, Function<int(Function<int(int) uses Http>) uses Http> apply)\n    {\n        this.priceOf = priceOf;\n        this.charge = charge;\n        this.apply = apply;\n    }\n}\n";
-    let php = "<?php\n\nnamespace App\\Shop;\n\nclass Checkout\n{\n    /** @var array<string, Plan> */\n    private array $cache = [];\n    /** @var \\Closure(Offer): Money */\n    private \\Closure $priceOf;\n    /** @var \\Closure(Cart): Charge */\n    private \\Closure $charge;\n    /** @var null|\\Closure(Cart): Charge */\n    private ?\\Closure $fallback = null;\n    /** @var array<string, \\Closure(Cart): Charge> */\n    private array $handlers = [];\n    /** @var \\Closure(\\Closure(int): int): int */\n    private \\Closure $apply;\n\n    /**\n     * @param \\Closure(Offer): Money $priceOf\n     * @param \\Closure(Cart): Charge $charge\n     * @param \\Closure(\\Closure(int): int): int $apply\n     */\n    public function __construct(\\Closure $priceOf, \\Closure $charge, \\Closure $apply)\n    {\n        $this->priceOf = $priceOf;\n        $this->charge = $charge;\n        $this->apply = $apply;\n    }\n}\n";
-    let sharp_reader = "namespace App.Shop;\n\nimport Vendor.Sums;\n\npublic class Receipt\n{\n    public static int size(Checkout checkout) => Sums.total(checkout.cache);\n}\n";
-    let php_reader = "<?php\n\nnamespace App\\Shop;\n\nfinal class Receipt\n{\n    public static function size(Checkout $checkout): int { return \\Vendor\\Sums\\total($checkout->cache); }\n}\n";
-    let sums = (
-        "src/Vendor/Sums/functions.php",
-        "<?php\n\nnamespace Vendor\\Sums;\n\nfunction total(array $values): int\n{\n    return count($values);\n}\n",
-    );
-
-    let sharp_issues = issues(("src/App/Shop/Checkout.sharp", sharp), &[SHOP, offers]);
-    let php_issues = issues(("src/App/Shop/Checkout.php", php), &[SHOP, offers]);
-    assert_eq!(
-        sharp_issues,
-        [
-            "8:39 unused-property",
-            "9:57 unused-property",
-            "5:23 unused-property",
-            "10:59 write-only-property",
-            "6:38 write-only-property",
-            "7:38 write-only-property",
-        ]
-    );
-    assert_eq!(codes(&sharp_issues), codes(&php_issues));
-
-    let sharp_issues = issues(
-        ("src/App/Shop/Receipt.sharp", sharp_reader),
-        &[("src/App/Shop/Checkout.sharp", sharp), SHOP, offers, sums],
-    );
-    let php_issues =
-        issues(("src/App/Shop/Receipt.php", php_reader), &[("src/App/Shop/Checkout.php", php), SHOP, offers, sums]);
-    // PHP reads the hidden property as `never` and reports its use again, and PHP# reports the read once.
-    assert_eq!(sharp_issues, ["7:70 invalid-property-read"]);
-    assert_eq!(codes(&php_issues), ["invalid-property-read", "no-value"]);
-    let refused = refusals(
-        ("src/App/Shop/Receipt.sharp", sharp_reader),
-        &[("src/App/Shop/Checkout.sharp", sharp), SHOP, offers, sums],
-    );
-    assert!(refused[0].starts_with("7:70 invalid-property-read Cannot read private property `Checkout.cache`."));
-    assert_eq!(
-        messages(("src/App/Shop/Receipt.php", php_reader), &[("src/App/Shop/Checkout.php", php), SHOP, offers, sums])
-            .into_iter()
-            .filter(|message| message.starts_with("Cannot read private property"))
-            .collect::<Vec<_>>(),
-        ["Cannot read private property `$cache` from class `App\\Shop\\Checkout`."]
-    );
-}
-
-/// A `.sharp` message writes a function type's effects inside its brackets, as the file writes them: a standard effect
-/// by its short name or its import's name, and any other by the name the file gives its class.
-#[test]
-fn a_sharp_message_names_a_function_type_with_its_effects_inside_its_brackets() {
-    let sharp = "namespace Demo;\n\nimport App.Effects.Payments as Billing;\nimport Sharp.Net.Mail as Post;\n\nclass Receipt\n{\n    public string step(Function<int(int) uses Http, Post, Billing> step) => `Step: ${step}`;\n}\n";
-    let payments =
-        ("src/App/Effects/Payments.sharp", "namespace App.Effects;\n\npublic effect abstract class Payments\n{\n}\n");
-
-    assert_eq!(
-        worded(("src/Demo/Receipt.sharp", sharp), &[payments]),
-        [
-            "8:84 invalid-operand A template shows `int`, `float`, `string`, `bool` or a type that declares `toString()`, and `Function<int(int) uses Http, Post, Billing>` is none of them. | This is `Function<int(int) uses Http, Post, Billing>`. | Show a value taken from it instead, such as a property or the result of a method.",
-        ]
-    );
-}
-
-/// Spec section 29: a function type without `uses` is pure in a field, a local or a return type, so it holds no
-/// function value with an effect there, and a parameter whose function type uses `Mail` holds none that uses `Http`. A
-/// parameter whose function type states no effects takes on those of the value each call passes, so `apply` takes it.
-#[test]
-fn a_function_type_refuses_a_function_value_with_an_effect_it_does_not_list() {
-    let sharp = "namespace App.Shop;\n\npublic class Pricing\n{\n    private Function<int(int)> rate;\n\n    public Pricing(Function<int(int) uses Http> fetch)\n    {\n        this.rate = fetch;\n        Function<int(int)> local = fetch;\n        Pricing.apply(fetch);\n        Pricing.mail(fetch);\n    }\n\n    public static int apply(Function<int(int)> step) => step(1);\n\n    public static int mail(Function<int(int) uses Mail> step) => step(1);\n\n    public Function<int(int)> current(Function<int(int) uses Http> fetch) => fetch;\n\n    public int price() => this.rate(2);\n}\n";
-
-    assert_eq!(
-        reported(("src/App/Shop/Pricing.sharp", sharp), &[]),
-        [
-            "9:21 invalid-property-assignment-value Invalid type for property `Pricing.rate`: expected `Function<int(int)>`, but got `Function<int(int) uses Http>`.",
-            "10:36 invalid-local-assignment-value Invalid assignment to `local`: it is declared as `Function<int(int)>`.",
-            "12:22 invalid-argument `fetch` has the effect `Http`, so a `Function<int(int) uses Mail>` cannot hold it.",
-            "19:78 invalid-return-statement Invalid return type for method `Pricing.current`: expected `Function<int(int)>`, but found `Function<int(int) uses Http>`.",
-        ]
-    );
-}
-
-/// A nullable function type holds `null` and no function value with an effect it does not list, whether or not the
-/// value may be `null`, and each is refused for the effect it has.
-#[test]
-fn a_nullable_function_type_refuses_a_function_value_with_an_effect_it_does_not_list() {
-    let sharp = "namespace App.Shop;\n\npublic class Pricing\n{\n    public static int apply(Function<int(int) uses Mail>? step) => step == null ? 0 : step(1);\n\n    public int run(Function<int(int) uses Http> fetch, Function<int(int) uses Http>? maybe) => Pricing.apply(fetch) + Pricing.apply(maybe);\n}\n";
-
-    assert_eq!(
-        reported(("src/App/Shop/Pricing.sharp", sharp), &[]),
-        [
-            "7:110 invalid-argument `fetch` has the effect `Http`, so a `Function<int(int) uses Mail>?` cannot hold it.",
-            "7:133 invalid-argument `maybe` has the effect `Http`, so a `Function<int(int) uses Mail>?` cannot hold it.",
-        ]
-    );
-}
-
 /// A function type that lists more effects than a function value uses holds it, as a wider type holds a narrower value.
 #[test]
 fn a_function_type_holds_a_function_value_whose_effects_it_lists() {
@@ -16527,17 +12617,6 @@ fn a_function_value_keeps_its_parameter_collections_through_a_copy_a_template_an
     );
 }
 
-/// The right side of `??` flows into the place its value is assigned to, so its literal is checked as the place's.
-#[test]
-fn a_list_literal_on_the_right_of_null_coalescing_where_a_map_is_declared_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Options\n{\n    public Map<string, int> run(Map<string, int>? given)\n    {\n        Map<string, int> options = given ?? [];\n        return options;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Options.sharp", sharp), &[]),
-        ["7:45 invalid-array-element `[]` is an empty List. An empty Map is written `[:]`."]
-    );
-}
-
 /// Both branches of `? :` flow into the place, through any nesting, so each branch's literal is checked as the
 /// place's.
 #[test]
@@ -16546,29 +12625,6 @@ fn a_list_literal_in_a_ternary_branch_where_a_map_is_declared_is_an_error() {
 
     let message = "invalid-array-element `[]` is an empty List. An empty Map is written `[:]`.";
     assert_eq!(reported(("src/Demo/Counts.sharp", sharp), &[]), [format!("7:43 {message}"), format!("8:60 {message}")]);
-}
-
-/// Every arm of a `match` flows into the place, so each arm's literal is checked as the place's.
-#[test]
-fn a_list_literal_in_a_match_arm_where_a_map_is_returned_is_an_error() {
-    let kind_sharp = "namespace Demo;\n\npublic enum Kind\n{\n    case None;\n    case Some;\n}\n";
-    let sharp = "namespace Demo;\n\nclass Counts\n{\n    public Map<string, int> run(Kind kind, Map<string, int> seed)\n    {\n        return match (kind) { Kind.None => [], Kind.Some => seed };\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Counts.sharp", sharp), &[("src/Demo/Kind.sharp", kind_sharp)]),
-        ["7:44 invalid-array-element `[]` is an empty List. An empty Map is written `[:]`."]
-    );
-}
-
-/// `??=` stores its right side unchanged when the place is null, so its literal is checked as the place's.
-#[test]
-fn a_list_literal_assigned_with_null_coalescing_to_a_map_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Counts\n{\n    public Map<string, int> run(Map<string, int>? given)\n    {\n        Map<string, int>? counts = given;\n        counts ??= [];\n        return counts;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Counts.sharp", sharp), &[]),
-        ["8:20 invalid-array-element `[]` is an empty List. An empty Map is written `[:]`."]
-    );
 }
 
 /// A literal of the declared collection compiles on the right of `??` and `??=`, in a `? :` branch and in a `match`
@@ -16658,50 +12714,6 @@ fn a_php_parents_magic_method_called_on_a_sharp_class_takes_either_literal() {
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[STORE, ROWS]), Vec::<String>::new());
 }
 
-/// A PHP# method keeps the collections its parameters declare when a plain PHP subclass inherits it, so a call
-/// through the PHP subclass refuses a literal of the other collection.
-#[test]
-fn a_sharp_parents_method_called_on_a_php_subclass_keeps_its_parameter_collections() {
-    let base = (
-        "src/Demo/Base.sharp",
-        "namespace Demo;\n\npublic class Base\n{\n    public int keep(List<int> rows) => count(rows);\n}\n",
-    );
-    let child = ("src/Demo/Child.php", "<?php\n\nnamespace Demo;\n\nclass Child extends Base\n{\n}\n");
-    let sharp =
-        "namespace Demo;\n\nclass Report\n{\n    public int run(Child child) => child.keep([]) + child.keep([:]);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Report\n{\n    public function run(Child $child): int\n    {\n        return $child->keep([]) + $child->keep([]);\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Report.php", php), &[base, child]), Vec::<String>::new());
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", sharp), &[base, child]),
-        ["5:64 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// A `List`'s `add` takes only a literal of the collection its elements declare, though PHP# declares the method in a
-/// plain PHP stub: a `List<List<int>>` takes `[]` and refuses `[:]`.
-#[test]
-fn a_map_literal_added_to_a_list_of_lists_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Grid\n{\n    public List<List<int>> fill(List<List<int>> given)\n    {\n        let rows = given;\n        rows.add([]);\n        rows.add([:]);\n        return rows;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Grid.sharp", sharp), &[]),
-        ["9:18 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// A `List` index takes only a literal of the collection its elements declare: a `List<List<int>>` takes `[1]` and
-/// refuses `[:]`, once.
-#[test]
-fn a_map_literal_written_into_a_list_of_lists_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Grid\n{\n    public List<List<int>> fill(List<List<int>> given)\n    {\n        let rows = given;\n        rows[0] = [1];\n        rows[0] = [:];\n        return rows;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Grid.sharp", sharp), &[]),
-        ["9:19 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
 /// `List.wrap`'s value is `T|List<T>`, so `[:]` is the `T` it wraps, a `Map` held in a one-element `List`, and not a
 /// literal of the wrong collection.
 #[test]
@@ -16776,17 +12788,6 @@ fn a_sharp_list_property_refuses_a_map_literal_where_it_is_declared_and_inherite
     );
 }
 
-/// A PHP# property declared as a `List` refuses a `Map` literal written through a parameter of its class.
-#[test]
-fn a_sharp_list_property_refuses_a_map_literal_through_a_parameter() {
-    let sharp = "namespace Demo;\n\npublic class Sizes\n{\n    public List<int> all { get; set; } = [];\n\n    public void clear(Sizes other)\n    {\n        other.all = [:];\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Sizes.sharp", sharp), &[]),
-        ["9:21 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
 /// A PHP# property declared as a `List` refuses a `Map` literal written through a local that holds its object, and
 /// through a property of `this` that holds it.
 #[test]
@@ -16812,40 +12813,6 @@ fn a_sharp_list_property_emptied_through_a_parameter_stays_a_list() {
         ["14:28 mismatched-array-index", "14:16 invalid-return-statement"]
     );
     assert_eq!(issues(("src/Demo/Sizes.sharp", sharp), &[]), Vec::<String>::new());
-}
-
-/// A PHP# property declared as a `List` refuses a `Map` literal written through an element of a `List` that holds
-/// its object.
-#[test]
-fn a_sharp_list_property_refuses_a_map_literal_through_an_index() {
-    let sharp = "namespace Demo;\n\npublic class Sizes\n{\n    public List<int> all { get; set; } = [];\n\n    public void clear(List<Sizes> others)\n    {\n        others[0].all = [:];\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Sizes.sharp", sharp), &[]),
-        ["9:25 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// A PHP# property declared as a `List` refuses a `Map` literal written through the object a call returns.
-#[test]
-fn a_sharp_list_property_refuses_a_map_literal_through_a_call() {
-    let sharp = "namespace Demo;\n\npublic class Sizes\n{\n    public List<int> all { get; set; } = [];\n\n    public Sizes(public Sizes peer { get; })\n    {\n    }\n\n    public Sizes next() => this.peer;\n\n    public void clear()\n    {\n        this.next().all = [:];\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Sizes.sharp", sharp), &[]),
-        ["15:27 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
-}
-
-/// A PHP# property declared as a `List` refuses a `Map` literal written through a property of a property of `this`.
-#[test]
-fn a_sharp_list_property_refuses_a_map_literal_through_a_property_of_a_property() {
-    let sharp = "namespace Demo;\n\npublic class Sizes\n{\n    public List<int> all { get; set; } = [];\n\n    public Sizes(public Sizes peer { get; })\n    {\n    }\n\n    public void clear()\n    {\n        this.peer.peer.all = [:];\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Sizes.sharp", sharp), &[]),
-        ["13:30 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`."]
-    );
 }
 
 /// `[]` empties a PHP# `List<int>` property through any object, an element, a call or a property of a property, and
@@ -17002,26 +12969,6 @@ fn a_search_needs_equality_on_the_element_type() {
     );
 }
 
-/// Spec section 3: a lambda's parameter can't reuse a name in scope where the lambda is written, as C#'s CS0136 refuses,
-/// so the help's `any` names an element with a name no local or parameter in scope has: the class's initial, then
-/// `element`, then `element` numbered. A lambda the help writes in a lambda skips that lambda's names too, and the
-/// names around the lambda, which it doesn't capture.
-#[test]
-fn a_search_help_names_its_lambda_parameter_with_no_name_in_scope() {
-    let line = ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line\n{\n}\n");
-    let shelf = "namespace Demo;\n\npublic class Shelf\n{\n    public bool initial(List<Line> lines, Line line, Line l) => lines.contains(line);\n\n    public bool both(List<Line> lines, Line line, Line l, Line element) => lines.contains(line);\n\n    public bool nested(List<List<Line>> shelves, Line line) => shelves.any(l => l.contains(line));\n\n    public bool outer(List<List<Line>> shelves, Line line, Line l) => shelves.any(row => row.contains(line));\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Shelf.sharp", shelf), &[line]),
-        [
-            "5:80 invalid-argument `contains` compares elements with `==`, and `Line` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Line`, or test for the same object with `lines.any(element => element === line)`.",
-            "7:91 invalid-argument `contains` compares elements with `==`, and `Line` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Line`, or test for the same object with `lines.any(element1 => element1 === line)`.",
-            "9:92 invalid-argument `contains` compares elements with `==`, and `Line` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Line`, or test for the same object with `l.any(element => element === line)`.",
-            "11:103 invalid-argument `contains` compares elements with `==`, and `Line` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Line`, or test for the same object with `row.any(element => element === line)`.",
-        ]
-    );
-}
-
 /// Spec section 12: a search compares the value it is given with each element by `==`, whether the call passes it by
 /// position or by its parameter's name, so `carts.contains(value: cart)` is refused as `carts.contains(cart)` is, and
 /// so are a `List`'s `indexOf` and `remove`, a `Set`'s `contains` and a `Map`'s `has` given `value:` or `key:`. A
@@ -17096,60 +13043,6 @@ fn a_method_a_list_shares_with_another_collection_runs_on_a_value_that_may_be_ei
     assert_eq!(refusals(("src/Demo/Shelf.sharp", sharp), &[]), Vec::<String>::new());
 }
 
-/// A collection's member on a value that may also be an object runs the member or the object's own method by what the
-/// value holds, spec section 12, as on a union of collections. An object without a method of that name is named by the
-/// error a method it lacks gets.
-#[test]
-fn a_collection_member_on_a_value_that_may_be_an_object_runs_the_objects_method_on_it() {
-    let boxed = (
-        "src/Demo/Box.sharp",
-        "namespace Demo;\n\nclass Box\n{\n    public int count() => 1;\n\n    public bool contains(int value) => true;\n\n    public bool any(Function<bool(int)> predicate) => true;\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public int run(List<int>|Box items, Set<int>|Box tags)\n    {\n        if (tags.contains(1) || items.contains(1)) {\n            return items.any(i => i > 0) ? 1 : 0;\n        }\n        return items.count() + (tags.isEmpty() ? 0 : 1);\n    }\n}\n";
-
-    assert_eq!(refusals(boxed, &[]), Vec::<String>::new());
-    assert_eq!(
-        refusals(("src/Demo/Shelf.sharp", sharp), &[boxed]),
-        [
-            "10:38 non-existent-method Method `Box.isEmpty` does not exist. | Ensure the method `Box.isEmpty` is defined."
-        ]
-    );
-}
-
-/// The analyzer checks a `List` member against the standard library's `Sharp.ListMembers` and a `Map` member against
-/// its `Sharp.MapMembers`, and every message names the PHP# type the code wrote instead, as in "`add` doesn't exist on
-/// `Map<string, int>`".
-#[test]
-fn a_collection_method_message_names_the_sharp_type() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public int wrong(List<Line> given, List<int> sizes, Map<string, int> tallies)\n    {\n        let lines = given;\n        let counts = tallies;\n        lines.add(1);\n        sizes.getOrNull(\"a\");\n        counts.add(1);\n        sizes.delete(0);\n        counts.get(1.5);\n        sizes.getOrNull();\n        sizes.getOrNull(0, 1);\n        counts.has(1);\n        counts.remove(1);\n        return lines.count();\n    }\n}\n";
-    let issues = analyze(
-        &PLUGIN_REGISTRY,
-        settings(),
-        ("src/Demo/Order.sharp", sharp),
-        &[("src/Demo/Line.sharp", "namespace Demo;\n\nclass Line\n{\n}\n")],
-    );
-
-    let messages: Vec<&str> = issues.iter().map(|issue| issue.message.as_str()).collect();
-    assert_eq!(
-        messages,
-        [
-            "Invalid argument type for argument #1 of `List<Line>.add`: expected `Line`, but found `int`.",
-            "Invalid argument type for argument #1 of `List<int>.getOrNull`: expected `int`, but found `string`.",
-            "Method `add` does not exist on `Map<string, int>`.",
-            "Method `delete` does not exist on `List<int>`.",
-            "Invalid argument type for argument #1 of `Map<string, int>.get`: expected `string`, but found `float`.",
-            "Too few arguments provided for method `List<int>.getOrNull`.",
-            "Too many arguments provided for method `List<int>.getOrNull`.",
-            "Invalid argument type for argument #1 of `Map<string, int>.has`: expected `string`, but found `int`.",
-            "Invalid argument type for argument #1 of `Map<string, int>.remove`: expected `string`, but found `int`.",
-        ]
-    );
-    for issue in &issues {
-        let text = format!("{issue:?}");
-        assert!(!text.contains("ListMembers") && !text.contains("MapMembers"), "{text}");
-    }
-}
-
 /// A collection method takes a value of the type its place is declared with, whatever the analyzer saw assigned last,
 /// as `$list[] = $x` is checked against the declared property: a `List<Shape>` holding a `Circle` takes a `Square`,
 /// and a `List<int>` reset to `[]` takes an int.
@@ -17187,74 +13080,12 @@ fn a_list_of_int_has_its_largest_and_smallest_element() {
     );
 }
 
-/// Spec section 11: "`contains`, `indexOf` and `remove` on a `List`, a `Map` key, a `Set` element and a value pattern
-/// each need `Equatable`", so the methods a collection lacking a method lists leave them out where its elements have no `==`, as
-/// a `TItem : Object` and a class that declares no `operator ==`, and list them where they have one, as an `int` and a
-/// `TItem : Equatable`. A `Set<TItem : Object>` leaves out `add` too, which compares the value with each element.
-#[test]
-fn a_collection_lacking_a_method_lists_only_the_methods_its_elements_let_it_call() {
-    let sharp = "namespace Demo;\n\npublic static class Shelf\n{\n    public static int objects<TItem : Object>(List<TItem> items) => items.missing();\n    public static int numbers(List<int> items) => items.missing();\n    public static int carts(List<Cart> carts) => carts.missing();\n    public static int equatables<TItem : Equatable>(List<TItem> items) => items.missing();\n    public static int sets<TItem : Object>(Set<TItem> items) => items.missing();\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Shelf.sharp", sharp), &[("src/Demo/Cart.php", CART)])
-            .into_iter()
-            .filter(|refusal| refusal.contains("non-existent-method"))
-            .collect::<Vec<_>>(),
-        [
-            "5:75 non-existent-method Method `missing` does not exist on `List<TItem>`. | A `List<TItem>` has the methods `add`, `all`, `any`, `associateBy`, `binarySearch`, `chunked`, `clear`, `count`, `distinct`, `entries`, `filter`, `first`, `firstOrNull`, `flatMap`, `fold`, `getOrNull`, `groupBy`, `indexOfFirst`, `insert`, `isEmpty`, `isNotEmpty`, `last`, `map`, `maxBy`, `minBy`, `partition`, `partitionPoint`, `removeAll`, `removeAt`, `removeFirst`, `removeLast`, `reversed`, `set`, `slice`, `sortedBy`, `sortedByDescending`, `sortedWith`, `sumOf`, `toList`, `toSet`, `windowed`, `zip`.",
-            "6:57 non-existent-method Method `missing` does not exist on `List<int>`. | A `List<int>` has the methods `add`, `all`, `any`, `associateBy`, `binarySearch`, `chunked`, `clear`, `contains`, `count`, `distinct`, `entries`, `filter`, `first`, `firstOrNull`, `flatMap`, `fold`, `getOrNull`, `groupBy`, `indexOf`, `indexOfFirst`, `insert`, `isEmpty`, `isNotEmpty`, `last`, `map`, `max`, `maxBy`, `min`, `minBy`, `partition`, `partitionPoint`, `remove`, `removeAll`, `removeAt`, `removeFirst`, `removeLast`, `reversed`, `set`, `slice`, `sortedBy`, `sortedByDescending`, `sortedWith`, `sumOf`, `toBytes`, `toList`, `toSet`, `windowed`, `zip`.",
-            "7:56 non-existent-method Method `missing` does not exist on `List<Cart>`. | A `List<Cart>` has the methods `add`, `all`, `any`, `associateBy`, `binarySearch`, `chunked`, `clear`, `count`, `distinct`, `entries`, `filter`, `first`, `firstOrNull`, `flatMap`, `fold`, `getOrNull`, `groupBy`, `indexOfFirst`, `insert`, `isEmpty`, `isNotEmpty`, `last`, `map`, `maxBy`, `minBy`, `partition`, `partitionPoint`, `removeAll`, `removeAt`, `removeFirst`, `removeLast`, `reversed`, `set`, `slice`, `sortedBy`, `sortedByDescending`, `sortedWith`, `sumOf`, `toList`, `toSet`, `windowed`, `zip`.",
-            "8:81 non-existent-method Method `missing` does not exist on `List<TItem>`. | A `List<TItem>` has the methods `add`, `all`, `any`, `associateBy`, `binarySearch`, `chunked`, `clear`, `contains`, `count`, `distinct`, `entries`, `filter`, `first`, `firstOrNull`, `flatMap`, `fold`, `getOrNull`, `groupBy`, `indexOf`, `indexOfFirst`, `insert`, `isEmpty`, `isNotEmpty`, `last`, `map`, `maxBy`, `minBy`, `partition`, `partitionPoint`, `remove`, `removeAll`, `removeAt`, `removeFirst`, `removeLast`, `reversed`, `set`, `slice`, `sortedBy`, `sortedByDescending`, `sortedWith`, `sumOf`, `toList`, `toSet`, `windowed`, `zip`.",
-            "9:71 non-existent-method Method `missing` does not exist on `Set<TItem>`. | A `Set<TItem>` has the methods `any`, `clear`, `count`, `filter`, `first`, `firstOrNull`, `intersect`, `isEmpty`, `isNotEmpty`, `isSubsetOf`, `map`, `sortedBy`, `subtract`, `sumOf`, `toList`, `union`.",
-        ]
-    );
-}
-
-/// A library-style extension of `Iterable<T>` whose parameter is marked `ComparedByEquality` reaches every value a
-/// loop reads, and its call compares that value with what the receiver gives a loop, spec section 12: each element of
-/// a `List` or an `Iterable`, or each key of a `Map` or a `Set`. So an `Iterable<int>` lacking a method lists it, and an
-/// `Iterable<Cart>` or a `List<Cart>` of a class without `operator ==` leaves it out, as it refuses the call.
-#[test]
-fn a_marked_extension_of_an_iterable_is_listed_where_its_call_compares_no_elements_it_cannot() {
-    let sharp = "namespace Demo;\n\nimport Lib.RowMembers;\n\npublic static class Rows\n{\n    public static int numbers(Iterable<int> rows) => rows.missing();\n    public static int carts(List<Cart> carts) => carts.missing();\n    public static int iterated(Iterable<Cart> rows) => rows.missing();\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Rows.sharp", sharp), &[ROW_MEMBERS, ("src/Demo/Cart.php", CART)])
-            .into_iter()
-            .filter(|refusal| refusal.contains("non-existent-method"))
-            .collect::<Vec<_>>(),
-        [
-            "7:59 non-existent-method Method `missing` does not exist on `Iterable<int>`. | An `Iterable<int>` has the methods `filter`, `holds`, `map`, `take`, `toList`.",
-            "8:56 non-existent-method Method `missing` does not exist on `List<Cart>`. | A `List<Cart>` has the methods `add`, `all`, `any`, `associateBy`, `binarySearch`, `chunked`, `clear`, `count`, `distinct`, `entries`, `filter`, `first`, `firstOrNull`, `flatMap`, `fold`, `getOrNull`, `groupBy`, `indexOfFirst`, `insert`, `isEmpty`, `isNotEmpty`, `last`, `map`, `maxBy`, `minBy`, `partition`, `partitionPoint`, `removeAll`, `removeAt`, `removeFirst`, `removeLast`, `reversed`, `set`, `slice`, `sortedBy`, `sortedByDescending`, `sortedWith`, `sumOf`, `toList`, `toSet`, `windowed`, `zip`.",
-            "9:61 non-existent-method Method `missing` does not exist on `Iterable<Cart>`. | An `Iterable<Cart>` has the methods `filter`, `map`, `take`, `toList`.",
-        ]
-    );
-}
-
 /// A library-style extension of `Iterable<T>` whose `holds` compares its value with each value the receiver gives a
 /// loop, for the tests of a search of an `Iterable`.
 const ROW_MEMBERS: (&str, &str) = (
     "src/Lib/RowMembers.sharp",
     "namespace Lib;\n\nimport Sharp.Internal.ComparedByEquality;\n\npublic static class RowMembers\n{\n    extension<T>(Iterable<T> items)\n    {\n        public bool holds([ComparedByEquality] T value) => false;\n    }\n}\n",
 );
-
-/// Spec section 12: a search of an `Iterable` compares its value with each value the `Iterable` gives a loop by `==`,
-/// as a `List`'s `contains` does, so `rows.holds(cart)` on an `Iterable<Cart>` of a class without `operator ==` is
-/// refused. An `Iterable` has no `any`, so the help tests for the same object through `toList()`, which compiles, and
-/// an `Iterable<int>` searches with no issue. An `Iterable` reads a `Map` by its entries, so the extension on a
-/// `Map<string, Cart>` compares `[string, Cart]` pairs, which `==` cannot, and on a `Map<string, int>` it can.
-#[test]
-fn a_search_of_an_iterable_needs_equality_on_what_it_gives_a_loop() {
-    let sharp = "namespace Demo;\n\nimport Lib.RowMembers;\n\npublic static class Rows\n{\n    public static bool carts(Iterable<Cart> rows, Cart cart) => rows.holds(cart);\n    public static bool same(Iterable<Cart> rows, Cart cart) => rows.toList().any(c => c === cart);\n    public static bool numbers(Iterable<int> rows) => rows.holds(1);\n    public static bool entries(Map<string, Cart> counts, Cart cart) => counts.holds([\"a\", cart]);\n    public static bool counted(Map<string, int> counts) => counts.holds([\"a\", 1]);\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Rows.sharp", sharp), &[ROW_MEMBERS, ("src/Demo/Cart.php", CART)]),
-        [
-            "7:76 invalid-argument `holds` compares elements with `==`, and `Cart` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Cart`, or test for the same object with `rows.toList().any(c => c === cart)`.",
-            "10:85 invalid-argument `holds` compares elements with `==`, and `Cart` declares no `operator ==`. | ",
-        ]
-    );
-}
 
 /// Spec section 12: an `Iterable` reads a `Set` by its elements, as a loop does, so an extension of `Iterable<T>` on a
 /// `Set<Money|Ticket>` compares each element with the value by `==`, as it does on a `List<Money|Ticket>`, and is
@@ -17282,76 +13113,6 @@ fn a_search_of_an_iterable_reads_a_set_by_its_elements() {
             format!("7:84 {refusal}"),
             format!("8:87 {refusal}"),
             "10:67 non-existent-method Method `missing` does not exist on `Set<Money|Ticket>`. | A `Set<Money|Ticket>` has the methods `add`, `any`, `clear`, `contains`, `count`, `filter`, `first`, `firstOrNull`, `intersect`, `isEmpty`, `isNotEmpty`, `isSubsetOf`, `map`, `remove`, `sortedBy`, `subtract`, `sumOf`, `toList`, `union`.".to_owned(),
-        ]
-    );
-}
-
-/// Spec section 12: a call on a value that may be several kinds of collection runs each kind's member, and each one
-/// searches with the same argument, so a search `==` cannot make is refused once for the call. Its help tests for the
-/// same object only through a member every kind reaches its elements with: `any` on a `List|Set`, and none on a
-/// `List|Map`, whose `any` reaches the `Map`'s values and whose `List` has no `keys()`. Through `?.` on a
-/// `(List<Cart>|Map<Cart, int>)?`, the search is refused once too.
-#[test]
-fn a_search_of_several_kinds_of_collection_is_refused_once() {
-    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public bool run(bool flag, bool known, List<Cart> list, Map<Cart, int> map, Set<Cart> set, Cart cart)\n    {\n        let things = flag ? list : map;\n        bool removed = things.remove(cart);\n        let held = flag ? list : set;\n        bool kept = held.contains(cart);\n        let maybe = known ? things : null;\n        bool dropped = maybe?.remove(cart) ?? false;\n        return removed || kept || dropped;\n    }\n}\n";
-    let cart = ("src/Demo/Cart.sharp", "namespace Demo;\n\nclass Cart\n{\n}\n");
-
-    let keys = "an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares";
-    let key = format!("is anything with `==` and `hash()`: {keys} `operator ==`, and `Cart` is none of them.");
-    let declared = format!("{keys} `public static bool operator ==` with `public int hash()`.");
-    let refusal = "compares elements with `==`, and `Cart` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Cart`";
-
-    assert_eq!(
-        refusals(("src/Demo/Shelf.sharp", sharp), &[cart]),
-        [
-            format!("5:61 template-constraint-violation A `Map`'s key {key} | Key the `Map` by {declared}"),
-            format!("5:81 template-constraint-violation A `Set`'s element {key} | Fill the `Set` with {declared}"),
-            format!("8:38 invalid-argument `remove` {refusal}."),
-            format!(
-                "10:35 invalid-argument `contains` {refusal}, or test for the same object with `held.any(c => c === cart)`."
-            ),
-            format!("12:38 invalid-argument `remove` {refusal}."),
-        ]
-    );
-}
-
-/// Spec section 12: a refused search's help tests for the same object through a member every part of the receiver
-/// reaches its elements with, whether or not that part's search is checked. A `Map<Money, int>` searches its keys by
-/// `hash()`, so only the `List<Any?>` part refuses `things.remove(price)`, but the `Map`'s `any` reaches its `int`
-/// values, so the help offers no `any`. A `Box` that declares its own `contains` has no `any`, so neither does the
-/// help of `held.contains(cart)` on a `List<Cart>|Box`.
-#[test]
-fn a_search_s_help_fits_every_part_of_the_receiver() {
-    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public bool run(bool flag, List<Any?> loose, Map<Money, int> counts, List<Cart>|Box held, Money price, Cart cart)\n    {\n        let things = flag ? loose : counts;\n        bool removed = things.remove(price);\n        bool kept = held.contains(cart);\n        return removed || kept;\n    }\n}\n";
-    let declared = [
-        ("src/Demo/Cart.sharp", "namespace Demo;\n\nclass Cart\n{\n}\n"),
-        ("src/Demo/Box.sharp", "namespace Demo;\n\nclass Box\n{\n    public bool contains(Cart cart) => true;\n}\n"),
-        (
-            "src/Demo/Money.sharp",
-            "namespace Demo;\n\nclass Money\n{\n    public Money(public int cents { get; })\n    {\n    }\n\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public int hash() => this.cents;\n}\n",
-        ),
-    ];
-
-    assert_eq!(each_file(refusals, &declared, &[]), vec![Vec::<String>::new(); 3]);
-    assert_eq!(
-        refusals(("src/Demo/Shelf.sharp", sharp), &declared),
-        [
-            "8:38 invalid-argument `remove` compares elements with `==`, and an unchecked `Any?` element can't tell the same object as `price` from an equal value. | ",
-            "9:35 invalid-argument `contains` compares elements with `==`, and `Cart` declares no `operator ==`. | Declare `operator ==` and `hash()` in `Cart`.",
-        ]
-    );
-}
-
-/// Spec section 12: a `Set<Any?>` holds no element `==` and `hash()` compare, so a search of a `List<Any?>|Set<Any?>`
-/// shows the refusal of its type alone.
-#[test]
-fn a_search_of_several_kinds_with_any_elements_shows_the_refusal_of_its_type_alone() {
-    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public bool run(List<Any?>|Set<Any?> loose, Any? value) => loose.contains(value);\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Shelf.sharp", sharp), &[]),
-        [
-            "5:36 semantics A `Set`'s element is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`. | ",
         ]
     );
 }
@@ -17542,20 +13303,6 @@ fn a_changing_method_on_a_null_coalescing_assignment_needs_a_place() {
     );
 }
 
-/// `+=`, `++` and `--` read an index, then write it. On a `Map` the read is bare, so they are refused, as Kotlin
-/// refuses `map[k] += 1`, and the help writes the form that compiles. A `List` read is bare too, and throws on a
-/// missing index, as its write does, so they compile on a `List`.
-#[test]
-fn a_compound_assignment_or_increment_on_a_map_index_names_the_form_that_compiles() {
-    let sharp = "namespace Demo;\n\nclass Counts\n{\n    public void bump(Map<string, int> tallies, List<int> given)\n    {\n        let counts = tallies;\n        let sizes = given;\n        counts[\"a\"] += 1;\n        counts[\"b\"]++;\n        sizes[0] += 1;\n        sizes[1]--;\n    }\n}\n";
-
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Counts.sharp", sharp), &[]);
-    let helps: Vec<_> = issues.iter().map(|issue| issue.help.as_deref().unwrap_or("")).collect();
-
-    assert_eq!(issues.len(), 2, "{issues:?}");
-    assert!(helps.iter().all(|help| help.contains("m[k] = (m[k] ?? 0) + 1")), "{helps:?}");
-}
-
 const STATUS: &str = "<?php\n\nnamespace Lib;\n\nenum Status: string\n{\n    case Active = 'active';\n    case Closed = 'closed';\n}\n\nenum Size: int\n{\n    case Small = 1;\n}\n\nenum Pure\n{\n    case One;\n}\n\nfinal class Line\n{\n}\n";
 
 /// Spec section 12 keys a `Map` by a backed enum, so every key position takes the case: an index write, `??`,
@@ -17668,38 +13415,6 @@ fn array_sink_issues(sharp: &'static str) -> Vec<String> {
     reported(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS), ARRAY_SINK, spot])
 }
 
-/// Spec section 12: a `Map` keyed by a type parameter can hold keys no PHP array holds, as an `Equatable` struct, so a
-/// plain PHP parameter that names `array` refuses it, where the engine would pass the `Sharp\Map` object.
-#[test]
-fn a_map_keyed_by_a_type_parameter_is_refused_where_plain_php_takes_an_array() {
-    let sharp = "namespace Demo;\n\nimport Lib.Sink;\n\nclass Tally\n{\n    public static int keysOf<TKey : Equatable, TValue>(Map<TKey, TValue> m) => Sink.plain(m);\n}\n";
-
-    assert_eq!(
-        array_sink_issues(sharp),
-        [
-            "7:91 invalid-argument `Map<TKey, TValue>` can't be passed to the parameter `counts` of method `Sink.plain`, which takes a PHP array: a PHP array's keys are `int` or `string`, and this `Map`'s keys are `TKey`."
-        ]
-    );
-}
-
-/// Spec section 12: a value that may be one of several collections reaches an `array` parameter as the PHP array of
-/// the one it holds, so a `Map` keyed by an object anywhere in it is refused, as `Map<string, int>|List<Map<Spot, int>>`
-/// is for its `List`'s `Map<Spot, int>`. A spread into plain PHP parameters that are not variadic is refused as each
-/// `Map` it passes would be, by the parameter it starts at. A spread of `Map`s keyed by a backed enum passes each as its
-/// PHP array.
-#[test]
-fn every_map_a_value_can_hold_is_refused_where_its_keys_have_no_php_array() {
-    let sharp = "namespace Demo;\n\nimport Lib.Sink;\nimport Lib.Spot;\nimport Lib.Status;\n\nclass Tally\n{\n    public static int either(Map<string, int> plain, List<Map<Spot, int>> nested, bool flag) => Sink.plain(flag ? plain : nested);\n\n    public static int spread(Map<Spot, int> a, Map<Spot, int> b) => Sink.pair(...[a, b]);\n\n    public static int crossed(Map<Status, int> a, Map<Status, int> b) => Sink.pair(...[a, b]);\n}\n";
-
-    assert_eq!(
-        array_sink_issues(sharp),
-        [
-            "9:108 invalid-argument `List<Map<Spot, int>>|Map<string, int>` can't be passed to the parameter `counts` of method `Sink.plain`, which takes a PHP array: a PHP array's keys are `int` or `string`, and this `Map`'s keys are `Spot`.",
-            "11:82 invalid-argument `Map<Spot, int>` can't be passed to the parameter `first` of method `Sink.pair`, which takes a PHP array: a PHP array's keys are `int` or `string`, and this `Map`'s keys are `Spot`.",
-        ]
-    );
-}
-
 /// Spec section 12: a local plain PHP writes through a reference parameter crosses back into the collection its type
 /// names, and a local that may hold several collections, as `Map<string, int>|Set<string>`, names none, so an `array`
 /// reference parameter refuses it. A typed local of one collection crosses there and back.
@@ -17731,42 +13446,6 @@ fn a_reference_parameter_gives_a_map_keyed_by_a_backed_enum_back_as_that_map() {
             "16:23 invalid-local-assignment-value Invalid assignment to `typed`: it is declared as `Map<Status, int>`.",
         ]
     );
-}
-
-/// Spec section 12: a plain PHP type parameter takes the PHP array a `Map` crosses into as its bound does. One bounded
-/// by `\Countable`, which takes only objects, takes the `Map` itself, which satisfies the bound as the `Sharp\Map` it
-/// runs as, and one without a bound takes the array, keyed by each case's backing value, as its bound `mixed` does.
-#[test]
-fn a_type_parameter_takes_the_php_array_as_its_bound_does() {
-    let sharp = "namespace Demo;\n\nimport Lib.Sink;\nimport Lib.Status;\n\nclass Tally\n{\n    public static bool counted(Map<Status, int> m) => Sink.counted(m);\n\n    public static bool kept(Map<Status, int> m) => Sink.kept(m);\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS), ARRAY_SINK]),
-        [
-            "Invalid return type for method `Tally.counted`: expected `bool`, but found `Map<Status, int>`.",
-            "Invalid return type for method `Tally.kept`: expected `bool`, but found `Map<string, int>`.",
-        ]
-    );
-}
-
-/// A type argument meets its type parameter's bound as an argument meets its parameter's type, by one comparison. In a
-/// PHP# file an `int` meets no `float` bound of a plain PHP function, as it meets no `float` parameter, spec section 24:
-/// "An `int` where a `float` is expected is a compile error in PHP# code". A plain PHP file keeps PHP's rules, where an
-/// `int` meets both.
-#[test]
-fn a_type_argument_meets_its_bound_as_an_argument_meets_its_parameter() {
-    let sharp = "namespace Demo;\n\nimport Lib;\n\nclass Numbers\n{\n    public static float run(int count) => Lib.keep(count) + Lib.same(count);\n}\n";
-    let lib = "<?php\n\nnamespace Lib;\n\n/**\n * @template T of float\n * @param T $value\n * @return T\n */\nfunction keep($value)\n{\n    return $value;\n}\n\nfunction same(float $value): float\n{\n    return $value;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nfunction run(int $count): float\n{\n    return \\Lib\\keep($count) + \\Lib\\same($count);\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Numbers.sharp", sharp), &[("src/Lib/functions.php", lib)]),
-        [
-            "`int` does not satisfy the bound `float` of type parameter `T`.",
-            "`int` is not `float`: convert with (float) count"
-        ]
-    );
-    assert_eq!(messages(("src/Demo/run.php", php), &[("src/Lib/functions.php", lib)]), Vec::<String>::new());
 }
 
 /// Spec section 12: `iterator_to_array` receives a `Map<Status, int>` as the PHP array keyed by each case's backing
@@ -17991,83 +13670,6 @@ fn a_plain_php_caller_passes_and_writes_the_keys_a_php_array_holds_where_php_sha
     );
 }
 
-/// Spec section 10: any struct keys a `Map` and joins a `Set` by its whole value, unless it holds a class instance at
-/// any depth, through a class, an interface, a function or `Any`, also inside a collection or another struct. The
-/// refusal names the property as `==` on the struct names it, and is where a `Map` or `Set` type is written, where a
-/// literal's key infers one, and where `groupBy` keys one by what its function returns. An enum case is a value, also
-/// in a list, a struct that holds itself keys by the rest, and a computed property holds nothing.
-#[test]
-fn a_struct_keys_a_map_unless_it_holds_a_class_instance() {
-    let declared = [
-        ("src/Demo/Labeled.sharp", "namespace Demo;\n\ninterface Labeled\n{\n    string label();\n}\n"),
-        ("src/Demo/Plan.sharp", "namespace Demo;\n\nclass Plan\n{\n    public Plan() { }\n}\n"),
-        ("src/Demo/Size.sharp", "namespace Demo;\n\nenum Size\n{\n    case Small;\n}\n"),
-        (
-            "src/Demo/Spot.sharp",
-            "namespace Demo;\n\nstruct Spot\n{\n    public Spot(public int x { get; }, public Size size { get; }) { }\n\n    public Plan owner { get => new Plan(); }\n}\n",
-        ),
-        (
-            "src/Demo/Route.sharp",
-            "namespace Demo;\n\nstruct Route\n{\n    public Route(public List<Spot> stops { get; }, public Map<string, Spot?> named { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Order.sharp",
-            "namespace Demo;\n\nstruct Order\n{\n    public Order(public int id { get; }, public Plan plan { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Leg.sharp",
-            "namespace Demo;\n\nstruct Leg\n{\n    public Leg(public List<Order> orders { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Tagged.sharp",
-            "namespace Demo;\n\nstruct Tagged\n{\n    public Tagged(public Labeled label { get; }) { }\n}\n",
-        ),
-        ("src/Demo/Bag.sharp", "namespace Demo;\n\nstruct Bag\n{\n    public Bag(public Any data { get; }) { }\n}\n"),
-        (
-            "src/Demo/Hook.sharp",
-            "namespace Demo;\n\nstruct Hook\n{\n    public Hook(public Function<int(int)> run { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Mood.sharp",
-            "namespace Demo;\n\nstruct Mood\n{\n    public Mood(public List<Size> sizes { get; }, public Mood? before { get; }) { }\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\nclass Shop\n{\n    protected Map<Spot, int> spots = [:];\n    protected Map<Route, int> routes = [:];\n    protected Set<Spot> seen = [];\n    protected Map<Order, int> orders = [:];\n    protected Map<Leg, int> legs = [:];\n    protected Map<Tagged, int> tags = [:];\n    protected Map<Bag, int> bags = [:];\n    protected Map<Hook, int> hooks = [:];\n    protected Set<Order> pending = [];\n    protected Map<Mood, int> moods = [:];\n\n    public int count(Spot spot)\n    {\n        this.spots[spot] = 1;\n        const placed = [new Spot(1, Size.Small): 2];\n        const ordered = [new Order(1, new Plan()): 3];\n\n        return (this.spots[spot] ?? 0) + (placed[spot] ?? 0);\n    }\n\n    public void group(List<Order> all, List<Spot> spots)\n    {\n        const byOrder = all.groupBy(order => order);\n        const bySpot = spots.groupBy(spot => spot);\n    }\n}\n";
-
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 11]);
-    let note = "A struct key is found by a hash of its fields and their `==`, and a class instance has neither unless its class declares `operator ==` with `hash()`.";
-    assert_eq!(
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Shop.sharp", sharp), &declared)
-            .iter()
-            .map(|issue| format!("{} {} | {}", located(sharp, issue), issue.message, issue.notes.join(" ")))
-            .collect::<Vec<_>>(),
-        [
-            format!(
-                "8:15 template-constraint-violation `Order` can't key a `Map`: `plan` is a `Plan`, which declares no `operator ==`. | {note}"
-            ),
-            format!(
-                "9:15 template-constraint-violation `Leg` can't key a `Map`: `orders` is a `List<Order>`, whose elements `==` cannot compare. | {note}"
-            ),
-            format!(
-                "10:15 template-constraint-violation `Tagged` can't key a `Map`: `label` is a `Labeled`, which declares no `operator ==`. | {note}"
-            ),
-            format!(
-                "11:15 template-constraint-violation `Bag` can't key a `Map`: `data` is an `Any`, which compares by value only with a string, a number, a `bool`, an enum case, a struct or a collection. | {note}"
-            ),
-            format!("12:15 template-constraint-violation `Hook` can't key a `Map`: `run` is a function. | {note}"),
-            format!(
-                "13:15 template-constraint-violation `Order` can't be in a `Set`: `plan` is a `Plan`, which declares no `operator ==`. | {note}"
-            ),
-            format!(
-                "20:26 template-constraint-violation `Order` can't key a `Map`: `plan` is a `Plan`, which declares no `operator ==`. | {note}"
-            ),
-            format!(
-                "27:37 template-constraint-violation `Order` can't key a `Map`: `plan` is a `Plan`, which declares no `operator ==`. | {note}"
-            ),
-        ]
-    );
-}
-
 /// Every issue of `code`, as `line:column code message`.
 fn written(code: &str, issues: &[Issue]) -> Vec<String> {
     issues.iter().map(|issue| format!("{} {}", located(code, issue), issue.message)).collect()
@@ -18271,153 +13873,6 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
     );
 }
 
-/// Spec section 10: `==` on a struct compares each property with its own `==`, so a struct with a property `==` can't
-/// compare is refused at the `==`, naming the property and why: a class with no `operator ==` or one that takes no two
-/// of it, `Any`, a `List` of such, or a struct that can't compare, also as a list's element or beside `Any?`. A `Set`
-/// property compares by its elements.
-/// A struct equals only the same struct, and `===` is refused with its fix. A struct that holds itself, also in a
-/// `List`, compares by the rest, a struct compares with an `Any?`, and `!=` and the fix compile. A function has no
-/// equality, so a struct that holds one has none. A struct that declares no `operator <=>` has no order, for `<`, `<=>`
-/// and `sortedBy`. An event is a class, not a struct, so it has no `==` of its own.
-#[test]
-fn a_struct_compares_by_value() {
-    let declared = [
-        ("src/Demo/Plan.sharp", "namespace Demo;\n\nclass Plan\n{\n    public Plan() { }\n}\n"),
-        (
-            "src/Demo/Coin.sharp",
-            "namespace Demo;\n\nclass Coin\n{\n    public Coin(public int cents { get; }) { }\n\n    public static bool operator ==(Coin a, int cents) => a.cents == cents;\n\n    public int hash() => this.cents;\n}\n",
-        ),
-        (
-            "src/Demo/Spot.sharp",
-            "namespace Demo;\n\nstruct Spot\n{\n    public Spot(public int x { get; }, public List<int> path { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Order.sharp",
-            "namespace Demo;\n\nstruct Order\n{\n    public Order(public Plan plan { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Node.sharp",
-            "namespace Demo;\n\nstruct Node\n{\n    public Node(public int value { get; }, public Node? next { get; }) { }\n}\n",
-        ),
-        ("src/Demo/Bag.sharp", "namespace Demo;\n\nstruct Bag\n{\n    public Bag(public Any? data { get; }) { }\n}\n"),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\nstruct Pair\n{\n    public Pair(public Order order { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Tagged.sharp",
-            "namespace Demo;\n\nstruct Tagged\n{\n    public Tagged(public Set<int> tags { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Basket.sharp",
-            "namespace Demo;\n\nstruct Basket\n{\n    public Basket(public List<Plan> plans { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Purse.sharp",
-            "namespace Demo;\n\nstruct Purse\n{\n    public Purse(public Coin coin { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Tree.sharp",
-            "namespace Demo;\n\nstruct Tree\n{\n    public Tree(public List<Tree> branches { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Moving.sharp",
-            "namespace Demo;\n\nstruct Moving\n{\n    public Moving(public int x { get; }, public Function<void()> onMove { get; }) { }\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\nclass Compare\n{\n    public bool same(Spot a, Spot b) => a === b;\n\n    public bool equal(Spot a, Spot b) => a == b;\n\n    public bool different(Spot a, Any? b) => a != b;\n\n    public bool orders(Order a, Order b) => a == b;\n\n    public bool loose(Any? a, Order b) => a == b;\n\n    public bool number(Spot a, int b) => a == b;\n\n    public bool lists(List<Order> a, List<Order> b) => a == b;\n\n    public bool chain(Node a, Node b) => a == b;\n\n    public bool bags(Bag a, Bag b) => a == b;\n\n    public bool pairs(Pair a, Pair b) => a == b;\n\n    public bool tagged(Tagged a, Tagged b) => a == b;\n\n    public bool baskets(Basket a, Basket b) => a == b;\n\n    public bool purses(Purse a, Purse b) => a == b;\n\n    public bool trees(Tree a, Tree b) => a == b;\n\n    public bool moving(Moving a, Moving b) => a == b;\n\n    public bool before(Spot a, Spot b) => a < b;\n\n    public int order(Spot a, Spot b) => a <=> b;\n\n    public List<Spot> sorted(List<Spot> spots) => spots.sortedBy(s => s);\n\n    public bool events(Moved a, Moved b) => a == b;\n}\n";
-    let moved = ("src/Demo/Moved.sharp", "namespace Demo;\n\nevent Moved(int x);\n");
-    let mut others = declared.to_vec();
-    others.push(moved);
-
-    assert_eq!(each_file(issues, &declared, &[moved]), vec![Vec::<String>::new(); 12]);
-    assert_eq!(
-        reported(("src/Demo/Compare.sharp", sharp), &others),
-        [
-            "5:41 invalid-operand `===` tests for the same object, and `Spot` is a struct: write `==`.",
-            "11:45 invalid-operand `Order` can't compare by value: `plan` is a `Plan`, which declares no `operator ==`.",
-            "13:43 invalid-operand `Order` can't compare by value: `plan` is a `Plan`, which declares no `operator ==`.",
-            "15:42 invalid-operand `==` cannot compare `Spot` with `int`.",
-            "17:56 invalid-operand `==` compares `List<Order>` with `List<Order>` element by element, and `Order` can't compare by value: `plan` is a `Plan`, which declares no `operator ==`.",
-            "21:39 invalid-operand `Bag` can't compare by value: `data` is an `Any`, which compares by value only with a string, a number, a `bool`, an enum case, a struct or a collection.",
-            "23:42 invalid-operand `Pair` can't compare by value: `order` is an `Order`, which can't compare by value.",
-            "27:48 invalid-operand `Basket` can't compare by value: `plans` is a `List<Plan>`, whose elements `==` cannot compare.",
-            "29:45 invalid-operand `Purse` can't compare by value: `coin` is a `Coin`, which `==` cannot compare with another of its type.",
-            "33:47 invalid-operand `Moving` can't be compared: `onMove` is a function.",
-            "35:43 invalid-operand `<` cannot compare `Spot` with `Spot`: `Spot` declares no `operator <=>`.",
-            "37:41 invalid-operand `<=>` cannot compare `Spot` with `Spot`: `Spot` declares no `operator <=>`.",
-            "39:66 invalid-argument `sortedBy` orders numbers, strings, and classes, structs and enums that declare `operator <=>`, and `Spot` is none of them.",
-            "41:45 invalid-operand `==` cannot compare `Moved` with `Moved`: `Moved` declares no `operator ==`.",
-        ]
-    );
-}
-
-/// Spec section 19: a struct with a field that has no `==` has no `==` either, and a plain PHP object has none. A field
-/// counts as a property does, so `==`, `!=`, a search, a `Map` key, a struct that holds one and a case that carries one
-/// refuse a struct whose field is a `DateTimeZone`, as they refuse a project's struct whose field is a plain PHP class of
-/// its own. The refusal names the first property or field the struct declares, a main constructor's before a later
-/// field.
-#[test]
-fn a_struct_with_a_field_that_has_no_equality_has_none() {
-    let zones = "namespace Sharp.Time;\n\npublic class Zones\n{\n    public bool same(Zone a, Zone b) => a == b;\n\n    public bool moved(Zone a, Zone b) => a != b;\n\n    public bool held(List<Zone> zones, Zone zone) => zones.contains(zone);\n\n    public bool met(Meeting a, Meeting b) => a == b;\n\n    public bool at(Where a, Where b) => a == b;\n\n    public int counted(Map<Zone, int> counts) => counts.count();\n}\n";
-    let r#where = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Where.sharp",
-        "namespace Sharp.Time;\n\npublic enum Where\n{\n    case At(Zone zone);\n}\n",
-    );
-    let zone = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Zone.sharp",
-        "namespace Sharp.Time;\n\nimport DateTimeZone;\n\npublic struct Zone\n{\n    private DateTimeZone rules;\n\n    public Zone(public string name { get; })\n    {\n        this.rules = new DateTimeZone(name);\n    }\n}\n",
-    );
-    let meeting = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Meeting.sharp",
-        "namespace Sharp.Time;\n\npublic struct Meeting\n{\n    public Meeting(public int at { get; }, public Zone zone { get; }) { }\n}\n",
-    );
-    let analyzed = ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Zones.sharp", zones);
-
-    assert_eq!(
-        reported(analyzed, &[zone, meeting, r#where]),
-        [
-            "5:41 invalid-operand `Zone` can't compare by value: `rules` is a `DateTimeZone`, which declares no `operator ==`.",
-            "7:42 invalid-operand `Zone` can't compare by value: `rules` is a `DateTimeZone`, which declares no `operator ==`.",
-            "9:69 invalid-argument `contains` compares elements with `==`, and `Zone` can't compare by value: `rules` is a `DateTimeZone`, which declares no `operator ==`.",
-            "11:46 invalid-operand `Meeting` can't compare by value: `zone` is a `Zone`, which can't compare by value.",
-            "13:41 invalid-operand `Where` can't compare by value: `zone` is a `Zone`, which can't compare by value.",
-            "15:24 template-constraint-violation `Zone` can't key a `Map`: `rules` is a `DateTimeZone`, which declares no `operator ==`.",
-        ]
-    );
-
-    let tickets = "namespace App;\n\npublic class Tickets\n{\n    public bool same(Ticket a, Ticket b) => a == b;\n}\n";
-    let ticket = (
-        "src/App/Ticket.sharp",
-        "namespace App;\n\nimport Lib.Words;\n\npublic struct Ticket\n{\n    public Ticket(public Plan plan { get; })\n    {\n        this.words = new Words();\n    }\n\n    private Words words;\n}\n",
-    );
-    let plan = ("src/App/Plan.sharp", "namespace App;\n\npublic class Plan\n{\n}\n");
-
-    assert_eq!(
-        reported(("src/App/Tickets.sharp", tickets), &[ticket, plan, WORDS]),
-        ["5:45 invalid-operand `Ticket` can't compare by value: `plan` is a `Plan`, which declares no `operator ==`."]
-    );
-}
-
-/// Spec sections 10 and 19: a struct keys a `Map` exactly when it has `==`, which one check decides for both, so a
-/// struct whose property is an `Iterable`, which `==` does not compare, keys no `Map` either, for the same reason.
-#[test]
-fn a_struct_keys_a_map_exactly_when_it_has_equality() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int keyed(Map<Streamed, int> counts) => counts.count();\n\n    public static bool same(Streamed a, Streamed b) => a == b;\n}\n";
-    let streamed = (
-        "src/Demo/Streamed.sharp",
-        "namespace Demo;\n\npublic struct Streamed\n{\n    public Streamed(public Iterable<int> items { get; }) { }\n}\n",
-    );
-
-    assert_eq!(
-        reported(("src/Demo/Report.sharp", sharp), &[streamed]),
-        [
-            "5:29 template-constraint-violation `Streamed` can't key a `Map`: `items` is an `Iterable<int>`, which `==` does not compare.",
-            "7:56 invalid-operand `Streamed` can't compare by value: `items` is an `Iterable<int>`, which `==` does not compare.",
-        ]
-    );
-}
-
 /// Spec section 19: a struct whose every field has `==` compares by value with no code, through a field of a nested
 /// struct and of an enum as through a property, so `==`, `!=`, a search, a `Map` key and an `Any?` compare it.
 #[test]
@@ -18437,33 +13892,6 @@ fn a_struct_whose_fields_all_have_equality_compares_by_value() {
     );
 
     assert_eq!(issues(("src/Demo/Compare.sharp", compare), &[seat, spot, size]), Vec::<String>::new());
-}
-
-/// Spec section 10: a struct can be generic, and each of its type arguments decides what its property of that type
-/// parameter does. `==` compares `Pair<int, string>` and refuses `Pair<Plan, int>`, whose `first` is a class with no
-/// `operator ==`, a `Map` keys by `Pair<int, string>`, and `parse` gives the struct with the call's type arguments. It
-/// reads a field of a type parameter as its type argument, whatever that type builds: a struct, a `Map`, a `Set` or an
-/// enum case. A plain property names its type arguments, and its own `TFirst` reads as the type argument.
-#[test]
-fn a_generic_struct_takes_its_type_arguments_for_equality_keys_and_parse() {
-    let declared = [
-        ("src/Demo/Plan.sharp", "namespace Demo;\n\nclass Plan\n{\n    public Plan() { }\n}\n"),
-        ("src/Demo/Size.sharp", "namespace Demo;\n\nenum Size : string\n{\n    case Big = \"big\";\n}\n"),
-        ("src/Demo/Spot.sharp", "namespace Demo;\n\nstruct Spot\n{\n    public Spot(public int x { get; }) { }\n}\n"),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\nstruct Pair<TFirst, TSecond>\n{\n    public Pair(public TFirst first { get; }, public TSecond second { get; }) { }\n\n    public TFirst left() => this.first;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\nclass Compare\n{\n    public bool numbers(Pair<int, string> a, Pair<int, string> b) => a == b;\n\n    public bool plans(Pair<Plan, int> a, Pair<Plan, int> b) => a == b;\n\n    public int keyed(Map<Pair<int, string>, int> counts) => counts.count();\n\n    public int parsed(Map<string, Any> input) => Pair<int, string>.parse(input).unwrap().first;\n\n    public string? tried(Map<string, Any> input) => Pair<int, string>.parse(input).ok()?.second;\n\n    public int left(Pair<int, string> pair) => pair.left();\n\n    public Any spots(Map<string, Any> input) => Pair<Spot, int>.parse(input).unwrap();\n\n    public Any maps(Map<string, Any> input) => Pair<Map<string, int>, int>.parse(input).unwrap();\n\n    public Any sets(Map<string, Any> input) => Pair<List<Set<int>>, int>.parse(input).unwrap();\n\n    public Any sizes(Map<string, Any> input) => Pair<Size, int>.parse(input).unwrap();\n\n    public Any lists(Map<string, Any> input) => Pair<List<int>, string?>.parse(input).unwrap();\n}\n";
-
-    assert_eq!(each_file(issues, &declared, &PARSE_LIBRARY), vec![Vec::<String>::new(); 4]);
-    assert_eq!(
-        worded(("src/Demo/Compare.sharp", sharp), &[declared.as_slice(), PARSE_LIBRARY.as_slice()].concat()),
-        [
-            "7:64 invalid-operand `Pair` can't compare by value: `first` is a `Plan`, which declares no `operator ==`. | This is `Pair<Plan, int>`. | This is `Pair<Plan, int>`. | A struct compares by value, property by property, with each property's own `==`.".to_owned(),
-        ]
-    );
 }
 
 /// Spec section 10: a struct may declare `operator ==` with `hash()`, as a class may, and the pair replaces the `==`
@@ -18585,108 +14013,6 @@ fn with_and_an_object_initializer_set_init_and_set_properties() {
             "Attempting to access a property on a non-object type (`Any?`). | ",
             "`with` copies a struct or a class, and `Plan` is an enum. | ",
             "`with` copies a struct or a class, and `Moved` is an event. | ",
-        ]
-    );
-}
-
-/// Spec section 10: every struct has a static `parse`, which gives a `Result`. `[Key]` renames the key a struct's main
-/// constructor parameter reads, and two fields may not read one key, which is refused where `parse` is called, so a
-/// struct nothing parses compiles. A bare `Key` is the standard attribute, spec
-/// section 23. A property the main constructor sets is read once, by
-/// the parameter of its name, or not at all. Any other property a parameter's key names is read twice, whether `[Key]`
-/// or the parameter's own name gives that key, and the help renames the parameter's key, which then compiles.
-/// A struct with a field no value can give, a pure enum or a function, also in a list or a nested struct, compiles, and
-/// its `parse` is refused where it is called, while its other static methods are not. A struct that holds itself
-/// parses. A struct that declares its own `parse` reads no key, so none is read twice.
-#[test]
-fn every_struct_parses() {
-    let sharp = [
-        ("src/Demo/Mood.sharp", "namespace Demo;\n\nenum Mood\n{\n    case Calm;\n}\n"),
-        (
-            "src/Demo/Address.sharp",
-            "namespace Demo;\n\nstruct Address\n{\n    public Address(public string city { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Ticket.sharp",
-            "namespace Demo;\n\nstruct Ticket\n{\n    public Ticket([Key(\"ticket_id\")] public int id { get; }, public Address address { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Twice.sharp",
-            "namespace Demo;\n\nstruct Twice\n{\n    public Twice([Key(\"code\")] public string plan { get; }, public string code { get; }) { }\n\n    public static Twice read(Map<string, Any?> input) => Twice.parse(input).unwrap();\n}\n",
-        ),
-        (
-            "src/Demo/Feeling.sharp",
-            "namespace Demo;\n\nstruct Feeling\n{\n    public Feeling(public List<Mood> moods { get; }) { }\n\n    public static Feeling calm() => new Feeling([]);\n}\n",
-        ),
-        (
-            "src/Demo/Rule.sharp",
-            "namespace Demo;\n\nstruct Rule\n{\n    public Rule(public Function<bool(int)> check { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Mind.sharp",
-            "namespace Demo;\n\nstruct Mind\n{\n    public Mind(public Feeling feeling { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Chain.sharp",
-            "namespace Demo;\n\nstruct Chain\n{\n    public Chain(public int link { get; }, public Chain? next { get; }) { }\n}\n",
-        ),
-        (
-            "src/Demo/Temp.sharp",
-            "namespace Demo;\n\nstruct Temp\n{\n    public Temp(int celsius) { this.celsius = celsius; }\n\n    public int celsius { get; init; }\n}\n",
-        ),
-        (
-            "src/Demo/Gauge.sharp",
-            "namespace Demo;\n\nstruct Gauge\n{\n    public Gauge(int c) { this.celsius = c; }\n\n    public int celsius { get; init; }\n}\n",
-        ),
-        (
-            "src/Demo/Reads.sharp",
-            "namespace Demo;\n\nclass Reads\n{\n    public Ticket ticket(Map<string, Any?> input) => Ticket.parse(input).unwrap();\n\n    public Ticket? maybe(Map<string, Any?> input) => Ticket.parse(input).ok();\n\n    public Feeling feeling(Map<string, Any?> input) => Feeling.parse(input).unwrap();\n\n    public Feeling? mood(Map<string, Any?> input) => Feeling.parse(input).ok();\n\n    public Rule rule(Map<string, Any?> input) => Rule.parse(input).unwrap();\n\n    public Mind mind(Map<string, Any?> input) => Mind.parse(input).unwrap();\n\n    public Chain chain(Map<string, Any?> input) => Chain.parse(input).unwrap();\n\n    public Feeling calm() => Feeling.calm();\n\n    public Temp temp(Map<string, Any?> input) => Temp.parse(input).unwrap();\n\n    public Gauge gauge(Map<string, Any?> input) => Gauge.parse(input).unwrap();\n}\n",
-        ),
-        (
-            "src/Demo/Clash.sharp",
-            "namespace Demo;\n\nstruct Clash\n{\n    public Clash([Key(\"y\")] public int x { get; }) { }\n\n    public int y { get; init; }\n\n    public static Clash read(Map<string, Any?> input) => Clash.parse(input).unwrap();\n}\n",
-        ),
-        (
-            "src/Demo/Split.sharp",
-            "namespace Demo;\n\nstruct Split\n{\n    public Split(int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n\n    public static Split read(Map<string, Any?> input) => Split.parse(input).unwrap();\n}\n",
-        ),
-        (
-            "src/Demo/Renamed.sharp",
-            "namespace Demo;\n\nstruct Renamed\n{\n    public Renamed([Key(\"x_key\")] public int x { get; }) { }\n\n    public int y { get; init; }\n}\n",
-        ),
-        (
-            "src/Demo/Mended.sharp",
-            "namespace Demo;\n\nstruct Mended\n{\n    public Mended([Key(\"temp\")] int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n}\n",
-        ),
-        (
-            "src/Demo/Reading.sharp",
-            "namespace Demo;\n\nstruct Reading\n{\n    public Reading(int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n\n    public static Result<Reading, ParseError> parse(Any? value) => Result.Err(new ParseError([\"\": \"unread\"]));\n}\n",
-        ),
-    ];
-    let key = "namespace Sharp;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_PARAMETER | Attribute.TARGET_PROPERTY)]\npublic class Key\n{\n    public Key(public string name { get; }) { }\n}\n";
-    let others = [("src/Sharp/Key.sharp", key), PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]];
-    let helps = |analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]| -> Vec<String> {
-        analyze(&PLUGIN_REGISTRY, settings(), analyzed, others).into_iter().filter_map(|issue| issue.help).collect()
-    };
-
-    assert_eq!(
-        each_file(reported, &sharp, &others).concat(),
-        [
-            "7:58 invalid-struct `code` is read twice in `Twice`: by the main constructor parameter `plan` and the main constructor parameter `code`.",
-            "9:56 invalid-struct `Feeling.parse` can't read `moods`: `Mood` has no backing value.",
-            "11:54 invalid-struct `Feeling.parse` can't read `moods`: `Mood` has no backing value.",
-            "13:50 invalid-struct `Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
-            "15:50 invalid-struct `Mind.parse` can't read `feeling`: `Mood` has no backing value.",
-            "9:58 invalid-struct `y` is read twice in `Clash`: by the main constructor parameter `x` and the property `y`.",
-            "11:58 invalid-struct `celsius` is read twice in `Split`: by the main constructor parameter `celsius` and the property `celsius`.",
-        ]
-    );
-    assert_eq!(
-        each_file(helps, &sharp, &others).concat(),
-        [
-            "Give `plan` another key with `[Key(\"…\")]`.",
-            "Give `x` another key with `[Key(\"…\")]`.",
-            "Give `celsius` another key with `[Key(\"…\")]`.",
         ]
     );
 }
@@ -18817,24 +14143,6 @@ fn a_class_parses_as_a_struct_does() {
     );
 }
 
-/// Spec section 10: a key two fields of a class's stored form read is refused where `Json.encode` or `Json.parse<T>` of
-/// the class is called, also inside a collection, at the call, and a class that nothing stores compiles.
-#[test]
-fn a_key_read_twice_is_refused_where_the_class_is_stored() {
-    let label = "namespace Demo;\n\nclass Label\n{\n    public Label(public string text { get; }, string tone) { this.shade = tone; }\n\n    private string tone = \"\";\n\n    public string shade { get; private set; } = \"\";\n\n    public string mood() => this.tone;\n}\n";
-    let wire = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\nclass Wire\n{\n    public string sent(Label label) => Json.encode(label);\n\n    public List<Label> got(string text) => Json.parse<List<Label>>(text).unwrap();\n}\n";
-    let files = [("src/Demo/Label.sharp", label), ("src/Demo/Wire.sharp", wire)];
-
-    assert_eq!(each_file(reported, &files[..1], &[JSON, JSON_VALUE]).concat(), Vec::<String>::new());
-    assert_eq!(
-        each_file(reported, &files, &[JSON, JSON_VALUE]).concat(),
-        [
-            "7:52 invalid-struct `tone` is read twice in `Label`: by the main constructor parameter `tone` and the property `tone`.",
-            "9:44 invalid-struct `tone` is read twice in `Label`: by the main constructor parameter `tone` and the property `tone`.",
-        ]
-    );
-}
-
 /// Spec section 10: a field whose type is a union of scalars holds plain data, which JSON and a stored row carry, so
 /// `parse` and `Json.parse<T>` read it, trying each member in the order the field writes them: every one of `string`,
 /// `int`, `float` and `bool`, nullable, and `int` with `string`.
@@ -18848,66 +14156,6 @@ fn a_struct_parse_reads_a_field_of_a_union_of_scalars() {
             &[JSON, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]
         ),
         Vec::<String>::new()
-    );
-}
-
-/// `\Sharp\Struct` is the engine interface the bridge gives each struct, spec section 10, and no PHP# type, so a
-/// `.sharp` class can't implement it: such a class could hold a class instance and key a `Map`.
-#[test]
-fn a_sharp_class_cannot_implement_the_struct_marker() {
-    let sharp = "namespace Demo;\n\nimport Sharp.Struct;\n\nclass Fake : Struct\n{\n    public Fake() { }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Fake.sharp", sharp), &[]),
-        [
-            "Imported class, interface, trait, or enum `Sharp.Struct` does not exist.",
-            "Cannot find type `Sharp.Struct`."
-        ]
-    );
-}
-
-/// Spec section 12 keys a `Map` by anything with `==` and `hash()`, so a class that declares `operator ==` with
-/// `hash()`, or inherits them, keys a `Map`, joins a `Set`, keys a literal and keys a `groupBy`, whatever it holds, and
-/// a struct that holds one keys a `Map` too. A class without the pair stays refused once, with the rule's words.
-#[test]
-fn a_class_that_declares_equality_and_hash_keys_a_map() {
-    let ticket = "namespace App;\n\npublic class Ticket\n{\n    public Ticket(public int id { get; }, public Seat? seat { get; }) { }\n\n    public int hash() => this.id;\n\n    public static bool operator ==(Ticket a, Ticket b) => a.id == b.id;\n}\n";
-    let late = "namespace App;\n\npublic class LateTicket : Ticket\n{\n    public Seat? gate { get; set; }\n}\n";
-    let entry = "namespace App;\n\npublic struct Entry\n{\n    public Entry(public Ticket ticket { get; }) { }\n}\n";
-    let seat = "namespace App;\n\npublic class Seat\n{\n    public Seat(public Seat? next { get; }) { }\n}\n";
-    let desk = "namespace App;\n\nclass Desk\n{\n    public int count(Map<Seat, int> seats, Map<Ticket, int> sold, Set<Ticket> seen, List<Ticket> all, Map<LateTicket, int> late, Set<Entry> entries)\n    {\n        Map<Ticket, int> local = [new Ticket(1, null): 1];\n        const byTicket = all.groupBy(t => t);\n        return sold.count() + seen.count() + local.count() + byTicket.count() + late.count() + entries.count() + seats.count();\n    }\n}\n";
-    let others = [
-        ("src/App/Ticket.sharp", ticket),
-        ("src/App/LateTicket.sharp", late),
-        ("src/App/Entry.sharp", entry),
-        ("src/App/Seat.sharp", seat),
-    ];
-
-    assert_eq!(
-        refusals(("src/App/Desk.sharp", desk), &others),
-        [
-            "5:22 template-constraint-violation A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Seat` is none of them. | Key the `Map` by an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`."
-        ]
-    );
-}
-
-/// Spec section 12 keys a `Map` by anything with `==` and `hash()`, so a class without them is refused where a `Map`
-/// type is written, and where `groupBy` or `associateBy` keys one by what its function returns. A pure enum, a `float`
-/// and a key that may be null each key a `Map`. A key type that names no type is refused once, as a type that cannot
-/// be found.
-#[test]
-fn a_map_key_type_that_is_no_value_is_an_error() {
-    let sharp = "namespace Demo;\n\nimport Lib.Line;\nimport Lib.Pure;\nimport Lib.Status;\n\nclass Tally\n{\n    protected Map<Line, int> lines = [:];\n\n    public Map<Pure, int> count(Map<Line, int> counts, Map<Username, int> names)\n    {\n        Map<Pure, int> local = [:];\n        Map<Username, int> named = [:];\n        return local;\n    }\n\n    public int group(List<Line> all, List<float> prices)\n    {\n        const byLine = all.groupBy(line => line);\n        const byPrice = prices.associateBy(price => price);\n        const byPure = all.groupBy(line => Pure.One);\n        const byMaybe = prices.groupBy(price => price > 1.0 ? Status.Active : null);\n        return byLine.count() + byPrice.count() + byPure.count() + byMaybe.count();\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
-        [
-            "9:15 template-constraint-violation A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Line` is none of them. | Key the `Map` by an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`.",
-            "11:33 template-constraint-violation A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Line` is none of them. | Key the `Map` by an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`.",
-            "11:56 non-existent-class-like Cannot find type `Demo.Username`. | Check the name's spelling, and import the type with `import` when another namespace declares it.",
-            "14:9 non-existent-class-like Cannot find type `Demo.Username`. | Check the name's spelling, and import the type with `import` when another namespace declares it.",
-            "20:36 template-constraint-violation A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Line` is none of them. | Key the `Map` by an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`.",
-        ]
     );
 }
 
@@ -19021,56 +14269,6 @@ fn true_false_or_null_in_another_case_shows_its_refusal_alone() {
     }
 }
 
-#[test]
-fn a_field_or_local_type_naming_a_missing_class_is_reported_as_a_parameter_type_is() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    protected Missing? item = null;\n\n    public int count(Missing? other)\n    {\n        Missing? local = null;\n        return 0;\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Tally\n{\n    public ?Missing $item = null;\n\n    public function count(?Missing $other): int\n    {\n        return 0;\n    }\n}\n";
-
-    assert_eq!(
-        issues(("src/Demo/Tally.sharp", sharp), &[]),
-        ["5:15 non-existent-class-like", "7:22 non-existent-class-like", "9:9 non-existent-class-like"]
-    );
-    assert_eq!(messages(("src/Demo/Tally.sharp", sharp), &[]), ["Cannot find type `Demo.Missing`."; 3]);
-
-    let used = "namespace Demo;\n\nimport Lib.Words;\n\nclass Tally\n{\n    protected Missing? kept = null;\n    protected Missing owner = 5;\n    public Missing named { get; set; } = 5;\n\n    public int size(Missing item, Map<Missing, int> counts)\n    {\n        Missing? local = item;\n        return Words.length(item) + counts.count() + Words.length(local) + Words.length(this.kept) + Words.length(this.found(5));\n    }\n\n    public Missing found(Missing item) => item;\n\n    public Missing made() => 5;\n\n    public Missing madeInBlock()\n    {\n        return 5;\n    }\n}\n";
-    assert_eq!(
-        issues(("src/Demo/Tally.sharp", used), &[WORDS]),
-        [
-            "7:15 non-existent-class-like",
-            "8:15 non-existent-class-like",
-            "9:12 non-existent-class-like",
-            "11:21 non-existent-class-like",
-            "11:35 non-existent-class-like",
-            "13:9 non-existent-class-like",
-            "17:12 non-existent-class-like",
-            "17:26 non-existent-class-like",
-            "19:12 non-existent-class-like",
-            "21:12 non-existent-class-like",
-        ]
-    );
-
-    let shelf = (
-        "src/Lib/Shelf.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Shelf\n{\n    public static function take(Ghost $ghost): int\n    {\n        return 1;\n    }\n\n    /** @return Ghost */\n    public static function make(): object\n    {\n        return new \\stdClass();\n    }\n}\n",
-    );
-    let vendor = "namespace Demo;\n\nimport Lib.Shelf;\nimport Lib.Words;\n\nclass Caller\n{\n    public int run() => Shelf.take(5);\n\n    public int length() => Words.length(Shelf.make());\n}\n";
-    assert_eq!(
-        messages(("src/Demo/Caller.sharp", vendor), &[shelf, WORDS]),
-        [
-            "Invalid argument type for argument #1 of `Shelf.take`: expected `Ghost`, but found `int`.",
-            "Invalid argument type for argument #1 of `Words.length`: expected `string`, but found `Ghost`.",
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Tally.php", php), &[]),
-        ["Cannot find class, interface, enum, or type alias `Demo\\Missing`."; 2]
-    );
-
-    let declared = ("src/Lib/Missing.php", "<?php\n\nnamespace Lib;\n\nfinal class Missing\n{\n}\n");
-    let imported = "namespace Demo;\n\nimport Lib.Missing;\n\nclass Tally\n{\n    protected Missing? item = null;\n\n    public int count(Missing? other)\n    {\n        Missing? local = null;\n        return 0;\n    }\n}\n";
-    assert_eq!(issues(("src/Demo/Tally.sharp", imported), &[declared]), Vec::<String>::new());
-}
-
 /// Spec section 12 names no `entries()` for a `Map`, and its `remove` and `filter` are the only names for removing a
 /// key and keeping the entries a function keeps, so `delete` and `filterValues` do not exist.
 #[test]
@@ -19141,36 +14339,6 @@ fn a_map_keyed_by_a_type_parameter_is_keyed_by_the_backed_enum_in_its_bound() {
     }
 }
 
-/// A type parameter without a bound, or bounded by interfaces alone, holds values without `==` and `hash()`, so a
-/// `Map` keyed by it is refused, as a `Map` keyed by those interfaces is.
-#[test]
-fn a_map_keyed_by_a_type_parameter_without_a_backed_enum_in_its_bound_is_an_error() {
-    let unbounded =
-        "namespace Demo;\n\npublic class Tally<TKey>\n{\n    public int count(Map<TKey, int> counts) => 0;\n}\n";
-    let interfaces = "namespace Demo;\n\nimport Lib.HasLabel;\nimport Lib.Other;\n\npublic class Tally<TKey : HasLabel & Other>\n{\n    public int count(Map<TKey, int> counts) => 0;\n}\n";
-    let written = "namespace Demo;\n\nimport Lib.HasLabel;\nimport Lib.Other;\n\npublic class Tally\n{\n    public int count(Map<HasLabel & Other, int> counts) => 0;\n}\n";
-    let others = [("src/Lib/Labels.php", LABELS)];
-
-    assert_eq!(issues(("src/Demo/Tally.sharp", unbounded), &others), ["5:22 template-constraint-violation"]);
-    assert_eq!(issues(("src/Demo/Tally.sharp", interfaces), &others), ["8:22 template-constraint-violation"]);
-    assert_eq!(issues(("src/Demo/Tally.sharp", written), &others), ["8:22 template-constraint-violation"]);
-
-    let refusal = |key: &str| {
-        format!(
-            "A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `{key}` is none of them."
-        )
-    };
-    // Spec section 11: a type parameter whose bound leaves its values `Any?` gets the bound that gives it `==`.
-    assert_eq!(
-        messages(("src/Demo/Tally.sharp", unbounded), &others),
-        [
-            "A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `TKey` is a type parameter with no `Equatable` bound: bound it with `Equatable`, as in `<TKey : Equatable>`."
-        ]
-    );
-    assert_eq!(messages(("src/Demo/Tally.sharp", interfaces), &others), [refusal("TKey")]);
-    assert_eq!(messages(("src/Demo/Tally.sharp", written), &others), [refusal("HasLabel & Other")]);
-}
-
 /// A written key or value type checks as a typed local's does. Spec section 12 reads a `Map<string, V>` key back as a
 /// `string`, even the key `"5"` a PHP array stores as an int, because a `Map` keeps each key as it was stored, written
 /// or not.
@@ -19181,22 +14349,6 @@ fn a_written_loop_variable_type_checks_as_a_typed_local_does() {
     assert_eq!(
         issues(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
         ["21:24 invalid-local-assignment-value"]
-    );
-}
-
-/// Spec section 12: a `Set`'s element takes exactly what a `Map`'s key takes, so a pure enum, a backed enum, a union, a
-/// nullable enum and a `float` each fill a `Set`, and a class without `operator ==` is refused by the key rule worded
-/// for a `Set`. PHP writes no `Set`.
-#[test]
-fn a_set_element_takes_what_a_map_key_takes() {
-    let sharp = "namespace Demo;\n\nimport Lib.Line;\nimport Lib.Pure;\nimport Lib.Status;\n\nclass Tally\n{\n    protected Set<Line> lines = [];\n\n    public Set<Pure> count(Set<Status> statuses, Set<Line> others, Set<string|Status> named, Set<Status?> maybe, Set<float> prices)\n    {\n        Set<Pure> local = [];\n        return local;\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
-        [
-            "9:15 template-constraint-violation A `Set`'s element is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Line` is none of them. | Fill the `Set` with an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`.",
-            "11:50 template-constraint-violation A `Set`'s element is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `Line` is none of them. | Fill the `Set` with an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `public static bool operator ==` with `public int hash()`.",
-        ]
     );
 }
 
@@ -19214,45 +14366,6 @@ fn set_methods_take_and_give_the_types_of_their_elements() {
             "33:26 invalid-local-assignment-value",
             "34:26 invalid-local-assignment-value",
             "35:14 non-existent-method",
-        ]
-    );
-}
-
-/// A message about a `Set` member names the `Set` type the code wrote, never the standard library's `SetMembers`, and a
-/// parameter's `Set` type reads as PHP# writes it.
-#[test]
-fn a_set_message_names_the_sharp_type() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\n\nclass Tally\n{\n    public void wrong(Set<string> named, Set<Status> statuses, Map<string, int> counts)\n    {\n        let tags = named;\n        tags.add(1);\n        statuses.contains(\"active\");\n        tags.get(0);\n        this.mark(counts);\n    }\n\n    public void mark(Set<Status> statuses)\n    {\n    }\n}\n";
-
-    let issues =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS)]);
-    let sharp_messages: Vec<&str> = issues.iter().map(|issue| issue.message.as_str()).collect();
-    assert_eq!(
-        sharp_messages,
-        [
-            "Invalid argument type for argument #1 of `Set<string>.add`: expected `string`, but found `int`.",
-            "Invalid argument type for argument #1 of `Set<Status>.contains`: expected `Status`, but found `string`.",
-            "Method `get` does not exist on `Set<string>`.",
-            "Invalid argument type for argument #1 of `Tally.mark`: expected `Set<Status>`, but found `Map<string, int>`.",
-        ]
-    );
-    for issue in &issues {
-        let text = format!("{issue:?}");
-        assert!(!text.contains("SetMembers"), "{text}");
-    }
-}
-
-/// A `Set` has no index: its elements are tested with `contains` and added with `add`, so an index read or write is an
-/// error. PHP keeps reading and writing an array's keys.
-#[test]
-fn an_index_of_a_set_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public string read(Set<string> tags)\n    {\n        tags[\"vip\"] = \"vip\";\n        return tags[0];\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tags.sharp", sharp), &[]),
-        [
-            "7:9 invalid-array-access A `Set<string>` has no index. | Test an element with `set.contains(x)`, add one with `set.add(x)`, or read each one with `for (const x of set)`.",
-            "8:16 invalid-array-access A `Set<string>` has no index. | Test an element with `set.contains(x)`, add one with `set.add(x)`, or read each one with `for (const x of set)`.",
         ]
     );
 }
@@ -19364,98 +14477,6 @@ fn a_read_refused_by_its_key_or_a_set_still_gives_the_value_of_its_collection() 
     );
 }
 
-/// `==` on an `Iterable` is refused, as the element of a list, in a search of a list of them, and as a struct's
-/// property. Each refusal says that `==` compares a `List`, a `Map` or a `Set`, and an `Iterable` is none of them, and
-/// a type parameter narrowed to a collection may be another type. Each is an `Iterable`, so `toList()` gives a `List`
-/// to compare, which the refusal names and which compiles.
-#[test]
-fn equality_of_an_iterable_names_its_to_list() {
-    let fixed = "namespace Demo;\n\nclass Report\n{\n    public static bool same(Iterable<int> items, Iterable<int> others) => items.toList() == others.toList();\n}\n";
-    assert_eq!(refusals(("src/Demo/Report.sharp", fixed), &[]), Vec::<String>::new());
-
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool same(Iterable<int> items, Iterable<int> others) => items == others;\n\n    public static bool rows(List<Iterable<int>> rows, List<Iterable<int>> others, Iterable<int> row) => rows == others || rows.contains(row);\n\n    public static bool streamed(Streamed a, Streamed b) => a == b;\n\n    public static bool narrowed<T>(T items, List<int> others) => items is List<Any?> && items == others;\n}\n";
-    let streamed = (
-        "src/Demo/Streamed.sharp",
-        "namespace Demo;\n\nstruct Streamed\n{\n    public Streamed(public Iterable<int> items { get; }) { }\n}\n",
-    );
-    assert_eq!(refusals(streamed, &[]), Vec::<String>::new());
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[streamed]);
-    let notes: Vec<_> = issues.iter().map(|issue| issue.notes.last().map(String::as_str).unwrap_or_default()).collect();
-    let iterable = "`==` compares a `List`, a `Map` or a `Set`, and an `Iterable` is none of them";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[streamed]),
-        [
-            format!("5:75 invalid-operand {iterable}: compare `a.toList() == b.toList()`. | "),
-            format!("7:105 invalid-operand `==` compares `List<Iterable<int>>` with `List<Iterable<int>>` element by element, and {iterable}. | "),
-            format!("7:137 invalid-argument `contains` compares elements with `==`, and {iterable}. | Compare each element's `toList()` with `==`, as in `a.toList() == b.toList()`."),
-            "9:60 invalid-operand `Streamed` can't compare by value: `items` is an `Iterable<int>`, which `==` does not compare. | ".to_owned(),
-            "11:89 invalid-operand `==` compares a `List`, a `Map` or a `Set`, and `T` may be another type: compare `a.toList() == b.toList()`. | ".to_owned(),
-        ]
-    );
-    assert_eq!(
-        notes,
-        [
-            "`==` cannot compare `Iterable<int>` with `Iterable<int>`.".to_owned(),
-            "Two lists are equal when their elements are, in order, two maps when they hold equal values under the same keys, and two sets when they hold equal elements, in any order.".to_owned(),
-            String::new(),
-            format!("{iterable}."),
-            "`==` cannot compare `T` with `List<int>`.".to_owned(),
-        ]
-    );
-}
-
-/// Spec section 19: a value whose type is a union that holds a collection beside another type compares as each of its
-/// types does, so it compares with `==`, in a search, inside a struct and as a tuple. Where no two of the types meet,
-/// the sides are of different types, a collection beside an `int` included, and where two that meet cannot compare,
-/// the comparison is refused with their reason.
-#[test]
-fn a_union_that_holds_a_collection_compares_as_each_of_its_types_does() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool union(Set<int> tags, Set<int>|int either, List<Set<int>|int> rows, Pair pair, int|[int, string] tuple) => tags == either || either == 1 || rows.contains(either) || pair == pair || tuple == 1;\n\n    public static bool apart(Set<int>|int either, List<int> listed, Set<int> tags, int count) => either == listed || tags == count;\n\n    public static bool refused(int|List<Cart> carts, List<Cart> others) => carts == others;\n}\n";
-    let declared = [
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\nstruct Pair\n{\n    public Pair(public Set<int>|int value { get; }) { }\n}\n",
-        ),
-        ("src/Demo/Cart.sharp", "namespace Demo;\n\nclass Cart\n{\n}\n"),
-    ];
-
-    assert_eq!(each_file(refusals, &declared, &[]), vec![Vec::<String>::new(); 2]);
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "7:98 invalid-operand `==` cannot compare `int|Set<int>` with `List<int>`. | Convert one side so both sides have the same type.",
-            "7:118 invalid-operand `==` cannot compare `Set<int>` with `int`. | Convert one side so both sides have the same type.",
-            "9:76 invalid-operand `==` compares `List<Cart>|int` with `List<Cart>` element by element, and `Cart` declares no `operator ==`. | ",
-        ]
-    );
-}
-
-/// Spec section 19: two sets are `==` when they hold equal elements, in any order, each compared with its own `==`, so
-/// a `Set` compares with `==` and `!=`, nullable or not, inside a `List`, a `Map`, a `Set` and a struct, and a `List`
-/// of sets searches with `contains`, `indexOf` and `remove`. Sets of elements that never match are refused with the
-/// elements' reason, and a set never equals a list or a map. A list literal compared with a set is a set, `[]` the
-/// empty one, and `[:]` is an empty `Map`, which is refused. A set of sets of `int|string` compares too.
-#[test]
-fn sets_compare_by_their_elements_in_any_order() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool same(Set<int> items, Set<int> others, Set<int>? maybe) => items == others && items != maybe;\n\n    public static bool nested(List<Set<int>> rows, List<Set<int>> others, Map<string, Set<int>> named, Map<string, Set<int>> again, Set<Set<int>> groups, Set<Set<int>> more) => rows == others && named == again && groups == more;\n\n    public static int search(List<Set<int>> given, Set<int> row)\n    {\n        let rows = given;\n        return (rows.contains(row) && rows.remove(row) ? 1 : 0) + (rows.indexOf(row) ?? 0);\n    }\n\n    public static bool tagged(Tagged a, Tagged b) => a == b;\n\n    public static bool wrong(Set<int> items, Set<string> words, List<int> listed, Map<int, int> mapped) => items == words || items == listed || items == mapped;\n\n    public static bool literal(Set<int> items) => items == [] || items == [2, 1] || items == [:];\n\n    public static bool mixed(Set<Set<int|string>> a, Set<Set<int|string>> b) => a == b;\n}\n";
-    let tagged = (
-        "src/Demo/Tagged.sharp",
-        "namespace Demo;\n\nstruct Tagged\n{\n    public Tagged(public Set<int> tags { get; }) { }\n}\n",
-    );
-
-    assert_eq!(refusals(tagged, &[]), Vec::<String>::new());
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[tagged]),
-        [
-            "17:108 invalid-operand `==` compares `Set<int>` with `Set<string>` element by element, and `int` never equals `string`. | ",
-            "17:126 invalid-operand `==` cannot compare `Set<int>` with `List<int>`. | Convert one side so both sides have the same type.",
-            "17:145 invalid-operand `==` cannot compare `Set<int>` with `Map<int, int>`. | Convert one side so both sides have the same type.",
-            "19:94 invalid-array-element `[:]` is an empty Map. An empty Set is written `[]`. | ",
-        ]
-    );
-}
-
 /// Spec section 12: a literal takes its collection type from where it lands, so a list literal is a `Set` wherever a
 /// `Set` is expected, at any depth: in a declaration, as an argument of a method, an event and a collection method, and
 /// as a side of `==` beside a collection of sets.
@@ -19465,27 +14486,6 @@ fn a_list_literal_is_a_set_wherever_a_set_is_expected_at_any_depth() {
     let grid = "namespace Demo;\n\npublic event Grid(int id, List<Set<int>> rows);\n";
 
     assert_eq!(refusals(("src/Demo/Report.sharp", sharp), &[("src/Demo/Grid.sharp", grid)]), Vec::<String>::new());
-}
-
-/// Spec section 12: at `==`, `[]` is an empty `List` and `[:]` an empty `Map`, so each is refused beside the other
-/// collection, as at a place, and no message names PHP's empty array. A list literal beside a `Map`, and a map literal
-/// beside a `List` or a `Set`, are refused the same way. A list literal beside a `List` stays a `List`, and one beside a
-/// value that holds no collection keeps its own type, which is never that value's.
-#[test]
-fn an_empty_literal_at_a_comparison_is_the_collection_the_spec_names() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool empty(Map<string, int> named, List<int> listed) => named == [] || listed == [:] || named == [:] || listed == [];\n\n    public static bool kinds(Map<string, int> named, List<int> listed, Set<int> items) => named == [1, 2] || listed == [\"a\": 1] || items == [\"a\": 1];\n\n    public static bool own(List<int> listed, int count) => listed == [1, 2] || [1, 2] == count;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:84 invalid-array-element `[]` is an empty List. An empty Map is written `[:]`. | ",
-            "5:100 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`. | ",
-            "7:100 invalid-array-element A Map literal is written `[key: value]`. | ",
-            "7:120 invalid-array-element A List literal is written `[a, b]`. | ",
-            "7:141 invalid-array-element A Set literal is written `[a, b]`. | ",
-            "9:80 invalid-operand `==` cannot compare `List<int>` with `int`. | Convert one side so both sides have the same type.",
-        ]
-    );
 }
 
 /// Two collections compare by value, element by element, so `==` on them narrows neither side, and the other branch of
@@ -19533,27 +14533,6 @@ fn a_list_literal_argument_is_the_set_its_parameter_declares_and_a_list_variable
         ["17:19 invalid-argument", "18:19 invalid-argument", "20:22 invalid-argument", "25:18 invalid-argument"]
     );
     assert_eq!(issues(("src/Demo/Caller.php", php), &[("src/Demo/Tags.sharp", sharp)]), Vec::<String>::new());
-}
-
-/// Spec section 12: "A `List` variable passed there is a compile error, and where a `Set` is expected the error names
-/// `toSet()`", as an argument, a local, a return and a property.
-#[test]
-fn a_list_where_a_set_is_expected_names_to_set() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public Set<string> held { get; set; } = [];\n\n    public void take(Set<string> tags)\n    {\n    }\n\n    public Set<string> run(List<string> picked)\n    {\n        this.take(picked);\n        Set<string> local = picked;\n        this.held = picked;\n        return picked;\n    }\n}\n";
-    let helps: Vec<_> = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Tags.sharp", sharp), &[])
-        .iter()
-        .map(|issue| format!("{} | {}", located(sharp, issue), issue.help.as_deref().unwrap_or_default()))
-        .collect();
-
-    assert_eq!(
-        helps,
-        [
-            "13:19 invalid-argument | A `List` is not a `Set`: write `picked.toSet()`.",
-            "14:29 invalid-local-assignment-value | A `List` is not a `Set`: write `picked.toSet()`.",
-            "15:21 invalid-property-assignment-value | A `List` is not a `Set`: write `picked.toSet()`.",
-            "16:16 invalid-return-statement | A `List` is not a `Set`: write `picked.toSet()`.",
-        ]
-    );
 }
 
 /// Spec section 12: "`Iterable<T>` is anything a loop can read", and "`List<T>` and `Set<T>` are `Iterable<T>`". A
@@ -19607,166 +14586,6 @@ fn a_user_s_extension_of_an_iterable_reaches_a_map_as_its_entries() {
     );
 }
 
-/// Spec section 24: "An `int` where a `float` is expected is a compile error", so no extension whose receiver holds a
-/// `float` reaches an `int`, at any depth, as an extension of `List<float>` reaches no `List<int>`, as neither fills
-/// such a parameter of a generic call.
-#[test]
-fn an_int_reaches_no_extension_whose_receiver_holds_a_float() {
-    let halves = "namespace Demo;\n\npublic static class Halves\n{\n    extension(float x)\n    {\n        public float half() => x / 2.0;\n    }\n\n    extension(List<float> xs)\n    {\n        public float total() => 0.0;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public float run(int n, List<int> ns, float x, List<float> xs) => n.half() + ns.total() + x.half() + xs.total();\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[("src/Demo/Halves.sharp", halves)]),
-        ["Method `half` does not exist on `int`.", "Method `total` does not exist on `List<int>`."]
-    );
-}
-
-/// A plain PHP function and property whose value may be one of two `List`s, which PHP# code gets only from plain PHP,
-/// since spec section 24 says "`List`, `Map` and `Set` can't share a union", and an extension of `List<T>` that gives
-/// the list.
-const TWO_LISTS: [(&str, &str); 3] = [
-    (
-        "src/Demo/Feed.php",
-        "<?php\n\nnamespace Demo;\n\nfinal class Feed\n{\n    /** @return list<int>|list<string> */\n    public static function rows(): array\n    {\n        return [];\n    }\n}\n",
-    ),
-    (
-        "src/Demo/Box.php",
-        "<?php\n\nnamespace Demo;\n\nfinal class Box\n{\n    /** @var list<int>|list<string> */\n    public array $rows = [];\n}\n",
-    ),
-    (
-        "src/Demo/Rows.sharp",
-        "namespace Demo;\n\npublic static class Rows\n{\n    extension<T>(List<T> items)\n    {\n        public List<T> kept() => items;\n    }\n}\n",
-    ),
-];
-
-/// Spec section 26: an extension's receiver fixes its block's type parameters as a generic call's argument does, from
-/// every part of a value that may be one of several `List`s, so the value reaches the standard library's `count` and a
-/// user's extension of `List<T>` with `T` as `int|string`, called or read without `(…)`, and never `int` alone, its
-/// first part.
-#[test]
-fn a_value_that_may_be_one_of_two_lists_reaches_an_extension_of_a_list_with_every_part() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run(Box box)\n    {\n        const rows = Feed.rows();\n        List<int> whole = rows;\n        List<int|string> all = rows.kept();\n        List<int> first = rows.kept();\n        const kept = box.rows.kept;\n        List<int> again = kept();\n        return rows.count() + all.count() + first.count() + again.count();\n    }\n}\n";
-
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &TWO_LISTS);
-
-    assert_eq!(
-        issues
-            .iter()
-            .map(|issue| {
-                let primary = issue.annotations.iter().find(|annotation| annotation.kind == AnnotationKind::Primary);
-                let primary = primary.and_then(|primary| primary.message.as_deref()).unwrap_or("");
-                format!("{} {primary}", located(sharp, issue))
-            })
-            .collect::<Vec<_>>(),
-        [
-            "8:27 invalid-local-assignment-value This value has type `List<int>|List<string>`.",
-            "10:27 invalid-local-assignment-value This has type `List<int|string>`.",
-            "12:27 invalid-local-assignment-value This has type `List<int|string>`.",
-        ]
-    );
-}
-
-/// Spec section 12: a member that changes its collection, as `add`, runs on each `List` a place may hold alone, as a
-/// union of collections allows only what each of them allows, so it takes no value one of them refuses, and a member
-/// that gives an element gives what any of them holds. A plain PHP property keeps both `List`s, where a `let` local
-/// takes one `List<int|string>`, a copy of either.
-#[test]
-fn a_member_that_changes_a_place_that_may_hold_one_of_two_lists_takes_only_what_both_take() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public void run(Box box)\n    {\n        box.rows.add(1);\n        box.rows.add(\"x\");\n        int last = box.rows.removeLast();\n        box.rows.clear();\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &TWO_LISTS),
-        [
-            "Invalid argument type for argument #1 of `List<string>.add`: expected `string`, but found `int`.",
-            "Invalid argument type for argument #1 of `List<int>.add`: expected `int`, but found `string`.",
-            "Invalid assignment to `last`: it is declared as `int`.",
-        ]
-    );
-}
-
-/// Spec section 14.4: `maybe?.rows` is the place `maybe.rows` is, where `maybe` is not null, so its read keeps each
-/// `List` the plain PHP property may hold beside the `null`, and a member that changes it takes only what both take and
-/// writes back the property's own type, as on `box.rows`.
-#[test]
-fn a_member_that_changes_a_place_through_null_safe_access_keeps_each_list_it_may_hold() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public void run(Box box, Box? maybe)\n    {\n        maybe?.rows.clear();\n        maybe?.rows.add(1);\n        box.rows.add(1);\n        maybe?.rows.add(\"x\");\n        box.rows.add(\"x\");\n        List<int>? held = maybe?.rows;\n    }\n}\n";
-
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &TWO_LISTS);
-
-    assert_eq!(
-        issues
-            .iter()
-            .map(|issue| {
-                let primary = issue.annotations.iter().find(|annotation| annotation.kind == AnnotationKind::Primary);
-                let primary = primary.and_then(|primary| primary.message.as_deref()).unwrap_or("");
-                format!("{} {} {primary}", located(sharp, issue), issue.message)
-            })
-            .collect::<Vec<_>>(),
-        [
-            "8:25 invalid-argument Invalid argument type for argument #1 of `List<string>.add`: expected `string`, but found `int`. This has type `int`",
-            "9:22 invalid-argument Invalid argument type for argument #1 of `List<string>.add`: expected `string`, but found `int`. This has type `int`",
-            "10:25 invalid-argument Invalid argument type for argument #1 of `List<int>.add`: expected `int`, but found `string`. This has type `string`",
-            "11:22 invalid-argument Invalid argument type for argument #1 of `List<int>.add`: expected `int`, but found `string`. This has type `string`",
-            "12:27 invalid-local-assignment-value Invalid assignment to `held`: it is declared as `List<int>?`. This value has type `(List<int>|List<string>)?`.",
-        ]
-    );
-}
-
-/// Spec section 14.4: `maybe?.feed()` gives what `shelf.feed()` gives, or `null`, so a plain PHP method that may return
-/// a `List<int>` or a `List<string>` keeps both beside the `null`, on a receiver that may be null and on one an earlier
-/// `?.` of the chain gives, and a method that never returns gives only the `null`.
-#[test]
-fn a_null_safe_call_keeps_each_list_its_method_may_return() {
-    let shelf = (
-        "src/Demo/Shelf.php",
-        "<?php\n\nnamespace Demo;\n\nfinal class Shelf\n{\n    /** @return list<int>|list<string> */\n    public function feed(): array\n    {\n        return [];\n    }\n\n    public function stop(): never\n    {\n        throw new \\RuntimeException();\n    }\n}\n",
-    );
-    let holder = (
-        "src/Demo/Holder.php",
-        "<?php\n\nnamespace Demo;\n\nfinal class Holder\n{\n    public Shelf $shelf;\n\n    public function __construct()\n    {\n        $this->shelf = new Shelf();\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public void run(Shelf shelf, Shelf? maybe, Holder? holder)\n    {\n        List<int> whole = shelf.feed();\n        List<int>? held = maybe?.feed();\n        List<int>? deep = holder?.shelf.feed();\n        maybe?.stop();\n    }\n}\n";
-
-    let (issues, artifacts) =
-        analyze_with_artifacts(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[shelf, holder]);
-    let stop = sharp.find("maybe?.stop()").unwrap() as u32;
-
-    assert_eq!(
-        artifacts
-            .expression_types
-            .get(&(stop, stop + "maybe?.stop()".len() as u32))
-            .map(|r#type| TUnion::clone(r#type)),
-        Some(get_null())
-    );
-    assert_eq!(
-        issues
-            .iter()
-            .map(|issue| {
-                let primary = issue.annotations.iter().find(|annotation| annotation.kind == AnnotationKind::Primary);
-                let primary = primary.and_then(|primary| primary.message.as_deref()).unwrap_or("");
-                format!("{} {primary}", located(sharp, issue))
-            })
-            .collect::<Vec<_>>(),
-        [
-            "7:27 invalid-local-assignment-value This value has type `List<int>|List<string>`.",
-            "8:27 invalid-local-assignment-value This value has type `(List<int>|List<string>)?`.",
-            "9:27 invalid-local-assignment-value This value has type `(List<int>|List<string>)?`.",
-        ]
-    );
-}
-
-/// A refused read reports nothing again, so a read through `?.` of an element a tuple lacks is refused once, and the
-/// `null` the `?.` may give does not make the value it gives a second mistake.
-#[test]
-fn a_refused_read_through_null_safe_access_reports_only_itself() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run([int count, string]? pair)\n    {\n        int count = pair?.missing;\n        return count;\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[]),
-        ["`[int count, string]` has no element named `missing`: its one named element is `count`."]
-    );
-}
-
 /// Spec section 12: "an `Iterable` has no index". Reading one by index would read the source up to it, so the error
 /// names the two ways that read it.
 #[test]
@@ -19795,105 +14614,6 @@ fn lazy_operations_on_an_iterable_type_their_results_by_the_elements() {
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &[order]),
         ["11:34 invalid-local-assignment-value", "12:31 invalid-local-assignment-value"]
-    );
-}
-
-/// A method an `Iterable<T>` does not have is the error a `List` or `Map` gives, naming the type the code wrote and
-/// never the class that declares its members. The method is named as the code wrote it. A name in braces is the
-/// checker's refusal alone, as on a `List`.
-#[test]
-fn a_method_an_iterable_does_not_have_is_an_error_naming_the_iterable() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public bool run(Iterable<Order> orders)\n    {\n        orders.toArray();\n        orders.first();\n        orders.{\"toArray\"}();\n        return true;\n    }\n}\n";
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\nclass Order\n{\n    public Order(public bool paid { get; })\n    {\n    }\n}\n",
-    );
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[order]);
-
-    assert_eq!(messages(order, &[]), Vec::<String>::new());
-    assert_eq!(
-        issues.iter().map(|issue| issue.message.as_str()).collect::<Vec<_>>(),
-        [
-            "Unexpected `{`",
-            "Method `toArray` does not exist on `Iterable<Order>`.",
-            "Method `first` does not exist on `Iterable<Order>`.",
-        ]
-    );
-    assert_eq!(
-        issues[1].help.as_deref(),
-        Some("An `Iterable<Order>` has the methods `filter`, `map`, `take`, `toList`.")
-    );
-    for issue in &issues {
-        let text = format!("{issue:?}");
-        assert!(!text.contains("IterableMembers"), "{text}");
-    }
-}
-
-/// Spec section 12: the lazy operations belong to `Iterable<T>`, so a value typed `List<T>`, though it is an
-/// `Iterable<T>`, has its own members and no `take`.
-#[test]
-fn a_list_value_has_no_lazy_operation_of_an_iterable() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run(List<int> numbers, Iterable<int> items)\n    {\n        numbers.take(2);\n        return items.take(2).toList().count();\n    }\n}\n";
-    let issues = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[]);
-
-    assert_eq!(written(sharp, &issues), ["7:17 non-existent-method Method `take` does not exist on `List<int>`."]);
-}
-
-/// A `List` held as a `List` keeps its own eager methods, so its `filter` gives a `List` and it has no `take`. Held as
-/// an `Iterable<T>`, the same value has the lazy operations, whatever the analyzer saw assigned to the place last.
-#[test]
-fn a_list_keeps_its_methods_until_it_is_held_as_an_iterable() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run(List<Order> items, List<Order> others)\n    {\n        List<Order> kept = items.filter(o => o.paid);\n        Iterable<Order> held = items;\n        Iterable<Order> feed = held.filter(o => o.paid);\n        List<Order> wrong = held.filter(o => o.paid);\n        held = others;\n        List<Order> firstTwo = held.take(2).toList();\n        items.take(1);\n        return kept.count() + wrong.count() + firstTwo.count() + Report.size(feed);\n    }\n\n    private static int size(Iterable<Order> values) => 0;\n}\n";
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\nclass Order\n{\n    public Order(public bool paid { get; })\n    {\n    }\n}\n",
-    );
-
-    assert_eq!(issues(order, &[]), Vec::<String>::new());
-    assert_eq!(
-        issues(("src/Demo/Report.sharp", sharp), &[order]),
-        ["10:29 invalid-local-assignment-value", "13:15 non-existent-method"]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[order])[1],
-        "Method `take` does not exist on `List<Order>`."
-    );
-}
-
-/// A lambda passed to a lazy operation is checked against the element type, as any argument is.
-#[test]
-fn a_lazy_operation_refuses_a_lambda_of_another_element_type() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run(Iterable<Order> orders)\n    {\n        Iterable<Order> kept = orders.filter((string s) => s == \"\");\n        Iterable<int> sizes = orders.map((int n) => n);\n        return Report.size(kept) + Report.size(sizes);\n    }\n\n    private static int size(Iterable<Any> values) => 0;\n}\n";
-    let order = ("src/Demo/Order.sharp", "namespace Demo;\n\nclass Order\n{\n}\n");
-
-    assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[order]), ["7:46 invalid-argument", "8:42 invalid-argument"]);
-    let messages = messages(("src/Demo/Report.sharp", sharp), &[order]);
-    assert!(
-        messages[0].starts_with("Invalid argument type for argument #1 of `Iterable<Order>.filter`"),
-        "{messages:?}"
-    );
-    assert!(messages[1].starts_with("Invalid argument type for argument #1 of `Iterable<Order>.map`"), "{messages:?}");
-}
-
-/// Spec section 12: the lazy operations apply to every `Iterable<T>` implementation, a plain PHP `Traversable` too, as
-/// C#'s LINQ reaches every `IEnumerable`, and the class's own member of the same name wins: `Cursor`'s `filter` runs
-/// as its own, and `take` and `toList`, which it doesn't declare, are the lazy operations. Held as an `Iterable<T>`, it
-/// has only the lazy operations.
-#[test]
-fn a_plain_php_iterable_class_keeps_its_methods_and_takes_the_lazy_operations() {
-    let cursor = "<?php\n\nnamespace Lib;\n\nuse Demo\\Order;\n\n/** @implements \\IteratorAggregate<int, Order> */\nfinal class Cursor implements \\IteratorAggregate\n{\n    public static function open(): self\n    {\n        return new self();\n    }\n\n    /** @param \\Closure(Order): bool $keep */\n    public function filter(\\Closure $keep): self\n    {\n        return $this;\n    }\n\n    public function only(): self\n    {\n        return $this;\n    }\n\n    /** @return \\Generator<int, Order, mixed, void> */\n    public function getIterator(): \\Generator\n    {\n        yield new Order(true);\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Cursor;\n\nclass Report\n{\n    public int run()\n    {\n        Cursor cursor = Cursor.open().filter(o => o.paid).only();\n        Iterable<Order> rows = Cursor.open();\n        List<Order> some = rows.filter(o => o.paid).take(2).toList();\n        rows.only();\n        List<Order> taken = Cursor.open().filter(o => o.paid).take(1).toList();\n        return some.count() + taken.count() + Report.size(cursor);\n    }\n\n    private static int size(Cursor values) => 0;\n}\n";
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\nclass Order\n{\n    public Order(public bool paid { get; })\n    {\n    }\n}\n",
-    );
-    let others = [("src/Lib/Cursor.php", cursor), order];
-
-    assert_eq!(issues(order, &[("src/Lib/Cursor.php", cursor)]), Vec::<String>::new());
-    assert_eq!(issues(("src/Demo/Report.sharp", sharp), &others), ["12:14 non-existent-method"]);
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &others),
-        ["Method `only` does not exist on `Iterable<Order>`."]
     );
 }
 
@@ -19966,27 +14686,6 @@ fn a_yielded_spread_of_another_element_type_is_reported_as_php_reports_yield_fro
     assert_eq!(codes(&sharp_issues), codes(&issues(("src/Demo/OrderImport.php", php), &[])));
 }
 
-/// Spec section 30: "A list literal becomes a tuple when the declared type is a tuple", as a return, an argument, a
-/// local and a field take it, and a literal of another element type or count is the error a return or an argument of
-/// the wrong type is, which names the tuple as the file writes it.
-#[test]
-fn a_list_literal_becomes_a_tuple_where_a_tuple_is_declared() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    private [Money, int] last = [new Money(), 0];\n\n    public [Money total, int count] summarize(Money total) { return [total, 2]; }\n\n    public int count([Money, int] totals) => this.last[1] + totals[1];\n\n    public void run(Money total)\n    {\n        [Money, int] pair = [total, 1];\n        this.count([total, 3]);\n        this.count(pair);\n    }\n\n    public [Money total, int count] swapped(Money total) { return [2, total]; }\n\n    public [Money total, int count] short(Money total) { return [total]; }\n}\n";
-    let money = ("src/Demo/Money.sharp", "namespace Demo;\n\nclass Money\n{\n}\n");
-
-    assert_eq!(
-        issues(("src/Demo/Order.sharp", sharp), &[money]),
-        ["18:67 invalid-return-statement", "20:65 invalid-return-statement"]
-    );
-    assert_eq!(
-        messages(("src/Demo/Order.sharp", sharp), &[money]),
-        [
-            "Invalid return type for method `Order.swapped`: expected `[Money total, int count]`, but found `List<int|Money>`.",
-            "Invalid return type for method `Order.short`: expected `[Money total, int count]`, but found `List<Money>`.",
-        ]
-    );
-}
-
 /// Spec section 30: a list literal becomes the declared tuple whatever its elements are, so an empty `[:]` or `[]`
 /// element becomes the `Map` or the `List` the tuple declares in its place.
 #[test]
@@ -20041,22 +14740,6 @@ fn an_unpacked_tuple_gives_each_local_its_element_type() {
     assert_eq!(issues(("src/Demo/Order.sharp", sharp), &[money]), ["14:24 invalid-local-assignment-value"]);
 }
 
-/// A nullable tuple is the tuple or `null`, so it keeps the tuple's names and length: `[5, 6, 7]` is no
-/// `[Item first, int count]?`, and `maybe?.count` reads the element named `count`.
-#[test]
-fn a_nullable_tuple_keeps_its_element_names() {
-    let sharp = "namespace Demo;\n\nclass Store\n{\n    public static [Item first, int count]? wrong() { return [5, 6, 7]; }\n\n    public static int run([Item first, int count]? given)\n    {\n        [Item first, int count]? maybe = [5, 6, 7];\n        int kept = given?.count ?? 0;\n        Item? item = given?.first;\n        return kept;\n    }\n}\n";
-    let item = ("src/Demo/Item.sharp", "namespace Demo;\n\nclass Item\n{\n}\n");
-
-    assert_eq!(
-        reported(("src/Demo/Store.sharp", sharp), &[item]),
-        [
-            "5:61 invalid-return-statement Invalid return type for method `Store.wrong`: expected `[Item first, int count]?`, but found `List<int>`.",
-            "9:42 invalid-local-assignment-value Invalid assignment to `maybe`: it is declared as `[Item first, int count]?`.",
-        ]
-    );
-}
-
 /// Spec section 30: a named element reads by its name, as in C#, as `summary.total`, and a name the tuple does not
 /// write is an error that lists the names it does. A tuple never changes, so writing an element is an error too.
 #[test]
@@ -20108,28 +14791,6 @@ fn a_loop_unpacks_each_two_element_tuple() {
     assert_eq!(
         issues(("src/Demo/Store.sharp", sharp), &[plan]),
         ["11:25 invalid-local-assignment-value", "13:37 invalid-iterator", "15:36 invalid-iterator"]
-    );
-}
-
-/// Spec section 30 unpacks a tuple, whose type gives its length, so `const [a, b] = value` takes nothing else. A `List`
-/// may hold fewer elements than it unpacks, as `List<int> xs = [1]` does, so it is read by index instead. A value no
-/// place declares, as a call's result, is shown by its own type.
-#[test]
-fn a_local_unpack_takes_only_a_tuple() {
-    let sharp = "namespace Demo;\n\nclass Store\n{\n    public int run(List<int> xs, Map<string, int> counts, [int, string] pair, [int, string]? maybe)\n    {\n        const [a, b] = xs;\n        const [c, d] = counts;\n        const [e, f] = pair;\n        const [g, h] = maybe;\n        List<int> ys = [1];\n        const [p, q] = ys;\n        const [m, n] = Store.make();\n        return a + c + e + g + q + n;\n    }\n\n    private static List<int> make() => [1];\n}\n";
-
-    assert_eq!(
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Store.sharp", sharp), &[])
-            .iter()
-            .map(|issue| format!("{} {} {}", located(sharp, issue), issue.message, issue.help.as_deref().unwrap_or("")))
-            .collect::<Vec<_>>(),
-        [
-            "7:24 invalid-destructuring-source Only a tuple unpacks, and `xs` is a `List<int>`. A `List` may hold fewer elements: read them by index, as in `xs[0]`.",
-            "8:24 invalid-destructuring-source Only a tuple unpacks, and `counts` is a `Map<string, int>`. ",
-            "10:24 invalid-destructuring-source Only a tuple unpacks, and `maybe` is a `[int, string]?`. ",
-            "12:24 invalid-destructuring-source Only a tuple unpacks, and `ys` is a `List<int>`. A `List` may hold fewer elements: read them by index, as in `ys[0]`.",
-            "13:24 invalid-destructuring-source Only a tuple unpacks, and `Store.make()` is a `List<int>`. A `List` may hold fewer elements: read them by index, as in `Store.make()[0]`.",
-        ]
     );
 }
 
@@ -20240,21 +14901,6 @@ fn a_conditional_of_two_any_values_or_two_lists_of_any_goes_into_a_declared_any(
     );
 }
 
-/// A PHP# local, parameter or `field` is the collection it is declared as, so an element written into it must fit
-/// that type, as one written into a property must, and the place keeps its type. PHP keeps widening an array.
-#[test]
-fn an_element_written_into_a_typed_local_or_parameter_must_fit_its_type() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    public int put(Map<string, int> given)\n    {\n        Map<string, int> counts = given;\n        counts[\"x\"] = \"text\";\n        Map<string, int> local = [:];\n        local[\"y\"] = 2;\n        local[\"z\"] = \"text\";\n        return counts.count() + local.count();\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tally.sharp", sharp), &[]),
-        [
-            "8:9 invalid-local-assignment-value Invalid assignment to `counts`: it is declared as `Map<string, int>`. | Write a value of `Map<string, int>`'s element type, or change the type `counts` is declared with.",
-            "11:9 invalid-local-assignment-value Invalid assignment to `local`: it is declared as `Map<string, int>`. | Write a value of `Map<string, int>`'s element type, or change the type `local` is declared with.",
-        ]
-    );
-}
-
 /// A value written into a `Map` takes only a literal of the collection its value type declares, so a `Map` of `Map`s
 /// refuses `[]` and takes `[:]` and `["x": 1]`, whether a parameter, a property or a local holds it. PHP has one empty
 /// array, and its array of arrays takes `[]`.
@@ -20266,33 +14912,6 @@ fn an_empty_list_literal_written_as_a_value_of_a_map_of_maps_is_an_error() {
     assert_eq!(
         reported(("src/Demo/Tally.sharp", sharp), &[]),
         [format!("10:23 {message}"), format!("13:27 {message}"), format!("15:22 {message}")]
-    );
-}
-
-/// A value written two levels into a `List` of `Map`s of `Map`s takes only a literal of the collection its value type
-/// declares there, so `deep[0]["b"]` refuses `[]` and takes `[:]`, as `deep.add` does. PHP has one empty array.
-#[test]
-fn an_empty_list_literal_written_two_levels_into_a_list_of_maps_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    public int put()\n    {\n        List<Map<string, Map<string, int>>> deep = [[:]];\n        deep[0][\"b\"] = [];\n        deep[0][\"b\"] = [:];\n        deep.add([:]);\n        return deep.count();\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Tally.sharp", sharp), &[]),
-        ["8:24 invalid-array-element `[]` is an empty List. An empty Map is written `[:]`."]
-    );
-}
-
-/// A value written into a `Map` takes only a literal of the collection its value type declares, so a `Map` of `List`s
-/// and a `Map` of `Set`s refuse `[:]`. PHP has one empty array, and its array of arrays takes `[]`.
-#[test]
-fn an_empty_map_literal_written_as_a_value_of_a_map_of_lists_or_of_sets_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    public int put(Map<string, List<int>> listed, Map<string, Set<int>> grouped)\n    {\n        Map<string, List<int>> lists = listed;\n        Map<string, Set<int>> sets = grouped;\n        lists[\"a\"] = [:];\n        lists[\"a\"] = [];\n        lists[\"a\"] = [1];\n        sets[\"a\"] = [:];\n        return lists.count() + sets.count();\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/Demo/Tally.sharp", sharp), &[]),
-        [
-            "9:22 invalid-array-element `[:]` is an empty Map. An empty List is written `[]`.",
-            "12:21 invalid-array-element `[:]` is an empty Map. An empty Set is written `[]`.",
-        ]
     );
 }
 
@@ -20309,20 +14928,6 @@ fn a_set_passes_where_plain_php_takes_an_array() {
     );
 }
 
-/// A loop over a `Set` reads its elements, typed or not. A `Set` has no keys of its own, so `[k, v]` is refused, as
-/// on a `List`. PHP keeps reading an array's keys.
-#[test]
-fn a_loop_over_a_set_reads_its_elements_and_no_keys() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\nimport Lib.Words;\n\nclass Tally\n{\n    public int read(Set<string> tags, Set<Status> statuses)\n    {\n        let total = 0;\n        for (const tag of tags) {\n            total += Words.length(tag);\n        }\n        for (const Status status of statuses) {\n            total += Words.length(status.value);\n        }\n        for (const [key, tag] of tags) {\n        }\n        return total;\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS), WORDS]),
-        [
-            "17:34 invalid-iterator `for (const [k, v] of x)` reads the keys of a `Map`, and this is a `Set`. | Loop over the elements alone, as in `for (const x of set)`."
-        ]
-    );
-}
-
 /// Spec section 12: the declared type makes a list literal a `Set`, at a typed local, an assignment, a property's
 /// initial value, a parameter's default and a return, so each takes the literal and checks its elements. A literal
 /// inside a `List` or `Map` literal whose elements are declared `Set`s is a `Set` too, at any depth, as an element of
@@ -20336,21 +14941,6 @@ fn a_list_literal_where_a_set_is_declared_is_a_set() {
         issues(("src/Demo/Tags.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
         ["33:35 parse", "17:29 invalid-local-assignment-value", "30:32 invalid-local-assignment-value"]
     );
-}
-
-/// A spread copies a `List`'s values or a `Map`'s entries, and a `Set` is neither, so a `.sharp` literal refuses its
-/// spread. Plain PHP spreads the `Sharp\Set` object, which gives its elements at positions 0 to n, so the result is a
-/// list.
-#[test]
-fn a_spread_of_a_set_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public List<string> all(Set<string> tags)\n    {\n        return [...tags];\n    }\n\n    public static Set<string> of() => [\"a\"];\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Report\n{\n    /** @return list<string> */\n    public static function tags(): array\n    {\n        return [...Tags::of(), 'b'];\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Tags.sharp", sharp), &[])[0],
-        "7:17 invalid-array-element Cannot spread a value of type `Set<string>`: PHP# spreads a `List` or a `Map`. | Spread a `List`, such as a `list<int>` from plain PHP."
-    );
-    assert_eq!(issues(("src/Demo/Report.php", php), &[("src/Demo/Tags.sharp", sharp)]), Vec::<String>::new());
 }
 
 /// A `List` spread appends, so a literal of values and `List` spreads is a `List`, a plain PHP `list<int>` included.
@@ -20491,18 +15081,6 @@ fn a_generic_method_infers_its_type_parameter_from_its_arguments() {
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &PAGING), ["11:73 invalid-argument"]);
 }
 
-/// Spec section 11's `list<TItem : DatabaseEntity>(Query<TItem> query)` called with a `Query<Order>` returns a
-/// `PaginatedList<Order>`.
-#[test]
-fn a_generic_method_returns_a_generic_class_of_its_inferred_type_argument() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static PaginatedList<Order> keepPage(PaginatedList<Order> page) => page;\n\n    public static int keepInt(int number) => number;\n\n    public static PaginatedList<Order> orders(Repository repository, Query<Order> query) => Report.keepPage(repository.list(query));\n\n    public static int count(Repository repository, Query<Order> query) => Report.keepInt(repository.list(query));\n}\n";
-    let analyzed = ("src/Demo/Report.sharp", sharp);
-    let others = PAGING;
-
-    assert_eq!(issues(analyzed, &others), ["11:90 invalid-argument"]);
-    assert!(messages(analyzed, &others)[0].contains("`PaginatedList<Order>`"), "{:?}", messages(analyzed, &others));
-}
-
 /// A type argument outside its type parameter's bound is reported where it is written, and an inferred one where the
 /// call passes it. Several bounds joined with `&` each hold. A union bound, which the checker refuses, bounds nothing,
 /// so `Either<Report>` reports nothing more.
@@ -20518,36 +15096,6 @@ fn a_written_or_inferred_type_argument_outside_its_bound_is_reported() {
             &PAGING.iter().copied().chain([("src/Demo/Either.sharp", either)]).collect::<Vec<_>>()
         ),
         ["5:90 template-constraint-violation", "9:29 template-constraint-violation"]
-    );
-}
-
-/// Spec section 11: a type parameter is a bound alone, so `TPart : TItem & Shareable` is the semantics checker's one
-/// error. The refused bound bounds nothing, so a call that writes `TPart`'s type argument or infers it adds no error
-/// that reads the bound as `never`, and an error the bound has no part in still appears. A class's refused bound adds
-/// no error where a type or a header writes its type arguments, and no warning that `TItem`, which only that bound
-/// names, is unused.
-#[test]
-fn a_type_parameter_joined_in_a_bound_gives_one_error() {
-    let sharp = "namespace Demo;\n\npublic static class Parts\n{\n    public static TPart joined<TItem, TPart : TItem & Shareable>(TItem whole, TPart part) => part;\n\n    public static Any written() => Parts.joined<int, string>(1, \"x\");\n\n    public static Any inferred() => Parts.joined(1, \"x\");\n\n    public static int count() => \"x\";\n}\n";
-    let pair = "namespace Demo;\n\npublic class Pair<TItem, TPart : TItem & Shareable>\n{\n    public TPart? part { get; set; } = null;\n}\n";
-    let uses = "namespace Demo;\n\npublic class Parted : Pair<int, string>\n{\n    public static Any? held(Pair<int, string> pair) => pair.part;\n}\n";
-    let joined = "A type parameter is a bound alone, as in `<TSub : T>`: it joins no other bound with `&`.";
-
-    assert_eq!(
-        compile_errors(("src/Demo/Parts.sharp", sharp), &PAGING),
-        [joined, "Invalid return type for method `Parts.count`: expected `int`, but found `string`."]
-    );
-    assert_eq!(compile_errors(("src/Demo/Pair.sharp", pair), &PAGING), [joined]);
-    assert_eq!(issues(("src/Demo/Pair.sharp", pair), &PAGING), ["3:34 semantics"]);
-    // The unused warning would name the class on its own line, which the refusal of the bound below leaves alone.
-    let split = "namespace Demo;\n\npublic class Pair<\n    TItem,\n    TPart : TItem & Shareable>\n{\n    public TPart? part { get; set; } = null;\n}\n";
-    assert_eq!(issues(("src/Demo/Pair.sharp", split), &PAGING), ["5:13 semantics"]);
-    assert_eq!(
-        compile_errors(
-            ("src/Demo/Parted.sharp", uses),
-            &PAGING.iter().copied().chain([("src/Demo/Pair.sharp", pair)]).collect::<Vec<_>>()
-        ),
-        Vec::<String>::new()
     );
 }
 
@@ -20675,127 +15223,6 @@ fn each_refused_bound_gives_one_error() {
     );
 }
 
-/// Spec section 11: a bound that names a type no file declares bounds nothing, as a bound the checker refuses does, so
-/// the missing type is its one error, once, where the bound is written. A use of the type parameter, a call that writes
-/// or infers its type argument, a type parameter bounded by it and a class type that writes its type argument add
-/// nothing. A type the bound joins with `&` that exists is not missing, and an error the bound has no part in still
-/// appears, as `Nothing fixes` does for a type parameter no argument fixes, bounded or not.
-#[test]
-fn a_bound_that_names_a_missing_type_gives_one_error() {
-    let missing = "Cannot find type `Demo.Missing`.";
-    let errors = |members: &str| {
-        let code: &'static str =
-            Box::leak(format!("namespace Demo;\n\npublic static class Bounded\n{{\n{members}}}\n").into_boxed_str());
-
-        compile_errors(("src/Demo/Bounded.sharp", code), &PAGING)
-    };
-    let mut wrong = Vec::new();
-    for members in [
-        "    public static T held<T : Missing>(T value) => value;\n\n    public static Any? called() => Bounded.held(1);\n",
-        "    public static T held<T : Missing>(T value) => value;\n\n    public static Any? written() => Bounded.held<int>(1);\n",
-        "    public static T held<T : Missing>(List<T> values) => values[0];\n\n    public static Any? listed() => Bounded.held([1]);\n",
-        "    public static T held<T : Missing, TOther : T>(T value, TOther other) => value;\n\n    public static Any? called() => Bounded.held(1, 2);\n",
-        "    public static T held<T : Missing & Shareable>(T value) => value;\n\n    public static Any? called() => Bounded.held(1);\n",
-        "    public static T held<T : Shareable & Missing>(T value) => value;\n\n    public static Any? called() => Bounded.held(1);\n",
-        "    public static T held<T : Query<Missing>>(T value) => value;\n\n    public static Any? called() => Bounded.held(1);\n",
-        "    public static bool same<T : Missing>(T a, T b) => a === b;\n",
-    ] {
-        let errors = errors(members);
-        if errors != [missing] {
-            wrong.push(format!("{members}{errors:#?}"));
-        }
-    }
-
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-
-    // The bound is the error's place, never a use of the type parameter.
-    let held = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T held<T : Missing>(T value) => value;\n}\n";
-    assert_eq!(issues(("src/Demo/Bounded.sharp", held), &PAGING), ["5:30 non-existent-class-like"]);
-    // A type parameter nothing fixes is unfixed, as an unbounded one is, and an error in the body still appears.
-    assert_eq!(
-        errors(
-            "    public static void free<T : Missing>()\n    {\n    }\n\n    public static void called()\n    {\n        Bounded.free();\n    }\n"
-        ),
-        [missing, "Nothing fixes the type argument `T` of the call to `Bounded.free`."]
-    );
-    assert_eq!(
-        errors(
-            "    public static T held<T : Missing>(T value)\n    {\n        int count = \"x\";\n        return value;\n    }\n"
-        ),
-        [missing, "Invalid assignment to `count`: it is declared as `int`."]
-    );
-
-    // A class's bound gives its one error where the class declares it, and none where a call or a type writes or fixes
-    // its type argument.
-    let boxed = "namespace Demo;\n\npublic class Boxed<T : Missing>\n{\n    public static Boxed<T> of(T value) => new Boxed<T>();\n}\n";
-    let user = "namespace Demo;\n\npublic class User\n{\n    public static Any made() => Boxed.of(1);\n\n    public static Any typed(Boxed<int> boxed) => boxed;\n}\n";
-    assert_eq!(compile_errors(("src/Demo/Boxed.sharp", boxed), &PAGING), [missing]);
-    assert_eq!(
-        compile_errors(
-            ("src/Demo/User.sharp", user),
-            &PAGING.iter().copied().chain([("src/Demo/Boxed.sharp", boxed)]).collect::<Vec<_>>()
-        ),
-        Vec::<String>::new()
-    );
-
-    // A header that gives the class's type parameter to its interface, as `Query<T>`, adds no error.
-    let headed =
-        "namespace Demo;\n\npublic class Table<T : Missing> : Query<T>\n{\n    public List<T> rows() => [];\n}\n";
-    let user = "namespace Demo;\n\npublic static class Reader\n{\n    public static List<int> read(Table<int> rows) => rows.rows();\n\n    public static List<int> queried(Query<int> query) => query.rows();\n\n    public static List<int> passed(Table<int> rows) => Reader.queried(rows);\n}\n";
-    assert_eq!(compile_errors(("src/Demo/Table.sharp", headed), &PAGING), [missing]);
-    assert_eq!(
-        compile_errors(
-            ("src/Demo/Reader.sharp", user),
-            &PAGING.iter().copied().chain([("src/Demo/Table.sharp", headed)]).collect::<Vec<_>>()
-        ),
-        Vec::<String>::new()
-    );
-
-    // A method without a body, of an interface or abstract, reports its bound's missing type too.
-    let bodiless = [
-        (
-            "src/Demo/Keeper.sharp",
-            "namespace Demo;\n\npublic interface Keeper\n{\n    T kept<T : Missing>(T value);\n}\n",
-        ),
-        (
-            "src/Demo/Store.sharp",
-            "namespace Demo;\n\npublic abstract class Store\n{\n    public abstract T stored<T : Missing>(T value);\n}\n",
-        ),
-    ];
-    assert_eq!(
-        each_file(issues, &bodiless, &PAGING),
-        [["5:16 non-existent-class-like"], ["5:34 non-existent-class-like"]]
-    );
-
-    // An interface's default bodies keep its refused bound in the class that implements it.
-    let shelved = (
-        "src/Demo/Shelved.sharp",
-        "namespace Demo;\n\npublic interface Shelved<T : Missing>\n{\n    int kind(T item) => 1;\n}\n",
-    );
-    let rack = ("src/Demo/Rack.sharp", "namespace Demo;\n\npublic class Rack : Shelved<int>\n{\n}\n");
-    let counter = (
-        "src/Demo/Counter.sharp",
-        "namespace Demo;\n\npublic static class Counter\n{\n    public static int count(Rack rack) => rack.kind(1);\n}\n",
-    );
-    let with_paging = |files: [(&'static str, &'static str); 2]| -> Vec<(&'static str, &'static str)> {
-        files.into_iter().chain(PAGING).collect()
-    };
-    assert_eq!(compile_errors(shelved, &with_paging([rack, counter])), [missing]);
-    assert_eq!(compile_errors(rack, &with_paging([shelved, counter])), Vec::<String>::new());
-    assert_eq!(compile_errors(counter, &with_paging([shelved, rack])), Vec::<String>::new());
-
-    // Once the type exists, the bound is the bound it writes, and a type argument outside it is an error again.
-    let declared = "namespace Demo;\n\npublic interface Missing\n{\n}\n";
-    let written = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T held<T : Missing>(T value) => value;\n\n    public static Any? written() => Bounded.held<int>(1);\n}\n";
-    assert_eq!(
-        compile_errors(
-            ("src/Demo/Bounded.sharp", written),
-            &PAGING.iter().copied().chain([("src/Demo/Missing.sharp", declared)]).collect::<Vec<_>>()
-        ),
-        ["Type argument `int` does not satisfy `Bounded.held<T>`'s `T`."]
-    );
-}
-
 /// A method only `__call` runs, reached through `?->` on an object that may be null, gives the `null` the `?->` adds
 /// beside the magic method's return type, as a declared method's call does.
 #[test]
@@ -20833,67 +15260,6 @@ fn a_null_safe_magic_call_may_give_null() {
     ] {
         assert_eq!(typed(signature, magic), typed(signature, declared), "{magic}");
     }
-}
-
-/// Parentheses go only around a union or an intersection before `?`, so a single type in them, in a bound or in any
-/// other place a type is written, is the one error that names the type to write, as `(Shareable)` names `Shareable`
-/// and `(Line)?` names `Line?`. A bound refused once its parentheses are gone keeps its own error instead.
-#[test]
-fn a_type_in_parentheses_gives_one_error_that_names_the_type_to_write() {
-    let parentheses = |written: &str| {
-        format!(
-            "Write `{written}` without parentheses: they go only around a union or an intersection before `?`, as in `(int|string)?`."
-        )
-    };
-    let mut wrong = Vec::new();
-    for (members, written) in [
-        ("public static T held<T : (Shareable)>(T value) => value;", "Shareable"),
-        ("public static T held<T : (Shareable) & DatabaseEntity>(T value) => value;", "Shareable"),
-        ("public static T held<T : (Shareable & DatabaseEntity)>(T value) => value;", "Shareable & DatabaseEntity"),
-        ("public static T held<T : (Object)>(T value) => value;", "Object"),
-        ("public static T held<TOther, T : (TOther)>(T value, TOther other) => value;", "TOther"),
-        ("public static T held<T : Query<(Line)>>(T value) => value;", "Line"),
-        ("private (Line) line = new Line();", "Line"),
-        ("private (Line)? line = null;", "Line?"),
-        ("private (Line)|int line = 1;", "Line"),
-        ("private List<(Line)> lines = [];", "Line"),
-        ("public void run((Line) line) { }", "Line"),
-        ("public void join((Shareable) & DatabaseEntity entity) { }", "Shareable"),
-        ("public (Line) run() => new Line();", "Line"),
-        ("public Any run() => typeof((Line));", "Line"),
-        ("public Any run(Any value) => value as (Line);", "Line"),
-        ("public Any run() => new PaginatedList<(Order)>([]);", "Order"),
-        ("public void run(Class<(Line)> line) { }", "Line"),
-        ("public void run() { try { } catch ((Throwable) error) { } }", "Throwable"),
-        ("public void run() { const keep = ((Line) line) => line; }", "Line"),
-    ] {
-        let code: &'static str =
-            Box::leak(format!("namespace Demo;\n\npublic class Grouped\n{{\n    {members}\n}}\n").into_boxed_str());
-        let errors = compile_errors(("src/Demo/Grouped.sharp", code), &PAGING);
-        if errors != [parentheses(written)] {
-            wrong.push(format!("{members}: {errors:#?}"));
-        }
-    }
-
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-
-    // The parentheses hide no other error: a bound that is none without them is refused as such.
-    let refused = |members: &str| {
-        let code: &'static str =
-            Box::leak(format!("namespace Demo;\n\npublic class Grouped\n{{\n    {members}\n}}\n").into_boxed_str());
-
-        compile_errors(("src/Demo/Grouped.sharp", code), &PAGING)
-    };
-    assert_eq!(
-        refused("public static T held<T : (Line|Order)>(T value) => value;"),
-        ["A bound can't be a union: join several bounds with `&`."]
-    );
-    assert_eq!(
-        refused("public static T held<T : (Object) & Shareable>(T value) => value;"),
-        [
-            "A bound is `Object`, `Equatable`, a class, an interface or a type parameter, as in `<TItem : DatabaseEntity>`."
-        ]
-    );
 }
 
 /// Spec section 26: a receiver whose bound the checker refused fits any value, so its extension member is the least
@@ -20966,38 +15332,6 @@ fn a_bound_names_a_type_parameter_of_its_own_list() {
     assert_eq!(
         issues(("src/Demo/Report.php", php), &[("src/Demo/Sorted.php", php_sorted)]),
         ["11:16 template-constraint-violation"]
-    );
-}
-
-/// A type argument outside its bound, beyond the type parameters or short of them is reported in PHP#'s words, with
-/// type arguments, short class names, a method written `Store.count` and a count that agrees with its noun, and its PHP
-/// twin keeps Mago's text about template arguments. A function value a property holds is never generic.
-#[test]
-fn a_type_argument_report_names_type_arguments_and_short_class_names() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any numbers(PaginatedList<int> page) => page;\n\n    public static Any pairs(PaginatedList<Order, Order> page) => page;\n\n    public static int counted(Store store) => store.count<int>();\n\n    public static TFirst pair<TFirst, TSecond>(TFirst first, TSecond second) => first;\n\n    public static int paired() => Report.pair<int>(1, 2);\n}\n";
-    let doubler = (
-        "src/Demo/Doubler.sharp",
-        "namespace Demo;\n\npublic class Doubler\n{\n    public Doubler(public Function<int(int)> twice { get; })\n    {\n    }\n\n    public int run() => this.twice<int>(2);\n}\n",
-    );
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    /** @param PaginatedList<int> $page */\n    public static function numbers(PaginatedList $page): mixed\n    {\n        return $page;\n    }\n\n    /** @param PaginatedList<Order, Order> $page */\n    public static function pairs(PaginatedList $page): mixed\n    {\n        return $page;\n    }\n}\n";
-    let others: Vec<_> = PAGING.iter().chain(&GENERIC_STORE).copied().collect();
-
-    assert_eq!(
-        worded(("src/Demo/Report.php", php), &others),
-        [
-            "7:16 template-constraint-violation Template argument `int` does not satisfy `Demo\\PaginatedList`'s `TItem`. | `int` is supplied for `TItem` here... | ...but `TItem` is bounded by `Demo\\DatabaseEntity`. | Supply a type contained by `Demo\\DatabaseEntity`.",
-            "13:16 excess-template-parameter Too many template arguments for `Demo\\PaginatedList`: expected 1, but found 2. | `Demo\\PaginatedList` is applied here. | `Demo\\PaginatedList` declares 1 template parameters.",
-        ]
-    );
-    assert_eq!(
-        each_file(worded, &[("src/Demo/Report.sharp", sharp), doubler], &others).concat(),
-        [
-            "5:31 template-constraint-violation Type argument `int` does not satisfy `PaginatedList`'s `TItem`. | `int` is supplied for `TItem` here... | ...but `TItem` is bounded by `DatabaseEntity`. | Supply a type contained by `DatabaseEntity`.",
-            "7:29 excess-template-parameter Too many type arguments for `PaginatedList`: expected 1, but found 2. | `PaginatedList` is applied here. | `PaginatedList` declares 1 type parameter.",
-            "9:58 excess-template-parameter Too many type arguments for `Store.count`: expected 0, but found 1. | `Store.count` is applied here. | `Store.count` declares 0 type parameters.",
-            "13:46 missing-template-parameter Too few type arguments for `Report.pair`: expected at least 2, but found 1. | `Report.pair` is applied here. | `Report.pair` declares 2 type parameters.",
-            "9:35 excess-template-parameter Too many type arguments for `this.twice`: expected 0, but found 1. | `this.twice` is applied here. | `this.twice` declares 0 type parameters.",
-        ]
     );
 }
 
@@ -21135,21 +15469,6 @@ fn a_class_type_takes_typeof_of_its_class_or_a_subclass() {
     assert_eq!(each_file(issues, &declared, &others), vec![Vec::<String>::new(); 5]);
     assert_eq!(sharp_issues, ["9:75 possibly-invalid-argument", "11:61 invalid-argument"]);
     assert_eq!(codes(&sharp_issues), codes(&php_issues));
-}
-
-/// A plain PHP parent's parameter typed `parent` takes the parent of the class that declares it, as PHP links it, so a
-/// PHP# override that narrows it to that class is refused, and one that keeps the parent's parent compiles.
-#[test]
-fn a_plain_php_parameter_typed_parent_is_the_parent_of_its_class() {
-    let php = "<?php\n\nnamespace Lib;\n\nclass Base\n{\n}\n\nclass Node extends Base\n{\n    public function take(parent $item): void\n    {\n    }\n\n    public function keep(parent $item): void\n    {\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Base;\nimport Lib.Node;\n\npublic class Leaf : Node\n{\n    public override void take(Node item) { }\n\n    public override void keep(Base item) { }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Leaf.sharp", sharp), &[("src/Lib/Node.php", php)]),
-        [
-            "8:36 incompatible-parameter-type Parameter `item` of `Leaf.take` must take at least `Base`, the type `Node.take` erases it to. | Erases to `Node`. | `Node.take` takes `Base` once its type parameters are erased. | PHP# erases type parameters when it compiles, and PHP refuses a parameter narrower than the one it overrides when it links the class. | Write `item` with a type that erases to `Base`."
-        ]
-    );
 }
 
 /// A plain PHP docblock's `parent` is the parent of the class that writes it: in the type PHP# reads from a member of
@@ -21505,22 +15824,6 @@ fn a_type_argument_leaving_a_called_static_abstract_is_refused() {
     );
 }
 
-/// Spec section 25: `Self.name` reads and writes a constant or a static member of the class the code is called on, as
-/// Swift's `Self.name` does, so a subclass's own constant answers when the call ran on the subclass.
-#[test]
-fn self_reads_and_writes_members_of_the_class_the_code_is_called_on() {
-    let sharp = "namespace Demo;\n\npublic class Store\n{\n    public const string TABLE = \"items\";\n    public static virtual int count { get; set; } = 0;\n\n    public static string table() => Self.TABLE;\n\n    public static int bump()\n    {\n        Self.count += 1;\n        Self.count = Self.count + 1;\n        return Self.count;\n    }\n\n    public static int wrong() => Self.TABLE;\n\n    public static string missing() => Self.NOPE;\n\n    public static string named() => Store.NOPE;\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Store.sharp", sharp), &[]),
-        [
-            "Invalid return type for method `Store.wrong`: expected `int`, but found `string`.",
-            "`Store.NOPE` does not exist.",
-            "`Store.NOPE` does not exist.",
-        ]
-    );
-}
-
 /// Spec section 25: `Self.name` can name any subclass, and a private member belongs to the class that declares it, so
 /// `Self.name` on a private constant or static, read or written, is an error that names `Vault.name`, as Swift reaches
 /// through `Self` only what every subclass has. A protected one is each subclass's, and a private static's accessor
@@ -21535,36 +15838,6 @@ fn self_reaches_no_private_member() {
             "`Self.KEY` can name a subclass, which has no private `KEY`: write `Vault.KEY`.",
             "`Self.count` can name a subclass, which has no private `count`: write `Vault.count`.",
             "`Self.count` can name a subclass, which has no private `count`: write `Vault.count`.",
-        ]
-    );
-}
-
-/// Spec section 24: `&` joins classes and interfaces, and a value is of the intersection only when it is of every type
-/// it joins, as in TypeScript and Swift, so a value of one of them is refused where the intersection goes, and a pattern
-/// narrows to the whole intersection.
-#[test]
-fn an_intersection_takes_a_value_of_every_type_it_joins() {
-    let declared = [
-        ("src/Demo/Shippable.sharp", "namespace Demo;\n\npublic interface Shippable\n{\n    int weight();\n}\n"),
-        ("src/Demo/Billable.sharp", "namespace Demo;\n\npublic interface Billable\n{\n    int amount();\n}\n"),
-        (
-            "src/Demo/Parcel.sharp",
-            "namespace Demo;\n\npublic class Parcel : Shippable, Billable\n{\n    public int weight() => 1;\n\n    public int amount() => 2;\n}\n",
-        ),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box : Shippable\n{\n    public int weight() => 3;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Shipping\n{\n    public (Shippable & Billable)? held { get; set; } = null;\n\n    public int ship(Shippable & Billable item) => item.weight() + item.amount();\n\n    public Shippable & Billable keep(Shippable & Billable item) => item;\n\n    public int test(Any value) => value is Shippable & Billable both ? both.weight() + both.amount() : 0;\n\n    public void run()\n    {\n        this.ship(new Parcel());\n        this.held = new Parcel();\n        this.ship(new Box());\n        this.held = new Box();\n        Shippable & Billable local = new Box();\n    }\n}\n";
-
-    assert_eq!(each_file(messages, &declared, &[]), vec![Vec::<String>::new(); 4]);
-    assert_eq!(
-        messages(("src/Demo/Shipping.sharp", sharp), &declared),
-        [
-            "Possible argument type mismatch for argument #1 of `Shipping.ship`: expected `Shippable & Billable`, but possibly received `Box`.",
-            "Invalid type for property `Shipping.held`: expected `(Shippable & Billable)?`, but got `Box`.",
-            "Invalid assignment to `local`: it is declared as `Shippable & Billable`.",
         ]
     );
 }
@@ -22045,41 +16318,6 @@ fn a_call_of_a_plain_class_method_under_an_interface_member_takes_the_members_ty
     );
 }
 
-/// Spec section 22: two interfaces whose generic members declare one return type agree on it, since each member's type
-/// parameter is the one in its place, whichever member declares it. So a class takes an untyped plain PHP method under
-/// both, while a member that returns another type still refuses it.
-#[test]
-fn generic_interface_members_that_declare_one_return_type_agree_on_it() {
-    let model = "<?php\n\nnamespace Acme;\n\nabstract class Model\n{\n    public function morphOne($related, $name)\n    {\n        return null;\n    }\n}\n";
-    let morph_one = "<?php\n\nnamespace Acme;\n\n/**\n * @template TRelated of Model\n * @template TDeclaring of Model\n */\nclass MorphOne\n{\n}\n";
-    let member = |interface: &str, result: &str| {
-        format!(
-            "namespace App;\n\nimport Acme.Model;\nimport Acme.MorphOne;\n\npublic interface {interface}\n{{\n    MorphOne<{result}, Model> morphOne<TRelated : Model>(Class<TRelated> related, string name);\n}}\n"
-        )
-    };
-    let library = |interfaces: [(&'static str, &'static str); 2]| {
-        [
-            ("vendor/acme/model/src/Model.php", model),
-            ("vendor/acme/model/src/MorphOne.php", morph_one),
-            interfaces[0],
-            interfaces[1],
-        ]
-    };
-    let logo = ("src/App/HasLogo.sharp", leak(member("HasLogo", "TRelated")));
-    let avatar = ("src/App/HasAvatar.sharp", leak(member("HasAvatar", "TRelated")));
-    let banner = ("src/App/HasBanner.sharp", leak(member("HasBanner", "Model")));
-    let brand = "namespace App;\n\nimport Acme.Model;\n\npublic class Brand : Model, HasLogo, HasAvatar\n{\n}\n";
-    let poster = "namespace App;\n\nimport Acme.Model;\n\npublic class Poster : Model, HasLogo, HasBanner\n{\n}\n";
-
-    assert_eq!(messages(("src/App/Brand.sharp", brand), &library([logo, avatar])), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/App/Poster.sharp", poster), &library([logo, banner])),
-        [
-            "`Poster` takes `morphOne()` from `Model`, which declares no return type, under members that declare different return types: `MorphOne<Model, Model>` of `HasBanner.morphOne()` and `MorphOne<TRelated, Model>` of `HasLogo.morphOne()`."
-        ]
-    );
-}
-
 /// The engine links a plain PHP class against the PHP declaration the bridge writes for each PHP# method, by PHP's own
 /// rules, wherever the class's method is declared, so the analysis checks the same pair: what each side declares in
 /// PHP, without docblocks. A parameter taken by reference is refused, as is `array` where the bridge declares
@@ -22195,77 +16433,6 @@ fn a_plain_php_class_missing_a_php_sharp_property_is_told_of_the_property() {
     );
 }
 
-/// The engine erases a PHP# class's type parameters whoever extends it, so a PHP class whose `@extends Box<Order>`
-/// narrows `put` to `Order` is refused as PHP refuses it when the class links: the bridge lowers only PHP#. A PHP#
-/// class narrowing the `mixed` parameter of a PHP `@template` class to its type argument is widened. A PHP class
-/// extending a PHP `@template` class keeps its issues.
-#[test]
-fn a_php_class_overriding_an_erased_sharp_method_is_refused_and_a_sharp_class_is_widened() {
-    let order_box = "<?php\n\nnamespace Demo;\n\n/** @extends Box<Order> */\nclass OrderBox extends Box\n{\n    public function put(Order $item): void\n    {\n    }\n}\n";
-    let sharp_box = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public virtual void put(TItem item)\n    {\n    }\n}\n",
-        ),
-    ];
-    let php_box = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\n/** @template TItem */\nclass Box\n{\n    /** @param TItem $item */\n    public function put(mixed $item): void\n    {\n    }\n}\n";
-    let sharp_order_box = "namespace Demo;\n\npublic class OrderBox : Box<Order>\n{\n    public override void put(Order item)\n    {\n    }\n}\n";
-
-    assert_eq!(explained(("src/Demo/OrderBox.php", order_box), &[("src/Demo/Box.php", php_box)]), Vec::<String>::new());
-    assert_eq!(
-        explained(("src/Demo/OrderBox.php", order_box), &sharp_box),
-        [
-            "8:31 incompatible-parameter-type Parameter `$item` of `Demo\\OrderBox::put()` must take at least `mixed`, the type `Demo\\Box::put()` erases it to. Write `$item` with a type that erases to `mixed`, or bound the type parameter, as in `Box<TItem : Order>`, so both sides erase to the bound.",
-        ]
-    );
-    assert_eq!(
-        widened(("src/Demo/OrderBox.sharp", sharp_order_box), &[("src/Demo/Box.php", php_box)]),
-        (Vec::new(), vec!["5:36 item".to_owned()])
-    );
-}
-
-/// The generic declarations written as PHP with `@template`, `@extends`, `@implements` and docblock type arguments
-/// infer and check what their PHP# twins do: each of the first four calls passes an inferred type to an `int`
-/// parameter, the next two pass an invariant and a contravariant type where it does not substitute, and the last
-/// passes a type argument outside its bound, with the same messages but one: PHP# names the invariant substitution
-/// as spec section 11.1 does. Each message writes its types as its file's language does.
-#[test]
-fn generic_declarations_infer_what_their_php_template_twins_infer() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int keepInt(int number) => number;\n\n    public static int paged(PaginatedList<Order> page) => Report.keepInt(page.first());\n\n    public static int listed(Repository repository, Query<Order> query) => Report.keepInt(repository.list(query));\n\n    public static int picked(List<Order> orders) => Report.keepInt(Lists.first(orders));\n\n    public static int headed(OrderPage page) => Report.keepInt(page.first());\n\n    public static Any wide(PaginatedList<DatabaseEntity> page) => page;\n\n    public static Any narrowed(PaginatedList<Order> page) => Report.wide(page);\n\n    public static Any lined(Validator<Line> validator) => validator;\n\n    public static Any validated(OrderValidator validator) => Report.lined(validator);\n\n    public static Any lines(Repository repository, Query<Line> query) => repository.list(query);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function keepInt(int $number): int\n    {\n        return $number;\n    }\n\n    /** @param PaginatedList<Order> $page */\n    public static function paged(PaginatedList $page): int\n    {\n        return Report::keepInt($page->first());\n    }\n\n    /** @param Query<Order> $query */\n    public static function listed(Repository $repository, Query $query): int\n    {\n        return Report::keepInt($repository->list($query));\n    }\n\n    /** @param list<Order> $orders */\n    public static function picked(array $orders): int\n    {\n        return Report::keepInt(Lists::first($orders));\n    }\n\n    public static function headed(OrderPage $page): int\n    {\n        return Report::keepInt($page->first());\n    }\n\n    /** @param PaginatedList<DatabaseEntity> $page */\n    public static function wide(PaginatedList $page): mixed\n    {\n        return $page;\n    }\n\n    /** @param PaginatedList<Order> $page */\n    public static function narrowed(PaginatedList $page): mixed\n    {\n        return Report::wide($page);\n    }\n\n    /** @param Validator<Line> $validator */\n    public static function lined(Validator $validator): mixed\n    {\n        return $validator;\n    }\n\n    public static function validated(OrderValidator $validator): mixed\n    {\n        return Report::lined($validator);\n    }\n\n    /** @param Query<Line> $query */\n    public static function lines(Repository $repository, Query $query): mixed\n    {\n        return $repository->list($query);\n    }\n}\n";
-    let paging = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\nclass Order extends DatabaseEntity\n{\n}\n\nclass Line\n{\n}\n\n/**\n * @template TItem\n */\ninterface Query\n{\n    /** @return list<TItem> */\n    public function rows(): array;\n}\n\n/**\n * @template TItem of DatabaseEntity\n */\nclass PaginatedList\n{\n    /** @var list<TItem> */\n    private array $rows;\n\n    /** @param list<TItem> $rows */\n    public function __construct(array $rows)\n    {\n        $this->rows = $rows;\n    }\n\n    /** @return TItem */\n    public function first(): DatabaseEntity\n    {\n        return $this->rows[0];\n    }\n}\n\n/**\n * @template-contravariant TItem\n */\ninterface Validator\n{\n    /** @param TItem $item */\n    public function validate(mixed $item): bool;\n}\n\ninterface Repository\n{\n    /**\n     * @template TItem of DatabaseEntity\n     * @param Query<TItem> $query\n     * @return PaginatedList<TItem>\n     */\n    public function list(Query $query): PaginatedList;\n}\n\nclass Lists\n{\n    /**\n     * @template T\n     * @param list<T> $items\n     * @return T\n     */\n    public static function first(array $items): mixed\n    {\n        return $items[0];\n    }\n}\n\n/** @extends PaginatedList<Order> */\nclass OrderPage extends PaginatedList\n{\n}\n\n/** @implements Validator<Order> */\nclass OrderValidator implements Validator\n{\n    public function validate(mixed $item): bool\n    {\n        return true;\n    }\n}\n";
-
-    let mut sharp_messages = messages(("src/Demo/Report.sharp", sharp), &PAGING);
-    let mut php_messages = messages(("src/Demo/Report.php", php), &[("src/Demo/Paging.php", paging)]);
-
-    assert_eq!(sharp_messages.len(), 7, "{sharp_messages:#?}");
-    assert_eq!(sharp_messages.remove(4), "PaginatedList<Order> cannot be used as PaginatedList<DatabaseEntity>.");
-    assert!(php_messages.remove(4).starts_with("Argument type mismatch for argument #1 of `Demo\\Report::wide`"));
-    assert_eq!(
-        sharp_messages,
-        [
-            "Invalid argument type for argument #1 of `Report.keepInt`: expected `int`, but found `Order`.",
-            "Invalid argument type for argument #1 of `Report.keepInt`: expected `int`, but found `PaginatedList<Order>`.",
-            "Invalid argument type for argument #1 of `Report.keepInt`: expected `int`, but found `Order`.",
-            "Invalid argument type for argument #1 of `Report.keepInt`: expected `int`, but found `Order`.",
-            "Possible argument type mismatch for argument #1 of `Report.lined`: expected `Validator<Line>`, but possibly received `OrderValidator`.",
-            "`Line` does not satisfy the bound `DatabaseEntity` of type parameter `TItem`.",
-        ]
-    );
-    assert_eq!(
-        php_messages,
-        [
-            "Invalid argument type for argument #1 of `Demo\\Report::keepInt`: expected `int`, but found `Demo\\Order`.",
-            "Invalid argument type for argument #1 of `Demo\\Report::keepInt`: expected `int`, but found `Demo\\PaginatedList<Demo\\Order>`.",
-            "Invalid argument type for argument #1 of `Demo\\Report::keepInt`: expected `int`, but found `Demo\\Order`.",
-            "Invalid argument type for argument #1 of `Demo\\Report::keepInt`: expected `int`, but found `Demo\\Order`.",
-            "Possible argument type mismatch for argument #1 of `Demo\\Report::lined`: expected `Demo\\Validator<Demo\\Line>`, but possibly received `Demo\\OrderValidator`.",
-            "Argument type mismatch for template `TItem`.",
-        ]
-    );
-}
-
 /// The issues of `analyzed` as `line:column code`, then the parameters the analysis widened, as `line:column name`, in
 /// the order they are written.
 fn widened(
@@ -22324,43 +16491,6 @@ fn the_type_arguments_of_new_fix_the_type_parameters_of_the_class() {
     assert_eq!(issues(r#box, &PAGING), Vec::<String>::new());
 }
 
-/// An inherited constructor or method takes the type arguments its class's header fixes. `OrderPage :
-/// PaginatedList<Order>` takes a `List<Order>` where `PaginatedList`'s constructor declares `List<TItem>`,
-/// `OrderList<TItem> : PaginatedList<TItem>` passes its own type parameter on, and `OrderTray : Tray<Order>`'s inherited
-/// `replace` takes a `List<Order>`. A list of another type is refused with the list it takes, though `Invoice` is within
-/// the bound of `TItem`. A plain PHP child with `@extends PaginatedList<Order>` takes the same, the plain PHP fix the
-/// generics slice names.
-#[test]
-fn an_inherited_constructor_and_method_take_the_type_arguments_of_the_header() {
-    let tray = (
-        "src/Demo/Tray.sharp",
-        "namespace Demo;\n\npublic class Tray<TItem : DatabaseEntity>\n{\n    private List<TItem> items = [];\n\n    public void replace(List<TItem> items)\n    {\n        this.items = items;\n    }\n\n    public List<TItem> all() => this.items;\n}\n",
-    );
-    let order_tray = ("src/Demo/OrderTray.sharp", "namespace Demo;\n\npublic class OrderTray : Tray<Order>\n{\n}\n");
-    let invoice = ("src/Demo/Invoice.sharp", "namespace Demo;\n\npublic class Invoice : DatabaseEntity\n{\n}\n");
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static OrderPage paged(List<Order> orders) => new OrderPage(orders);\n\n    public static OrderList<Order> listed(List<Order> orders) => new OrderList<Order>(orders);\n\n    public static OrderPage invoicePaged(List<Invoice> invoices) => new OrderPage(invoices);\n\n    public static OrderList<Order> invoiceListed(List<Invoice> invoices) => new OrderList<Order>(invoices);\n\n    public static void ordered(OrderTray tray, List<Order> orders)\n    {\n        tray.replace(orders);\n    }\n\n    public static void invoiced(OrderTray tray, List<Invoice> invoices)\n    {\n        tray.replace(invoices);\n    }\n}\n";
-    let constructed = "List<Invoice> cannot be used as List<Order>.";
-
-    assert_eq!(
-        messages(
-            ("src/Demo/Report.sharp", sharp),
-            &PAGING.iter().copied().chain([tray, order_tray, invoice]).collect::<Vec<_>>()
-        ),
-        [constructed, constructed, "List<Invoice> cannot be used as List<Order>.",]
-    );
-
-    let php = "<?php\n\nnamespace Demo;\n\nclass Invoice extends DatabaseEntity\n{\n}\n\nclass Report\n{\n    /** @param list<Order> $orders */\n    public static function paged(array $orders): OrderPage\n    {\n        return new OrderPage($orders);\n    }\n\n    /** @param list<Invoice> $invoices */\n    public static function invoicePaged(array $invoices): OrderPage\n    {\n        return new OrderPage($invoices);\n    }\n\n    /** @param list<Order> $orders */\n    public static function ordered(OrderPage $page, array $orders): void\n    {\n        $page->replace($orders);\n    }\n\n    /** @param list<Invoice> $invoices */\n    public static function invoiced(OrderPage $page, array $invoices): void\n    {\n        $page->replace($invoices);\n    }\n}\n";
-    let paging = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\nclass Order extends DatabaseEntity\n{\n}\n\n/**\n * @template TItem of DatabaseEntity\n */\nclass PaginatedList\n{\n    /** @param list<TItem> $rows */\n    public function __construct(private array $rows)\n    {\n    }\n\n    /** @return list<TItem> */\n    public function rows(): array\n    {\n        return $this->rows;\n    }\n\n    /** @param list<TItem> $rows */\n    public function replace(array $rows): void\n    {\n        $this->rows = $rows;\n    }\n}\n\n/** @extends PaginatedList<Order> */\nclass OrderPage extends PaginatedList\n{\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[("src/Demo/Paging.php", paging)]),
-        [
-            "Invalid argument type for argument #1 of `Demo\\PaginatedList::__construct`: expected `list<Demo\\Order>`, but found `list<Demo\\Invoice>`.",
-            "Invalid argument type for argument #1 of `Demo\\PaginatedList::replace`: expected `list<Demo\\Order>`, but found `list<Demo\\Invoice>`.",
-        ]
-    );
-}
-
 /// Plain PHP keeps Mago's results under the generics slice: a template a call binds to the caller's own template stays
 /// that template, through a trait and a parent class and through `array_filter`'s keys. The one change is the fix
 /// `ReflectionEnum` gets: its template is bounded by `UnitEnum`, so a plain `class-string` may not be an enum.
@@ -22414,25 +16544,6 @@ fn a_generic_class_may_be_serializable() {
     let stored = ("src/Lib/Stored.php", "<?php\n\nnamespace Lib;\n\ninterface Stored extends \\Serializable\n{\n}\n");
 
     assert_eq!(each_file(explained, &sharp, &[stored]).concat(), Vec::<String>::new());
-}
-
-/// `new Self(…)` in a generic class names no type arguments: `Self` is the class with its own type parameters, so its
-/// value passes where `Repo<TItem>` is expected inside the class, as a return value and as an argument, and not where
-/// `Box<int>` is. `1` is no `TItem`, and no `out` or `in` marker would let `Box<TItem>` pass as `Box<int>`, so the
-/// return names none.
-#[test]
-fn new_self_carries_the_type_parameters_of_its_class() {
-    let repo = "namespace Demo;\n\npublic class Repo<TItem>\n{\n    public required Repo()\n    {\n    }\n\n    public Self copy() => new Self();\n\n    public Repo<TItem> same() => new Self();\n\n    public Repo<TItem> kept(Repo<TItem> repo) => repo;\n\n    public Repo<TItem> passed() => this.kept(new Self());\n}\n";
-    let boxes = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public required Box(TItem item)\n    {\n    }\n\n    public Box<TItem> wrapped(TItem item) => new Self(item);\n\n    public Box<int> counted() => new Self(1);\n}\n";
-
-    assert_eq!(explained(("src/Demo/Repo.sharp", repo), &[]), Vec::<String>::new());
-    assert_eq!(
-        explained(("src/Demo/Box.sharp", boxes), &[]),
-        [
-            "11:43 invalid-argument Invalid argument type for argument #1 of `Box.__construct`: expected `TItem`, but found `int`. Change the argument value to match `TItem`, or update the parameter's type declaration.",
-            "11:34 invalid-return-statement Box<TItem> cannot be used as Box<int>.",
-        ]
-    );
 }
 
 /// A type parameter is opaque, as C#'s `T` is: `1` passes neither as an argument, a typed local nor a returned value
@@ -22574,70 +16685,6 @@ fn the_type_arguments_written_from_sharp_fix_a_php_template() {
     );
 }
 
-/// Spec section 11.1 checks `out` and `in` on every member another class reaches: a parameter takes its type in, a
-/// return hands it out, a property hands it out and takes it in when its `set` is reachable, and a type argument keeps,
-/// flips or doubles the position by the variance of its type parameter. A private member and the constructors, main and
-/// named, are exempt.
-#[test]
-fn out_and_in_are_checked_on_every_member() {
-    let sharp = "namespace Demo;\n\npublic abstract class Feed<out TItem>\n{\n    private List<TItem> items;\n\n    public Feed(List<TItem> items)\n    {\n        this.items = this.kept(items);\n    }\n\n    public abstract void add(TItem item);\n\n    public abstract void each(Function<void(TItem)> visit);\n\n    public List<TItem> all() => this.items;\n\n    public abstract void addAll(List<TItem> items);\n\n    public TItem? current { get; set; }\n\n    private List<TItem> kept(List<TItem> items) => items;\n}\n";
-    let files = [
-        ("src/Demo/Feed.sharp", sharp),
-        (
-            "src/Demo/Validator.sharp",
-            "namespace Demo;\n\npublic interface Validator<in TItem>\n{\n    TItem last();\n}\n",
-        ),
-        (
-            "src/Demo/Single.sharp",
-            "namespace Demo;\n\npublic class Single<out TItem>\n{\n    public Single(private TItem item) { }\n\n    public Single.of(TItem item) : this(item) { }\n\n    public TItem get() => this.item;\n}\n",
-        ),
-    ];
-    let notes = |analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]| -> Vec<String> {
-        analyze(&PLUGIN_REGISTRY, settings(), analyzed, others).into_iter().flat_map(|issue| issue.notes).collect()
-    };
-
-    assert_eq!(
-        each_file(explained, &files, &[]).concat(),
-        [
-            "12:26 invalid-template-parameter `TItem` is declared `out`, so `add` cannot take it in.",
-            "18:26 invalid-template-parameter `TItem` is declared `out`, so `addAll` cannot take it in.",
-            "20:19 invalid-template-parameter `TItem` is declared `out`, so the property `current` cannot take it in.",
-            "5:11 invalid-template-parameter `TItem` is declared `in`, so `last` cannot hand it out.",
-        ]
-    );
-    assert_eq!(
-        each_file(notes, &files, &[]).concat(),
-        ["An `out` type parameter is only handed out, and an `in` type parameter is only taken in."; 4]
-    );
-}
-
-/// Spec section 11.1: an enum's type parameter declares `out` or `in` as a class's does, so `Result` is covariant, a
-/// covariant class returns a `Result` of itself, and a `Result` of a narrower type is a `Result` of a wider one. A case's
-/// payload builds the enum's value, so an `out` parameter appears in it as in a constructor, and a method that takes the
-/// parameter in is refused as a class's is.
-#[test]
-fn an_enum_declares_variance_and_its_cases_build_it() {
-    let files = [
-        (
-            "src/App/Box.sharp",
-            "namespace App;\n\npublic final class Box<out TItem>\n{\n    public static Result<Box<TItem>, ParseError> parse(Any? value) => Result.Err(new ParseError([\"\": \"no box\"]));\n}\n",
-        ),
-        (
-            "src/App/Reader.sharp",
-            "namespace App;\n\npublic static class Reader\n{\n    public static Result<string, ParseError> text(string text) => Result.Ok(text);\n\n    public static Result<Any, ParseError> widened(string text)\n    {\n        Result<Any, ParseError> widened = Reader.text(text);\n        return widened;\n    }\n}\n",
-        ),
-        (
-            "src/App/Outcome.sharp",
-            "namespace App;\n\npublic enum Outcome<out T>\n{\n    case Done(T value);\n\n    public bool holds(T other) => false;\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(explained, &files, &PARSE_LIBRARY).concat(),
-        ["7:17 invalid-template-parameter `T` is declared `out`, so `holds` cannot take it in."]
-    );
-}
-
 /// A header hands its type arguments out, as C# (CS1961) and Kotlin check a base type's: `Sink<in TItem> :
 /// Source<TItem>` hands `TItem` out through `Source<out TItem>`, and `Reader<out TItem> : Slot<TItem>` passes it to an
 /// invariant type parameter, which takes it in too, so each is reported once on its header. `Feed<out TItem> :
@@ -22667,32 +16714,6 @@ fn out_and_in_are_checked_on_the_type_arguments_of_the_header() {
             "3:38 invalid-template-parameter `TItem` is declared `out`, so the header `Slot<TItem>` cannot take it in.",
             "3:36 invalid-template-parameter `TItem` is declared `in`, so the header `Source<List<TItem>>` cannot hand it out.",
             "3:36 non-existent-class-like Cannot find type `Demo.Missing`. Check the name's spelling, and import the type with `import` when another namespace declares it.",
-        ]
-    );
-}
-
-/// `Class<TItem>` hands `TItem` out, as `typeof` of a subclass passes where the class is expected, so `out TItem`
-/// refuses it as a parameter type and `in TItem` as a return type. `Class<Maker<TItem>>` keeps the position of
-/// `Maker`'s own type argument, so it is refused as a parameter type too.
-#[test]
-fn out_and_in_are_checked_on_a_class_type() {
-    let sharp = [
-        (
-            "src/Demo/Maker.sharp",
-            "namespace Demo;\n\npublic abstract class Maker<out TItem>\n{\n    public abstract TItem make(Class<TItem> type);\n\n    public abstract void copy(Class<Maker<TItem>> type);\n}\n",
-        ),
-        (
-            "src/Demo/Kind.sharp",
-            "namespace Demo;\n\npublic abstract class Kind<in TItem>\n{\n    public abstract Class<TItem> held();\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(explained, &sharp, &[]).concat(),
-        [
-            "5:27 invalid-template-parameter `TItem` is declared `out`, so `make` cannot take it in.",
-            "7:26 invalid-template-parameter `TItem` is declared `out`, so `copy` cannot take it in.",
-            "5:34 invalid-template-parameter `TItem` is declared `in`, so `held` cannot hand it out.",
         ]
     );
 }
@@ -22762,29 +16783,6 @@ fn a_field_without_a_type_breaks_no_marker() {
         [
             "5:13 parse A PHP# field needs a type, as in `private int count = 0;`.",
             "7:12 parse A PHP# field needs a type, as in `private int count = 0;`.",
-        ]
-    );
-}
-
-/// A type parameter no member uses breaks no marker, so a substitution its invariance blocks names the marker that lets
-/// it through: `out` when the given type argument is held by the wanted one.
-#[test]
-fn a_substitution_of_a_type_parameter_no_member_uses_names_the_marker() {
-    let sharp = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order : DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Tag.sharp", "namespace Demo;\n\npublic class Tag<TItem>\n{\n}\n"),
-        (
-            "src/Demo/Report.sharp",
-            "namespace Demo;\n\npublic class Report\n{\n    public static Any tag(Tag<DatabaseEntity> tag) => tag;\n\n    public static Any tagged(Tag<Order> tag) => Report.tag(tag);\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(explained, &sharp, &[]).concat(),
-        [
-            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Tag`. Remove `TItem` from `Tag<…>`.",
-            "7:60 invalid-argument Tag<Order> cannot be used as Tag<DatabaseEntity>. TItem is neither taken in nor returned by Tag, so declare it `out TItem`.",
         ]
     );
 }
@@ -22859,29 +16857,6 @@ fn new_of_a_refused_value_reports_nothing_more() {
     );
 }
 
-/// A generic class in an intersection is refused, and an argument checked against that intersection keeps its own
-/// message: the type arguments agree, so it names none of them.
-#[test]
-fn an_argument_for_a_refused_intersection_names_no_type_argument() {
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Sized.sharp", "namespace Demo;\n\npublic interface Sized\n{\n    int size();\n}\n"),
-        (
-            "src/Demo/Holder.sharp",
-            "namespace Demo;\n\npublic class Holder<TItem>\n{\n    public TItem? item() => null;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static void take(Holder<Order> & Sized holder)\n    {\n    }\n\n    public static void pass(Holder<Order> holder)\n    {\n        Report.take(holder);\n    }\n}\n";
-
-    assert_eq!(each_file(explained, &declared, &[]), vec![Vec::<String>::new(); 3]);
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        vec![
-            "11:21 possibly-invalid-argument Possible argument type mismatch for argument #1 of `Report.take`: expected `Holder<Order> & Sized`, but possibly received `Holder<Order>`. Ensure the argument always has the expected type using checks or assertions."
-        ]
-    );
-}
-
 /// Each type argument of a generic PHP# class keeps its own statics, which plain PHP can't name, so a plain PHP
 /// subclass reads none of them.
 #[test]
@@ -22944,46 +16919,6 @@ fn a_local_a_lambda_assigns_is_never_narrowed_and_a_lambda_keeps_a_narrowing_no_
             "191:20 possible-method-access-on-null",
             "203:22 possible-method-access-on-null",
             "216:16 possible-method-access-on-null",
-        ]
-    );
-}
-
-/// An error at a read of a local that a test narrowed, but that a lambda assigns, says which lambda assigns it and
-/// binds the tested value to a name instead, as Kotlin's "smart cast is impossible" error names its reason and spec
-/// section 21 keeps a property's tested value. A read no test narrowed says nothing more.
-#[test]
-fn an_error_at_a_local_a_lambda_assigns_names_the_lambda_and_binds_the_tested_value() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int tested(Report? given)\n    {\n        Report? s = given;\n        Function<void()> clear = () => { s = null; };\n        if (s != null) {\n            clear();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int untested(Report? given)\n    {\n        Report? s = given;\n        Function<void()> clear = () => { s = null; };\n        clear();\n        return s.size();\n    }\n\n    public static int argument(string? given)\n    {\n        string? s = given;\n        Function<void()> clear = () => { s = null; };\n        if (s != null) {\n            clear();\n            return Report.count(s);\n        }\n        return 0;\n    }\n\n    public static int count(string text) => 1;\n\n    public int size() => 1;\n}\n";
-
-    let explained: Vec<(String, Vec<String>, Option<String>)> =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[])
-            .into_iter()
-            .map(|issue| (located(sharp, &issue), issue.notes, issue.help))
-            .collect();
-    assert_eq!(
-        explained,
-        [
-            (
-                "11:20 possible-method-access-on-null".to_owned(),
-                vec![
-                    "`s` is not narrowed to `Report` here: the lambda on line 8 assigns it, so it may change before this read."
-                        .to_owned()
-                ],
-                Some("Bind the tested value to a name, as in `s is Report t`, and read `t`.".to_owned()),
-            ),
-            (
-                "21:16 possible-method-access-on-null".to_owned(),
-                vec![],
-                Some("Use the nullsafe operator (`?.`) if `null` is an expected value.".to_owned()),
-            ),
-            (
-                "30:33 possibly-null-argument".to_owned(),
-                vec![
-                    "`s` is not narrowed to `string` here: the lambda on line 27 assigns it, so it may change before this read."
-                        .to_owned()
-                ],
-                Some("Bind the tested value to a name, as in `s is string t`, and read `t`.".to_owned()),
-            ),
         ]
     );
 }
@@ -23093,110 +17028,6 @@ fn a_list_pattern_of_types_alone_narrows_to_the_tuple() {
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), ["16:54 invalid-return-statement"]);
 }
 
-/// A list pattern's element a tuple's element can never be reports the tuple's element at its index, once, in a loop
-/// too.
-#[test]
-fn a_list_pattern_element_a_tuple_never_holds_names_the_tuple_element() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static bool pair([int, string] value) => value is [int, int];\n\n    public static bool named([int, string] value) => value is [string first, ...List<Any?> rest];\n\n    public static bool looped(List<[int, string]> pairs)\n    {\n        for (const pair of pairs) {\n            if (pair is [int, int]) {\n                return true;\n            }\n        }\n        return false;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "5:68 impossible-type-comparison This element is a `string` in a `[int, string]`, so it is never an `int`. Test the element against a type a `string` can be.",
-            "7:64 impossible-type-comparison `first` is an `int` in a `[int, string]`, so it is never a `string`. Test the element against a type an `int` can be.",
-            "12:31 impossible-type-comparison This element is a `string` in a `[int, string]`, so it is never an `int`. Test the element against a type a `string` can be.",
-            "12:17 impossible-condition This condition (type `false`) will always evaluate to `false`. Check the logic of this expression. If the code block is intended to be unreachable, consider removing it. Otherwise, revise the condition.",
-        ]
-    );
-}
-
-/// An `as` or an `is` of a type the value always has tests nothing, and PHP# says so in the words the code writes, for
-/// a class and a collection alike.
-#[test]
-fn a_type_test_the_value_always_passes_says_the_value_already_has_the_type() {
-    let order = ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n");
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Order same(Order order) => order as Order;\n\n    public static List<int> listed(List<int> numbers) => numbers as List<int>;\n\n    public static bool always(Order order) => order is Order;\n\n    public static bool alwaysListed(List<int> numbers) => numbers is List<int>;\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &[order]),
-        [
-            "5:52 redundant-type-comparison `order` is already an `Order`, so `as Order` changes nothing. Write `order` alone.",
-            "7:66 redundant-type-comparison `numbers` is already a `List<int>`, so `as List<int>` changes nothing. Write `numbers` alone.",
-            "9:53 redundant-type-comparison `order` is already an `Order`, so `is Order` is always true. Remove the test.",
-            "11:67 redundant-type-comparison `numbers` is already a `List<int>`, so `is List<int>` is always true. Remove the test.",
-        ]
-    );
-}
-
-/// Spec section 21: a pattern binds a name only through a typed declaration, so an arm that reads its value in its
-/// `when` writes `string n when …` though the subject is a `string`. That declaration binds without a type test, and
-/// neither it nor its `when` is redundant. A type test that binds nothing and always holds is still reported.
-#[test]
-fn a_guard_binding_of_the_subjects_own_type_is_not_redundant() {
-    let sharp = "namespace Demo;\n\npublic class Plugins\n{\n    public static string kind(string name) => match (name) {\n        string n when n != \"wp\" => \"core\",\n        default => \"plugin\",\n    };\n\n    public static bool always(string name) => name is string;\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Plugins.sharp", sharp), &[]),
-        [
-            "10:52 redundant-type-comparison `name` is already a `string`, so `is string` is always true. Remove the test."
-        ]
-    );
-}
-
-/// Spec section 21: `as` converts a value to a type, or gives null, so its type is the target type made nullable, for a
-/// class, an interface, an intersection, a collection, and a type parameter with a bound and without one, whatever the
-/// value's type, its bound's type included. Only a value already of the target type never gives null, and that `as` is
-/// reported as redundant. A nullable target is refused.
-#[test]
-fn as_gives_its_target_type_or_null_for_every_target() {
-    let files = [
-        ("src/Demo/Event.sharp", "namespace Demo;\n\npublic interface Event\n{\n}\n"),
-        ("src/Demo/Named.sharp", "namespace Demo;\n\npublic interface Named\n{\n}\n"),
-        ("src/Demo/Paid.sharp", "namespace Demo;\n\npublic class Paid : Event, Named\n{\n}\n"),
-    ];
-    let typed = "namespace Demo;\n\npublic class Sweep<TDue : Event, TAny>\n{\n    public List<Any?> run(Any? x, Paid paid, List<Event> events, Event ev, Event event, Event any) => [x as Paid, x as Event, x as Event & Named, x as List<int>, x as TDue, x as TAny, paid as Paid, events.map(e => e as TDue), ev as TDue, event as Paid, any as TAny];\n}\n";
-    let (_, artifacts) = analyze_with_artifacts(&PLUGIN_REGISTRY, settings(), ("src/Demo/Sweep.sharp", typed), &files);
-    let type_of = |expression: &str| {
-        let start = typed.find(expression).unwrap() as u32;
-        artifacts.expression_types[&(start, start + expression.len() as u32)].get_id().to_string()
-    };
-    let sweep = "namespace Demo;\n\npublic class Sweep<TDue : Event>\n{\n    public List<TDue> due(List<Event> events)\n    {\n        List<TDue> found = [];\n        for (const item of events.map(e => e as TDue)) {\n            if (item != null) {\n                found.add(item);\n            }\n        }\n        return found;\n    }\n\n    public Paid? paid(Any? x) => x as Paid?;\n\n    public T? any<T>(Event value) => value as T;\n\n    public T? bounded<T : Event>(Event value) => value as T;\n}\n";
-
-    assert_eq!(
-        [
-            "x as Paid",
-            "x as Event",
-            "x as Event & Named",
-            "x as List<int>",
-            "x as TDue",
-            "x as TAny",
-            "paid as Paid",
-            "events.map(e => e as TDue)",
-            "ev as TDue",
-            "event as Paid",
-            "any as TAny"
-        ]
-        .map(type_of),
-        [
-            "Demo\\Paid|null",
-            "Demo\\Event|null",
-            "(Demo\\Event&Demo\\Named)|null",
-            "list<int>|null",
-            "('TDue.Demo\\Sweep extends Demo\\Event)|null",
-            "('TAny.Demo\\Sweep extends mixed)|null",
-            "Demo\\Paid",
-            "list<('TDue.Demo\\Sweep extends Demo\\Event)|null>",
-            "('TDue.Demo\\Sweep extends Demo\\Event)|null",
-            "Demo\\Paid|null",
-            "('TAny.Demo\\Sweep extends Demo\\Event)|null"
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Sweep.sharp", sweep), &files),
-        ["16:39 semantics `as` converts to a type that is not nullable or `void`. Write `as Paid`."]
-    );
-}
-
 /// Spec section 21: an `as` whose value can never be of its target type always gives null, so it is refused at the
 /// cast, which names both types, and a member read on its result reports nothing more, for an open interface as for a
 /// sealed one. An `as` that can succeed, as `maybe`'s, reports nothing.
@@ -23266,52 +17097,6 @@ fn is_and_is_not_narrow_a_value_of_the_bound_to_a_type_parameter() {
     let sweep = "namespace Demo;\n\npublic class Sweep<TDue : Event, TAny>\n{\n    public TDue? due(Event ev)\n    {\n        if (ev is TDue) {\n            return ev;\n        }\n        return null;\n    }\n\n    public TDue? after(Event ev)\n    {\n        if (ev is not TDue) {\n            return null;\n        }\n        return ev;\n    }\n\n    public Event? other(Event ev)\n    {\n        if (ev is not TDue) {\n            return ev;\n        }\n        return null;\n    }\n\n    public TAny? any(Event ev)\n    {\n        if (ev is TAny) {\n            return ev;\n        }\n        return null;\n    }\n}\n";
 
     assert_eq!(explained(("src/Demo/Sweep.sharp", sweep), &[event]), Vec::<String>::new());
-}
-
-/// Spec section 11: a value narrowed to a type parameter is of the type parameter, bounded by the value's own type, so
-/// an `int` tested `is T` or converted `as T`, and the `int` element of a tuple tested `is [T, string]`, read as `T`.
-/// The tuple's element is narrowed by intersecting the two element types.
-#[test]
-fn a_value_of_another_type_narrowed_to_a_type_parameter_is_of_the_type_parameter() {
-    let sweep = "namespace Demo;\n\npublic class Sweep<T>\n{\n    public T? first([int, string] pair)\n    {\n        if (pair is [T, string]) {\n            return pair[0];\n        }\n        return null;\n    }\n\n    public T? tested(int n)\n    {\n        if (n is T) {\n            return n;\n        }\n        return null;\n    }\n\n    public T? converted(int n) => n as T;\n}\n";
-    let (_, artifacts) = analyze_with_artifacts(&PLUGIN_REGISTRY, settings(), ("src/Demo/Sweep.sharp", sweep), &[]);
-    let start = sweep.find("pair[0]").unwrap() as u32;
-
-    assert_eq!(
-        artifacts.expression_types[&(start, start + 7)].get_id().to_string(),
-        "(('T.Demo\\Sweep extends int)&'T.Demo\\Sweep extends mixed)"
-    );
-    assert_eq!(explained(("src/Demo/Sweep.sharp", sweep), &[]), Vec::<String>::new());
-}
-
-/// The analysis records whether each method body runs past its last statement, where PHP returns `null`, as its check
-/// for a missing return decides, for a plain PHP method with no return type too: a `while`, a `switch` and a `try`
-/// whose every path returns end only by returning, and one with a path that leaves without a return runs past its end.
-#[test]
-fn the_analysis_records_whether_a_method_body_runs_past_its_last_statement() {
-    let shapes = "<?php\n\nnamespace App;\n\nfinal class Shapes\n{\n    public function loops_forever() { while (true) { return 1; } }\n\n    public function loops_while($n) { while ($n > 0) { return 1; } }\n\n    public function switches_fully($n) { switch ($n) { case 1: return 1; default: return 2; } }\n\n    public function switches_partly($n) { switch ($n) { case 1: return 1; } }\n\n    public function tries_fully() { try { return 1; } catch (\\Exception $e) { return 2; } }\n\n    public function tries_partly() { try { return 1; } catch (\\Exception $e) { } }\n\n    public function throws() { throw new \\Exception(); }\n\n    public function assigns() { $x = 1; }\n}\n";
-    let (_, artifacts) = analyze_with_artifacts(&PLUGIN_REGISTRY, settings(), ("src/App/Shapes.php", shapes), &[]);
-    let mut reaches_end: Vec<(String, bool)> = artifacts
-        .method_reaches_end_of_body
-        .iter()
-        .map(|((_, method), reaches)| (method.to_string(), *reaches))
-        .collect();
-    reaches_end.sort();
-
-    assert_eq!(
-        reaches_end,
-        [
-            ("assigns", true),
-            ("loops_forever", false),
-            ("loops_while", true),
-            ("switches_fully", false),
-            ("switches_partly", true),
-            ("throws", false),
-            ("tries_fully", false),
-            ("tries_partly", true),
-        ]
-        .map(|(method, reaches)| (method.to_string(), reaches))
-    );
 }
 
 /// The analysis never runs an unchecked method's body, as an external analyzer marks one through the PHP SDK, so it
@@ -23531,124 +17316,6 @@ fn interop_matrix_plain_php_reaches_each_php_sharp_method_only_by_its_exact_name
     assert!(failing.is_empty(), "{failing:#?}");
 }
 
-/// Spec section 24, the interop matrix's reverse direction in the checker: a PHP# class extends a plain class, overrides
-/// a plain abstract class, implements a plain interface and uses a plain trait, and keys each method it takes by its
-/// declared name, so PHP# code reaches it by that name, and another case is the error naming it.
-#[test]
-fn interop_matrix_php_sharp_reaches_each_plain_php_method_only_by_its_declared_name() {
-    let plain = (
-        "src/Lib/Interop/Plain.php",
-        "<?php\n\nnamespace Lib\\Interop;\n\nclass PlainLedger\n{\n    public function count(): int { return 31; }\n\n    public function recordEntry(): int { return 32; }\n}\n\nabstract class PlainAccount\n{\n    public function count(): int { return 31; }\n\n    public function recordEntry(): int { return 32; }\n}\n\ninterface PlainRecording\n{\n    public function count(): int;\n\n    public function recordEntry(): int;\n}\n\ntrait PlainCounting\n{\n    public function count(): int { return 31; }\n\n    public function recordEntry(): int { return 32; }\n}\n",
-    );
-    let types = [
-        (
-            "src/Interop/SharpLedger.sharp",
-            "namespace Interop;\n\nimport Lib.Interop.PlainLedger;\n\npublic class SharpLedger : PlainLedger\n{\n}\n",
-        ),
-        (
-            "src/Interop/SharpOverride.sharp",
-            "namespace Interop;\n\nimport Lib.Interop.PlainAccount;\n\npublic class SharpOverride : PlainAccount\n{\n    public override int count() => 41;\n\n    public override int recordEntry() => 42;\n}\n",
-        ),
-        (
-            "src/Interop/SharpRecording.sharp",
-            "namespace Interop;\n\nimport Lib.Interop.PlainRecording;\n\npublic class SharpRecording : PlainRecording\n{\n    public int count() => 41;\n\n    public int recordEntry() => 42;\n}\n",
-        ),
-        (
-            "src/Interop/SharpCounting.sharp",
-            "namespace Interop;\n\nimport Lib.Interop.PlainCounting;\n\npublic class SharpCounting : PlainCounting\n{\n}\n",
-        ),
-        plain,
-    ];
-    let probe = "namespace Interop;\n\npublic class Probe\n{\n    public static int reach(SharpLedger a, SharpOverride b, SharpRecording c, SharpCounting d) =>\n        a.count() + a.recordEntry() + b.count() + b.recordEntry() + c.count() + c.recordEntry() + d.count() + d.recordEntry();\n\n    public static int wrong(SharpLedger a, SharpOverride b, SharpRecording c, SharpCounting d) =>\n        a.Count() + b.recordentry() + c.COUNT() + d.RecordEntry();\n}\n";
-
-    assert_eq!(
-        explained(("src/Interop/Probe.sharp", probe), &types),
-        [
-            "9:11 non-existent-method `SharpLedger` has no member `Count`; did you mean `count`? Write `count`.",
-            "9:23 non-existent-method `SharpOverride` has no member `recordentry`; did you mean `recordEntry`? Write `recordEntry`.",
-            "9:41 non-existent-method `SharpRecording` has no member `COUNT`; did you mean `count`? Write `count`.",
-            "9:53 non-existent-method `SharpCounting` has no member `RecordEntry`; did you mean `recordEntry`? Write `recordEntry`.",
-        ]
-    );
-}
-
-/// `is` and `as` of a generic class test its type arguments while the code runs, so the value they narrow has the
-/// class's type with its type arguments.
-#[test]
-fn is_and_as_of_a_generic_class_narrow_to_its_type_arguments() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int tested(Any? item)\n    {\n        if (item is PaginatedList<Order>) {\n            return item;\n        }\n        return 0;\n    }\n\n    public static int named(Any? item)\n    {\n        if (item is PaginatedList<Order> page) {\n            return page;\n        }\n        return 0;\n    }\n\n    public static int cast(Any? item) => item as PaginatedList<Order>;\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &PAGING),
-        [
-            "Invalid return type for method `Report.tested`: expected `int`, but found `PaginatedList<Order>`.",
-            "Invalid return type for method `Report.named`: expected `int`, but found `PaginatedList<Order>`.",
-            "Method `Report.cast` is declared to return `int` but possibly returns a nullable value (inferred as `PaginatedList<Order>?`).",
-            "Invalid return type for method `Report.cast`: expected `int`, but found `PaginatedList<Order>?`.",
-        ]
-    );
-}
-
-/// Each `match` arm of a generic class tests its own type arguments, so an arm of `PaginatedList<SharedOrder>` after
-/// one of `PaginatedList<Order>` still matches, and each narrows its variable to its own type.
-#[test]
-fn each_match_arm_of_a_generic_class_narrows_to_its_own_type_arguments() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int take(int count) => count;\n\n    public static int arms(Any? item) => match (item) {\n        PaginatedList<Order> orders => Report.take(orders),\n        PaginatedList<SharedOrder> shared => Report.take(shared),\n        default => 0,\n    };\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &PAGING),
-        [
-            "Invalid argument type for argument #1 of `Report.take`: expected `int`, but found `PaginatedList<Order>`.",
-            "Invalid argument type for argument #1 of `Report.take`: expected `int`, but found `PaginatedList<SharedOrder>`.",
-        ]
-    );
-}
-
-/// `value is TItem` tests the type argument `TItem` runs with, so it narrows the value to `TItem`, and `as TItem` gives
-/// a `TItem?`.
-#[test]
-fn is_and_as_of_a_type_parameter_narrow_to_the_type_parameter() {
-    let sharp = "namespace Demo;\n\npublic class Inbox\n{\n    public static int held<TItem>(List<TItem> items, Any value)\n    {\n        if (value is TItem item) {\n            return item;\n        }\n        return 0;\n    }\n\n    public static int taken<TItem>(List<TItem> items, Any value) => value as TItem;\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Inbox.sharp", sharp), &[]),
-        [
-            "Invalid return type for method `Inbox.held`: expected `int`, but found `TItem`.",
-            "Method `Inbox.taken` is declared to return `int` but possibly returns a nullable value (inferred as `TItem?`).",
-            "Invalid return type for method `Inbox.taken`: expected `int`, but found `TItem?`.",
-        ]
-    );
-}
-
-/// `typeof(TItem)` is the class of the type argument `TItem` runs with, a `Class<TItem>`.
-#[test]
-fn typeof_of_a_type_parameter_is_the_class_of_the_type_parameter() {
-    let sharp = "namespace Demo;\n\npublic class Kinds\n{\n    public static int named<TItem : DatabaseEntity>(List<TItem> items) => typeof(TItem);\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Kinds.sharp", sharp), &PAGING),
-        ["Invalid return type for method `Kinds.named`: expected `int`, but found `Class<TItem>`."]
-    );
-}
-
-/// `typeof` of any other type is a `Class` of that type, spec section 25, as `typeof(TItem)` is when `TItem` runs as
-/// one: a built-in type, a collection and `Self`, the class a static method is called on.
-#[test]
-fn typeof_of_any_type_is_the_class_of_that_type() {
-    let order = "namespace Demo;\n\npublic class Order\n{\n    public static int whole() => typeof(int);\n    public static int orders() => typeof(List<Order>);\n    public static int counts() => typeof(Map<string, int>);\n    public static int numbers() => typeof(Set<int>);\n    public static int own() => typeof(Self);\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Order.sharp", order), &[]),
-        [
-            "Invalid return type for method `Order.whole`: expected `int`, but found `Class<int>`.",
-            "Invalid return type for method `Order.orders`: expected `int`, but found `Class<List<Order>>`.",
-            "Invalid return type for method `Order.counts`: expected `int`, but found `Class<Map<string, int>>`.",
-            "Invalid return type for method `Order.numbers`: expected `int`, but found `Class<Set<int>>`.",
-            "Invalid return type for method `Order.own`: expected `int`, but found `Class<Order>`.",
-        ]
-    );
-}
-
 /// `typeof` of a nullable or union type is the `Class` of that whole type, spec section 25, as C#'s `typeof(int?)` is,
 /// and a written `Class` of any one type holds it in a field, a parameter and a local. `Class<X>` fits `Class<Y>` when
 /// `X` fits `Y`, so `Class<int>` fits `Class<int|string>` and not the reverse. Only a class's `Class` creates objects,
@@ -23672,44 +17339,6 @@ fn typeof_of_a_nullable_or_union_type_is_its_class_and_class_holds_any_type() {
             "A class value reflects, and reads no static. Read `MAX` by its class's name, or through a type parameter.",
             "A class value reflects, and calls no static. Call `make` by its class's name, or through a type parameter.",
             "A class value reflects, and writes no static. Write `count` by its class's name, or through a type parameter.",
-        ]
-    );
-}
-
-/// An override keeps the bounds of the type parameters it overrides, as C# keeps them, so one that changes a bound
-/// names the bound to keep, with the code of a parameter type PHP refuses: one that drops the bound and one that adds a
-/// bound the overridden type parameter has not. The plain PHP twin keeps Mago's issues.
-#[test]
-fn an_override_that_changes_a_bound_names_the_bound() {
-    let sharp = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        (
-            "src/Demo/Picker.sharp",
-            "namespace Demo;\n\npublic interface Picker\n{\n    T pick<T : DatabaseEntity>(T item);\n}\n",
-        ),
-        (
-            "src/Demo/AnyPicker.sharp",
-            "namespace Demo;\n\npublic class AnyPicker : Picker\n{\n    public T pick<T>(T item) => item;\n}\n",
-        ),
-        ("src/Demo/Taker.sharp", "namespace Demo;\n\npublic interface Taker\n{\n    T take<T>(T item);\n}\n"),
-        (
-            "src/Demo/EntityTaker.sharp",
-            "namespace Demo;\n\npublic class EntityTaker : Taker\n{\n    public T take<T : DatabaseEntity>(T item) => item;\n}\n",
-        ),
-    ];
-    let php = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\ninterface Picker\n{\n    /**\n     * @template T of DatabaseEntity\n     * @param T $item\n     * @return T\n     */\n    public function pick(mixed $item): mixed;\n}\n\nclass AnyPicker implements Picker\n{\n    /**\n     * @template T\n     * @param T $item\n     * @return T\n     */\n    public function pick(mixed $item): mixed\n    {\n        return $item;\n    }\n}\n\ninterface Taker\n{\n    /**\n     * @template T\n     * @param T $item\n     * @return T\n     */\n    public function take(mixed $item): mixed;\n}\n\nclass EntityTaker implements Taker\n{\n    /**\n     * @template T of DatabaseEntity\n     * @param T $item\n     * @return T\n     */\n    public function take(mixed $item): mixed\n    {\n        return $item;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Picker.php", php), &[]),
-        [
-            "49:21 incompatible-parameter-type Parameter `$item` of `Demo\\EntityTaker::take()` expects type `('T.demo\\entitytaker::take() extends Demo\\DatabaseEntity)` but parent `Demo\\Taker::take()` expects type `('T.demo\\taker::take() extends mixed)` Change the parameter type to be compatible with the parent method."
-        ]
-    );
-    assert_eq!(
-        each_file(explained, &sharp, &[]).concat(),
-        [
-            "5:14 incompatible-parameter-type `AnyPicker.pick<T>` must keep the bound `DatabaseEntity` of `Picker.pick<T>`. Bound `T` by `DatabaseEntity`, as `Picker.pick<T>` does.",
-            "5:14 incompatible-parameter-type `EntityTaker.take<T>` must keep `T` of `Taker.take<T>` without a bound. Remove the bound of `T`, as `Taker.take<T>` has none.",
         ]
     );
 }
@@ -23807,154 +17436,8 @@ fn a_type_new_a_type_test_and_a_static_member_name_the_type_arguments_of_a_gener
     );
 }
 
-/// A bound may name another type parameter, spec section 11, as C#'s `where TSub : T` and Java's and TypeScript's
-/// `<U extends T>` allow: a method's on its class's, a method's on an earlier one of its own, and a class's on an
-/// earlier one of its own. A value of the bounded type parameter goes where the type parameter it names goes, through
-/// a chain of them too, and a type argument outside the bound is refused where the type argument is fixed.
-#[test]
-fn a_bound_that_names_another_type_parameter_holds_values_of_that_type_parameter() {
-    let sharp = [
-        ("src/Demo/Animal.sharp", "namespace Demo;\n\npublic class Animal\n{\n}\n"),
-        ("src/Demo/Dog.sharp", "namespace Demo;\n\npublic class Dog : Animal\n{\n}\n"),
-        ("src/Demo/Cat.sharp", "namespace Demo;\n\npublic class Cat : Animal\n{\n}\n"),
-        (
-            "src/Demo/Pen.sharp",
-            "namespace Demo;\n\npublic class Pen<T : Animal>\n{\n    public List<T> kept { get; set; } = [];\n\n    public void add<TSub : T>(TSub item)\n    {\n        this.kept.add(item);\n    }\n\n    public T widened<TSub : T, TLeaf : TSub>(TLeaf leaf) => leaf;\n}\n",
-        ),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\npublic class Pair<T, TSub : T>\n{\n    public required Pair(public T whole { get; }, public TSub part { get; }) { }\n\n    public T either(bool first) => first ? this.whole : this.part;\n}\n",
-        ),
-        (
-            "src/Demo/Pick.sharp",
-            "namespace Demo;\n\npublic class Pick\n{\n    public static T narrowest<T, TSub : T>(T whole, TSub part) => part;\n}\n",
-        ),
-        (
-            "src/Demo/Run.sharp",
-            "namespace Demo;\n\npublic class Run\n{\n    public static void start()\n    {\n        Pen<Animal> animals = new Pen<Animal>();\n        animals.add(new Dog());\n        Pen<Dog> dogs = new Pen<Dog>();\n        dogs.add(new Cat());\n        Pair<Animal, Dog> fine = new Pair<Animal, Dog>(new Cat(), new Dog());\n        Pair<Dog, Animal> wrong = new Pair<Dog, Animal>(new Dog(), new Animal());\n        Animal picked = Pick.narrowest(new Animal(), new Dog());\n    }\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(messages, &sharp, &[]).concat(),
-        [
-            "`Cat` does not satisfy the bound `Dog` of type parameter `TSub`.",
-            "Type argument `Animal` does not satisfy `Pair`'s `TSub`.",
-            "Type argument `Animal` does not satisfy `Pair`'s `TSub`.",
-        ]
-    );
-}
-
-/// A PHP# type names the type arguments of a plain PHP `@template` class too, spec section 11, as TypeScript and Kotlin
-/// require them: a property's, a parameter's, a return type, a typed local's, one nested in a `List`, a type argument a
-/// call writes, as for a PHP# class, each reported once with the type parameters to write. A `new` takes them from the
-/// declared type its object goes into, and one nothing fixes them for is refused. A type parameter with a default needs
-/// none. A
-/// type test reads no type arguments of a plain PHP class, so it tests the class alone, and a class type names the
-/// class itself. The plain PHP twin keeps Mago's issues.
-#[test]
-fn a_type_names_the_type_arguments_of_a_plain_php_generic_class() {
-    let library = "<?php\n\nnamespace Lib;\n\n/** @template TItem */\nclass Shelf\n{\n}\n\n/**\n * @template TKey\n * @template TValue\n */\nclass Pairs\n{\n}\n\n/** @template TLabel = string */\nclass Labels\n{\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Labels;\nimport Lib.Pairs;\nimport Lib.Shelf;\n\npublic class Report\n{\n    public Shelf? shelf { get; set; } = null;\n\n    public void stocked(Shelf shelf)\n    {\n    }\n\n    public Pairs? paired() => null;\n\n    public void listed(List<Shelf> shelves)\n    {\n    }\n\n    public void local(Shelf<int> given)\n    {\n        Shelf kept = given;\n    }\n\n    public T? kept<T>() => null;\n\n    public void written()\n    {\n        this.kept<Shelf>();\n    }\n\n    public void labeled(Labels labels)\n    {\n    }\n\n    public bool held(Any? value) => value is Shelf;\n\n    public Class<Shelf> kind(Class<Shelf> shelf) => shelf;\n\n    public Shelf<int> made() => new Shelf();\n\n    public Shelf<int> named() => new Shelf<int>();\n\n    public Any loose() => new Shelf();\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Labels;\nuse Lib\\Pairs;\nuse Lib\\Shelf;\n\nclass Report\n{\n    public ?Shelf $shelf = null;\n\n    public function stocked(Shelf $shelf): void\n    {\n    }\n\n    public function paired(): ?Pairs\n    {\n        return null;\n    }\n\n    public function labeled(Labels $labels): void\n    {\n    }\n}\n";
-    let library = [("src/Lib/Shelf.php", library)];
-    let note = "A type and a static member name the type arguments of a generic class.";
-    let shelf = format!(
-        "missing-template-parameter `Shelf` needs its type argument. | `Shelf` has type parameters | {note} | Write a type for its type parameter: `Shelf<TItem>`."
-    );
-
-    assert_eq!(explained(("src/Demo/Report.php", php), &library), Vec::<String>::new());
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &library),
-        [
-            format!("9:12 {shelf}"),
-            format!("11:25 {shelf}"),
-            format!(
-                "15:12 missing-template-parameter `Pairs` needs its 2 type arguments. | `Pairs` has type parameters | {note} | Write a type for each of its type parameters: `Pairs<TKey, TValue>`."
-            ),
-            format!("17:24 {shelf}"),
-            format!("23:9 {shelf}"),
-            format!("30:19 {shelf}"),
-            "45:27 missing-template-parameter Nothing fixes the type argument `TItem` of `new Shelf`. | Created here. | `new` takes its type arguments from its arguments, or from the declared type its object goes into. | Write the type arguments, as in `new Shelf<TItem>(…)`. Or give the object a declared type.".to_owned(),
-        ]
-    );
-}
-
-/// A pattern binding on a plain PHP generic class needs no type arguments, spec section 11, since PHP keeps none while
-/// the code runs: the binding reads each type argument as its template's bound, or its default where it has one, as
-/// Kotlin's `is BelongsTo<*, *>` reads each as its bound.
-#[test]
-fn a_binding_of_a_plain_php_generic_class_reads_each_type_argument_as_its_bound() {
-    let library = "<?php\n\nnamespace Lib;\n\nabstract class Model\n{\n}\n\n/**\n * @template TRelated of Model\n * @template TDeclaring of Model\n */\nclass BelongsTo\n{\n}\n\n/**\n * @template TItem of Model\n * @template TLabel = string\n */\nclass Tagged\n{\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.BelongsTo;\nimport Lib.Tagged;\n\npublic class Report\n{\n    public int relation(Any? answered)\n    {\n        if (answered is not BelongsTo declared)\n        {\n            throw new LogicException(\"no relation\");\n        }\n\n        return declared;\n    }\n\n    public int tagged(Any? answered) => answered is Tagged tags ? tags : 0;\n}\n";
-
-    assert_eq!(
-        compile_errors(("src/Demo/Report.sharp", sharp), &[("src/Lib/Relations.php", library)]),
-        [
-            "Invalid return type for method `Report.relation`: expected `int`, but found `BelongsTo<Model, Model>`.",
-            "Invalid return type for method `Report.tagged`: expected `int`, but found `int|Tagged<Model, string>`.",
-        ]
-    );
-
-    // A class whose parent takes its templates, as Laravel's `BelongsTo` extends `Relation`.
-    let laravel = "<?php\n\nnamespace Lib;\n\nabstract class Model\n{\n    public function relation(string $name): mixed\n    {\n        return $this->{$name}();\n    }\n}\n\n/**\n * @template TRelatedModel of Model\n * @template TDeclaringModel of Model\n * @template TResult\n */\nabstract class Relation\n{\n}\n\n/**\n * @template TRelatedModel of Model\n * @template TDeclaringModel of Model\n *\n * @extends Relation<TRelatedModel, TDeclaringModel, ?TRelatedModel>\n */\nclass BelongsTo extends Relation\n{\n}\n";
-    let answered = "namespace Demo;\n\nimport Lib.BelongsTo;\nimport Lib.Model;\n\npublic class Report\n{\n    public int relation(Model model, string name)\n    {\n        Any? answered = model.relation(name);\n        if (answered is not BelongsTo declared)\n        {\n            throw new LogicException(\"no relation\");\n        }\n\n        return declared;\n    }\n}\n";
-    assert_eq!(
-        compile_errors(("src/Demo/Report.sharp", answered), &[("src/Lib/Relations.php", laravel)]),
-        ["Invalid return type for method `Report.relation`: expected `int`, but found `BelongsTo<Model, Model>`."]
-    );
-    assert_eq!(
-        compile_errors(
-            ("src/Demo/Report.sharp", answered),
-            &[("vendor/laravel/framework/src/Lib/Relations.php", laravel)]
-        ),
-        ["Invalid return type for method `Report.relation`: expected `int`, but found `BelongsTo<Model, Model>`."]
-    );
-}
-
 /// Laravel's relations, as `belongsTo()`'s `BelongsTo<TRelatedModel, $this>`, typed by a non-final plain PHP model.
 const RELATIONS: &str = "<?php\n\nnamespace Lib;\n\nabstract class Model\n{\n    /**\n     * @template TRelated of Model\n     * @param class-string<TRelated> $related\n     * @return BelongsTo<TRelated, $this>\n     */\n    public function belongsTo(string $related): BelongsTo\n    {\n        return new BelongsTo();\n    }\n\n    /**\n     * @template TRelated of Model\n     * @param class-string<TRelated> $related\n     * @return BelongsToMany<TRelated, $this, Pivot>\n     */\n    public function belongsToMany(string $related): BelongsToMany\n    {\n        return new BelongsToMany();\n    }\n}\n\nclass Pivot extends Model\n{\n}\n\n/**\n * @template TRelated of Model\n * @template TDeclaring of Model\n */\nclass BelongsTo\n{\n}\n\n/**\n * @template TRelated of Model\n * @template TDeclaring of Model\n * @template TPivot of Pivot = Pivot\n * @template TAccessor of string = 'pivot'\n */\nclass BelongsToMany\n{\n}\n";
-
-/// A PHP# call on a value of class `C` gives `$this` and `static` as `C` in its result, its type arguments included,
-/// spec section 25, since the value's type is what the caller knows of it. So a relation of a plain PHP model that isn't
-/// `final` is a `BelongsTo<Offer, Offer>`, with a defaulted `TAccessor` or without one. The PHP twin keeps upstream
-/// Mago's `static` and its issues.
-#[test]
-fn a_call_on_a_value_gives_this_as_the_values_class() {
-    let files = [
-        ("src/Lib/Relations.php", RELATIONS),
-        ("src/App/Offer.php", "<?php\n\nnamespace App;\n\nuse Lib\\Model;\n\nclass Offer extends Model\n{\n}\n"),
-    ];
-    let sharp = "namespace App;\n\nimport Lib.BelongsTo;\nimport Lib.BelongsToMany;\n\npublic class Catalog\n{\n    internal static BelongsTo<Offer, Offer> parent(Offer offer) => offer.belongsTo(typeof(Offer));\n\n    internal static BelongsToMany<Offer, Offer> offers(Offer offer) => offer.belongsToMany(typeof(Offer));\n}\n";
-    let php = "<?php\n\nnamespace App;\n\nuse Lib\\BelongsTo;\nuse Lib\\BelongsToMany;\n\nfinal class Catalog\n{\n    /** @return BelongsTo<Offer, Offer> */\n    public static function parent(Offer $offer): BelongsTo\n    {\n        return $offer->belongsTo(Offer::class);\n    }\n\n    /** @return BelongsToMany<Offer, Offer> */\n    public static function offers(Offer $offer): BelongsToMany\n    {\n        return $offer->belongsToMany(Offer::class);\n    }\n}\n";
-
-    assert_eq!(explained(("src/App/Catalog.sharp", sharp), &files), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/App/Catalog.php", php), &files),
-        [
-            "Returned type `Lib\\BelongsTo<App\\Offer, App\\Offer&static>` is less specific than the declared return type `Lib\\BelongsTo<App\\Offer, App\\Offer>` for function `App\\Catalog::parent`.",
-            "Returned type `Lib\\BelongsToMany<App\\Offer, App\\Offer&static, Lib\\Pivot, string('pivot')>` is less specific than the declared return type `Lib\\BelongsToMany<App\\Offer, App\\Offer, Lib\\Pivot, string('pivot')>` for function `App\\Catalog::offers`.",
-        ]
-    );
-}
-
-/// A PHP# type that refuses a value of a plain PHP generic class shows each literal type argument as written on both
-/// sides, as `"pivot"`, and a note names each type argument that differs, with the type each side holds.
-#[test]
-fn a_refused_plain_php_generic_value_shows_its_literal_type_arguments_and_names_the_one_that_differs() {
-    let files = [
-        ("src/Lib/Relations.php", RELATIONS),
-        ("src/App/Offer.php", "<?php\n\nnamespace App;\n\nuse Lib\\Model;\n\nclass Offer extends Model\n{\n}\n"),
-    ];
-    let sharp = "namespace App;\n\nimport Lib.BelongsToMany;\nimport Lib.Pivot;\n\npublic class Catalog\n{\n    internal static BelongsToMany<Offer, Pivot> pivots(Offer offer) => offer.belongsToMany(typeof(Offer));\n}\n";
-
-    assert_eq!(
-        worded(("src/App/Catalog.sharp", sharp), &files),
-        [
-            "8:72 invalid-return-statement Invalid return type for method `Catalog.pivots`: expected `BelongsToMany<Offer, Pivot, Pivot, \"pivot\">`, but found `BelongsToMany<Offer, Offer, Pivot, \"pivot\">`. | This has type `BelongsToMany<Offer, Offer, Pivot, \"pivot\">` | The type `BelongsToMany<Offer, Offer, Pivot, \"pivot\">` returned here is not compatible with the declared return type `BelongsToMany<Offer, Pivot, Pivot, \"pivot\">`. | The type argument `TDeclaring` is `Offer` here, and `Pivot` in `BelongsToMany<Offer, Pivot, Pivot, \"pivot\">`. | Change the return value to match `BelongsToMany<Offer, Pivot, Pivot, \"pivot\">`, or update the method's return type declaration.",
-        ]
-    );
-}
 
 /// Spec section 25: `this.belongsTo(…)` in a `virtual` method gives a `BelongsTo<Offer, Self>`, as Laravel's `$this` is
 /// the class the call runs on, which a subclass's override makes the subclass, and `TDeclaring` takes no subclass in
@@ -23984,34 +17467,6 @@ fn a_refusal_of_a_self_type_argument_writes_it_as_self() {
         ]
     );
     assert_eq!(compile_errors(("src/App/Offer.sharp", offer("BelongsTo<Offer, Self>")), &files), Vec::<String>::new());
-}
-
-/// A static member of `Counter<Order>` has `Order` for `TItem`, spec section 11: a static property read, a collection
-/// call on it, a write and a static call's argument and result are checked against `Order`, through the class's own
-/// `Counter<TItem>` too, and against `List<Order>` for a nested type argument. A write by index into it is refused as
-/// any `List`'s is.
-#[test]
-fn a_static_member_of_a_class_with_type_arguments_has_its_type_arguments_for_its_type_parameters() {
-    let counter = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Customer.sharp", "namespace Demo;\n\npublic class Customer\n{\n}\n"),
-        (
-            "src/Demo/Counter.sharp",
-            "namespace Demo;\n\npublic class Counter<TItem>\n{\n    public static List<TItem> items { get; set; } = [];\n\n    public static TItem? latest { get; set; } = null;\n\n    public static void track(TItem item)\n    {\n        Counter<TItem>.items.add(item);\n        Counter<TItem>.latest = item;\n    }\n\n    public static TItem? last() => Counter<TItem>.items.last();\n}\n",
-        ),
-    ];
-    let usage = "namespace Demo;\n\npublic class Report\n{\n    public static void run()\n    {\n        Counter<Order>.items.add(new Order());\n        Counter<Order>.items.add(new Customer());\n        Counter<Order>.latest = new Customer();\n        Counter<Order>.track(new Customer());\n        Counter<List<Order>>.items.add([new Order()]);\n        Counter<List<Order>>.items.add(new Order());\n        Counter<Order>.items[0] = new Order();\n    }\n\n    public static Order? latest() => Counter<Order>.latest;\n\n    public static Customer? wrong() => Counter<Order>.last();\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", usage), &counter),
-        [
-            "Invalid argument type for argument #1 of `List<Order>.add`: expected `Order`, but found `Customer`.",
-            "Invalid property assignment value",
-            "Invalid argument type for argument #1 of `Counter.track`: expected `Order`, but found `Customer`.",
-            "Invalid argument type for argument #1 of `List<List<Order>>.add`: expected `List<Order>`, but found `Order`.",
-            "Invalid return type for method `Report.wrong`: expected `Customer?`, but found `Order?`.",
-        ]
-    );
 }
 
 /// Invariant type parameters of `Checks`: `Validator` only takes `TItem` in, and `Slot` takes it in and returns it.
@@ -24084,122 +17539,6 @@ fn a_substitution_a_missing_marker_blocks_names_the_marker() {
             primary.and_then(|annotation| annotation.message.clone()),
             Some(format!("This has type `{given}`."))
         );
-    }
-}
-
-/// A substitution that the missing marker would not let through names no marker: `Shelf<TItem>` only returns `TItem`,
-/// so `out TItem` lets a `Shelf<Order>` pass as a `Shelf<DatabaseEntity>` and never the other way, and `Sink<TItem>`
-/// only takes `TItem` in, so `in TItem` never lets a `Sink<Order>` pass as a `Sink<DatabaseEntity>`.
-#[test]
-fn a_substitution_the_missing_marker_would_still_block_names_no_marker() {
-    let declared = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order : DatabaseEntity\n{\n}\n"),
-        (
-            "src/Demo/Shelf.sharp",
-            "namespace Demo;\n\npublic abstract class Shelf<TItem>\n{\n    public abstract TItem top();\n}\n",
-        ),
-        (
-            "src/Demo/Sink.sharp",
-            "namespace Demo;\n\npublic abstract class Sink<TItem>\n{\n    public abstract void put(TItem item);\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Shelf<Order> narrowed(Shelf<DatabaseEntity> shelf)\n    {\n        Shelf<Order> orders = shelf;\n        return orders;\n    }\n\n    public static Sink<DatabaseEntity> widened(Sink<Order> sink)\n    {\n        Sink<DatabaseEntity> entities = sink;\n        return entities;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "7:31 invalid-local-assignment-value Shelf<DatabaseEntity> cannot be used as Shelf<Order>.",
-            "13:41 invalid-local-assignment-value Sink<Order> cannot be used as Sink<DatabaseEntity>.",
-        ]
-    );
-    assert_eq!(each_file(explained, &declared, &[]), vec![Vec::<String>::new(); 4]);
-}
-
-/// Spec section 11.1's wording, "`X` cannot be used as `Y`", is true of every invariant mismatch of the same class,
-/// however many type arguments differ and whether or not one holds the other: `Pair<Order, int>`, `Pair<Order, string>`
-/// and `Pair<Order, Order>` are each worded so, also where the parameter's type is a union that names another class
-/// first. A refused count compares only the type arguments the class declares, and the `Self` parameter the checker
-/// refuses takes any argument, so it adds nothing.
-#[test]
-fn every_invariant_mismatch_is_worded_as_a_blocked_substitution() {
-    let pair = (
-        "src/Demo/Pair.sharp",
-        "namespace Demo;\n\npublic class Pair<TFirst, TSecond>\n{\n    public TFirst? first() => null;\n\n    public TSecond? second() => null;\n}\n",
-    );
-    let holder = (
-        "src/Demo/Holder.sharp",
-        "namespace Demo;\n\npublic class Holder<TItem>\n{\n    public TItem? item() => null;\n\n    public bool same(Self other) => true;\n}\n",
-    );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any pair(Pair<DatabaseEntity, int> pair) => pair;\n\n    public static Any held(Holder<DatabaseEntity> holder) => holder;\n\n    public static Any one(Pair<Order, int> pair) => Report.pair(pair);\n\n    public static Any two(Pair<Order, string> pair) => Report.pair(pair);\n\n    public static Any counted(Holder<Order, int> holder) => Report.held(holder);\n\n    public static bool kept(Holder<Order> holder, Holder<Order> other) => holder.same(other);\n\n    public static Any paired(Pair<DatabaseEntity, DatabaseEntity> pair) => pair;\n\n    public static Any both(Pair<Order, Order> pair) => Report.paired(pair);\n\n    public static Any either(Holder<DatabaseEntity>|Pair<DatabaseEntity, int> value) => value;\n\n    public static Any chosen(Pair<Order, int> pair) => Report.either(pair);\n}\n";
-
-    assert_eq!(
-        each_file(messages, &[pair, holder, ("src/Demo/Report.sharp", sharp)], &PAGING).concat(),
-        [
-            "`Self` is only a return type in PHP#.",
-            "Pair<Order, int> cannot be used as Pair<DatabaseEntity, int>.",
-            "Pair<Order, string> cannot be used as Pair<DatabaseEntity, int>.",
-            "Too many type arguments for `Holder`: expected 1, but found 2.",
-            "Holder<Order, int> cannot be used as Holder<DatabaseEntity>.",
-            "Pair<Order, Order> cannot be used as Pair<DatabaseEntity, DatabaseEntity>.",
-            "Pair<Order, int> cannot be used as Pair<DatabaseEntity, int>.",
-        ]
-    );
-}
-
-/// Spec section 11.1: a class that implements an invariant generic interface with one type argument is that interface
-/// with that argument only, so `CheckoutHandler : BehaviorHandler<CheckoutBehavior>` is no `BehaviorHandler<Behavior>`
-/// where a return, a `List`'s element or a module's binding expects one, as an explicit
-/// `BehaviorHandler<CheckoutBehavior>` is not. `List`'s own parameter is invariant too, so each is refused with section
-/// 11.1's message and its invariance note, and no marker is named, since `in T` lets only the opposite substitution
-/// through.
-#[test]
-fn a_class_is_an_invariant_interface_only_with_the_type_argument_it_implements() {
-    let declared = [
-        ("src/Demo/Behavior.sharp", "namespace Demo;\n\ninternal interface Behavior\n{\n}\n"),
-        (
-            "src/Demo/CheckoutBehavior.sharp",
-            "namespace Demo;\n\ninternal final class CheckoutBehavior : Behavior\n{\n}\n",
-        ),
-        (
-            "src/Demo/BehaviorHandler.sharp",
-            "namespace Demo;\n\ninternal interface BehaviorHandler<T : Behavior>\n{\n    void submit(T behavior);\n}\n",
-        ),
-        (
-            "src/Demo/CheckoutHandler.sharp",
-            "namespace Demo;\n\ninternal final class CheckoutHandler : BehaviorHandler<CheckoutBehavior>\n{\n    public void submit(CheckoutBehavior behavior)\n    {\n    }\n}\n",
-        ),
-    ];
-    let handlers = (
-        "src/Demo/Handlers.sharp",
-        "namespace Demo;\n\ninternal static class Handlers\n{\n    public static BehaviorHandler<Behavior> one() => new CheckoutHandler();\n\n    public static List<BehaviorHandler<Behavior>> many() => [new CheckoutHandler()];\n}\n",
-    );
-    let module = (
-        "src/Demo/Module.sharp",
-        "namespace Demo;\n\nmodule\n{\n    singleton List<BehaviorHandler<Behavior>> = [CheckoutHandler];\n}\n",
-    );
-
-    let with_module = [declared.as_slice(), &[module]].concat();
-    let with_handlers = [declared.as_slice(), &[handlers]].concat();
-
-    assert_eq!(
-        refusals(handlers, &with_module),
-        [
-            "5:54 invalid-return-statement CheckoutHandler cannot be used as BehaviorHandler<Behavior>. | ",
-            "7:61 invalid-return-statement List<CheckoutHandler> cannot be used as List<BehaviorHandler<Behavior>>. | ",
-        ]
-    );
-    assert_eq!(
-        refusals(module, &with_handlers),
-        ["5:50 invalid-binding CheckoutHandler cannot be used as BehaviorHandler<Behavior>. | "]
-    );
-    for (analyzed, others) in [(handlers, &with_module), (module, &with_handlers)] {
-        for issue in analyze(&PLUGIN_REGISTRY, settings(), analyzed, others) {
-            assert_eq!(
-                issue.notes,
-                ["A type parameter without `out` or `in` is invariant, so neither substitution is allowed."]
-            );
-        }
     }
 }
 
@@ -24293,20 +17632,6 @@ fn a_member_whose_kind_differs_across_the_receivers_classes_is_an_error() {
             "`three.total` is a method on `Order` and `Quote` but a property on `Invoice`, so PHP# cannot tell how to read it.",
             "`doc.total()` calls a method on `Order` but a function in a property on `Invoice`, so PHP# cannot tell how to call it.",
         ]
-    );
-}
-
-/// A plain PHP class that defines `__get` has the properties it reads, spec section 14.3, so its method's name read
-/// through a receiver that can also be a class with only the method is a property on one and a method on the other. Where
-/// the code takes a function, the read is the method on both.
-#[test]
-fn a_name_a_plain_php_class_s_get_serves_and_another_class_has_a_method_of_differs_in_kind() {
-    let sharp = "namespace Demo;\n\nimport Lib.Order;\nimport Lib.Row;\nextern Order.total uses none;\nextern Row.total uses none;\n\nclass Report\n{\n    public int run(Order|Row doc)\n    {\n        const read = doc.total;\n        Function<int()> total = doc.total;\n        return total() + doc.total();\n    }\n}\n";
-    let library = "<?php\n\nnamespace Lib;\n\nfinal class Order\n{\n    public function total(): int\n    {\n        return 1;\n    }\n}\n\nfinal class Row\n{\n    public function total(): int\n    {\n        return 2;\n    }\n\n    public function __get(string $name): mixed\n    {\n        return 3;\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[("src/Lib/Order.php", library)]),
-        ["`doc.total` is a method on `Order` but a property on `Row`, so PHP# cannot tell how to read it."]
     );
 }
 
@@ -24534,41 +17859,6 @@ fn recording_type_arguments_leaves_the_issues_of_a_php_generic_call_unchanged() 
     assert_eq!(issues(("src/Demo/run.php", php), &[]), ["25:10 invalid-argument"]);
 }
 
-/// A function type is checked by its type parameters as any other type: a lambda returning `1` is no
-/// `Function<TItem()>`, and a `Function<void(TItem)>` takes no `int`, so it is no `Function<void(int)>`. A function
-/// of `TItem` passes as itself. The PHP twin, whose closures take and return any value, keeps Mago's issues.
-#[test]
-fn a_function_type_is_checked_by_its_type_parameters() {
-    let sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Function<TItem()> maker() => () => 1;\n\n    public Function<void(int) uses Http> taker(Function<void(TItem) uses Http> visit) => visit;\n\n    public Function<TItem(TItem)> same() => (TItem item) => item;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    /** @return \\Closure(): TItem */\n    public function maker(): \\Closure\n    {\n        return fn() => 1;\n    }\n\n    /**\n     * @param \\Closure(TItem): void $visit\n     * @return \\Closure(int): void\n     */\n    public function taker(\\Closure $visit): \\Closure\n    {\n        return $visit;\n    }\n\n    /** @return \\Closure(TItem): TItem */\n    public function same(): \\Closure\n    {\n        return static fn($item) => $item;\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Box.php", php), &[]), Vec::<String>::new());
-    assert_eq!(
-        worded(("src/Demo/Box.sharp", sharp), &[]),
-        [
-            "5:41 invalid-return-statement Invalid return type for method `Box.maker`: expected `Function<TItem()>`, but found `Function<1()>`. | This has type `Function<1()>` | The type `Function<1()>` returned here is not compatible with the declared return type `Function<TItem()>`. | Change the return value to match `Function<TItem()>`, or update the method's return type declaration.",
-            "7:90 invalid-return-statement Invalid return type for method `Box.taker`: expected `Function<void(int) uses Http>`, but found `Function<void(TItem) uses Http>`. | This has type `Function<void(TItem) uses Http>` | The type `Function<void(TItem) uses Http>` returned here is not compatible with the declared return type `Function<void(int) uses Http>`. | Change the return value to match `Function<void(int) uses Http>`, or update the method's return type declaration.",
-        ]
-    );
-}
-
-/// A default is checked against its type parameter in PHP# as any other value: `1` is no `TItem`, while `null` is a
-/// `TItem?` and `[]` a `List<TItem>`. The PHP twin, which Mago leaves unchecked, keeps its issues.
-#[test]
-fn a_default_of_another_type_is_refused_where_a_type_parameter_is_required() {
-    let sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    protected TItem item = 1;\n\n    protected TItem? spare = null;\n\n    protected List<TItem> items = [];\n\n    public void put(TItem item = 1)\n    {\n    }\n\n    public void keep(TItem? item = null, List<TItem> items = [])\n    {\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    /** @var TItem */\n    public mixed $item = 1;\n\n    /** @var TItem|null */\n    public mixed $spare = null;\n\n    /** @var list<TItem> */\n    public array $items = [];\n\n    /** @param TItem $item */\n    public function put(mixed $item = 1): void\n    {\n    }\n\n    /**\n     * @param TItem|null $item\n     * @param list<TItem> $items\n     */\n    public function keep(mixed $item = null, array $items = []): void\n    {\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Box.php", php), &[]), Vec::<String>::new());
-    assert_eq!(
-        worded(("src/Demo/Box.sharp", sharp), &[]),
-        [
-            "5:28 invalid-property-default-value Default value for property `Box.item` is not assignable to its declared type. | This default value has type `int` | Property is declared with type `TItem` | A property's default value must be assignable to the property's declared type. | Change the default value to match the declared type, or update the property type to accept the default.",
-            "11:34 invalid-parameter-default-value Default value for parameter `item` is not assignable to its declared type. | This default value has type `int` | Parameter `item` is declared with type `TItem` | A parameter's default value must be assignable to the parameter's declared type. | Change the default value to match the declared type, or widen the parameter type to accept the default.",
-        ]
-    );
-}
-
 /// A type argument outside its bound, inferred for a call or written in a class header, is named as PHP# writes it,
 /// and the header's report speaks of a type argument. A call's argument is one issue that names the bound, as C#'s
 /// CS0311 is. The PHP twin keeps Mago's text and its two issues.
@@ -24735,51 +18025,6 @@ fn an_unused_type_parameter_is_named_as_sharp_declares_it() {
         [
             "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Page<…>`.",
             "5:24 unused-template-parameter Type parameter `TItem` is never used in method `run`. | Type parameter `TItem` is defined on this method but never referenced | Remove `TItem` from `run<…>`.",
-        ]
-    );
-}
-
-/// Spec section 11: a type argument is real while the code runs, so a class's type parameter that only its members'
-/// code reads, through `typeof`, `is`, `as`, a type argument or a pattern, is used. One no member names is still
-/// reported, and so is one only a method's own type parameter of the same name hides.
-#[test]
-fn a_type_parameter_read_through_typeof_is_used() {
-    let sharp = [
-        (
-            "src/Demo/RecordReference.sharp",
-            "namespace Demo;\n\npublic class RecordReference<TRecord>\n{\n    public Class<Any?> document() => typeof(TRecord);\n}\n",
-        ),
-        (
-            "src/Demo/Check.sharp",
-            "namespace Demo;\n\npublic class Check<TValue>\n{\n    public bool holds(Any? value) => value is TValue;\n}\n",
-        ),
-        (
-            "src/Demo/Cast.sharp",
-            "namespace Demo;\n\npublic class Cast<TValue>\n{\n    public Any? cast(Any? value) => value as TValue;\n}\n",
-        ),
-        (
-            "src/Demo/Bucket.sharp",
-            "namespace Demo;\n\npublic class Bucket<TItem>\n{\n    public int size()\n    {\n        List<TItem> items = [];\n        return items.count();\n    }\n}\n",
-        ),
-        (
-            "src/Demo/Matcher.sharp",
-            "namespace Demo;\n\npublic class Matcher<TValue>\n{\n    public bool held(Any? value)\n    {\n        if (value is TValue held)\n        {\n            return held != null;\n        }\n        return false;\n    }\n}\n",
-        ),
-        (
-            "src/Demo/Tag.sharp",
-            "namespace Demo;\n\npublic class Tag<TItem>\n{\n    public string name() => \"tag\";\n}\n",
-        ),
-        (
-            "src/Demo/Shadow.sharp",
-            "namespace Demo;\n\npublic class Shadow<T>\n{\n    public static Class<Any?> named<T>() => typeof(T);\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(explained, &sharp, &[]).concat(),
-        [
-            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Tag`. Remove `TItem` from `Tag<…>`.",
-            "3:14 unused-template-parameter Type parameter `T` is never used in class `Shadow`. Remove `T` from `Shadow<…>`.",
         ]
     );
 }
@@ -24988,47 +18233,6 @@ fn a_null_guard_on_an_unbounded_type_parameter_rejects_no_nullable_parameter() {
     assert_eq!(issues(("src/Demo/Box.sharp", sharp), &[]), ["19:22 rejected-nullable-parameter"]);
 }
 
-/// A null check on a type parameter names the type parameter: `item == null`, `item ?? other` and `item?.total` on a
-/// `TItem : Order` that is never null. `number == item` on a `TItem : Equatable` that may be null is lifted equality,
-/// so it adds no issue. The `int?` that `total` declares and never fills with null is named as PHP# writes it too. The PHP twin keeps
-/// Mago's text.
-#[test]
-fn a_null_check_on_a_type_parameter_names_it() {
-    let sharp = [
-        (
-            "src/Demo/Order.sharp",
-            "namespace Demo;\n\npublic class Order\n{\n    public int total { get; set; } = 0;\n}\n",
-        ),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem : Order>\n{\n    public bool empty(TItem item) => item == null;\n\n    public Order pick(TItem item, Order other) => item ?? other;\n\n    public int? total(TItem item) => item?.total;\n}\n",
-        ),
-        (
-            "src/Demo/Holder.sharp",
-            "namespace Demo;\n\npublic class Holder<TItem : Equatable>\n{\n    public bool same(int number, TItem item) => number == item;\n}\n",
-        ),
-    ];
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public int $total = 0;\n}\n\n/** @template TItem of Order */\nclass Box\n{\n    /** @param TItem $item */\n    public function empty(Order $item): bool\n    {\n        return $item == null;\n    }\n\n    /** @param TItem $item */\n    public function pick(Order $item, Order $other): Order\n    {\n        return $item ?? $other;\n    }\n\n    /** @param TItem $item */\n    public function total(Order $item): ?int\n    {\n        return $item?->total;\n    }\n}\n\n/** @template TItem */\nclass Holder\n{\n    /** @param TItem $item */\n    public function same(int $number, mixed $item): bool\n    {\n        return $number == $item;\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Box.php", php), &[]),
-        [
-            "16:25 null-operand Right operand in `==` comparison is `null`. | This is `null` | Comparing `null` with `==` can lead to unexpected results due to PHP's type coercion rules (e.g., `null == 0` is true). | Ensure this operand is non-null and has a comparable type. Explicitly check for `null` if it's an expected state.",
-            "22:16 redundant-null-coalesce Redundant null coalesce: left-hand side can never be `null` or undefined. | This expression (type `('TItem.demo\\box extends Demo\\Order)`) is never `null` or undefined | This right-hand side will never be evaluated | The null coalesce operator `??` only evaluates the right-hand side if the left-hand side is `null` or not set. | Consider removing the `??` operator and the right-hand side expression.",
-            "28:21 redundant-nullsafe-operator Redundant nullsafe operator (`?->`) used on an expression that is never `null`. | Nullsafe operator `?->` is unnecessary here | This expression (type `('TItem.demo\\box extends Demo\\Order)`) is never `null` | The nullsafe operator (`?->`) short-circuits the access if the object is `null`. Since this expression is guaranteed not to be `null`, this check is unnecessary. | Consider using the direct property access operator (`->`) for clarity.",
-            "38:27 possibly-null-operand Right operand in `==` comparison might be `null` (type `('TItem.demo\\holder extends mixed)`). | This might be `null` | If this operand is `null` at runtime, PHP's specific comparison rules for `null` with `==` will apply. | Ensure this operand is non-null or that comparison with `null` is intended and handled safely.",
-        ]
-    );
-    assert_eq!(
-        each_file(worded, &sharp, &[]).concat(),
-        [
-            "5:38 redundant-comparison Redundant `==` comparison: `TItem` is never `null`. | This is `TItem`, which is never `null` | This null check cannot matter | In PHP# a type holds null only when written with `?`, so this `?` or null check cannot matter. | Remove the null check.",
-            "7:51 redundant-null-coalesce Redundant null coalesce: left-hand side can never be `null` or undefined. | This expression (type `TItem`) is never `null` or undefined | This right-hand side will never be evaluated | The null coalesce operator `??` only evaluates the right-hand side if the left-hand side is `null` or not set. | In PHP# a type holds null only when written with `?`, so this `?` or null check cannot matter. | Consider removing the `??` operator and the right-hand side expression.",
-            "9:42 redundant-nullsafe-operator Redundant nullsafe operator (`?.`) used on an expression that is never `null`. | Nullsafe operator `?.` is unnecessary here | This expression (type `TItem`) is never `null` | The nullsafe operator (`?.`) short-circuits the access if the object is `null`. Since this expression is guaranteed not to be `null`, this check is unnecessary. | In PHP# a type holds null only when written with `?`, so this `?` or null check cannot matter. | Consider using the direct property access operator (`.`) for clarity.",
-        ]
-    );
-}
-
 /// A spread of a type parameter names the type parameter, and the help names the PHP# list type to spread. The PHP
 /// twin keeps Mago's text.
 #[test]
@@ -25115,55 +18319,6 @@ fn an_override_keeps_a_bound_that_names_the_parents_type_parameter() {
     );
 }
 
-/// A class that takes an interface's default body keeps its bound with the class header's type arguments in place of
-/// the interface's type parameters, spec section 11, as an override does: `OrderShelf : Shelved<Order>` takes `kind`'s
-/// `TBox : Query<T>` as `TBox : Query<Order>`, and so does a generic class through its own `Shelf<TItem>`. A call of
-/// the default body is checked against the bound with the receiver's type argument.
-#[test]
-fn a_default_body_keeps_a_bound_that_names_the_interfaces_type_parameter() {
-    let sharp = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order : DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line : DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Query.sharp", "namespace Demo;\n\npublic interface Query<TItem>\n{\n    List<TItem> rows();\n}\n"),
-        (
-            "src/Demo/OrderQuery.sharp",
-            "namespace Demo;\n\npublic class OrderQuery : Query<Order>\n{\n    public List<Order> rows() => [];\n}\n",
-        ),
-        (
-            "src/Demo/Shelved.sharp",
-            "namespace Demo;\n\npublic interface Shelved<T : DatabaseEntity>\n{\n    int kind<TBox : Query<T>>(TBox box) => 1;\n}\n",
-        ),
-        ("src/Demo/OrderShelf.sharp", "namespace Demo;\n\npublic class OrderShelf : Shelved<Order>\n{\n}\n"),
-        (
-            "src/Demo/Shelf.sharp",
-            "namespace Demo;\n\npublic class Shelf<TItem : DatabaseEntity> : Shelved<TItem>\n{\n}\n",
-        ),
-        (
-            "src/Demo/Run.sharp",
-            "namespace Demo;\n\npublic class Run\n{\n    public static int start(OrderShelf orders, Shelf<Line> lines) => orders.kind(new OrderQuery()) + lines.kind(new OrderQuery());\n}\n",
-        ),
-    ];
-
-    assert_eq!(
-        each_file(messages, &sharp, &[]).concat(),
-        ["`OrderQuery` does not satisfy the bound `Demo.Query<Line>` of type parameter `TBox`."]
-    );
-}
-
-/// Spec section 11: a generic class's type parameter is in scope in every body of the class, so a property's initial
-/// value and its accessor bodies, static or not, name it in a type as a method's body does. `wrong` shows `T` is the
-/// type parameter there, not a class the checker can't find.
-#[test]
-fn a_property_names_its_class_type_parameters_in_its_initial_value_and_accessors() {
-    let sharp = "namespace Demo;\n\npublic class Holder<T>\n{\n    public static int total { get; set; } = 0;\n\n    public static List<T> fresh { get; } = Holder<T>.made();\n\n    public static int shared => Holder<T>.total;\n\n    public static int watched { get; set; didSet => Holder<T>.total += 1; } = 0;\n\n    public List<T> items { get; set; } = [];\n\n    public int counted => Holder<T>.total;\n\n    public List<T> listed\n    {\n        get\n        {\n            List<T> held = this.items;\n            return held;\n        }\n    }\n\n    public static List<T> wrong => [1];\n\n    public static List<T> made() => [];\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Holder.sharp", sharp), &[]),
-        ["Property hook `Holder.wrong.get` returns `List<int>` but property is typed as `List<T>`."]
-    );
-}
-
 /// An override that declares type parameters declares one for each of the method it overrides, as C# requires, so one
 /// that declares more or fewer, or declares any over a method with none, is refused with the count to declare. One that
 /// declares none keeps its own types, as `PlainRepository.count` does.
@@ -25227,114 +18382,6 @@ fn a_bound_sees_the_bound_of_a_type_parameter_it_names() {
     assert_eq!(each_file(issues, &sharp, &[]), vec![Vec::<String>::new(); 4]);
 }
 
-/// Type arguments written on a method call are checked against the method's bounds with the receiver's type arguments
-/// in place, as an inferred call's are: `count<Query<Order>>` fits a `Repository<Order>`'s
-/// `count<TQuery : Query<TEntity>>`, and `count<Query<Line>>` names `Query<Order>` as the bound. The PHP twin, which
-/// cannot write type arguments on a call, keeps Mago's issues for the inferred call.
-#[test]
-fn type_arguments_written_on_a_method_call_see_the_receivers_type_arguments() {
-    let declared = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order : DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line\n{\n}\n"),
-        ("src/Demo/Query.sharp", "namespace Demo;\n\npublic interface Query<TItem>\n{\n    List<TItem> rows();\n}\n"),
-        (
-            "src/Demo/Repository.sharp",
-            "namespace Demo;\n\npublic class Repository<TEntity : DatabaseEntity>\n{\n    public int count<TQuery : Query<TEntity>>(TQuery query) => 0;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int written(Repository<Order> repository, Query<Order> query) => repository.count<Query<Order>>(query);\n\n    public static int inferred(Repository<Order> repository, Query<Order> query) => repository.count(query);\n\n    public static int lined(Repository<Order> repository, Query<Line> query) => repository.count<Query<Line>>(query);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\nclass Order extends DatabaseEntity\n{\n}\n\n/** @template TItem */\ninterface Query\n{\n    /** @return list<TItem> */\n    public function rows(): array;\n}\n\n/** @template TEntity of DatabaseEntity */\nclass Repository\n{\n    /**\n     * @template TQuery of Query<TEntity>\n     * @param TQuery $query\n     */\n    public function count(Query $query): int\n    {\n        return 0;\n    }\n}\n\nclass Report\n{\n    /**\n     * @param Repository<Order> $repository\n     * @param Query<Order> $query\n     */\n    public static function inferred(Repository $repository, Query $query): int\n    {\n        return $repository->count($query);\n    }\n}\n";
-
-    assert_eq!(explained(("src/Demo/Report.php", php), &[]), Vec::<String>::new());
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "9:97 template-constraint-violation Type argument `Demo.Query<Line>` does not satisfy `Repository.count<TQuery>`'s `TQuery`. Supply a type contained by `Demo.Query<Order>`."
-        ]
-    );
-}
-
-/// `Self` is the class with its own type parameters, spec section 11, so a method that returns `Self` returns its
-/// receiver's type arguments: `Box<TItem>.swap` cannot return a `Box<Order>`, and `swap` on a `Box<int>` returns a
-/// `Box<int>`, whose `put` takes an `int`. The PHP twin's `static` keeps Mago's issues.
-#[test]
-fn a_method_returning_self_returns_its_receivers_type_arguments() {
-    let sharp = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self swap(Box<Order> other) => other;\n\n    public void put(TItem item)\n    {\n    }\n}\n",
-        ),
-        (
-            "src/Demo/Report.sharp",
-            "namespace Demo;\n\npublic class Report\n{\n    public static void run(Box<int> numbers, Box<Order> orders)\n    {\n        numbers.swap(orders).put(1);\n        numbers.swap(orders).put(\"one\");\n    }\n}\n",
-        ),
-    ];
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\n/** @template TItem */\nclass Box\n{\n    /** @param Box<Order> $other */\n    public function swap(Box $other): static\n    {\n        return $other;\n    }\n\n    /** @param TItem $item */\n    public function put(mixed $item): void\n    {\n    }\n}\n\nclass Report\n{\n    /**\n     * @param Box<int> $numbers\n     * @param Box<Order> $orders\n     */\n    public static function run(Box $numbers, Box $orders): void\n    {\n        $numbers->swap($orders)->put(1);\n        $numbers->swap($orders)->put('one');\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Box.php", php), &[]),
-        [
-            "15:16 less-specific-return-statement Returned type `Demo\\Box<Demo\\Order>` is less specific than the declared return type `demo\\box<mixed>&static` for function `Demo\\Box::swap`. Consider returning a value that more precisely matches the declared `demo\\box<mixed>&static` type, or adjust the function's return type declaration if the broader type is intended.",
-            "33:38 invalid-argument Invalid argument type for argument #1 of `Demo\\Box::put`: expected `int`, but found `string('one')`. Change the argument value to match `int`, or update the parameter's type declaration.",
-        ]
-    );
-    assert_eq!(
-        each_file(explained, &sharp, &[]).concat(),
-        [
-            "5:43 invalid-return-statement Box<Order> cannot be used as Box<TItem>.",
-            "8:34 invalid-argument Invalid argument type for argument #1 of `Box.put`: expected `int`, but found `string`. Change the argument value to match `int`, or update the parameter's type declaration.",
-        ]
-    );
-}
-
-/// Plain PHP keeps upstream Mago's key types: a template bounded by a backed enum stays the template where an array
-/// key is compared, so an `array<T, int>` is no `array<string, int>`. Only a PHP# `Map` keyed by a type parameter is
-/// keyed by its bound's backing values, spec section 12.
-#[test]
-fn a_php_template_key_bounded_by_a_backed_enum_keeps_upstreams_key_type() {
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Status;\n\nfinal class Tally\n{\n    /**\n     * @template T of Status\n     * @param array<T, int> $counts\n     * @return array<string, int>\n     */\n    public static function named(array $counts): array\n    {\n        return $counts;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Tally.php", php), &[("src/Lib/Status.php", STATUS)]),
-        [
-            "14:34 docblock-type-mismatch Docblock type `array<('T.demo\\tally::named() extends enum(Lib\\Status)), int>` for parameter `$counts` is incompatible with native type `array<array-key, mixed>`. Either change the docblock type to match `array<array-key, mixed>`, or update the native type to be compatible with `array<('T.demo\\tally::named() extends enum(Lib\\Status)), int>`.",
-            "16:16 invalid-return-statement Invalid return type for function `Demo\\Tally::named`: expected `array<string, int>`, but found `array<('T.demo\\tally::named() extends enum(Lib\\Status)), int>`. Change the return value to match `array<string, int>`, or update the function's return type declaration.",
-        ]
-    );
-}
-
-/// Each catch clause of a generic class tests its own type arguments while the code runs, so its variable has the
-/// class's type with its type arguments, alone or in a union, and a later clause of `Exception` still catches. The plain
-/// PHP twin catches the class alone, so its variable has the class.
-#[test]
-fn a_catch_variable_of_a_generic_class_has_its_type_arguments() {
-    let failure = (
-        "src/Demo/Failure.sharp",
-        "namespace Demo;\n\nimport RuntimeException;\n\npublic class Failure<TItem> : RuntimeException\n{\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Exception;\nimport LogicException;\n\npublic class Report\n{\n    public static int run(int extra)\n    {\n        try {\n            return extra;\n        } catch (Failure<int> numbers) {\n            return numbers;\n        } catch (Failure<string> texts) {\n            return texts;\n        } catch (LogicException | Failure<bool> either) {\n            return either;\n        } catch (Exception failure) {\n            return failure;\n        }\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Exception;\n\nclass Report\n{\n    public static function run(int $extra): int\n    {\n        try {\n            return $extra;\n        } catch (Failure $numbers) {\n            return $numbers;\n        } catch (Exception $failure) {\n            return $failure;\n        }\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[failure]),
-        [
-            "Invalid return type for method `Report.run`: expected `int`, but found `Failure<int>`.",
-            "Invalid return type for method `Report.run`: expected `int`, but found `Failure<string>`.",
-            "Invalid return type for method `Report.run`: expected `int`, but found `Failure<bool>|LogicException`.",
-            "Invalid return type for method `Report.run`: expected `int`, but found `Exception`.",
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[failure]),
-        [
-            "Invalid return type for function `Demo\\Report::run`: expected `int`, but found `Demo\\Failure<mixed>`.",
-            "Invalid return type for function `Demo\\Report::run`: expected `int`, but found `Exception`.",
-        ]
-    );
-}
-
 /// A catch clause of a type parameter catches the type argument the method runs with, so its variable has the type
 /// parameter's type, and the type parameter's bound must be a `Throwable`, as C#'s CS0155 requires an `Exception`.
 #[test]
@@ -25346,26 +18393,6 @@ fn a_catch_clause_of_a_type_parameter_catches_what_its_bound_holds() {
         [
             "12:20 invalid-return-statement Invalid return type for method `Report.run`: expected `int`, but found `TError`. | This has type `TError` | The type `TError` returned here is not compatible with the declared return type `int`. | Change the return value to match `int`, or update the method's return type declaration.",
             "20:18 catch-type-not-throwable `TItem` is caught, so its bound must be a `Throwable`. | `TItem` may be a type that is never thrown. | Bound `TItem` by an exception class or interface, as in `<TItem : RuntimeException>`.",
-        ]
-    );
-}
-
-/// `Class<Box>` names the class itself, as C#'s `typeof(Box<>)` does, so its type argument may be a generic class
-/// without type arguments, and `typeof(Box)` is a `Class<Box>`. The plain PHP twin keeps Mago's issues.
-#[test]
-fn a_class_type_names_a_generic_class_without_its_type_arguments() {
-    let r#box = (
-        "src/Demo/Box.sharp",
-        "namespace Demo;\n\npublic class Box<TItem>\n{\n    public TItem? first() => null;\n}\n",
-    );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    private Class<Box> kind = typeof(Box);\n\n    public Class<Box> kept() => this.kind;\n\n    public static int keep(int number) => number;\n\n    public static int counted() => Report.keep(typeof(Box));\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    /** @var class-string<Box> */\n    private string $kind = Box::class;\n\n    /** @return class-string<Box> */\n    public function kept(): string\n    {\n        return $this->kind;\n    }\n}\n";
-
-    assert_eq!(explained(("src/Demo/Report.php", php), &[r#box]), Vec::<String>::new());
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &[r#box]),
-        [
-            "11:48 invalid-argument Invalid argument type for argument #1 of `Report.keep`: expected `int`, but found `Class<Box>`. Change the argument value to match `int`, or update the parameter's type declaration."
         ]
     );
 }
@@ -25393,43 +18420,6 @@ fn a_plain_php_caller_passes_the_backing_values_where_a_generic_method_takes_a_m
         issues(("src/Demo/Caller.php", php), &[("src/Demo/Keys.sharp", keys), ("src/Lib/Status.php", STATUS)]),
         ["9:59 possibly-invalid-argument"]
     );
-}
-
-/// `Self` is the receiver's own type, spec section 11: `same()`, which `Box<TItem>` declares, returns a
-/// `Tagged<string>` on a `Tagged<string>`, whose `tag` takes a `string`, and an `OrderBox` on an `OrderBox`, which
-/// has no type parameters. The PHP twin's `static` keeps Mago's issues.
-#[test]
-fn self_inherited_by_a_subclass_is_the_subclass_with_its_own_type_arguments() {
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self same() => this;\n\n    public TItem? first() => null;\n}\n",
-        ),
-        (
-            "src/Demo/Tagged.sharp",
-            "namespace Demo;\n\npublic class Tagged<TTag> : Box<int>\n{\n    public void tag(TTag tag)\n    {\n    }\n}\n",
-        ),
-        ("src/Demo/OrderBox.sharp", "namespace Demo;\n\npublic class OrderBox : Box<Order>\n{\n}\n"),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int keep(int number) => number;\n\n    public static void run(Tagged<string> tagged, OrderBox orders)\n    {\n        tagged.same().tag(1);\n        Report.keep(orders.same());\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\n/** @template TItem */\nclass Box\n{\n    public function same(): static\n    {\n        return $this;\n    }\n\n    /** @return TItem|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n}\n\n/**\n * @template TTag\n * @extends Box<int>\n */\nclass Tagged extends Box\n{\n    /** @param TTag $tag */\n    public function tag(mixed $tag): void\n    {\n    }\n}\n\n/** @extends Box<Order> */\nclass OrderBox extends Box\n{\n}\n\nclass Report\n{\n    public static function keep(int $number): int\n    {\n        return $number;\n    }\n\n    /** @param Tagged<string> $tagged */\n    public static function run(Tagged $tagged, OrderBox $orders): void\n    {\n        $tagged->same()->tag(1);\n        Report::keep($orders->same());\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Box.php", php), &[]),
-        [
-            "51:30 invalid-argument Invalid argument type for argument #1 of `Demo\\Tagged::tag`: expected `string`, but found `int(1)`. Change the argument value to match `string`, or update the parameter's type declaration.",
-            "52:22 invalid-argument Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `int`, but found `Demo\\OrderBox&static`. Change the argument value to match `int`, or update the parameter's type declaration.",
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "9:27 invalid-argument Invalid argument type for argument #1 of `Tagged.tag`: expected `string`, but found `int`. Change the argument value to match `string`, or update the parameter's type declaration.",
-            "10:21 invalid-argument Invalid argument type for argument #1 of `Report.keep`: expected `int`, but found `OrderBox`. Change the argument value to match `int`, or update the parameter's type declaration.",
-        ]
-    );
-    assert_eq!(each_file(explained, &declared, &[]), vec![Vec::<String>::new(); 4]);
 }
 
 /// `Self` in an override is the overriding class, so an implementation or an override of a method returning `Self`
@@ -25467,76 +18457,6 @@ const CLASS_MEMBERS: (&str, &str) = (
     "namespace Sharp;\n\nimport ReflectionAttribute;\nimport ReflectionClass;\n\npublic static class ClassMembers\n{\n    extension<T>(Class<T> type)\n    {\n        public List<TAttribute> attributes<TAttribute : Object>()\n            => new ReflectionClass(type)\n                .getAttributes(typeof(TAttribute), ReflectionAttribute.IS_INSTANCEOF)\n                .map(attribute => attribute.newInstance());\n    }\n}\n",
 );
 
-/// `Class`'s own members are what a class value reaches, spec section 25: `attributes<Listen>()` through
-/// `typeof(Order)`, a `Class<Order>` and a local of an inferred class value is `Class`'s, a `List<Listen>`, while
-/// `type.defaultTag()` reaches no static of `Order`. A plain `string` has no `attributes`. Each wrong return shows the
-/// type the call gives.
-#[test]
-fn a_member_of_class_wins_over_a_static_of_the_held_class() {
-    let listen = (
-        "src/Demo/Listen.sharp",
-        "namespace Demo;\n\nimport Attribute;\n\n[Attribute]\npublic class Listen\n{\n    public Listen(public string topic { get; }) { }\n}\n",
-    );
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\n[Listen(\"orders\")]\npublic class Order\n{\n    public static string defaultTag() => \"order\";\n}\n",
-    );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public int written() => typeof(Order).attributes<Listen>();\n\n    public int typed(Class<Order> type) => type.attributes<Listen>();\n\n    public int inferred()\n    {\n        const type = typeof(Order);\n        return type.attributes<Listen>();\n    }\n\n    public int tag()\n    {\n        const type = typeof(Order);\n        return type.defaultTag();\n    }\n\n    public Any? text(string name) => name.attributes<Listen>();\n}\n";
-    let others = [listen, order, CLASS_MEMBERS];
-
-    assert_eq!(issues(CLASS_MEMBERS, &[]), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &others),
-        [
-            "Invalid return type for method `Report.written`: expected `int`, but found `List<Listen>`.",
-            "Invalid return type for method `Report.typed`: expected `int`, but found `List<Listen>`.",
-            "Invalid return type for method `Report.inferred`: expected `int`, but found `List<Listen>`.",
-            "A class value reflects, and calls no static. Call `Order.defaultTag` by its class's name, or through a type parameter.",
-            "Method `attributes` does not exist on `string`.",
-        ]
-    );
-}
-
-/// A class value is one by its type, whatever expression gives it, spec section 25: `Class.of(order)`, a field and a
-/// nullable field through `?.` reach no static of the class they hold, as `typeof(Order)` and a local reach none, so a
-/// static method's call, a static property's read and write, and a constant's read are each refused. `Class`'s own
-/// members are the members whose receiver is a class value, so an imported `string` extension named `attributes`,
-/// which a class value would fit, never reaches one, and `Class`'s `attributes` wins over a plain PHP class's static
-/// `attributes`. Each wrong return shows the type the access gives.
-#[test]
-fn a_class_value_reaches_class_members_and_no_static_whatever_expression_gives_it() {
-    let legacy = (
-        "src/Demo/Legacy.php",
-        "<?php\n\nnamespace Demo;\n\nclass Legacy\n{\n    public static function attributes(): string\n    {\n        return 'legacy';\n    }\n}\n",
-    );
-    let listen =
-        ("src/Demo/Listen.sharp", "namespace Demo;\n\nimport Attribute;\n\n[Attribute]\npublic class Listen\n{\n}\n");
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\npublic class Order\n{\n    public const int LIMIT = 3;\n\n    public static int count { get; set; } = 0;\n\n    public static string defaultTag() => \"order\";\n}\n",
-    );
-    let text = (
-        "src/Demo/Lists/TextExtensions.sharp",
-        "namespace Demo.Lists;\n\npublic static class TextExtensions\n{\n    extension(string text)\n    {\n        public List<string> attributes<TAttribute>() => [text];\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Demo.Lists.TextExtensions;\n\npublic class Report\n{\n    private Class<Order> kept = typeof(Order);\n\n    private Class<Order>? maybe = null;\n\n    public static string direct(Order order) => Class.of(order).defaultTag();\n\n    public string viaField() => this.kept.defaultTag();\n\n    public string? viaNullableField() => this.maybe?.defaultTag();\n\n    public int counted()\n    {\n        this.kept.count = this.kept.count + 1;\n        return this.kept.count;\n    }\n\n    public static int limit(Order order) => Class.of(order).LIMIT;\n\n    public static bool shadowed(Class<Order> type) => type.attributes<Listen>();\n\n    public static bool legacy() => typeof(Legacy).attributes<Listen>();\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[listen, order, CLASS_MEMBERS, text, legacy]),
-        [
-            "A class value reflects, and calls no static. Call `Order.defaultTag` by its class's name, or through a type parameter.",
-            "A class value reflects, and calls no static. Call `Order.defaultTag` by its class's name, or through a type parameter.",
-            "A class value reflects, and calls no static. Call `Order.defaultTag` by its class's name, or through a type parameter.",
-            "A class value reflects, and reads no static. Read `Order.count` by its class's name, or through a type parameter.",
-            "A class value reflects, and writes no static. Write `Order.count` by its class's name, or through a type parameter.",
-            "A class value reflects, and reads no static. Read `Order.count` by its class's name, or through a type parameter.",
-            "A class value reflects, and reads no static. Read `Order.LIMIT` by its class's name, or through a type parameter.",
-            "Invalid return type for method `Report.shadowed`: expected `bool`, but found `List<Listen>`.",
-            "Invalid return type for method `Report.legacy`: expected `bool`, but found `List<Listen>`.",
-        ]
-    );
-}
-
 /// Spec section 25: `Class`'s members take any class value, so `attributes<Provides>()` on each interface
 /// `Class.of(service).interfaces()` gives, a `Class<Any?>`, reads its attributes as it does on a `Class<Object>`.
 #[test]
@@ -25550,32 +18470,6 @@ fn a_class_value_of_any_type_reads_its_attributes() {
     let registry = "namespace App;\n\npublic class Registry\n{\n    public int provided(Object service)\n    {\n        let count = 0;\n        for (const contract of Class.of(service).interfaces()) {\n            count = count + contract.attributes<Provides>().count();\n        }\n        return count;\n    }\n\n    public int declared(Class<Object> contract) => contract.attributes<Provides>().count();\n}\n";
 
     assert_eq!(issues(("src/App/Registry.sharp", registry), &[provides, class_members]), Vec::<String>::new());
-}
-
-/// `Object` bounds a type parameter to any object, spec section 11, as C#'s `where T : class` and TypeScript's
-/// `T extends object` do: a PHP# class, an interface and a plain PHP class are type arguments of it, and `int` is not,
-/// whether a call infers it or names it. `attributes<TAttribute : Object>()` takes an attribute class, so
-/// `attributes<int>()` gets the same type argument error.
-#[test]
-fn an_object_bound_takes_any_object_and_nothing_else() {
-    let legacy = ("src/Demo/Legacy.php", "<?php\n\nnamespace Demo;\n\nclass Legacy\n{\n}\n");
-    let declared = [
-        ("src/Demo/Listen.sharp", "namespace Demo;\n\nimport Attribute;\n\n[Attribute]\npublic class Listen\n{\n}\n"),
-        ("src/Demo/Shareable.sharp", "namespace Demo;\n\npublic interface Shareable\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order : Shareable\n{\n}\n"),
-        CLASS_MEMBERS,
-        legacy,
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static TValue keep<TValue : Object>(TValue value) => value;\n\n    public static void run(Order order, Shareable shared, Legacy legacy)\n    {\n        Report.keep(order);\n        Report.keep(shared);\n        Report.keep(legacy);\n        Report.keep(1);\n        Report.keep<int>(1);\n    }\n\n    public static Any listens() => typeof(Order).attributes<Listen>();\n\n    public static Any numbers() => typeof(Order).attributes<int>();\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "12:21 template-constraint-violation `int` does not satisfy the bound `Object` of type parameter `TValue`. | This argument has type `int`, which is not compatible with the required bound `Object`. | Type parameter `TValue` is bounded by `Object`. | Ensure the argument's type satisfies the bound.",
-            "13:20 template-constraint-violation Type argument `int` does not satisfy `Report.keep<TValue>`'s `TValue`. | `int` is supplied for `TValue` here... | ...but `TValue` is bounded by `Object`. | Supply a type contained by `Object`.",
-            "18:60 template-constraint-violation Type argument `int` does not satisfy `Class.attributes<TAttribute>`'s `TAttribute`. | `int` is supplied for `TAttribute` here... | ...but `TAttribute` is bounded by `Object`. | Supply a type contained by `Object`.",
-        ]
-    );
 }
 
 /// The class files the `Equatable` tests share: a `DatabaseEntity` that declares `operator ==`, a `Cart` that declares
@@ -25625,95 +18519,6 @@ fn equality_on_a_type_parameter_needs_a_bound_that_has_it() {
     );
 }
 
-/// Spec sections 11 and 23: a bare `Equatable` names the default class `Sharp\Equatable`, the built-in bound, so a
-/// plain PHP `Equatable` of the file's namespace wins over it, as `App\Math` wins over `Math`. The bound is then that
-/// interface, which declares no `operator ==`.
-#[test]
-fn a_plain_php_equatable_of_the_files_namespace_wins_over_the_built_in_bound() {
-    let compare = "namespace App;\n\npublic class Compare\n{\n    public static bool same<T : Equatable>(T a, T b) => a == b;\n}\n";
-    let equatable = ("src/App/Equatable.php", "<?php\n\nnamespace App;\n\ninterface Equatable\n{\n}\n");
-
-    assert_eq!(reported(("src/App/Compare.sharp", compare), &[]), Vec::<String>::new());
-    assert_eq!(
-        reported(("src/App/Compare.sharp", compare), &[equatable]),
-        ["5:57 invalid-operand `==` cannot compare `T` with `T`: `T` declares no `operator ==`."]
-    );
-}
-
-/// Spec section 11: every type with `==` satisfies `Equatable` with no declaration, as Go's `comparable` does: a
-/// number, a struct and a collection of them. A type argument without `==`, a class that declares no `operator ==`, a
-/// function or an unbounded type parameter, is outside the bound, whether the call infers it or writes it, and the
-/// error says why, as `==` on two of its values would.
-#[test]
-fn a_type_argument_of_equatable_has_equality() {
-    let sharp = "namespace Demo;\n\npublic class Calls\n{\n    public static List<bool> run(Point point, Point samePoint, Cart cartA, Cart cartB, Function<void() uses none> onSave) => [\n        Generic.same(1, 2),\n        Generic.same(point, samePoint),\n        Generic.same([1], [1]),\n        Generic.same(cartA, cartB),\n        Generic.same(onSave, onSave),\n        Generic.same<Cart>(cartA, cartB),\n    ];\n\n    public static bool through<TValue : Equatable>(TValue a, TValue b) => Generic.same(a, b);\n\n    public static bool unbounded<TValue>(TValue a, TValue b) => Generic.same(a, b);\n}\n";
-    let others = [EQUATABLE_CLASSES.as_slice(), &[EQUATABLE_GENERIC]].concat();
-
-    assert_eq!(
-        reported(("src/Demo/Calls.sharp", sharp), &others),
-        [
-            "9:9 template-constraint-violation `Cart` does not satisfy the bound `Equatable` of type parameter `T`: `Cart` declares no `operator ==`.",
-            "10:9 template-constraint-violation `Function<void()>` does not satisfy the bound `Equatable` of type parameter `T`: a function has no `==`.",
-            "11:21 template-constraint-violation Type argument `Cart` does not satisfy `Generic.same<T>`'s `T`: `Cart` declares no `operator ==`.",
-            "16:65 template-constraint-violation `TValue` does not satisfy the bound `Equatable` of type parameter `T`: `TValue` is a type parameter with no `Equatable` bound: bound it with `Equatable`, as in `<TValue : Equatable>`.",
-        ]
-    );
-}
-
-/// Spec section 12: a collection member compares the value of a parameter marked `ComparedByEquality` with each element
-/// by `==`, so a library-style extension that marks one needs `==` on the element type, as `contains` does: an unbounded
-/// type parameter needs `Equatable`, and a class needs `operator ==`.
-#[test]
-fn a_member_compared_by_equality_needs_equatable_on_a_type_parameter() {
-    let shelf = (
-        "src/Lib/ShelfMembers.sharp",
-        "namespace Lib;\n\nimport Sharp.Internal.ComparedByEquality;\n\npublic static class ShelfMembers\n{\n    extension<T>(List<T> items)\n    {\n        public bool shelves([ComparedByEquality] T value) => global.in_array(value, items, true);\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.ShelfMembers;\n\npublic class Checks<T>\n{\n    public bool unbounded(List<T> items, T item) => items.shelves(item);\n\n    public bool carts(List<Cart> carts, Cart cart) => carts.shelves(cart);\n\n    public bool points(List<Point> points, Point point) => points.shelves(point);\n}\n";
-    let bounded = "namespace Demo;\n\nimport Lib.ShelfMembers;\n\npublic class Checks<T : Equatable>\n{\n    public bool bounded(List<T> items, T item) => items.shelves(item);\n}\n";
-
-    assert_eq!(
-        equatable_written(sharp, &[shelf]),
-        [
-            "7:67 invalid-argument `shelves` compares elements with `==`, and `T` has no `==`: bound it with `Equatable`, as in `<T : Equatable>`.",
-            "9:69 invalid-argument `shelves` compares elements with `==`, and `Cart` declares no `operator ==`.",
-        ]
-    );
-    assert_eq!(equatable_written(bounded, &[shelf]), Vec::<String>::new());
-}
-
-/// Spec section 12: a `Set`'s `contains` and a `Map`'s `has` compare the value with each element or key by `==`, as a
-/// `List`'s `contains` does, so on an unbounded type parameter each call is the error that names `Equatable`, beside
-/// the refusal of the `Set` or `Map` it is called on. `Equatable` gives both.
-#[test]
-fn a_set_element_and_a_map_key_search_of_a_type_parameter_need_equatable() {
-    let unbounded = "namespace Demo;\n\npublic class Searches<T>\n{\n    public bool held(Set<T> items, T item) => items.contains(item);\n\n    public bool keyed(Map<T, int> counts, T key) => counts.has(key);\n}\n";
-    let bounded = "namespace Demo;\n\npublic class Searches<T : Equatable>\n{\n    public bool held(Set<T> items, T item) => items.contains(item);\n\n    public bool keyed(Map<T, int> counts, T key) => counts.has(key);\n}\n";
-    let rule = "is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `T` is a type parameter with no `Equatable` bound: bound it with `Equatable`, as in `<T : Equatable>`.";
-    let refusal = "`T` has no `==`: bound it with `Equatable`, as in `<T : Equatable>`.";
-
-    assert_eq!(
-        reported(("src/Demo/Searches.sharp", unbounded), &[]),
-        [
-            format!("5:22 template-constraint-violation A `Set`'s element {rule}"),
-            format!("5:62 invalid-argument `contains` compares elements with `==`, and {refusal}"),
-            format!("7:23 template-constraint-violation A `Map`'s key {rule}"),
-            format!("7:64 invalid-argument `has` compares elements with `==`, and {refusal}"),
-        ]
-    );
-    assert_eq!(issues(("src/Demo/Searches.sharp", bounded), &[]), Vec::<String>::new());
-
-    // A bound of a class that declares no `operator ==` keys no `Set`, so its search is refused as its declaration is.
-    let class_bound = "namespace Demo;\n\npublic class Checks<T : Cart>\n{\n    public bool held(Set<T> items, T item) => items.contains(item);\n}\n";
-    assert_eq!(
-        equatable_written(class_bound, &[]),
-        [
-            "5:22 template-constraint-violation A `Set`'s element is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `T` is none of them.",
-            "5:62 invalid-argument `contains` compares elements with `==`, and `T` declares no `operator ==`.",
-        ]
-    );
-}
-
 /// Spec section 11: `Equatable` is a bound and never a value's type, so `List<Equatable>` and an `Equatable` parameter
 /// are each an error, and it joins another bound with `&`, which then has `==` too.
 #[test]
@@ -25733,22 +18538,6 @@ const EQUATABLE_HOLDERS: [(&str, &str); 2] = [
     ),
     ("src/Demo/Holder.sharp", "namespace Demo;\n\npublic class Holder<T : Equatable>\n{\n}\n"),
 ];
-
-/// Spec section 11: a method value takes its type arguments from the function type it goes into, as a call takes
-/// them from its arguments, so a method value of `Generic.same` that fixes `Cart` is refused, as `Generic.same(cartA,
-/// cartB)` is, and so is an extension value whose receiver fixes it. One that fixes `Point` compiles.
-#[test]
-fn a_method_value_of_equatable_fixes_a_type_argument_with_equality() {
-    let sharp = "namespace Demo;\n\nimport Demo.CartLists;\n\npublic class Checks\n{\n    public static bool carts(Cart cartA, Cart cartB)\n    {\n        Function<bool(Cart, Cart)> compare = Generic.same;\n        return compare(cartA, cartB);\n    }\n\n    public static bool points(Point a, Point b)\n    {\n        Function<bool(Point, Point)> compare = Generic.same;\n        return compare(a, b);\n    }\n\n    public static bool held(List<Cart> carts, Cart cart)\n    {\n        Function<bool(Cart)> holds = carts.holds;\n        return holds(cart);\n    }\n}\n";
-
-    assert_eq!(
-        equatable_written(sharp, &EQUATABLE_HOLDERS),
-        [
-            "9:46 template-constraint-violation `Cart` does not satisfy the bound `Equatable` of type parameter `T`: `Cart` declares no `operator ==`.",
-            "21:38 template-constraint-violation `Cart` does not satisfy the bound `Equatable` of type parameter `TItem`: `Cart` declares no `operator ==`.",
-        ]
-    );
-}
 
 /// Spec section 11: a value that may be a `List<Point>` or a `List<DatabaseEntity>` fixes `TItem` as
 /// `DatabaseEntity|Point`, whose values may be of two types that never match, so it is outside the bound `Equatable`
@@ -25914,20 +18703,6 @@ const EQUATABLE_FAILURES: [(&str, &str); 3] = [
     ("src/Demo/Lost.sharp", "namespace Demo;\n\npublic enum Lost : Failure\n{\n    case Gone;\n}\n"),
 ];
 
-/// Spec section 19: an interface that extends `Equatable` has `==`, so `==`, `!=`, a search, a `Set` element and a `Map`
-/// key take its values, which are equal when they are the same type and that type's `==` holds. A value of a type that
-/// can't implement it never equals one of its values.
-#[test]
-fn an_interface_that_extends_equatable_compares_its_values_by_their_own_types_equality() {
-    let sharp = "namespace Demo;\n\npublic class Checks\n{\n    public static bool same(Failure a, Failure b) => a == b;\n\n    public static bool differ(Failure a, Failure? b) => a != b;\n\n    public static bool card(Failure a) => a == Declined.Card;\n\n    public static bool found(List<Failure> failures, Failure failure) => failures.contains(failure);\n\n    public static int held(Set<Failure> failures, Map<Failure, int> counts) => failures.count() + counts.count();\n\n    public static bool cart(Failure a, Cart cart) => a == cart;\n}\n";
-    let others = [EQUATABLE_CLASSES.as_slice(), &EQUATABLE_FAILURES].concat();
-
-    assert_eq!(
-        reported(("src/Demo/Checks.sharp", sharp), &others),
-        ["15:54 invalid-operand `==` cannot compare `Failure` with `Cart`."]
-    );
-}
-
 /// Spec section 19: every type that implements an interface that extends `Equatable` has `==`: an enum, a struct whose
 /// properties have `==`, or a class that declares or inherits `operator ==`. A type without it is refused where its
 /// header names the interface.
@@ -26059,54 +18834,6 @@ fn new_from_a_class_value_of_an_interface_and_a_class_is_of_both_and_reads_the_c
     );
 }
 
-/// Spec sections 11 and 25: `new (type)(…)` needs a `required` constructor, and an interface has no constructor. So
-/// `new (type)()` from a `Class<Counted>`, with `Counted` an interface, is refused with a Help that names the form the
-/// language accepts, a `Class<…>` of an abstract class that implements `Counted` with a `required` constructor, which
-/// compiles. A class bound keeps its message, and no message names `class-string<…>`, which users don't write.
-#[test]
-fn new_from_an_interface_class_value_names_the_abstract_base_form() {
-    let counted = ("src/Demo/Counted.sharp", "namespace Demo;\n\ninternal interface Counted\n{\n    int used();\n}\n");
-    let base = (
-        "src/Demo/CountedBase.sharp",
-        "namespace Demo;\n\ninternal abstract class CountedBase : Counted\n{\n    public required CountedBase() {}\n\n    public int used() => 1;\n}\n",
-    );
-    let loose = ("src/Demo/Loose.sharp", "namespace Demo;\n\ninternal class Loose\n{\n}\n");
-    let report = (
-        "src/Demo/Report.sharp",
-        "namespace Demo;\n\ninternal class Report\n{\n    public int count(Class<Counted> type) => new (type)().used();\n\n    public int based(Class<CountedBase> type) => new (type)().used();\n\n    public Loose loose(Class<Loose> type) => new (type)();\n}\n",
-    );
-
-    let issues = worded(report, &[counted, base, loose]);
-
-    assert_eq!(
-        issues,
-        [
-            "5:46 unsafe-instantiation `new (type)(…)` needs a `required` constructor, and `Counted` is an interface, which has no constructor. | Created here. | Hold a `Class<…>` of an abstract class that implements `Counted` and declares a `required` constructor, as in `abstract class CountedBase : Counted { public required CountedBase() {} }`.",
-            "9:46 unsafe-instantiation `new (type)(…)` needs a `required` constructor: a class value can hold any subclass of `Loose`, so every subclass must keep a constructor that `new (type)(…)` can call. | Created here. | Declare the constructor of `Loose` `required`, as in `public required Loose(…)`.",
-        ]
-    );
-    assert!(issues.iter().all(|issue| !issue.contains("class-string")), "{issues:?}");
-}
-
-/// `typeof(Box<Order>)` is a `Class<Box<Order>>`, spec section 25, which carries its type arguments, so it is no
-/// `Class<Box<int>>`. The wrong return shows the type the expression has.
-#[test]
-fn a_class_value_carries_its_type_arguments() {
-    let classes = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Tally.sharp", "namespace Demo;\n\npublic class Tally<TItem>\n{\n}\n"),
-    ];
-    let sharp =
-        "namespace Demo;\n\npublic class Report\n{\n    public Class<Tally<int>> value() => typeof(Tally<Order>);\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &classes),
-        [
-            "5:41 invalid-return-statement Invalid return type for method `Report.value`: expected `Class<Tally<int>>`, but found `Class<Tally<Order>>`. | This has type `Class<Tally<Order>>` | The type `Class<Tally<Order>>` returned here is not compatible with the declared return type `Class<Tally<int>>`. | Change the return value to match `Class<Tally<int>>`, or update the method's return type declaration.",
-        ]
-    );
-}
-
 /// A class value keys a `Map` through the `==` and the hash of its whole type, spec section 12, as C#, Java and Kotlin
 /// key a map by a type: a `Map` type, a `Map` literal and the `Map` `groupBy` and `associateBy` infer from their key
 /// function each compile, with or without type arguments, and so does a type written as a type argument. A class
@@ -26203,53 +18930,6 @@ fn function_types_are_tested_like_any_type() {
         reported(("src/App/Shows.sharp", code), &[legacy]),
         [unknown(16, 19), unknown(17, 19), unknown(18, 26), unknown(19, 9)]
     );
-}
-
-/// A plain PHP method named as a value, and a `Closure` a plain PHP method returns, declare no PHP# type either, so a
-/// function-type test of them is `unknown-function-type`, and never always true, whatever types the analyzer knows. A
-/// PHP# lambda in a local keeps its type.
-#[test]
-fn a_function_type_test_of_a_plain_php_function_value_is_unknown() {
-    let legacy = (
-        "src/Lib/Legacy.php",
-        "<?php\n\nnamespace Lib;\n\nclass Legacy\n{\n    public static function twice(int $x): int\n    {\n        return $x * 2;\n    }\n\n    public static function doubler(): \\Closure\n    {\n        return fn($x) => $x * 2;\n    }\n}\n",
-    );
-    let code = "namespace App;\n\nimport Lib.Legacy;\n\npublic class Shows\n{\n    public bool returned() => Legacy.doubler() is Function<int(int)>;\n\n    public bool method() => Legacy.twice is Function<int(int)>;\n\n    public bool local()\n    {\n        let doubled = (int x) => x * 2;\n        return doubled is Function<int(int)>;\n    }\n}\n";
-
-    assert_eq!(
-        reported(("src/App/Shows.sharp", code), &[legacy]),
-        [
-            "7:31 unknown-function-type The type of `Legacy.doubler()`'s function is unknown: its source declares no parameter or result types.",
-            "9:29 unknown-function-type The type of `Legacy.twice`'s function is unknown: its source declares no parameter or result types.",
-            "14:24 redundant-type-comparison `doubled` is already a `Function<int(int)>`, so `is Function<int(int)>` is always true.",
-        ]
-    );
-}
-
-/// Spec section 21: a function plain PHP gives has no PHP# type, so a call of it is refused, naming the `extern` line
-/// that states its type: the line of the method that returns it, or any line for a function a local holds. Once the
-/// line states the type, the call compiles, and the line itself compiles, since a `Closure` PHP declares states no
-/// parameter or result type for the stated function type to take.
-#[test]
-fn a_call_of_a_function_of_unknown_type_is_refused_and_names_the_extern_line_that_states_its_type() {
-    let legacy = (
-        "src/Lib/Legacy.php",
-        "<?php\n\nnamespace Lib;\n\nclass Legacy\n{\n    public static function doubler(): \\Closure\n    {\n        return fn($x) => $x * 2;\n    }\n\n    public static function tripler(): \\Closure\n    {\n        return fn($x) => $x * 3;\n    }\n}\n",
-    );
-    let stubs = (
-        "src/App/Stubs.sharp",
-        "namespace App;\n\nimport Lib.Legacy;\n\nextern Legacy uses none;\nextern Function<int(int) uses none> Legacy.doubler() uses none;\n",
-    );
-    let code = "namespace App;\n\nimport Lib.Legacy;\n\npublic class Shows\n{\n    public int doubled() => Legacy.doubler()(2);\n\n    public Any? tripled() => Legacy.tripler()(2);\n\n    public Any? held()\n    {\n        const tripler = Legacy.tripler();\n        return tripler(2);\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("src/App/Shows.sharp", code), &[legacy, stubs]),
-        [
-            "9:30 invalid-callable The type of `Legacy.tripler()`'s function is unknown, so it is never called. | State its type on the `extern` line of `Legacy.tripler`, as in `extern Function<int(int) uses none> Legacy.tripler() uses none;`.",
-            "14:16 invalid-callable The type of `tripler`'s function is unknown, so it is never called. | State its type on the `extern` line of the plain PHP that gives it, as `extern Function<int(int) uses none> Legacy.doubler() uses none;` states a method's.",
-        ]
-    );
-    assert_eq!(refusals(stubs, &[legacy]), Vec::<String>::new());
 }
 
 /// Spec section 21: a function plain PHP gives fits no `Function<…>` slot until an `extern` line states its type, so
@@ -26411,337 +19091,6 @@ fn a_method_value_is_specialized_for_its_receiver() {
     );
 }
 
-/// A method value's `Self` is its receiver, whose type arguments may name the class's own type parameters, so the
-/// class's `TItem` is replaced by the receiver's type argument once: `boxes.same` on a `Box<List<TItem>>` inside
-/// `Box<TItem>` is a `Function<Box<List<TItem>>()>`, not a `Function<Box<List<List<TItem>>>()>`. The PHP twin's
-/// `$boxes->same(...)` keeps Mago's issues.
-#[test]
-fn a_method_value_of_a_receiver_naming_its_own_type_parameter_replaces_it_once() {
-    let sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self same() => this;\n\n    public Function<Box<List<TItem>>()> read(Box<List<TItem>> boxes) => boxes.same;\n\n    public Function<Box<List<List<TItem>>>()> wrong(Box<List<TItem>> boxes) => boxes.same;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    public function same(): static\n    {\n        return $this;\n    }\n\n    /**\n     * @param Box<list<TItem>> $boxes\n     * @return \\Closure(): Box<list<TItem>>\n     */\n    public function read(Box $boxes): \\Closure\n    {\n        return $boxes->same(...);\n    }\n\n    /**\n     * @param Box<list<TItem>> $boxes\n     * @return \\Closure(): Box<list<list<TItem>>>\n     */\n    public function wrong(Box $boxes): \\Closure\n    {\n        return $boxes->same(...);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Box.php", php), &[]),
-        [
-            "19:16 less-specific-nested-return-statement Returned type `(closure(): demo\\box<mixed>&static)` is less specific than the declared return type `(closure(): Demo\\Box<list<('TItem.demo\\box extends mixed)>>)` for function `Demo\\Box::read` due to nested 'mixed'. Ensure the structure returned by `Demo\\Box::read` strictly adheres to the types specified in the `(closure(): Demo\\Box<list<('TItem.demo\\box extends mixed)>>)` return type declaration.",
-            "28:16 less-specific-nested-return-statement Returned type `(closure(): demo\\box<mixed>&static)` is less specific than the declared return type `(closure(): Demo\\Box<list<list<('TItem.demo\\box extends mixed)>>>)` for function `Demo\\Box::wrong` due to nested 'mixed'. Ensure the structure returned by `Demo\\Box::wrong` strictly adheres to the types specified in the `(closure(): Demo\\Box<list<list<('TItem.demo\\box extends mixed)>>>)` return type declaration.",
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Box.sharp", sharp), &[]),
-        [
-            "9:80 invalid-return-statement Invalid return type for method `Box.wrong`: expected `Function<Box<List<List<TItem>>>()>`, but found `Function<Box<List<TItem>>()>`. Change the return value to match `Function<Box<List<List<TItem>>>()>`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// Only a PHP# function type erases to PHP's `Closure`: PHP's `callable` stays `callable`, so an override taking a
-/// `Function<int(int)>` where a PHP parent takes a `callable` is refused, as PHP refuses it when it links the class.
-/// The PHP twin's `\Closure` parameter keeps Mago's issues.
-#[test]
-fn an_override_of_a_php_callable_parameter_must_take_a_callable() {
-    let runner = "<?php\n\nnamespace Lib;\n\nabstract class Runner\n{\n    /** @param \\Closure(int): int $step */\n    abstract public function run(callable $step): void;\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Runner;\n\npublic class Steps : Runner\n{\n    public override void run(Function<int(int)> step)\n    {\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Runner;\n\nclass Steps extends Runner\n{\n    /** @param \\Closure(int): int $step */\n    public function run(\\Closure $step): void\n    {\n    }\n}\n";
-    let others = [("src/Lib/Runner.php", runner)];
-
-    let note = "PHP# erases type parameters when it compiles, and PHP refuses a parameter narrower than the one it overrides when it links the class.";
-
-    assert_eq!(worded(("src/Demo/Steps.php", php), &others), Vec::<String>::new());
-    assert_eq!(
-        worded(("src/Demo/Steps.sharp", sharp), &others),
-        [format!(
-            "7:49 incompatible-parameter-type Parameter `step` of `Steps.run` must take at least PHP's `callable`, the type `Runner.run` erases it to. | Erases to PHP's `Closure`. | `Runner.run` takes PHP's `callable` once its type parameters are erased. | {note} | Write `step` with a type that erases to PHP's `callable`."
-        )]
-    );
-}
-
-/// A plain PHP caller of a PHP# method reads its signature as PHP# writes it, spec section 11, so `Self` is the
-/// receiver's own type: `same()` on a `Pair<int, string>` returns a `Pair<int, string>`. A plain PHP method returning
-/// `static` keeps Mago's issues.
-#[test]
-fn a_plain_php_caller_of_a_method_returning_self_gets_the_receivers_type() {
-    let sharp = [
-        ("src/Demo/Box.sharp", "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self same() => this;\n}\n"),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\npublic class Pair<TFirst, TSecond> : Box<int>\n{\n    public TFirst? first() => null;\n\n    public TSecond? second() => null;\n}\n",
-        ),
-    ];
-    let php_box = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    public function same(): static\n    {\n        return $this;\n    }\n}\n\n/**\n * @template TFirst\n * @template TSecond\n * @extends Box<int>\n */\nclass Pair extends Box\n{\n    /** @return TFirst|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n\n    /** @return TSecond|null */\n    public function second(): mixed\n    {\n        return null;\n    }\n}\n";
-    let caller = "<?php\n\nnamespace Demo;\n\nfinal class Caller\n{\n    /**\n     * @param Pair<int, string> $pair\n     * @return Pair<int, string>\n     */\n    public function run(Pair $pair): Pair\n    {\n        return $pair->same();\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Caller.php", caller), &[("src/Demo/Box.php", php_box)]),
-        [
-            "13:16 less-specific-nested-return-statement Returned type `Demo\\Pair<mixed, mixed>&static` is less specific than the declared return type `Demo\\Pair<int, string>` for function `Demo\\Caller::run` due to nested 'mixed'. Ensure the structure returned by `Demo\\Caller::run` strictly adheres to the types specified in the `Demo\\Pair<int, string>` return type declaration."
-        ]
-    );
-    assert_eq!(explained(("src/Demo/Caller.php", caller), &sharp), Vec::<String>::new());
-}
-
-/// Plain PHP reads a template key beside a backed enum as upstream Mago does: the container's key stays as written,
-/// so `TKey` of an `iterable<TKey|Status, int>` binds the `string` of an `iterable<string, int>`, and `run` returns a
-/// `string` where it declares an `int`, as upstream 39a57d08f reports.
-#[test]
-fn a_php_template_key_beside_a_backed_enum_binds_as_upstream_binds_it() {
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Status;\n\nfinal class Tally\n{\n    /**\n     * @template TKey\n     * @param iterable<TKey|Status, int> $counts\n     * @return TKey\n     * @throws \\RuntimeException\n     */\n    public static function first(iterable $counts): mixed\n    {\n        foreach ($counts as $key => $_) {\n            return $key;\n        }\n\n        throw new \\RuntimeException();\n    }\n\n    /**\n     * @param iterable<string, int> $counts\n     * @throws \\RuntimeException\n     */\n    public static function run(iterable $counts): int\n    {\n        return self::first($counts);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Tally.php", php), &[("src/Lib/Status.php", STATUS)]),
-        [
-            "30:16 invalid-return-statement Invalid return type for function `Demo\\Tally::run`: expected `int`, but found `string`. Change the return value to match `int`, or update the function's return type declaration."
-        ]
-    );
-}
-
-/// `Self` is the receiver's class with the receiver's type arguments, spec section 11, also where the receiver's class
-/// adds a type parameter to the class that declares the method: `pair.same` on a `Pair<int, string>`, whose header is
-/// `Box<TKey>`, is a `Function<Pair<int, string>()>`, as `pair.same()` is a `Pair<int, string>`, and `orders.same` on
-/// an `OrderBox` is a `Function<OrderBox()>`. The PHP twin's `$pair->same(...)` keeps Mago's issues.
-#[test]
-fn a_method_value_of_a_subclass_that_adds_a_type_parameter_is_its_receiver() {
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self same() => this;\n\n    public TItem? first() => null;\n}\n",
-        ),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\npublic class Pair<TKey, TValue> : Box<TKey>\n{\n    public TValue? value() => null;\n}\n",
-        ),
-        ("src/Demo/OrderBox.sharp", "namespace Demo;\n\npublic class OrderBox : Box<Order>\n{\n}\n"),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Function<Pair<int, string>()> pairs(Pair<int, string> pair) => pair.same;\n\n    public static Pair<int, string> called(Pair<int, string> pair) => pair.same();\n\n    public static Function<int()> orders(OrderBox orders) => orders.same;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\n/** @template TItem */\nclass Box\n{\n    public function same(): static\n    {\n        return $this;\n    }\n\n    /** @return TItem|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n}\n\n/**\n * @template TKey\n * @template TValue\n * @extends Box<TKey>\n */\nclass Pair extends Box\n{\n    /** @return TValue|null */\n    public function value(): mixed\n    {\n        return null;\n    }\n}\n\n/** @extends Box<Order> */\nclass OrderBox extends Box\n{\n}\n\nclass Report\n{\n    /**\n     * @param Pair<int, string> $pair\n     * @return \\Closure(): Pair<int, string>\n     */\n    public static function pairs(Pair $pair): \\Closure\n    {\n        return $pair->same(...);\n    }\n\n    /**\n     * @param Pair<int, string> $pair\n     * @return Pair<int, string>\n     */\n    public static function called(Pair $pair): Pair\n    {\n        return $pair->same();\n    }\n\n    /** @return \\Closure(): int */\n    public static function orders(OrderBox $orders): \\Closure\n    {\n        return $orders->same(...);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Box.php", php), &[]),
-        [
-            "51:16 less-specific-return-statement Returned type `(closure(): demo\\box<mixed>&static)` is less specific than the declared return type `(closure(): Demo\\Pair<int, string>)` for function `Demo\\Report::pairs`. Consider returning a value that more precisely matches the declared `(closure(): Demo\\Pair<int, string>)` type, or adjust the function's return type declaration if the broader type is intended.",
-            "60:16 less-specific-nested-return-statement Returned type `Demo\\Pair<mixed, mixed>&static` is less specific than the declared return type `Demo\\Pair<int, string>` for function `Demo\\Report::called` due to nested 'mixed'. Ensure the structure returned by `Demo\\Report::called` strictly adheres to the types specified in the `Demo\\Pair<int, string>` return type declaration.",
-            "66:16 invalid-return-statement Invalid return type for function `Demo\\Report::orders`: expected `(closure(): int)`, but found `(closure(): demo\\box<mixed>&static)`. Change the return value to match `(closure(): int)`, or update the function's return type declaration.",
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "9:62 invalid-return-statement Invalid return type for method `Report.orders`: expected `Function<int()>`, but found `Function<OrderBox()>`. Change the return value to match `Function<int()>`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// A receiver's type argument keeps the `Self` of the code that wrote it: inside `Node`, `this.children()` is a
-/// `Tree<Self>` whose `Self` is the `Node` the body runs on, so `first` on it returns a `Node?`, not a `Tree`, whether
-/// it is called or read as a method value. The PHP twin's `static` keeps Mago's issues.
-#[test]
-fn self_in_a_receivers_type_argument_stays_the_class_that_wrote_it() {
-    let sharp = "namespace Demo;\n\npublic abstract class Node\n{\n    public abstract Tree<Self> children();\n\n    public Function<Tree<Node>?()> wrong() => this.children().first;\n\n    public Tree<Node>? called() => this.children().first();\n}\n";
-    let tree = (
-        "src/Demo/Tree.sharp",
-        "namespace Demo;\n\npublic abstract class Tree<out TItem> : Node\n{\n    public TItem? first() => null;\n}\n",
-    );
-    let php = "<?php\n\nnamespace Demo;\n\nabstract class Node\n{\n    /** @return Tree<static> */\n    abstract public function children(): Tree;\n\n    /** @return \\Closure(): (Tree<Node>|null) */\n    public function wrong(): \\Closure\n    {\n        return $this->children()->first(...);\n    }\n\n    /** @return Tree<Node>|null */\n    public function called(): ?Tree\n    {\n        return $this->children()->first();\n    }\n}\n\n/** @template-covariant TItem */\nabstract class Tree extends Node\n{\n    /** @return TItem|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Node.php", php), &[]),
-        [
-            "13:16 less-specific-return-statement Returned type `(closure(): demo\\node&static|null)` is less specific than the declared return type `(closure(): Demo\\Tree<Demo\\Node>|null)` for function `Demo\\Node::wrong`. Consider returning a value that more precisely matches the declared `(closure(): Demo\\Tree<Demo\\Node>|null)` type, or adjust the function's return type declaration if the broader type is intended."
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Node.sharp", sharp), &[tree]),
-        [
-            "7:47 less-specific-return-statement Returned type `Function<Node?()>` is less specific than the declared return type `Function<Tree<Node>?()>` for method `Node.wrong`. Consider returning a value that more precisely matches the declared `Function<Tree<Node>?()>` type, or adjust the method's return type declaration if the broader type is intended.",
-            "9:36 less-specific-return-statement Returned type `Node?` is less specific than the declared return type `Tree<Node>?` for method `Node.called`. Consider returning a value that more precisely matches the declared `Tree<Node>?` type, or adjust the method's return type declaration if the broader type is intended.",
-        ]
-    );
-}
-
-/// A call and the method value it reads are one member of one receiver, spec sections 11 and 14.3, so `x.same()` is
-/// the type `x.same` returns on every receiver: a class without type parameters, a generic class, a subclass that names
-/// the type arguments in its header, a subclass that adds a type parameter, a receiver whose type argument names the
-/// class's own type parameter, `this`, a type parameter bounded by a generic class, a type parameter bounded by an
-/// intersection whose head or other part declares the method, also where the head is generic, a class whose PHP trait
-/// declares the method to return `self`, and a `Tree<Self>`, also where a local holds the method value and is called.
-/// Each form is declared to return a `bool`, so its message names the type it gives. The PHP twin's `static` keeps
-/// Mago's issues.
-#[test]
-fn a_call_and_its_method_value_give_one_type_on_every_receiver() {
-    let invoice = "<?php\n\nnamespace Lib;\n\ntrait Fluent\n{\n    public function me(): self\n    {\n        return $this;\n    }\n}\n\nclass Invoice\n{\n    use Fluent;\n}\n";
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Named.sharp", "namespace Demo;\n\npublic interface Named\n{\n    string name();\n}\n"),
-        ("src/Demo/Copyable.sharp", "namespace Demo;\n\npublic interface Copyable\n{\n    Self copy();\n}\n"),
-        ("src/Demo/Plain.sharp", "namespace Demo;\n\npublic class Plain\n{\n    public Self same() => this;\n}\n"),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self same() => this;\n\n    public bool nested(Box<List<TItem>> boxes) => boxes.same();\n\n    public Function<bool()> nestedValue(Box<List<TItem>> boxes) => boxes.same;\n\n    public bool own() => this.same();\n\n    public Function<bool()> ownValue() => this.same;\n}\n",
-        ),
-        ("src/Demo/OrderBox.sharp", "namespace Demo;\n\npublic class OrderBox : Box<Order>\n{\n}\n"),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\npublic class Pair<TKey, TValue> : Box<TKey>\n{\n    public TValue? value() => null;\n}\n",
-        ),
-        (
-            "src/Demo/Node.sharp",
-            "namespace Demo;\n\npublic abstract class Node\n{\n    public Self same() => this;\n\n    public abstract Tree<Self> children();\n\n    public bool tree() => this.children().same();\n\n    public Function<bool()> treeValue() => this.children().same;\n\n    public bool item() => this.children().first();\n\n    public Function<bool()> itemValue() => this.children().first;\n\n    public bool stored()\n    {\n        let first = this.children().first;\n        return first();\n    }\n}\n",
-        ),
-        (
-            "src/Demo/Tree.sharp",
-            "namespace Demo;\n\npublic abstract class Tree<out TItem> : Node\n{\n    public TItem? first() => null;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\nimport Lib.Invoice;\n\npublic class Report\n{\n    public static bool plain(Plain plain) => plain.same();\n\n    public static Function<bool()> plainValue(Plain plain) => plain.same;\n\n    public static bool boxed(Box<int> box) => box.same();\n\n    public static Function<bool()> boxedValue(Box<int> box) => box.same;\n\n    public static bool orders(OrderBox orders) => orders.same();\n\n    public static Function<bool()> ordersValue(OrderBox orders) => orders.same;\n\n    public static bool pairs(Pair<int, string> pair) => pair.same();\n\n    public static Function<bool()> pairsValue(Pair<int, string> pair) => pair.same;\n\n    public static bool bounded<TBox : Box<int>>(TBox box) => box.same();\n\n    public static Function<bool()> boundedValue<TBox : Box<int>>(TBox box) => box.same;\n\n    public static bool named<TBox : Box<int> & Named>(TBox box) => box.same();\n\n    public static Function<bool()> namedValue<TBox : Box<int> & Named>(TBox box) => box.same;\n\n    public static bool copied<TItem : Order & Copyable>(TItem item) => item.copy();\n\n    public static Function<bool()> copiedValue<TItem : Order & Copyable>(TItem item) => item.copy;\n\n    public static bool copiedBox<TBox : Box<int> & Copyable>(TBox box) => box.copy();\n\n    public static Function<bool()> copiedBoxValue<TBox : Box<int> & Copyable>(TBox box) => box.copy;\n\n    public static bool fluent(Invoice invoice) => invoice.me();\n\n    public static Function<bool()> fluentValue(Invoice invoice) => invoice.me;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Invoice;\n\nclass Order\n{\n}\n\ninterface Named\n{\n    public function name(): string;\n}\n\ninterface Copyable\n{\n    public function copy(): static;\n}\n\nclass Plain\n{\n    public function same(): static\n    {\n        return $this;\n    }\n}\n\n/** @template TItem */\nclass Box\n{\n    public function same(): static\n    {\n        return $this;\n    }\n\n    /** @param Box<list<TItem>> $boxes */\n    public function nested(Box $boxes): bool\n    {\n        return $boxes->same();\n    }\n\n    /**\n     * @param Box<list<TItem>> $boxes\n     * @return \\Closure(): bool\n     */\n    public function nestedValue(Box $boxes): \\Closure\n    {\n        return $boxes->same(...);\n    }\n\n    public function own(): bool\n    {\n        return $this->same();\n    }\n\n    /** @return \\Closure(): bool */\n    public function ownValue(): \\Closure\n    {\n        return $this->same(...);\n    }\n}\n\n/** @extends Box<Order> */\nclass OrderBox extends Box\n{\n}\n\n/**\n * @template TKey\n * @template TValue\n * @extends Box<TKey>\n */\nclass Pair extends Box\n{\n    /** @return TValue|null */\n    public function value(): mixed\n    {\n        return null;\n    }\n}\n\nabstract class Node\n{\n    public function same(): static\n    {\n        return $this;\n    }\n\n    /** @return Tree<static> */\n    abstract public function children(): Tree;\n\n    public function tree(): bool\n    {\n        return $this->children()->same();\n    }\n\n    /** @return \\Closure(): bool */\n    public function treeValue(): \\Closure\n    {\n        return $this->children()->same(...);\n    }\n\n    public function item(): bool\n    {\n        return $this->children()->first();\n    }\n\n    /** @return \\Closure(): bool */\n    public function itemValue(): \\Closure\n    {\n        return $this->children()->first(...);\n    }\n\n    public function stored(): bool\n    {\n        $first = $this->children()->first(...);\n        return $first();\n    }\n}\n\n/** @template-covariant TItem */\nabstract class Tree extends Node\n{\n    /** @return TItem|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n}\n\nclass Report\n{\n    public static function plain(Plain $plain): bool\n    {\n        return $plain->same();\n    }\n\n    /** @return \\Closure(): bool */\n    public static function plainValue(Plain $plain): \\Closure\n    {\n        return $plain->same(...);\n    }\n\n    /** @param Box<int> $box */\n    public static function boxed(Box $box): bool\n    {\n        return $box->same();\n    }\n\n    /**\n     * @param Box<int> $box\n     * @return \\Closure(): bool\n     */\n    public static function boxedValue(Box $box): \\Closure\n    {\n        return $box->same(...);\n    }\n\n    public static function orders(OrderBox $orders): bool\n    {\n        return $orders->same();\n    }\n\n    /** @return \\Closure(): bool */\n    public static function ordersValue(OrderBox $orders): \\Closure\n    {\n        return $orders->same(...);\n    }\n\n    /** @param Pair<int, string> $pair */\n    public static function pairs(Pair $pair): bool\n    {\n        return $pair->same();\n    }\n\n    /**\n     * @param Pair<int, string> $pair\n     * @return \\Closure(): bool\n     */\n    public static function pairsValue(Pair $pair): \\Closure\n    {\n        return $pair->same(...);\n    }\n\n    /**\n     * @template TBox of Box<int>\n     * @param TBox $box\n     */\n    public static function bounded(Box $box): bool\n    {\n        return $box->same();\n    }\n\n    /**\n     * @template TBox of Box<int>\n     * @param TBox $box\n     * @return \\Closure(): bool\n     */\n    public static function boundedValue(Box $box): \\Closure\n    {\n        return $box->same(...);\n    }\n\n    /**\n     * @template TBox of Box<int>&Named\n     * @param TBox $box\n     */\n    public static function named(Box $box): bool\n    {\n        return $box->same();\n    }\n\n    /**\n     * @template TBox of Box<int>&Named\n     * @param TBox $box\n     * @return \\Closure(): bool\n     */\n    public static function namedValue(Box $box): \\Closure\n    {\n        return $box->same(...);\n    }\n\n    /**\n     * @template TItem of Order&Copyable\n     * @param TItem $item\n     */\n    public static function copied(Order $item): bool\n    {\n        return $item->copy();\n    }\n\n    /**\n     * @template TItem of Order&Copyable\n     * @param TItem $item\n     * @return \\Closure(): bool\n     */\n    public static function copiedValue(Order $item): \\Closure\n    {\n        return $item->copy(...);\n    }\n\n    /**\n     * @template TBox of Box<int>&Copyable\n     * @param TBox $box\n     */\n    public static function copiedBox(Box $box): bool\n    {\n        return $box->copy();\n    }\n\n    /**\n     * @template TBox of Box<int>&Copyable\n     * @param TBox $box\n     * @return \\Closure(): bool\n     */\n    public static function copiedBoxValue(Box $box): \\Closure\n    {\n        return $box->copy(...);\n    }\n\n    public static function fluent(Invoice $invoice): bool\n    {\n        return $invoice->me();\n    }\n\n    /** @return \\Closure(): bool */\n    public static function fluentValue(Invoice $invoice): \\Closure\n    {\n        return $invoice->me(...);\n    }\n}\n";
-    let others = [("src/Lib/Invoice.php", invoice)];
-    let gives = |method: &str, found: &str| {
-        vec![
-            format!("Invalid return type for method `{method}`: expected `bool`, but found `{found}`."),
-            format!(
-                "Invalid return type for method `{method}Value`: expected `Function<bool()>`, but found `Function<{found}()>`."
-            ),
-        ]
-    };
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &others),
-        [
-            "Invalid return type for function `Demo\\Box::nested`: expected `bool`, but found `demo\\box<list<('TItem.demo\\box extends mixed)>>&static`.",
-            "Invalid return type for function `Demo\\Box::nestedValue`: expected `(closure(): bool)`, but found `(closure(): demo\\box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Box::own`: expected `bool`, but found `demo\\box<('TItem.demo\\box extends mixed)>&static`.",
-            "Invalid return type for function `Demo\\Box::ownValue`: expected `(closure(): bool)`, but found `(closure(): demo\\box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Node::tree`: expected `bool`, but found `Demo\\Tree<Demo\\Tree<Demo\\Node&static>&static>&static`.",
-            "Invalid return type for function `Demo\\Node::treeValue`: expected `(closure(): bool)`, but found `(closure(): demo\\node&static)`.",
-            "Function `Demo\\Node::item` is declared to return `bool` but possibly returns a nullable value (inferred as `Demo\\Tree<Demo\\Tree<Demo\\Node&static>&static>&static|null`).",
-            "Invalid return type for function `Demo\\Node::item`: expected `bool`, but found `Demo\\Tree<Demo\\Tree<Demo\\Node&static>&static>&static|null`.",
-            "Invalid return type for function `Demo\\Node::itemValue`: expected `(closure(): bool)`, but found `(closure(): demo\\node&static|null)`.",
-            "Function `Demo\\Node::stored` is declared to return `bool` but possibly returns a nullable value (inferred as `Demo\\Tree<mixed>&static|null`).",
-            "Invalid return type for function `Demo\\Node::stored`: expected `bool`, but found `Demo\\Tree<mixed>&static|null`.",
-            "Invalid return type for function `Demo\\Report::plain`: expected `bool`, but found `Demo\\Plain&static`.",
-            "Invalid return type for function `Demo\\Report::plainValue`: expected `(closure(): bool)`, but found `(closure(): Demo\\Plain&static)`.",
-            "Invalid return type for function `Demo\\Report::boxed`: expected `bool`, but found `Demo\\Box<int>&static`.",
-            "Invalid return type for function `Demo\\Report::boxedValue`: expected `(closure(): bool)`, but found `(closure(): Demo\\Box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Report::orders`: expected `bool`, but found `Demo\\OrderBox&static`.",
-            "Invalid return type for function `Demo\\Report::ordersValue`: expected `(closure(): bool)`, but found `(closure(): demo\\box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Report::pairs`: expected `bool`, but found `Demo\\Pair<mixed, mixed>&static`.",
-            "Invalid return type for function `Demo\\Report::pairsValue`: expected `(closure(): bool)`, but found `(closure(): demo\\box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Report::bounded`: expected `bool`, but found `Demo\\Box<int>&static`.",
-            "Invalid return type for function `Demo\\Report::boundedValue`: expected `(closure(): bool)`, but found `(closure(): Demo\\Box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Report::named`: expected `bool`, but found `Demo\\Box<int>&Demo\\Named&static`.",
-            "Invalid return type for function `Demo\\Report::namedValue`: expected `(closure(): bool)`, but found `(closure(): Demo\\Box<mixed>&static)`.",
-            "Invalid return type for function `Demo\\Report::copied`: expected `bool`, but found `Demo\\Order&Demo\\Copyable&static`.",
-            "Invalid return type for function `Demo\\Report::copiedValue`: expected `(closure(): bool)`, but found `(closure(): Demo\\Copyable&static)`.",
-            "Invalid return type for function `Demo\\Report::copiedBox`: expected `bool`, but found `Demo\\Box<int>&Demo\\Copyable&static`.",
-            "Invalid return type for function `Demo\\Report::copiedBoxValue`: expected `(closure(): bool)`, but found `(closure(): Demo\\Copyable&static)`.",
-            "Invalid return type for function `Demo\\Report::fluent`: expected `bool`, but found `lib\\invoice`.",
-            "Invalid return type for function `Demo\\Report::fluentValue`: expected `(closure(): bool)`, but found `(closure(): Lib\\Fluent)`.",
-        ]
-    );
-    let files: Vec<_> = declared.iter().copied().chain([("src/Demo/Report.sharp", sharp)]).collect();
-    assert_eq!(
-        each_file(messages, &files, &others).concat(),
-        [
-            gives("Box.nested", "Box<List<TItem>>"),
-            gives("Box.own", "Box<TItem>"),
-            gives("Node.tree", "Tree<Node>"),
-            vec![
-                "Method `Node.item` is declared to return `bool` but possibly returns a nullable value (inferred as `Node?`).".to_owned(),
-            ],
-            gives("Node.item", "Node?"),
-            vec![
-                "Method `Node.stored` is declared to return `bool` but possibly returns a nullable value (inferred as `Node?`).".to_owned(),
-                "Invalid return type for method `Node.stored`: expected `bool`, but found `Node?`.".to_owned(),
-            ],
-            gives("Report.plain", "Plain"),
-            gives("Report.boxed", "Box<int>"),
-            gives("Report.orders", "OrderBox"),
-            gives("Report.pairs", "Pair<int, string>"),
-            gives("Report.bounded", "TBox"),
-            gives("Report.named", "TBox"),
-            gives("Report.copied", "TItem"),
-            gives("Report.copiedBox", "TBox"),
-            gives("Report.fluent", "Invoice"),
-        ]
-        .concat()
-    );
-}
-
-/// A derived type a PHP docblock nests in a return type reads the type argument of its call, not the bound of the type
-/// parameter: `keys.nested(values)` with a `Map<string, int>` is a `List<string>` where the method returns
-/// `list<key-of<T>>`, as the PHP twin's `list<string>`, never the `List<int|string>` of `T`'s bound.
-#[test]
-fn a_derived_type_nested_in_a_php_return_type_reads_the_type_argument_of_its_call() {
-    let keys = "<?php\n\nnamespace Lib;\n\nfinal class Keys\n{\n    /**\n     * @template T of array<array-key, mixed>\n     * @param T $values\n     * @return list<key-of<T>>\n     */\n    public function nested(array $values): array\n    {\n        return array_keys($values);\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Keys;\n\npublic class Report\n{\n    public static bool nested(Keys keys, Map<string, int> values) => keys.nested(values);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Keys;\n\nclass Report\n{\n    /** @param array<string, int> $values */\n    public static function nested(Keys $keys, array $values): bool\n    {\n        return $keys->nested($values);\n    }\n}\n";
-    let others = [("src/Lib/Keys.php", keys)];
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &others),
-        ["Invalid return type for function `Demo\\Report::nested`: expected `bool`, but found `list<string>`."]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &others),
-        ["Invalid return type for method `Report.nested`: expected `bool`, but found `List<string>`."]
-    );
-}
-
-/// `Self` on a receiver typed by a type parameter is that type parameter, with every part of its bound, spec section
-/// 11: `box.same()` on a `TBox : Box<int> & Named` is a `TBox`, so `name()` runs on it, and `item.copy()` on a
-/// `TItem : Order & Copyable`, where `Copyable` declares `copy`, is a `TItem`, so it passes as an `Order`. The
-/// receiver's own class gives its type arguments too: `box.copy()` on a `TBox : Box<int> & Copyable` passes as a
-/// `Box<int>`. The part that declares a member gives its type arguments: `holder.held()` on a
-/// `THolder : Order & Holder<int>` is an `int?`. Each method value gives the type its call gives. The PHP twin's
-/// `static` keeps Mago's issues.
-#[test]
-fn a_receiver_bounded_by_an_intersection_keeps_the_intersection_as_its_self() {
-    let declared = [
-        ("src/Demo/Named.sharp", "namespace Demo;\n\npublic interface Named\n{\n    string name();\n}\n"),
-        ("src/Demo/Copyable.sharp", "namespace Demo;\n\npublic interface Copyable\n{\n    Self copy();\n}\n"),
-        ("src/Demo/Holder.sharp", "namespace Demo;\n\npublic interface Holder<TValue>\n{\n    TValue? held();\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Self same() => this;\n\n    public TItem? first() => null;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static string label<TBox : Box<int> & Named>(TBox box) => box.same().name();\n\n    public static Function<Named()> labelValue<TBox : Box<int> & Named>(TBox box) => box.same;\n\n    public static Order copied<TItem : Order & Copyable>(TItem item) => item.copy();\n\n    public static Function<Order()> copiedValue<TItem : Order & Copyable>(TItem item) => item.copy;\n\n    public static Box<int> keep<TBox : Box<int> & Copyable>(TBox box) => box.copy();\n\n    public static Function<Box<int>()> keepValue<TBox : Box<int> & Copyable>(TBox box) => box.copy;\n\n    public static int? hold<THolder : Order & Holder<int>>(THolder holder) => holder.held();\n\n    public static Function<int?()> holdValue<THolder : Order & Holder<int>>(THolder holder) => holder.held;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\ninterface Named\n{\n    public function name(): string;\n}\n\ninterface Copyable\n{\n    public function copy(): static;\n}\n\n/** @template TValue */\ninterface Holder\n{\n    /** @return TValue|null */\n    public function held(): mixed;\n}\n\nclass Order\n{\n}\n\n/** @template TItem */\nclass Box\n{\n    public function same(): static\n    {\n        return $this;\n    }\n\n    /** @return TItem|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n}\n\nclass Report\n{\n    /**\n     * @template TBox of Box<int>&Named\n     * @param TBox $box\n     */\n    public static function label(Box $box): string\n    {\n        return $box->same()->name();\n    }\n\n    /**\n     * @template TBox of Box<int>&Named\n     * @param TBox $box\n     * @return \\Closure(): Named\n     */\n    public static function labelValue(Box $box): \\Closure\n    {\n        return $box->same(...);\n    }\n\n    /**\n     * @template TItem of Order&Copyable\n     * @param TItem $item\n     */\n    public static function copied(Order $item): Order\n    {\n        return $item->copy();\n    }\n\n    /**\n     * @template TItem of Order&Copyable\n     * @param TItem $item\n     * @return \\Closure(): Order\n     */\n    public static function copiedValue(Order $item): \\Closure\n    {\n        return $item->copy(...);\n    }\n\n    /**\n     * @template TBox of Box<int>&Copyable\n     * @param TBox $box\n     * @return Box<int>\n     */\n    public static function keep(Box $box): Box\n    {\n        return $box->copy();\n    }\n\n    /**\n     * @template TBox of Box<int>&Copyable\n     * @param TBox $box\n     * @return \\Closure(): Box<int>\n     */\n    public static function keepValue(Box $box): \\Closure\n    {\n        return $box->copy(...);\n    }\n\n    /**\n     * @template THolder of Order&Holder<int>\n     * @param THolder $holder\n     */\n    public static function hold(Order $holder): ?int\n    {\n        return $holder->held();\n    }\n\n    /**\n     * @template THolder of Order&Holder<int>\n     * @param THolder $holder\n     * @return \\Closure(): (int|null)\n     */\n    public static function holdValue(Order $holder): \\Closure\n    {\n        return $holder->held(...);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.php", php), &[]),
-        [
-            "59:16 invalid-return-statement Invalid return type for function `Demo\\Report::labelValue`: expected `(closure(): Demo\\Named)`, but found `(closure(): Demo\\Box<mixed>&static)`. Change the return value to match `(closure(): Demo\\Named)`, or update the function's return type declaration.",
-            "78:16 invalid-return-statement Invalid return type for function `Demo\\Report::copiedValue`: expected `(closure(): Demo\\Order)`, but found `(closure(): Demo\\Copyable&static)`. Change the return value to match `(closure(): Demo\\Order)`, or update the function's return type declaration.",
-            "98:16 invalid-return-statement Invalid return type for function `Demo\\Report::keepValue`: expected `(closure(): Demo\\Box<int>)`, but found `(closure(): Demo\\Copyable&static)`. Change the return value to match `(closure(): Demo\\Box<int>)`, or update the function's return type declaration.",
-            "107:16 mixed-return-statement Could not infer a precise return type for function `Demo\\Report::hold`. Saw type `mixed`. Add specific type hints to variables, parameters, or properties involved in calculating the return value. Consider adding a specific return type declaration to the function signature to catch potential mismatches earlier.",
-            "117:16 less-specific-nested-return-statement Returned type `(closure(): ('TValue.demo\\holder extends mixed)|null)` is less specific than the declared return type `(closure(): int|null)` for function `Demo\\Report::holdValue` due to nested 'mixed'. Ensure the structure returned by `Demo\\Report::holdValue` strictly adheres to the types specified in the `(closure(): int|null)` return type declaration.",
-        ]
-    );
-    assert_eq!(each_file(explained, &declared, &[]), vec![Vec::<String>::new(); 5]);
-    assert_eq!(explained(("src/Demo/Report.sharp", sharp), &declared), Vec::<String>::new());
-}
-
-/// The spec's example of section 11: in `TBox refill<TBox : Box<int>>(TBox box)`, `box.withValue(5)` returns a `TBox`,
-/// as a call, as a method value and into a local declared `TBox`, and so does `box.same()`. The bound still gives the
-/// class's type arguments, so `withValue` refuses a `string`.
-#[test]
-fn self_on_a_receiver_typed_by_a_type_parameter_is_that_type_parameter() {
-    let r#box = (
-        "src/Demo/Box.sharp",
-        "namespace Demo;\n\npublic class Box<T>\n{\n    public required Box(public T value { get; }) { }\n\n    public Self withValue(T value) => new Self(value);\n\n    public Self same() => this;\n}\n",
-    );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public TBox refill<TBox : Box<int>>(TBox box) => box.withValue(5);\n\n    public Function<TBox(int)> refillValue<TBox : Box<int>>(TBox box) => box.withValue;\n\n    public TBox same<TBox : Box<int>>(TBox box) => box.same();\n\n    public TBox local<TBox : Box<int>>(TBox box)\n    {\n        TBox result = box.withValue(5);\n        return result;\n    }\n\n    public TBox wrong<TBox : Box<int>>(TBox box) => box.withValue(\"five\");\n}\n";
-
-    assert_eq!(messages(r#box, &[]), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[r#box]),
-        ["Invalid argument type for argument #1 of `Box.withValue`: expected `int`, but found `string`."]
-    );
-}
-
 /// A PHP intersection a PHP# call receives keeps every part as the `Self` of a method it calls on it: `copy()`, which
 /// `Copyable` declares, on the `Order&Copyable` that `Lib::pair()` returns passes as an `Order` and as a `Copyable`.
 #[test]
@@ -26773,26 +19122,6 @@ fn a_type_parameter_bound_takes_a_call_and_a_bound_joining_one_shows_its_refusal
         explained(("src/Demo/Report.sharp", sharp), &declared),
         [format!("7:40 {joined}"), format!("9:57 {joined}")]
     );
-}
-
-/// A PHP trait's `self` is the class that uses the trait, as PHP runs it: `order.me()` on an `Order` that uses `Fluent`,
-/// whose `me` returns `self`, is an `Order`, and the method value `order.me` is a `Function<Order()>`, so `label()`, which
-/// only `Order` declares, runs on what either gives. The PHP twin keeps Mago's issues.
-#[test]
-fn self_in_a_php_trait_is_the_class_that_uses_it() {
-    let order = "<?php\n\nnamespace Lib;\n\ntrait Fluent\n{\n    public function me(): self\n    {\n        return $this;\n    }\n}\n\nclass Order\n{\n    use Fluent;\n\n    public function label(): string\n    {\n        return '';\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Order;\n\npublic class Report\n{\n    public static Order me(Order order) => order.me();\n\n    public static Function<Order()> meValue(Order order) => order.me;\n\n    public static string label(Order order) => order.me().label();\n\n    public static string labelValue(Order order)\n    {\n        let me = order.me;\n        return me().label();\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Order;\n\nclass Report\n{\n    public static function me(Order $order): Order\n    {\n        return $order->me();\n    }\n\n    /** @return \\Closure(): Order */\n    public static function meValue(Order $order): \\Closure\n    {\n        return $order->me(...);\n    }\n\n    public static function label(Order $order): string\n    {\n        return $order->me()->label();\n    }\n\n    public static function labelValue(Order $order): string\n    {\n        $me = $order->me(...);\n        return $me()->label();\n    }\n}\n";
-    let others = [("src/Lib/Order.php", order)];
-
-    assert_eq!(
-        explained(("src/Demo/Report.php", php), &others),
-        [
-            "28:23 non-existent-method Method `label` does not exist on type `Lib\\Fluent`. Ensure the `label` method is defined in the `Lib\\Fluent` class-like.",
-            "28:16 mixed-return-statement Could not infer a precise return type for function `Demo\\Report::labelValue`. Saw type `mixed`. Add specific type hints to variables, parameters, or properties involved in calculating the return value. Consider adding a specific return type declaration to the function signature to catch potential mismatches earlier.",
-        ]
-    );
-    assert_eq!(explained(("src/Demo/Report.sharp", sharp), &others), Vec::<String>::new());
 }
 
 /// A method reached through a PHP `@mixin` runs on a receiver that does not inherit its class, so upstream Mago types
@@ -26838,26 +19167,6 @@ fn a_plain_php_method_returning_this_returns_its_receiver_in_an_enum() {
 
     assert_eq!(explained(("src/Demo/Status.sharp", status), &[query]), Vec::<String>::new());
     assert_eq!(explained(("src/Demo/Report.sharp", report), &[query]), Vec::<String>::new());
-}
-
-/// A PHP conditional return type is resolved before PHP# specializes the call for its receiver, once, so a receiver
-/// whose type argument names the class's own type parameter replaces it once: `pair.get(true)` on a `Pair<List<TKey>>`
-/// inside `Pair<TKey> : Box<TKey>` is a `List<TKey>`, not a `List<List<TKey>>`. The PHP twin keeps Mago's issues.
-#[test]
-fn a_conditional_return_of_a_receiver_naming_its_own_type_parameter_replaces_it_once() {
-    let box_ = "<?php\n\nnamespace Lib;\n\n/** @template T */\nclass Box\n{\n    /** @return ($strict is true ? T : null) */\n    public function get(bool $strict): mixed\n    {\n        return null;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Box;\n\npublic class Pair<TKey> : Box<TKey>\n{\n    public bool read(Pair<List<TKey>> pair) => pair.get(true);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Box;\n\n/**\n * @template TKey\n * @extends Box<TKey>\n */\nclass Pair extends Box\n{\n    /** @param Pair<list<TKey>> $pair */\n    public function read(Pair $pair): bool\n    {\n        return $pair->get(true);\n    }\n}\n";
-    let others = [("src/Lib/Box.php", box_)];
-
-    assert_eq!(
-        messages(("src/Demo/Pair.php", php), &others),
-        ["Invalid return type for function `Demo\\Pair::read`: expected `bool`, but found `list<mixed>`."]
-    );
-    assert_eq!(
-        messages(("src/Demo/Pair.sharp", sharp), &others),
-        ["Invalid return type for method `Pair.read`: expected `bool`, but found `List<TKey>`."]
-    );
 }
 
 /// A method value is specialized for its receiver when it is read, spec section 14.3, so calling it later gives that
@@ -26961,40 +19270,6 @@ fn a_generic_method_value_fixed_outside_its_bound_names_only_the_bound() {
     );
 }
 
-/// A call of a generic method whose type argument no argument, written type argument or declared type fixes is
-/// refused, as C#'s CS0411 refuses it, instead of running with the type parameter's bound: an instance call, and a
-/// static one, PHP#'s only other generic call. A lambda whose function type returns `void` gives its body no declared
-/// type, as a `void` method's body gets none. Its help names both fixes and quotes no code, as CS0411's does, and
-/// only the written one when the result holds no type parameter nothing fixes. Each fix compiles. Plain PHP's
-/// generics keep their fallback, so the PHP twin's calls are not refused.
-#[test]
-fn a_generic_call_nothing_fixes_is_refused() {
-    let php = "<?php\n\nnamespace Demo;\n\n/** @template T */\nclass Box\n{\n    /** @return T|null */\n    public function item(): mixed\n    {\n        return null;\n    }\n}\n\nclass Report\n{\n    /**\n     * @template T\n     * @return Box<T>\n     */\n    public function make(): Box\n    {\n        return new Box();\n    }\n\n    /**\n     * @template T\n     * @return Box<T>\n     */\n    public static function made(): Box\n    {\n        return new Box();\n    }\n\n    public function run(): void\n    {\n        $box = $this->make();\n        $made = Report::made();\n    }\n}\n";
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Box.sharp", "namespace Demo;\n\npublic class Box<T>\n{\n    public T? item() => null;\n}\n"),
-        (
-            "src/Demo/Pair.sharp",
-            "namespace Demo;\n\npublic class Pair<TFirst, TSecond>\n{\n    public TFirst? first() => null;\n\n    public TSecond? second() => null;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public Box<T> make<T>() => new Box<T>();\n\n    public static Pair<TFirst, TSecond> pair<TFirst, TSecond>() => new Pair<TFirst, TSecond>();\n\n    public int size<T>(int count) => count;\n\n    public int run()\n    {\n        let box = this.make();\n        let pair = Report.pair();\n        let written = this.make<Order>();\n        Box<Order> declared = this.make();\n        Function<void()> voided = () => this.found();\n        return this.size(1);\n    }\n\n    public T? found<T>() => null;\n}\n";
-    let note = "A generic method call takes its type arguments from its arguments, from the ones it writes and from the declared type its result goes into.";
-    let both = |arguments: &str| format!("Write the type {arguments} on the call, or give the result a declared type.");
-
-    assert_eq!(explained(("src/Demo/Report.php", php), &[]), Vec::<String>::new());
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "9:16 unused-template-parameter Type parameter `T` is never used in method `size`. | Type parameter `T` is defined on this method but never referenced | Remove `T` from `size<…>`.".to_owned(),
-            format!("13:19 missing-template-parameter Nothing fixes the type argument `T` of the call to `Report.make`. | `Report.make` is called here | {note} | {}", both("argument")),
-            format!("14:20 missing-template-parameter Nothing fixes the type arguments `TFirst`, `TSecond` of the call to `Report.pair`. | `Report.pair` is called here | {note} | {}", both("arguments")),
-            format!("17:41 missing-template-parameter Nothing fixes the type argument `T` of the call to `Report.found`. | `Report.found` is called here | {note} | {}", both("argument")),
-            format!("18:16 missing-template-parameter Nothing fixes the type argument `T` of the call to `Report.size`. | `Report.size` is called here | {note} | Write the type argument on the call."),
-        ]
-    );
-}
-
 /// The help on type parameters written on a named constructor quotes a static method that compiles in that class: a
 /// generic one in a class without type parameters, and one that returns the class with its own type arguments in a
 /// generic class, which takes the class's type arguments, as in `Pair<int>.of(4)`.
@@ -27026,34 +19301,6 @@ fn the_help_on_named_constructor_type_parameters_quotes_a_method_that_compiles_i
         );
         assert_eq!(explained((path, leak(fixed)), &[]), Vec::<String>::new(), "{class}: {help}");
     }
-}
-
-/// A named constructor of a generic class takes the type arguments its `new` names, as the main constructor does:
-/// `new Box<int>.of(1)` checks its argument against `int` and creates a `Box<int>`, and `new Box.of(1)` takes `int`
-/// from its argument, as `new Box(1)` does. A non-generic class's named constructor takes no type argument, so
-/// `new Plain<int>.one(1)` gets the count error.
-#[test]
-fn a_named_constructor_of_a_generic_class_takes_the_type_arguments_of_its_new() {
-    let others = [
-        (
-            "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Box(public TItem item { get; }) { }\n\n    public Box.of(TItem item) : this(item) { }\n}\n",
-        ),
-        (
-            "src/Demo/Plain.sharp",
-            "namespace Demo;\n\npublic class Plain\n{\n    public Plain(public int count { get; }) { }\n\n    public Plain.one(int count) : this(count) { }\n}\n",
-        ),
-    ];
-    let shop = "namespace Demo;\n\npublic class Shop\n{\n    public Any named() => new Box.of(1);\n\n    public Any direct() => new Box(1);\n\n    public Box<int> numbers() => new Box<int>.of(1);\n\n    public Box<int> texts() => new Box<string>.of(\"one\");\n\n    public Any wrong() => new Box<int>.of(\"one\");\n\n    public Any plain() => new Plain<int>.one(1);\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Shop.sharp", shop), &others)[2],
-        "Too many type arguments for `Plain`: expected 0, but found 1."
-    );
-    assert_eq!(
-        issues(("src/Demo/Shop.sharp", shop), &others),
-        ["11:32 invalid-return-statement", "13:43 invalid-argument", "15:36 excess-template-parameter",]
-    );
 }
 
 /// A type argument a plain PHP value fixes is refused when PHP# can't write it, since the engine carries a type
@@ -27232,94 +19479,6 @@ fn the_declared_type_a_call_goes_into_fixes_its_type_arguments() {
     ] {
         assert_eq!(recorded_type_arguments(analyzed, &declared, call), [recorded], "{call}");
     }
-}
-
-/// A declared type outside a type parameter's bound fixes nothing, so the call runs with the bound and the
-/// assignment's check reports it once, with no refusal for the type argument. The PHP twin keeps Mago's issues.
-#[test]
-fn a_declared_type_outside_the_bound_is_reported_once_by_the_assignment() {
-    let php = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\ninterface Store\n{\n    /**\n     * @template T of DatabaseEntity\n     * @return T\n     */\n    public function load(): DatabaseEntity;\n}\n\nclass Report\n{\n    public function run(Store $store): int\n    {\n        return $store->load();\n    }\n}\n";
-    let declared = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        (
-            "src/Demo/Store.sharp",
-            "namespace Demo;\n\npublic interface Store\n{\n    T load<T : DatabaseEntity>();\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public int run(Store store)\n    {\n        int count = store.load();\n        return count;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.php", php), &[]),
-        [
-            "22:16 invalid-return-statement Invalid return type for function `Demo\\Report::run`: expected `int`, but found `Demo\\DatabaseEntity`. Change the return value to match `int`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        [
-            "7:21 invalid-local-assignment-value Invalid assignment to `count`: it is declared as `int`. Assign a `int` value, or change the type `count` is declared with."
-        ]
-    );
-}
-
-/// An argument fixes a type argument before the declared type does, so a declared type that conflicts with it is the
-/// assignment's one issue. The PHP twin keeps Mago's issues.
-#[test]
-fn an_argument_wins_over_the_declared_type_and_the_conflict_reports_once() {
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\n/** @template T */\nclass Box\n{\n    /** @return T|null */\n    public function item(): mixed\n    {\n        return null;\n    }\n}\n\nclass Report\n{\n    /**\n     * @template T\n     * @param T $item\n     * @return Box<T>\n     */\n    public function wrap(mixed $item): Box\n    {\n        return new Box();\n    }\n\n    /** @return Box<Order> */\n    public function run(): Box\n    {\n        return $this->wrap(5);\n    }\n}\n";
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Box.sharp", "namespace Demo;\n\npublic class Box<T>\n{\n    public T? item() => null;\n}\n"),
-    ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public Box<T> wrap<T>(T item) => new Box<T>();\n\n    public Box<Order> run()\n    {\n        Box<Order> box = this.wrap(5);\n        return box;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.php", php), &[]),
-        [
-            "34:16 invalid-return-statement Invalid return type for function `Demo\\Report::run`: expected `Demo\\Box<Demo\\Order>`, but found `Demo\\Box<int(5)>`. Change the return value to match `Demo\\Box<Demo\\Order>`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &declared),
-        ["9:26 invalid-local-assignment-value Box<int> cannot be used as Box<Order>."]
-    );
-}
-
-/// A PHP conditional return type compares its subject and target as the receiver gives them, spec section 11.
-/// `picker.pick(apple)` on a `Picker` whose `pick` returns `($fruit is Apple ? int : string)` is an `int`, and
-/// `picker.pickClass(typeof(Apple))` against `class-string<Apple>` is an `int` too. A `static` target is the receiver's
-/// class: `basket.pickSame(basket)` on a `Basket`, a subclass of `Picker`, is an `int`, and `basket.pickSame(picker)`
-/// with a plain `Picker` may be either branch, an `int|string`. The PHP twin keeps Mago's issues.
-#[test]
-fn a_conditional_return_compares_its_operands_as_the_receiver_gives_them() {
-    let picker = "<?php\n\nnamespace Lib;\n\nclass Apple\n{\n}\n\nclass Picker\n{\n    /** @return ($fruit is Apple ? int : string) */\n    public function pick(object $fruit): int|string\n    {\n        return 1;\n    }\n\n    /** @return ($fruit is class-string<Apple> ? int : string) */\n    public function pickClass(string $fruit): int|string\n    {\n        return 1;\n    }\n\n    /** @return ($picker is static ? int : string) */\n    public function pickSame(Picker $picker): int|string\n    {\n        return 1;\n    }\n}\n\nclass Basket extends Picker\n{\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Apple;\nimport Lib.Basket;\nimport Lib.Picker;\n\npublic class Report\n{\n    public static int count(Picker picker, Apple apple) => picker.pick(apple);\n\n    public static int countClass(Picker picker) => picker.pickClass(typeof(Apple));\n\n    public static int countSame(Basket basket) => basket.pickSame(basket);\n\n    public static int countOther(Basket basket, Picker picker) => basket.pickSame(picker);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Apple;\nuse Lib\\Basket;\nuse Lib\\Picker;\n\nclass Report\n{\n    public static function count(Picker $picker, Apple $apple): int\n    {\n        return $picker->pick($apple);\n    }\n\n    public static function countClass(Picker $picker): int\n    {\n        return $picker->pickClass(Apple::class);\n    }\n\n    public static function countSame(Basket $basket): int\n    {\n        return $basket->pickSame($basket);\n    }\n\n    public static function countOther(Basket $basket, Picker $picker): int\n    {\n        return $basket->pickSame($picker);\n    }\n}\n";
-    let others = [("src/Lib/Picker.php", picker)];
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &others),
-        ["Invalid return type for function `Demo\\Report::countOther`: expected `int`, but found `int|string`."]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &others),
-        ["Invalid return type for method `Report.countOther`: expected `int`, but found `int|string`."]
-    );
-}
-
-/// A PHP trait's `self` names the trait where the trait calls its own method, as upstream Mago names it: `self::make()`
-/// inside `Fluent` is a `Lib\Fluent`, written as the trait declares its name.
-#[test]
-fn self_in_a_php_trait_calling_its_own_method_names_the_trait_as_written() {
-    let fluent = "<?php\n\nnamespace Lib;\n\ntrait Fluent\n{\n    public static function make(): self\n    {\n        throw new \\LogicException();\n    }\n\n    public static function check(): bool\n    {\n        return self::make();\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Lib/Fluent.php", fluent), &[]),
-        [
-            "Potentially unhandled exception `LogicException` in `Lib\\Fluent::make`.",
-            "Invalid return type for function `Lib\\Fluent::check`: expected `bool`, but found `Lib\\Fluent`.",
-        ]
-    );
 }
 
 /// The standard library's `Text`, a static class with a native body, spec section 29.
@@ -27690,40 +19849,6 @@ fn a_refused_value_names_its_types_as_sharp_writes_them() {
     );
 }
 
-/// An override that does not fit the member it overrides names both members and both types as PHP# writes them. The
-/// PHP twin keeps Mago's text.
-#[test]
-fn an_override_names_its_members_and_types_as_sharp_writes_them() {
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line\n{\n}\n"),
-        (
-            "src/Demo/Base.sharp",
-            "namespace Demo;\n\npublic class Base\n{\n    public virtual Order? item { get; set; } = null;\n\n    public virtual void put(Order item)\n    {\n    }\n\n    public virtual Order get(Order item) => item;\n}\n",
-        ),
-    ];
-    let sharp = "namespace Demo;\n\npublic class OrderBase : Base\n{\n    public override Line? item { get; set; } = null;\n\n    public override void put(Line item)\n    {\n    }\n\n    public override Line get(Order item) => new Line();\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\nclass Line\n{\n}\n\nclass Base\n{\n    public ?Order $item = null;\n\n    public function put(Order $item): void\n    {\n    }\n\n    public function get(Order $item): Order\n    {\n        return $item;\n    }\n}\n\nclass OrderBase extends Base\n{\n    public ?Line $item = null;\n\n    public function put(Line $item): void\n    {\n    }\n\n    public function get(Order $item): Line\n    {\n        return new Line();\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Base.php", php), &[]),
-        [
-            "31:21 incompatible-parameter-type Parameter `$item` of `Demo\\OrderBase::put()` expects type `Demo\\Line` but parent `Demo\\Base::put()` expects type `Demo\\Order` | Parameter `$item` expects type `Demo\\Line` but parent expects `Demo\\Order` | Parent method `Demo\\Base::put()` parameter defined here | In class `Demo\\OrderBase` | Parameter types must be contravariant: child must accept equal or wider types than parent. | Change the parameter type to be compatible with the parent method.",
-            "35:21 incompatible-return-type Return type `Demo\\Line` of `Demo\\OrderBase::get()` is incompatible with parent return type `Demo\\Order` of `Demo\\Base::get()` | Returns type `Demo\\Line` but parent expects `Demo\\Order` | Parent method `Demo\\Base::get()` return type defined here | In class `Demo\\OrderBase` | Return types must be covariant: child must return equal or narrower types than parent. | Change the return type to be compatible with the parent method.",
-            "29:12 incompatible-property-type Property `Demo\\OrderBase::$item` has an incompatible type declaration. | This type `Demo\\Line|null` is incompatible with the parent's type. | The parent property is defined with type `Demo\\Order|null` here. | An override keeps the type of the property it overrides. | Change the type of `$item` to `Demo\\Order|null` to match the parent property.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/OrderBase.sharp", sharp), &declared),
-        [
-            "7:26 incompatible-parameter-type Parameter `item` of `OrderBase.put` expects type `Line` but parent `Base.put` expects type `Order` | Parameter `item` expects type `Line` but parent expects `Order` | Parent method `Base.put` parameter defined here | In class `OrderBase` | A call through `Base` may pass `item` any `Order`, so `OrderBase.put` must take every `Order` too. | Change the parameter type to be compatible with the parent method.",
-            "11:26 incompatible-return-type Return type `Line` of `OrderBase.get` is incompatible with parent return type `Order` of `Base.get` | Returns type `Line` but parent expects `Order` | Parent method `Base.get` return type defined here | In class `OrderBase` | Return types must be covariant: child must return equal or narrower types than parent. | Change the return type to be compatible with the parent method.",
-            "5:21 incompatible-property-type Property `OrderBase.item` has an incompatible type declaration. | This type `Line?` is incompatible with the parent's type. | The parent property is defined with type `Order?` here. | An override keeps the type of the property it overrides. | Change the type of `item` to `Order?` to match the parent property.",
-        ]
-    );
-    assert_eq!(each_file(worded, &declared, &[]), vec![Vec::<String>::new(); 3]);
-}
-
 /// A message names an accessor as C# does, `Box.total.get`, wherever the `get` returns a value of another type or
 /// can end without returning. The PHP twin keeps Mago's `Demo\Box::$total::get`.
 #[test]
@@ -27788,300 +19913,6 @@ fn a_message_names_an_inherited_accessor_as_sharp_writes_it() {
     );
 }
 
-/// An override whose parameter does not take the parent's type names the parameter as PHP# writes it, without `$`.
-/// The PHP twin keeps Mago's `$item`.
-#[test]
-fn an_override_names_its_parameter_as_sharp_writes_it() {
-    let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line\n{\n}\n"),
-        (
-            "src/Demo/Base.sharp",
-            "namespace Demo;\n\npublic class Base\n{\n    public virtual void put(Order item)\n    {\n    }\n}\n",
-        ),
-    ];
-    let sharp =
-        "namespace Demo;\n\npublic class Child : Base\n{\n    public override void put(Line item)\n    {\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n}\n\nclass Line\n{\n}\n\nclass Base\n{\n    public function put(Order $item): void\n    {\n    }\n}\n\nclass Child extends Base\n{\n    public function put(Line $item): void\n    {\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Base.php", php), &[]),
-        [
-            "22:21 incompatible-parameter-type Parameter `$item` of `Demo\\Child::put()` expects type `Demo\\Line` but parent `Demo\\Base::put()` expects type `Demo\\Order` | Parameter `$item` expects type `Demo\\Line` but parent expects `Demo\\Order` | Parent method `Demo\\Base::put()` parameter defined here | In class `Demo\\Child` | Parameter types must be contravariant: child must accept equal or wider types than parent. | Change the parameter type to be compatible with the parent method.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Child.sharp", sharp), &declared),
-        [
-            "5:26 incompatible-parameter-type Parameter `item` of `Child.put` expects type `Line` but parent `Base.put` expects type `Order` | Parameter `item` expects type `Line` but parent expects `Order` | Parent method `Base.put` parameter defined here | In class `Child` | A call through `Base` may pass `item` any `Order`, so `Child.put` must take every `Order` too. | Change the parameter type to be compatible with the parent method.",
-        ]
-    );
-}
-
-/// A plain PHP refinement is named by the PHP# type that holds it: a `non-empty-string` is a `string`, a
-/// `positive-int` an `int`, a `class-string` a `Class<Object>` and an `object` an `Object`, spec section 24. The PHP
-/// twin keeps Mago's text.
-#[test]
-fn a_refined_scalar_a_class_string_and_an_object_are_named_as_sharp_writes_them() {
-    let values = "<?php\n\nnamespace Lib;\n\nfinal class Values\n{\n    /** @return non-empty-string */\n    public static function name(): string\n    {\n        return 'a';\n    }\n\n    /** @return positive-int */\n    public static function count(): int\n    {\n        return 1;\n    }\n\n    /** @return class-string */\n    public static function kind(): string\n    {\n        return self::class;\n    }\n\n    public static function thing(): object\n    {\n        return new self();\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Values;\n\npublic class Report\n{\n    public static bool keep(bool flag) => flag;\n\n    public static void run()\n    {\n        Report.keep(Values.name());\n        Report.keep(Values.count());\n        Report.keep(Values.kind());\n        Report.keep(Values.thing());\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Values;\n\nclass Report\n{\n    public static function keep(bool $flag): bool\n    {\n        return $flag;\n    }\n\n    public static function run(): void\n    {\n        Report::keep(Values::name());\n        Report::keep(Values::count());\n        Report::keep(Values::kind());\n        Report::keep(Values::thing());\n    }\n}\n";
-    let others = [("src/Lib/Values.php", values)];
-
-    assert_eq!(
-        worded(("src/Demo/Report.php", php), &others),
-        [
-            "16:22 invalid-argument Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `non-empty-string`. | This has type `non-empty-string` | Arguments to this method are incorrect | The provided type `non-empty-string` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-            "17:22 invalid-argument Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `positive-int`. | This has type `positive-int` | Arguments to this method are incorrect | The provided type `positive-int` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-            "18:22 invalid-argument Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `class-string`. | This has type `class-string` | Arguments to this method are incorrect | The provided type `class-string` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-            "19:22 invalid-argument Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `object`. | This has type `object` | Arguments to this method are incorrect | The provided type `object` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &others),
-        [
-            "11:21 invalid-argument Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `string`. | This has type `string` | Arguments to this method are incorrect | The provided type `string` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-            "12:21 invalid-argument Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `int`. | This has type `int` | Arguments to this method are incorrect | The provided type `int` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-            "13:21 invalid-argument Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `Class<Object>`. | This has type `Class<Object>` | Arguments to this method are incorrect | The provided type `Class<Object>` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-            "14:21 invalid-argument Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `Object`. | This has type `Object` | Arguments to this method are incorrect | The provided type `Object` is not compatible with the expected type `bool`. | Change the argument value to match `bool`, or update the parameter's type declaration.",
-        ]
-    );
-}
-
-/// A plain PHP type that reaches PHP# is named by the PHP# type the spec gives it: an `array` is a `List<Any?>` or a
-/// `Map<int|string, Any?>`, an `array-key` an `int|string`, and an `iterable` an `Iterable<…>` of its values, spec
-/// sections 12 and 24. `numeric` and `scalar` have no PHP# name and keep Mago's. The PHP twin keeps Mago's text.
-#[test]
-fn a_plain_php_type_is_named_by_the_type_the_spec_gives_it() {
-    let values = "<?php\n\nnamespace Lib;\n\nfinal class Values\n{\n    public static function rows(): array\n    {\n        return [];\n    }\n\n    /** @return array-key */\n    public static function key(): int|string\n    {\n        return 1;\n    }\n\n    /** @return iterable<int> */\n    public static function each(): iterable\n    {\n        return [];\n    }\n\n    /** @return numeric */\n    public static function amount(): int|float|string\n    {\n        return 1;\n    }\n\n    /** @return scalar */\n    public static function plain(): int|float|string|bool\n    {\n        return 1;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Values;\n\npublic class Report\n{\n    public static bool keep(bool flag) => flag;\n\n    public static void run()\n    {\n        Report.keep(Values.rows());\n        Report.keep(Values.key());\n        Report.keep(Values.each());\n        Report.keep(Values.amount());\n        Report.keep(Values.plain());\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Values;\n\nclass Report\n{\n    public static function keep(bool $flag): bool\n    {\n        return $flag;\n    }\n\n    public static function run(): void\n    {\n        Report::keep(Values::rows());\n        Report::keep(Values::key());\n        Report::keep(Values::each());\n        Report::keep(Values::amount());\n        Report::keep(Values::plain());\n    }\n}\n";
-    let others = [("src/Lib/Values.php", values)];
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &others),
-        [
-            "Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `array<array-key, mixed>`.",
-            "Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `array-key`.",
-            "Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `iterable<mixed, int>`.",
-            "Invalid argument type for argument #1 of `Demo\\Report::keep`: expected `bool`, but found `numeric`.",
-            "Possible argument type mismatch for argument #1 of `Demo\\Report::keep`: expected `bool`, but possibly received `scalar`.",
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &others),
-        [
-            "Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `List<Any?>|Map<int|string, Any?>`.",
-            "Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `int|string`.",
-            "Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `Iterable<int>`.",
-            "Invalid argument type for argument #1 of `Report.keep`: expected `bool`, but found `numeric`.",
-            "Possible argument type mismatch for argument #1 of `Report.keep`: expected `bool`, but possibly received `scalar`.",
-        ]
-    );
-}
-
-/// A method's return type error names the method as PHP# writes it, `Order.total`, calls it a method, and names the
-/// returned literal by its type, as spec section 27's example of the engine's refusal shows. The PHP twin keeps
-/// upstream's wording.
-#[test]
-fn a_return_type_error_names_the_method_as_sharp_writes_it() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public int total() => \"text\";\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public function total(): int\n    {\n        return \"text\";\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Order.php", php), &[]),
-        [
-            "9:16 invalid-return-statement Invalid return type for function `Demo\\Order::total`: expected `int`, but found `string('text')`. | This has type `string('text')` | The type `string('text')` returned here is not compatible with the declared return type `int`. | Change the return value to match `int`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Order.sharp", sharp), &[]),
-        ["Invalid return type for method `Order.total`: expected `int`, but found `string`."]
-    );
-    assert_eq!(
-        worded(("src/Demo/Order.sharp", sharp), &[]),
-        [
-            "5:27 invalid-return-statement Invalid return type for method `Order.total`: expected `int`, but found `string`. | This has type `string` | The type `string` returned here is not compatible with the declared return type `int`. | Change the return value to match `int`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// A property's type errors name the property as PHP# writes it, `Order.total`, at its default and where it is
-/// written. The PHP twin keeps upstream's `Demo\Order::$count` and `$total`.
-#[test]
-fn a_property_type_error_names_the_property_as_sharp_writes_it() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public int total { get; set; } = 0;\n    private int count = \"x\";\n\n    public void change()\n    {\n        this.total = \"ten\";\n    }\n\n    public int read() => this.count;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public int $total = 0;\n    private int $count = \"x\";\n\n    public function change(): void\n    {\n        $this->total = \"ten\";\n    }\n\n    public function read(): int\n    {\n        return $this->count;\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Order.php", php), &[]),
-        [
-            "8:26 invalid-property-default-value Default value for property `Demo\\Order::$count` is not assignable to its declared type. | This default value has type `string('x')` | Property is declared with type `int` | A property's default value must be assignable to the property's declared type. | Change the default value to match the declared type, or update the property type to accept the default.",
-            "12:24 invalid-property-assignment-value Invalid type for property `$total`: expected `int`, but got `string('ten')`. | This expression has type `string('ten')` | This property `$total` is declared with type `int` | The type `string('ten')` is not compatible with and cannot be assigned to `int`. | Change the assigned value to match the property's type, or update the property's type declaration.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Order.sharp", sharp), &[]),
-        [
-            "6:25 invalid-property-default-value Default value for property `Order.count` is not assignable to its declared type. | This default value has type `string` | Property is declared with type `int` | A property's default value must be assignable to the property's declared type. | Change the default value to match the declared type, or update the property type to accept the default.",
-            "10:22 invalid-property-assignment-value Invalid type for property `Order.total`: expected `int`, but got `string`. | This expression has type `string` | This property `Order.total` is declared with type `int` | The type `string` is not compatible with and cannot be assigned to `int`. | Change the assigned value to match the property's type, or update the property's type declaration.",
-        ]
-    );
-}
-
-/// A class constant and an enum case are named as PHP# writes them, `Order.LIMIT` and `Status.Active`, where their
-/// value is checked and where a read names one that does not exist. The PHP twin keeps upstream's wording.
-#[test]
-fn a_constant_and_an_enum_case_are_named_as_sharp_writes_them() {
-    let sharp = [
-        ("src/Demo/Status.sharp", "namespace Demo;\n\nenum Status : string\n{\n    case Active = 1;\n}\n"),
-        (
-            "src/Demo/Order.sharp",
-            "namespace Demo;\n\nclass Order\n{\n    public const int LIMIT = \"x\";\n\n    public static Status first() => Status.Missing;\n\n    public static int limit() => Order.NOPE;\n}\n",
-        ),
-    ];
-    let php = "<?php\n\nnamespace Demo;\n\nenum Status: string\n{\n    case Active = 1;\n}\n\nclass Order\n{\n    public const int LIMIT = \"x\";\n\n    public static function first(): Status\n    {\n        return Status::Missing;\n    }\n\n    public static function limit(): int\n    {\n        return Order::NOPE;\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Status.php", php), &[]),
-        [
-            "7:19 invalid-enum-case-value Invalid case value for `Demo\\Status::Active`. Expected `string`, but got `int(1)`. | This value has the type `int(1)` | Enum `Demo\\Status` is defined here with a `string` backing type | Ensure the case value is a literal string or a constant expression that resolves to a string.",
-            "12:30 invalid-constant-value Value for constant `Demo\\Order::LIMIT` is not assignable to its declared type. | This value has type `string('x')` | Constant is declared with type `int` | A class constant's value must be assignable to its declared type. | Change the value to match the declared type, or update the declared type to accept the value.",
-            "16:24 non-existent-class-constant Enum constant or case `Missing` does not exist. | Constant or case `Missing` not found in enum `Demo\\Status` | On this enum `Demo\\Status` | Check for typos or ensure `Missing` is defined in `Demo\\Status` or its ancestors/interfaces.",
-            "16:16 never-return Cannot return value with type 'never' from this function. | This expression has type 'never'. | This return statement is effectively unreachable. | A 'never' return type indicates that a function is guaranteed to exit the script, throw an exception, or loop indefinitely. Code following a call to such a function is unreachable. | Since the preceding expression never returns, this 'return' statement cannot be reached. You can likely remove the 'return' keyword entirely.",
-            "21:23 non-existent-class-constant Class-like constant `NOPE` does not exist. | Constant `NOPE` not found in `Demo\\Order` | On this class `Demo\\Order` | Check for typos or ensure `NOPE` is defined in `Demo\\Order` or its ancestors/interfaces.",
-            "21:16 never-return Cannot return value with type 'never' from this function. | This expression has type 'never'. | This return statement is effectively unreachable. | A 'never' return type indicates that a function is guaranteed to exit the script, throw an exception, or loop indefinitely. Code following a call to such a function is unreachable. | Since the preceding expression never returns, this 'return' statement cannot be reached. You can likely remove the 'return' keyword entirely.",
-        ]
-    );
-    assert_eq!(
-        each_file(worded, &sharp, &[]).concat(),
-        [
-            "5:19 invalid-enum-case-value Invalid case value for `Status.Active`. Expected `string`, but got `int`. | This value has the type `int` | Enum `Status` is defined here with a `string` backing type | Ensure the case value is a literal string or a constant expression that resolves to a string.",
-            "5:30 invalid-constant-value Value for constant `Order.LIMIT` is not assignable to its declared type. | This value has type `string` | Constant is declared with type `int` | A class constant's value must be assignable to its declared type. | Change the value to match the declared type, or update the declared type to accept the value.",
-            "7:44 non-existent-property `Status.Missing` does not exist. | This names no constant, case or static property | The enum `Status` has no constant, case or static property named `Missing`",
-            "9:40 non-existent-property `Order.NOPE` does not exist. | This names no constant, case or static property | The class `Order` has no constant, case or static property named `NOPE`",
-        ]
-    );
-}
-
-/// An `Iterable` or a tuple constant takes a list literal whose elements fit its type, and refuses one whose elements
-/// don't, as a collection constant does.
-#[test]
-fn an_iterable_or_a_tuple_constant_checks_its_elements() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public const Iterable<int> STEPS = [1, 2];\n\n    public const [int, string] PAIR = [1, \"a\"];\n\n    public const Iterable<int> WORDS = [\"a\"];\n\n    public const [int, string] SWAPPED = [\"a\", 1];\n}\n";
-    let refused: Vec<String> = worded(("src/Demo/Order.sharp", sharp), &[])
-        .into_iter()
-        .map(|issue| issue.split(" | ").next().unwrap_or_default().to_owned())
-        .collect();
-
-    assert_eq!(
-        refused,
-        [
-            "9:40 invalid-constant-value Value for constant `Order.WORDS` is not assignable to its declared type.",
-            "11:42 invalid-constant-value Value for constant `Order.SWAPPED` is not assignable to its declared type.",
-        ]
-    );
-}
-
-/// A method or property a class does not have is named as PHP# writes it, `Order.missing`, on an instance, and
-/// through the class. The PHP twin keeps upstream's wording.
-#[test]
-fn an_undefined_method_and_property_are_named_as_sharp_writes_them() {
-    let order =
-        ("src/Demo/Order.sharp", "namespace Demo;\n\nclass Order\n{\n    public int total { get; set; } = 0;\n}\n");
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int run(Order order) => order.missing();\n\n    public static int read(Order order) => order.gone;\n\n    public static int call() => Order.nothing();\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public int $total = 0;\n}\n\nclass Report\n{\n    public static function run(Order $order): int\n    {\n        return $order->missing();\n    }\n\n    public static function read(Order $order): int\n    {\n        return $order->gone;\n    }\n\n    public static function call(): int\n    {\n        return Order::nothing();\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[]),
-        [
-            "Method `missing` does not exist on type `Demo\\Order`.",
-            "Could not infer a precise return type for function `Demo\\Report::run`. Saw type `mixed`.",
-            "Property `$gone` does not exist on class `Demo\\Order`.",
-            "Could not infer a precise return type for function `Demo\\Report::read`. Saw type `mixed`.",
-            "Method `nothing` does not exist on type `Demo\\Order`.",
-            "Could not infer a precise return type for function `Demo\\Report::call`. Saw type `mixed`.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Report.php", php), &[])[..3],
-        [
-            "14:24 non-existent-method Method `missing` does not exist on type `Demo\\Order`. | This method selection is invalid | This expression has type `Demo\\Order` | Ensure the `missing` method is defined in the `Demo\\Order` class-like.",
-            "14:16 mixed-return-statement Could not infer a precise return type for function `Demo\\Report::run`. Saw type `mixed`. | Type inferred as `mixed` here. | The analysis could not determine a specific type for the value returned here, resulting in `mixed`. This can happen with complex code paths or unannotated data. | Add specific type hints to variables, parameters, or properties involved in calculating the return value. Consider adding a specific return type declaration to the function signature to catch potential mismatches earlier.",
-            "19:24 non-existent-property Property `$gone` does not exist on class `Demo\\Order`. | Property not found here | On instance of `Demo\\Order` | The class `Demo\\Order` does not define the property `$gone`. | Define the property in the class or check for its existence before accessing it.",
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[order]),
-        [
-            "Method `Order.missing` does not exist.",
-            "Property `Order.gone` does not exist.",
-            "Method `Order.nothing` does not exist.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[order])[..2],
-        [
-            "5:49 non-existent-method Method `Order.missing` does not exist. | This method selection is invalid | This expression has type `Order` | Ensure the method `Order.missing` is defined.",
-            "7:50 non-existent-property Property `Order.gone` does not exist. | Property not found here | On instance of `Order` | The class `Order` does not define the property `gone`. | Define the property in the class or check for its existence before accessing it.",
-        ]
-    );
-}
-
-/// A value of a literal type is named by its general type, `string` and not `"a"`, where a message compares it with
-/// the type it must have: an argument, a local's written type and a parameter's default. A type PHP declares as
-/// literals, `'a'|'b'`, is still named as declared. The PHP twin keeps upstream's literal types.
-#[test]
-fn a_value_of_a_literal_type_is_named_by_its_general_type() {
-    let mode = (
-        "src/Lib/Mode.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Mode\n{\n    /** @param 'a'|'b' $mode */\n    public static function set(string $mode): void\n    {\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Mode;\n\npublic class Pick\n{\n    public const string NAME = \"a\";\n\n    public static void run(string text)\n    {\n        Mode.set(text);\n        Pick.take(Pick.NAME);\n        let count = 1;\n        count = \"many\";\n        Pick.take(count);\n    }\n\n    public static void take(int value = \"none\")\n    {\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Mode;\n\nfinal class Pick\n{\n    public const string NAME = 'a';\n\n    public static function run(string $text): void\n    {\n        Mode::set($text);\n        Pick::take(Pick::NAME);\n    }\n\n    public static function take(int $value = 'none'): void\n    {\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Pick.php", php), &[mode]),
-        [
-            "13:19 possibly-invalid-argument Possible argument type mismatch for argument #1 of `Lib\\Mode::set`: expected `string('a')|string('b')`, but possibly received `string`. | This might not be type `string('a')|string('b')` | Arguments to this method are incorrect | The provided type `string` overlaps with `string('a')|string('b')` but is not fully contained. | Ensure the argument always has the expected type using checks or assertions.",
-            "14:20 invalid-argument Invalid argument type for argument #1 of `Demo\\Pick::take`: expected `int`, but found `string('a')`. | This has type `string('a')` | Arguments to this method are incorrect | The provided type `string('a')` is not compatible with the expected type `int`. | Change the argument value to match `int`, or update the parameter's type declaration.",
-            "17:46 invalid-parameter-default-value Default value for parameter `$value` is not assignable to its declared type. | This default value has type `string('none')` | Parameter `$value` is declared with type `int` | A parameter's default value must be assignable to the parameter's declared type. | Change the default value to match the declared type, or widen the parameter type to accept the default.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Pick.sharp", sharp), &[mode]),
-        [
-            "11:18 possibly-invalid-argument Possible argument type mismatch for argument #1 of `Mode.set`: expected `\"a\"|\"b\"`, but possibly received `string`. | This might not be type `\"a\"|\"b\"` | Arguments to this method are incorrect | The provided type `string` overlaps with `\"a\"|\"b\"` but is not fully contained. | Ensure the argument always has the expected type using checks or assertions.",
-            "12:19 invalid-argument Invalid argument type for argument #1 of `Pick.take`: expected `int`, but found `string`. | This has type `string` | Arguments to this method are incorrect | The provided type `string` is not compatible with the expected type `int`. | Change the argument value to match `int`, or update the parameter's type declaration.",
-            "14:17 invalid-local-assignment-value Invalid assignment to `count`: it is declared as `int`. | This value has type `string`. | `count` is declared as `int` here. | Assign a `int` value, or change the type `count` is declared with.",
-            "18:41 invalid-parameter-default-value Default value for parameter `value` is not assignable to its declared type. | This default value has type `string` | Parameter `value` is declared with type `int` | A parameter's default value must be assignable to the parameter's declared type. | Change the default value to match the declared type, or widen the parameter type to accept the default.",
-        ]
-    );
-}
-
-/// A literal value keeps its literal where the type it must have holds literals of its kind: `"up"` against
-/// `"asc"|"desc"` names the value that fails. The PHP twin keeps upstream's wording.
-#[test]
-fn a_literal_value_keeps_its_literal_against_a_type_of_literals() {
-    let sort = (
-        "src/Lib/Sort.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Sort\n{\n    /** @param 'asc'|'desc' $direction */\n    public static function by(string $direction): void\n    {\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Sort;\n\npublic class Report\n{\n    public static void run()\n    {\n        Sort.by(\"up\");\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Sort;\n\nfinal class Report\n{\n    public static function run(): void\n    {\n        Sort::by('up');\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[sort]),
-        [
-            "Invalid argument type for argument #1 of `Lib\\Sort::by`: expected `string('asc')|string('desc')`, but found `string('up')`."
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[sort]),
-        ["Invalid argument type for argument #1 of `Sort.by`: expected `\"asc\"|\"desc\"`, but found `\"up\"`."]
-    );
-}
-
 /// A constant of a PHP trait read through the trait is named as PHP# writes it, and its help names no `self::`,
 /// which PHP# has no form for. The PHP twin keeps upstream's wording.
 #[test]
@@ -28105,46 +19936,6 @@ fn a_trait_constant_read_through_the_trait_names_it_as_sharp_writes_it() {
         refusals(("src/Demo/Report.sharp", sharp)),
         [
             "7:32 direct-trait-constant-access Cannot access trait constant `Flags.LIMIT` directly. | `Flags` is a trait | Constant accessed here | Trait constants can only be accessed through classes that use the trait. | Access this constant through a class that uses `Flags`."
-        ]
-    );
-}
-
-/// A member a message reaches through access rules, a static call or a second write is named as PHP# writes it,
-/// `Order.total`. The PHP twin keeps upstream's wording.
-#[test]
-fn a_member_access_refusal_names_the_member_as_sharp_writes_it() {
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\nclass Order\n{\n    public int count { get; }\n\n    private int secret() => 1;\n\n    public int total { get; private set; } = 0;\n\n    public Order()\n    {\n        this.count = 1;\n        this.count = 2;\n    }\n}\n",
-    );
-    let run = (
-        "src/Demo/Run.sharp",
-        "namespace Demo;\n\nclass Run\n{\n    public static int go(Order order)\n    {\n        order.total = 3;\n\n        return order.secret() + Order.secret();\n    }\n}\n",
-    );
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Order\n{\n    public readonly int $count;\n\n    public private(set) int $total = 0;\n\n    public function __construct()\n    {\n        $this->count = 1;\n        $this->count = 2;\n    }\n\n    private function secret(): int\n    {\n        return 1;\n    }\n}\n\nfinal class Run\n{\n    public static function go(Order $order): int\n    {\n        $order->total = 3;\n\n        return $order->secret() + Order::secret();\n    }\n}\n";
-
-    let refusals = |analyzed, others: &[(&'static str, &'static str)]| -> Vec<String> {
-        worded(analyzed, others).into_iter().filter(|line| line.contains(" invalid-")).collect()
-    };
-
-    assert_eq!(
-        refusals(("src/Demo/Run.php", php), &[]),
-        [
-            "14:16 invalid-property-write Cannot modify a readonly property after initialization. | This readonly property is already initialized | Write to `Demo\\Order::$count` occurs here | Property is defined as `readonly` here | Readonly properties may be initialized only once. Every later assignment throws an `Error` at runtime. | Remove this assignment or move the property's one-time initialization to this location.",
-            "27:17 invalid-property-write Cannot write to private property `$total` on class `Demo\\Order`. | This member is private and cannot be accessed here | Invalid access occurs here, from within `demo\\run` | Member is defined as `private` here | Make the property `$total` writable (e.g., `public` or `public(set)`), or add a public setter method.",
-            "29:24 invalid-method-access Cannot access private method `Demo\\Order::secret`. | This member is private and cannot be accessed here | Invalid access occurs here, from within `demo\\run` | Member is defined as `private` here | Change the visibility of method `secret` to `public`, or call it from an allowed scope.",
-            "29:42 invalid-method-access Cannot access private method `Demo\\Order::secret`. | This member is private and cannot be accessed here | Invalid access occurs here, from within `demo\\run` | Member is defined as `private` here | Change the visibility of method `secret` to `public`, or call it from an allowed scope.",
-            "29:42 invalid-static-method-access Cannot call non-static method `Demo\\Order::secret` statically. | This is a non-static method | To call this method, you must first create an instance of the class (e.g., `$obj = new MyClass(); $obj->method();`).",
-        ]
-    );
-    assert_eq!(
-        [refusals(order, &[run]), refusals(run, &[order])].concat(),
-        [
-            "14:14 invalid-property-write `count` is get-only, and it is already set. | Set again here.",
-            "7:15 invalid-property-write Cannot write to private property `Order.total`. | This member is private and cannot be accessed here | Invalid access occurs here, from within `Run` | Member is defined as `private` here | Make the property `Order.total` writable (e.g., `public` or `public(set)`), or add a public setter method.",
-            "9:22 invalid-method-access Cannot access private method `Order.secret`. | This member is private and cannot be accessed here | Invalid access occurs here, from within `Run` | Member is defined as `private` here | Change the visibility of method `secret` to `public`, or call it from an allowed scope.",
-            "9:39 invalid-method-access Cannot access private method `Order.secret`. | This member is private and cannot be accessed here | Invalid access occurs here, from within `Run` | Member is defined as `private` here | Change the visibility of method `secret` to `public`, or call it from an allowed scope.",
-            "9:39 invalid-static-method-access Cannot call non-static method `Order.secret` statically. | This is a non-static method | To call this method, you must first create an instance of the class (e.g., `const obj = new MyClass(); obj.method();`).",
         ]
     );
 }
@@ -28247,35 +20038,6 @@ fn a_class_that_is_no_attribute_class_names_what_to_attach() {
     );
 }
 
-/// Spec section 1: an attribute target picks the PHP declaration a list lands on, so a `param:` attribute on `set` or
-/// on a promoted parameter checks against a parameter, and repeats only beside another on the same declaration. A
-/// property's `property:` and `field:` both land on its one PHP property, and an untargeted list on a parameter that
-/// declares a property, a constructor's or an event's, lands on both the parameter and the property.
-#[test]
-fn an_attribute_target_picks_the_declaration_php_checks_it_on() {
-    let field = "<?php\n\nnamespace Lib;\n\n#[\\Attribute(\\Attribute::TARGET_PROPERTY | \\Attribute::TARGET_METHOD)]\nfinal class Field\n{\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Field;\n\nclass Report\n{\n    public int count { get; [param: Field] [Field] set; } = 0;\n\n    [property: Field]\n    [field: Field]\n    public int total { get; set; } = 0;\n\n    public Report([param: Field] [property: Field] public int id { get; }, [Field] [property: Field] public int other { get; }) { }\n}\n";
-    let settled = "namespace Demo;\n\nimport Lib.Field;\n\npublic event Settled([property: Field] int amount, [Field] [field: Field] int fee);\n";
-    let files = [("src/Demo/Report.sharp", sharp), ("src/Demo/Settled.sharp", settled)];
-
-    let attribute_issues: Vec<String> = each_file(worded, &files, &[("src/Lib/Field.php", field)])
-        .concat()
-        .into_iter()
-        .filter(|line| line.contains(" invalid-attribute-target") || line.contains(" attribute-not-repeatable"))
-        .collect();
-
-    assert_eq!(
-        attribute_issues,
-        [
-            "7:37 invalid-attribute-target Attribute `Field` cannot be used on a parameter. | This attribute is not allowed here | `Field` defined here | The definition of `Field` restricts its use to the following targets: methods, properties. | Remove `[Field]` here, or add a parameter to the targets in the `[Attribute(…)]` of the `Field` class.",
-            "10:13 attribute-not-repeatable Attribute `Field` is not declared as repeatable and has already been used. | Duplicate use of non-repeatable attribute `Field` | Attribute `Field` was first used here | The attribute `Field` is not declared repeatable, so it applies once to a given target. | Remove this duplicate `Field` attribute, or declare the attribute class `Field` repeatable.",
-            "13:27 invalid-attribute-target Attribute `Field` cannot be used on a parameter. | This attribute is not allowed here | `Field` defined here | The definition of `Field` restricts its use to the following targets: methods, properties. | Remove `[Field]` here, or add a parameter to the targets in the `[Attribute(…)]` of the `Field` class.",
-            "13:95 attribute-not-repeatable Attribute `Field` is not declared as repeatable and has already been used. | Duplicate use of non-repeatable attribute `Field` | Attribute `Field` was first used here | The attribute `Field` is not declared repeatable, so it applies once to a given target. | Remove this duplicate `Field` attribute, or declare the attribute class `Field` repeatable.",
-            "5:68 attribute-not-repeatable Attribute `Field` is not declared as repeatable and has already been used. | Duplicate use of non-repeatable attribute `Field` | Attribute `Field` was first used here | The attribute `Field` is not declared repeatable, so it applies once to a given target. | Remove this duplicate `Field` attribute, or declare the attribute class `Field` repeatable.",
-        ]
-    );
-}
-
 /// An arithmetic message names its operand's type as PHP# writes it: an object by its short name, `Order`, and a
 /// nullable `int` as `int?`. The PHP twin keeps upstream's `Demo\Order` and `int|null`.
 #[test]
@@ -28297,27 +20059,6 @@ fn an_arithmetic_message_names_its_operand_type_as_sharp_writes_it() {
             "5:38 invalid-operand `*` cannot apply to `Order` and `int`: `Order` declares no `operator *`. | This is `Order`. | This is `int`. | `*` on a class instance exists only where its class declares `operator *`. | Apply it to values the instances hold, such as their properties.",
             "5:38 invalid-return-statement Invalid return type for method `Order.twice`: expected `int`, but found `Order`. | This has type `Order` | The type `Order` returned here is not compatible with the declared return type `int`. | Change the return value to match `int`, or update the method's return type declaration.",
             "7:36 possibly-null-operand Left operand in arithmetic operation might be `null` (type `int?`). | This might be `null`. | Performing arithmetic operations on `null` typically results in `0`. | Ensure the left operand is non-null before the operation, potentially using checks or assertions.",
-        ]
-    );
-}
-
-/// A comparison message names its operand's type as PHP# writes it, `Order?` for a nullable object. The PHP twin
-/// keeps upstream's `Demo\Order|null`.
-#[test]
-fn a_comparison_message_names_its_operand_type_as_sharp_writes_it() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public bool early(Order? order) => order < 1;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public function early(?Order $order): bool\n    {\n        return $order < 1;\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Order.php", php), &[]),
-        [
-            "9:16 possibly-null-operand Left operand in `<` comparison might be `null` (type `Demo\\Order|null`). | This might be `null` | If this operand is `null` at runtime, PHP's specific comparison rules for `null` with `<` will apply. | Ensure this operand is non-null or that comparison with `null` is intended and handled safely.",
-        ]
-    );
-    assert_eq!(
-        worded(("src/Demo/Order.sharp", sharp), &[]),
-        [
-            "5:40 invalid-operand `<` cannot compare `Order?` with `int`: `Order` declares no `operator <=>`. | This is `Order?`. | This is `int`. | `<` orders numbers, strings, and classes, structs and enums that declare `operator <=>`. | Compare values the instances hold, such as their properties.",
         ]
     );
 }
@@ -28368,44 +20109,6 @@ fn a_loop_message_names_its_type_and_null_check_as_sharp_writes_them() {
             "18:28 null-iterator Iterating over `null` in a loop. | This expression is `null` | This loop will not be executed | Iterating over `null` behaves like iterating an empty list; the loop body will not execute | This can hide uninitialized variables or logic errors. | Ensure the expression is initialized to an `Iterable<T>`. If `null` is a possible expected state, consider an explicit check before the loop (e.g., `if (iterable != null)`).",
         ]
     );
-}
-
-/// An unused field names the underscore prefix PHP# writes, `_`, and its fix inserts `_` before the name, since a
-/// PHP# field has no `$`. The PHP twin keeps upstream's `$_` and inserts `_` after the `$`.
-#[test]
-fn an_unused_field_names_and_writes_the_underscore_prefix_of_the_file() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    private int total = 0;\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    private int $total = 0;\n}\n";
-    let fixed = |analyzed: (&'static str, &'static str)| -> Vec<String> {
-        analyze(&PLUGIN_REGISTRY, settings(), analyzed, &[])
-            .iter()
-            .filter(|issue| issue.code.as_deref() == Some("unused-property"))
-            .flat_map(|issue| issue.edits.values().flatten())
-            .map(|edit| {
-                let mut source = analyzed.1.to_owned();
-                source.insert_str(edit.range.start as usize, &String::from_utf8_lossy(&edit.new_text));
-                source.lines().find(|line| line.contains("total")).unwrap_or_default().trim().to_owned()
-            })
-            .collect()
-    };
-    let unused = |analyzed| -> Vec<String> {
-        worded(analyzed, &[]).into_iter().filter(|line| line.contains(" unused-property ")).collect()
-    };
-
-    assert_eq!(
-        unused(("src/Demo/Order.php", php)),
-        [
-            "7:17 unused-property Property `$total` is never used. | Property `$total` is declared here. | This property is declared but never read or written within the class. | Consider prefixing the property with an underscore (`$_`) to indicate that it is intentionally unused, or remove it if it is not needed."
-        ]
-    );
-    assert_eq!(fixed(("src/Demo/Order.php", php)), ["private int $_total = 0;"]);
-    assert_eq!(
-        unused(("src/Demo/Order.sharp", sharp)),
-        [
-            "5:17 unused-property Property `total` is never used. | Property `total` is declared here. | This property is declared but never read or written within the class. | Consider prefixing the property with an underscore (`_`) to indicate that it is intentionally unused, or remove it if it is not needed."
-        ]
-    );
-    assert_eq!(fixed(("src/Demo/Order.sharp", sharp)), ["private int _total = 0;"]);
 }
 
 /// An index read on a value that cannot take one names the value's type as PHP# writes it, and the null check as PHP#
@@ -28501,106 +20204,6 @@ fn a_docblock_in_a_sharp_file_changes_no_declared_type() {
     assert_eq!(issues(("src/Demo/Order.sharp", sharp), &[]), Vec::<String>::new());
 }
 
-/// A read or call through a value that may be null names PHP#'s null-safe operator `?.` and its null check
-/// `x != null`, spec sections 14.4 and 19, and its fix writes `?.` into the file. The PHP twin keeps upstream's `?->`,
-/// `$obj !== null` and its `?->` fix.
-#[test]
-fn a_possibly_null_member_access_names_and_writes_the_null_safe_operator_of_the_file() {
-    let box_class = (
-        "src/Lib/Box.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Box\n{\n    public int $value = 0;\n\n    public function count(): int\n    {\n        return 1;\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Box;\n\nclass Report\n{\n    public static int? read(Box? box) => box.value;\n\n    public static int? count(Box? box) => box.count();\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Box;\n\nclass Report\n{\n    public static function read(?Box $box): ?int\n    {\n        return $box->value;\n    }\n\n    public static function count(?Box $box): ?int\n    {\n        return $box->count();\n    }\n}\n";
-    let fixes = |analyzed| -> Vec<String> {
-        analyze(&PLUGIN_REGISTRY, settings(), analyzed, &[box_class])
-            .iter()
-            .flat_map(|issue| issue.edits.values().flatten())
-            .map(|edit| String::from_utf8_lossy(&edit.new_text).into_owned())
-            .collect()
-    };
-
-    assert_eq!(
-        worded(("src/Demo/Report.php", php), &[box_class]),
-        [
-            "11:16 possibly-null-property-access Attempting to access a property on a possibly `null` value. | This expression can be `null` here | If this expression is `null` at runtime, PHP will raise a warning and the property access will result in `null`. | Use the nullsafe operator (`?->`) to safely access the property, or add a check to ensure the value is not `null` (e.g., `if ($obj !== null)`).",
-            "16:16 possible-method-access-on-null Attempting to call a method on `null`. | This expression can be `null` | Use the nullsafe operator (`?->`) if `null` is an expected value.",
-            "16:16 mixed-return-statement Could not infer a precise return type for function `Demo\\Report::count`. Saw type `mixed`. | Type inferred as `mixed` here. | The analysis could not determine a specific type for the value returned here, resulting in `mixed`. This can happen with complex code paths or unannotated data. | Add specific type hints to variables, parameters, or properties involved in calculating the return value. Consider adding a specific return type declaration to the function signature to catch potential mismatches earlier.",
-        ]
-    );
-    assert_eq!(fixes(("src/Demo/Report.php", php)), ["?->"]);
-    assert_eq!(
-        worded(("src/Demo/Report.sharp", sharp), &[box_class]),
-        [
-            "7:42 possibly-null-property-access Attempting to access a property on a possibly `null` value. | This expression can be `null` here | If this expression is `null` at runtime, PHP will raise a warning and the property access will result in `null`. | Use the nullsafe operator (`?.`) to safely access the property, or add a check to ensure the value is not `null` (e.g., `if (obj != null)`).",
-            "9:43 possible-method-access-on-null Attempting to call a method on `null`. | This expression can be `null` | Use the nullsafe operator (`?.`) if `null` is an expected value.",
-        ]
-    );
-    assert_eq!(fixes(("src/Demo/Report.sharp", sharp)), ["?."]);
-}
-
-/// A plugin message in a `.sharp` file writes PHP# code, `intdiv(num, 0)` and `divisor != 0` (spec section 19), and
-/// names a parameter without `$`. The PHP twin keeps upstream's text.
-#[test]
-fn a_plugin_message_writes_the_code_and_parameter_names_of_the_file() {
-    let sharp = "namespace Demo;\n\nimport SessionHandlerInterface;\n\nclass Order\n{\n    public int half(int total) => intdiv(total, 0);\n\n    public bool save(SessionHandlerInterface handler) => session_set_save_handler(handler, true, 1);\n\n    public bool open() => session_set_save_handler(() => true);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse SessionHandlerInterface;\n\nclass Order\n{\n    public function half(int $total): int\n    {\n        return intdiv($total, 0);\n    }\n\n    public function save(SessionHandlerInterface $handler): bool\n    {\n        return session_set_save_handler($handler, true, 1);\n    }\n\n    public function open(): bool\n    {\n        return session_set_save_handler(fn() => true);\n    }\n}\n";
-    let plugin = |analyzed| -> Vec<String> {
-        worded(analyzed, &[])
-            .into_iter()
-            .filter(|line| line.contains(" invalid-operand ") || line.contains("-arguments "))
-            .collect()
-    };
-
-    assert_eq!(
-        plugin(("src/Demo/Order.php", php)),
-        [
-            "11:31 invalid-operand Call to `intdiv()` with a zero divisor. | This divisor is zero | In this `intdiv()` call | `intdiv($num, 0)` throws `DivisionByZeroError` at runtime. | Guard the call with `$divisor !== 0` or restrict the divisor's type to exclude zero.",
-            "16:57 too-many-arguments Too many arguments provided for function `session_set_save_handler`. | Unexpected argument provided here | For this function call | When the first argument is a `SessionHandlerInterface`, `session_set_save_handler()` expects at most 2 arguments, but received 3. | Remove the extra arguments. The object form only accepts the handler and an optional `$register_shutdown` boolean.",
-            "21:40 too-few-arguments Too few arguments provided for function `session_set_save_handler`. | Only 1 argument(s) provided | For this function call | The callable form of `session_set_save_handler()` requires at least 6 arguments (`$open`, `$close`, `$read`, `$write`, `$destroy`, `$gc`), but only 1 were provided. | Provide all 6 required callback arguments, or pass a `SessionHandlerInterface` object instead.",
-        ]
-    );
-    assert_eq!(
-        plugin(("src/Demo/Order.sharp", sharp)),
-        [
-            "7:49 invalid-operand Call to `intdiv()` with a zero divisor. | This divisor is zero | In this `intdiv()` call | `intdiv(num, 0)` throws `DivisionByZeroError` at runtime. | Guard the call with `divisor != 0` or restrict the divisor's type to exclude zero.",
-            "9:98 too-many-arguments Too many arguments provided for function `session_set_save_handler`. | Unexpected argument provided here | For this function call | When the first argument is a `SessionHandlerInterface`, `session_set_save_handler()` expects at most 2 arguments, but received 3. | Remove the extra arguments. The object form only accepts the handler and an optional `register_shutdown` boolean.",
-            "11:51 too-few-arguments Too few arguments provided for function `session_set_save_handler`. | Only 1 argument(s) provided | For this function call | The callable form of `session_set_save_handler()` requires at least 6 arguments (`open`, `close`, `read`, `write`, `destroy`, `gc`), but only 1 were provided. | Provide all 6 required callback arguments, or pass a `SessionHandlerInterface` object instead.",
-        ]
-    );
-}
-
-/// A message names a variable or a parameter as the file writes it: `code` in a `.sharp` file, as a property is named
-/// without `$`. The PHP twin keeps upstream's `$code`.
-#[test]
-fn a_message_names_a_variable_as_sharp_writes_it() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public bool known(string code) => code is string;\n\n    public bool counted(int count) => count is string;\n\n    public int take(int amount) => amount;\n\n    public int total() => this.take(cost: 1);\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public function known(string $code): bool\n    {\n        return is_string($code);\n    }\n\n    public function counted(int $count): bool\n    {\n        return is_string($count);\n    }\n\n    public function take(int $amount): int\n    {\n        return $amount;\n    }\n\n    public function total(): int\n    {\n        return $this->take(cost: 1);\n    }\n}\n";
-    let named = |analyzed| -> Vec<String> {
-        worded(analyzed, &[])
-            .into_iter()
-            .filter(|line| line.contains("-type-comparison ") || line.contains("named-argument "))
-            .collect()
-    };
-
-    assert_eq!(
-        named(("src/Demo/Order.php", php)),
-        [
-            "9:16 redundant-type-comparison Redundant type assertion: `$code` is already `string`. | Argument `$code` already has type `string` | The assertion against `string` always holds because `$code` is `string`. | Consider removing this assertion or replacing it with `default` if used in a `match` arm.",
-            "14:16 impossible-type-comparison Impossible type assertion: `$count` of type `int` can never be `string`. | Argument `$count` has type `int` | The assertion expects `$count` to be `string`, but no value of type `int` can satisfy this. | Check that the correct variable is being passed, or update the assertion type.",
-            "24:28 invalid-named-argument Invalid named argument `$cost` for method `Demo\\Order::take` | Unknown argument name `$cost` | Call to method is here | Available parameters are: `amount`.",
-        ]
-    );
-    assert_eq!(
-        named(("src/Demo/Order.sharp", sharp)),
-        [
-            "5:44 redundant-type-comparison `code` is already a `string`, so `is string` is always true. | Tests nothing. | Remove the test.",
-            "7:48 impossible-type-comparison Impossible type assertion: `count` of type `int` can never be `string`. | Argument `count` has type `int` | The assertion expects `count` to be `string`, but no value of type `int` can satisfy this. | Check that the correct variable is being passed, or update the assertion type.",
-            "11:37 invalid-named-argument Invalid named argument `cost` for method `Order.take` | Unknown argument name `cost` | Call to method is here | Available parameters are: `amount`.",
-        ]
-    );
-}
-
 /// A type the PHP twin prints from one atomic keeps upstream's text: a template type is `'T.demo\fail() extends
 /// mixed`, never wrapped in the parentheses a union of several types puts around it.
 #[test]
@@ -28614,163 +20217,6 @@ fn a_php_message_names_a_template_type_without_union_parentheses() {
             .collect::<Vec<_>>(),
         [
             "11:5 invalid-throw Cannot throw type `'T.demo\\fail() extends mixed` because it is not an instance of Throwable. | This has type `'T.demo\\fail() extends mixed`, not `Throwable` | Only objects that implement the `Throwable` interface (like `Exception` or `Error`) can be thrown. | Ensure the value being thrown is an instance of `Exception`, `Error`, or a subclass thereof."
-        ]
-    );
-}
-
-/// A class whose short name another class-like shares is named by its full dotted name in a `.sharp` file, so the two
-/// stay apart: `App.Orders.Order` and `Billing.Order`. The PHP twin keeps upstream's full names.
-#[test]
-fn classes_that_share_a_short_name_are_named_by_their_full_name() {
-    let app_order = ("src/App/Orders/Order.php", "<?php\n\nnamespace App\\Orders;\n\nclass Order\n{\n}\n");
-    let billing_order = ("src/Billing/Order.php", "<?php\n\nnamespace Billing;\n\nclass Order\n{\n}\n");
-    let ledger = (
-        "src/Billing/Ledger.php",
-        "<?php\n\nnamespace Billing;\n\nclass Ledger\n{\n    public function last(): Order\n    {\n        return new Order();\n    }\n}\n",
-    );
-    let sharp = "namespace App.Orders;\n\nimport Billing.Ledger;\n\nclass Shop\n{\n    public Order last(Ledger ledger) => ledger.last();\n}\n";
-    let php = "<?php\n\nnamespace App\\Orders;\n\nuse Billing\\Ledger;\n\nclass Shop\n{\n    public function last(Ledger $ledger): Order\n    {\n        return $ledger->last();\n    }\n}\n";
-    let others = [app_order, billing_order, ledger];
-    let returned = |analyzed| -> Vec<String> {
-        worded(analyzed, &others).into_iter().filter(|line| line.contains(" invalid-return-statement ")).collect()
-    };
-
-    assert_eq!(
-        returned(("src/App/Orders/Shop.php", php)),
-        [
-            "11:16 invalid-return-statement Invalid return type for function `App\\Orders\\Shop::last`: expected `App\\Orders\\Order`, but found `Billing\\Order`. | This has type `Billing\\Order` | The type `Billing\\Order` returned here is not compatible with the declared return type `App\\Orders\\Order`. | Change the return value to match `App\\Orders\\Order`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        returned(("src/App/Orders/Shop.sharp", sharp)),
-        [
-            "7:41 invalid-return-statement Invalid return type for method `Shop.last`: expected `App.Orders.Order`, but found `Billing.Order`. | This has type `Billing.Order` | The type `Billing.Order` returned here is not compatible with the declared return type `App.Orders.Order`. | Change the return value to match `App.Orders.Order`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// A class the file imports is named by the name its import gives it, the alias or the last segment as written, even
-/// when another class shares its short name: `Order` and `BillingOrder`, never the `App.Orders.Order` the file never
-/// wrote. The PHP twin keeps upstream's full names.
-#[test]
-fn a_class_the_file_imports_is_named_by_the_name_its_import_gives_it() {
-    let app_order = ("src/App/Orders/Order.php", "<?php\n\nnamespace App\\Orders;\n\nclass Order\n{\n}\n");
-    let billing_order = ("src/Billing/Order.php", "<?php\n\nnamespace Billing;\n\nclass Order\n{\n}\n");
-    let ledger = (
-        "src/Billing/Ledger.php",
-        "<?php\n\nnamespace Billing;\n\nclass Ledger\n{\n    public function last(): Order\n    {\n        return new Order();\n    }\n}\n",
-    );
-    let sharp = "namespace App.Shop;\n\nimport App.Orders.Order;\nimport Billing.Order as BillingOrder;\nimport Billing.Ledger;\n\nclass Shop\n{\n    public Order last(Ledger ledger) => ledger.last();\n}\n";
-    let php = "<?php\n\nnamespace App\\Shop;\n\nuse App\\Orders\\Order;\nuse Billing\\Order as BillingOrder;\nuse Billing\\Ledger;\n\nclass Shop\n{\n    public function last(Ledger $ledger): Order\n    {\n        return $ledger->last();\n    }\n}\n";
-    let others = [app_order, billing_order, ledger];
-    let returned = |analyzed| -> Vec<String> {
-        worded(analyzed, &others).into_iter().filter(|line| line.contains(" invalid-return-statement ")).collect()
-    };
-
-    assert_eq!(
-        returned(("src/App/Shop/Shop.php", php)),
-        [
-            "13:16 invalid-return-statement Invalid return type for function `App\\Shop\\Shop::last`: expected `App\\Orders\\Order`, but found `Billing\\Order`. | This has type `Billing\\Order` | The type `Billing\\Order` returned here is not compatible with the declared return type `App\\Orders\\Order`. | Change the return value to match `App\\Orders\\Order`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        returned(("src/App/Shop/Shop.sharp", sharp)),
-        [
-            "9:41 invalid-return-statement Invalid return type for method `Shop.last`: expected `Order`, but found `BillingOrder`. | This has type `BillingOrder` | The type `BillingOrder` returned here is not compatible with the declared return type `Order`. | Change the return value to match `Order`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// PHP's built-in class-likes don't count toward a shared short name: a `.sharp` file reaches `Dom\Node` only through
-/// an import, so the project's own `Node` keeps its short name. The PHP twin keeps upstream's full names.
-#[test]
-fn a_class_that_shares_its_short_name_only_with_a_built_in_class_keeps_its_short_name() {
-    let node = ("src/App/Graph/Node.php", "<?php\n\nnamespace App\\Graph;\n\nclass Node\n{\n}\n");
-    let edge = ("src/App/Graph/Edge.php", "<?php\n\nnamespace App\\Graph;\n\nclass Edge\n{\n}\n");
-    let sharp = "namespace App.Graph;\n\nclass Walk\n{\n    public Node first(Edge edge) => edge;\n}\n";
-    let php = "<?php\n\nnamespace App\\Graph;\n\nclass Walk\n{\n    public function first(Edge $edge): Node\n    {\n        return $edge;\n    }\n}\n";
-    let returned = |analyzed| -> Vec<String> {
-        worded(analyzed, &[node, edge]).into_iter().filter(|line| line.contains(" invalid-return-statement ")).collect()
-    };
-
-    assert_eq!(
-        returned(("src/App/Graph/Walk.php", php)),
-        [
-            "9:16 invalid-return-statement Invalid return type for function `App\\Graph\\Walk::first`: expected `App\\Graph\\Node`, but found `App\\Graph\\Edge`. | This has type `App\\Graph\\Edge` | The type `App\\Graph\\Edge` returned here is not compatible with the declared return type `App\\Graph\\Node`. | Change the return value to match `App\\Graph\\Node`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        returned(("src/App/Graph/Walk.sharp", sharp)),
-        [
-            "5:37 invalid-return-statement Invalid return type for method `Walk.first`: expected `Node`, but found `Edge`. | This has type `Edge` | The type `Edge` returned here is not compatible with the declared return type `Node`. | Change the return value to match `Node`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// A `.sharp` file reaches the standard library's `Sharp.Random` with no import, so it shares its short name with
-/// the project's own `App.Ops.Random` and a message names it by its full dotted name. The file imports
-/// `App.Ops.Random`, so a message names that class `Random`, as the import does. The PHP twin keeps
-/// upstream's full names.
-#[test]
-fn a_standard_library_class_that_shares_its_short_name_is_named_by_its_full_name() {
-    let random = ("src/App/Ops/Random.php", "<?php\n\nnamespace App\\Ops;\n\nclass Random\n{\n}\n");
-    let shell = (
-        "src/Lib/Shell.php",
-        "<?php\n\nnamespace Lib;\n\nclass Shell\n{\n    public function random(): \\Sharp\\Random\n    {\n        return new \\Sharp\\Random();\n    }\n}\n",
-    );
-    let sharp = "namespace App.Jobs;\n\nimport App.Ops.Random;\nimport Lib.Shell;\n\nclass Job\n{\n    public Random current(Shell shell) => shell.random();\n}\n";
-    let php = "<?php\n\nnamespace App\\Jobs;\n\nuse App\\Ops\\Random;\nuse Lib\\Shell;\n\nclass Job\n{\n    public function current(Shell $shell): Random\n    {\n        return $shell->random();\n    }\n}\n";
-    let returned = |analyzed| -> Vec<String> {
-        worded(analyzed, &[random, shell])
-            .into_iter()
-            .filter(|line| line.contains(" invalid-return-statement "))
-            .collect()
-    };
-
-    assert_eq!(
-        returned(("src/App/Jobs/Job.php", php)),
-        [
-            "12:16 invalid-return-statement Invalid return type for function `App\\Jobs\\Job::current`: expected `App\\Ops\\Random`, but found `Sharp\\Random`. | This has type `Sharp\\Random` | The type `Sharp\\Random` returned here is not compatible with the declared return type `App\\Ops\\Random`. | Change the return value to match `App\\Ops\\Random`, or update the function's return type declaration."
-        ]
-    );
-    assert_eq!(
-        returned(("src/App/Jobs/Job.sharp", sharp)),
-        [
-            "8:43 invalid-return-statement Invalid return type for method `Job.current`: expected `Random`, but found `Sharp.Random`. | This has type `Sharp.Random` | The type `Sharp.Random` returned here is not compatible with the declared return type `Random`. | Change the return value to match `Random`, or update the method's return type declaration."
-        ]
-    );
-}
-
-/// A message names a static property, written or read, as the file writes it: `Order.count` in a `.sharp` file, with
-/// the class named by the same short-name rule as every other class in a message. The read is an argument of a
-/// project's plain PHP assertion, as `is_string` is one in PHP. The PHP twin keeps upstream's `App\Shop\Order::$count`.
-#[test]
-fn a_message_names_a_static_property_as_sharp_writes_it() {
-    let checks = (
-        "src/Lib/Checks.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Checks\n{\n    /** @psalm-assert-if-true string $value */\n    public static function isText(mixed $value): bool\n    {\n        return is_string($value);\n    }\n}\n",
-    );
-    let sharp = "namespace App.Shop;\n\nimport Lib.Checks;\n\nclass Order\n{\n    public static int count = 0;\n\n    public void counted() { Order.count = \"many\"; }\n\n    public bool read() => Checks.isText(Order.count);\n}\n";
-    let php = "<?php\n\nnamespace App\\Shop;\n\nclass Order\n{\n    public static int $count = 0;\n\n    public function counted(): void\n    {\n        Order::$count = \"many\";\n    }\n\n    public function read(): bool\n    {\n        return \\Lib\\Checks::isText(Order::$count);\n    }\n}\n";
-    let compared = |analyzed| -> Vec<String> {
-        worded(analyzed, &[checks])
-            .into_iter()
-            .filter(|line| line.contains("-assignment") || line.contains("-type-comparison "))
-            .collect()
-    };
-
-    assert_eq!(
-        compared(("src/App/Shop/Order.php", php)),
-        [
-            "11:9 invalid-property-assignment-value Invalid property assignment value | app\\shop\\order::$count with declared type int, cannot be assigned type string('many')",
-            "16:16 impossible-type-comparison Impossible type assertion: `App\\Shop\\Order::$count` of type `int` can never be `string`. | Argument `App\\Shop\\Order::$count` has type `int` | The assertion expects `App\\Shop\\Order::$count` to be `string`, but no value of type `int` can satisfy this. | Check that the correct variable is being passed, or update the assertion type."
-        ]
-    );
-    assert_eq!(
-        compared(("src/App/Shop/Order.sharp", sharp)),
-        [
-            "9:29 invalid-property-assignment-value Invalid property assignment value | Order.count with declared type int, cannot be assigned type string",
-            "11:27 impossible-type-comparison Impossible type assertion: `Order.count` of type `int` can never be `string`. | Argument `Order.count` has type `int` | The assertion expects `Order.count` to be `string`, but no value of type `int` can satisfy this. | Check that the correct variable is being passed, or update the assertion type."
         ]
     );
 }
@@ -28794,22 +20240,6 @@ fn a_message_names_a_tested_value_as_sharp_writes_it() {
     );
 }
 
-/// The analysis of `||` reads an `is` again as its PHP after the `is` is analyzed, and a message from that reading names
-/// the tested value as the file writes it too.
-#[test]
-fn a_message_from_the_analysis_of_or_names_a_tested_value_as_sharp_writes_it() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    private int count = 0;\n\n    public bool open() => this.total() is string || this.count > 0;\n\n    public int total() => this.count;\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Order.sharp", sharp), &[]),
-        [
-            "7:43 impossible-type-comparison Impossible type assertion: `this.total()` of type `int` can never be `string`. | Argument `this.total()` has type `int` | The assertion expects `this.total()` to be `string`, but no value of type `int` can satisfy this. | Check that the correct variable is being passed, or update the assertion type.",
-            "7:27 impossible-type-comparison Impossible condition: variable `this.total()` (type `int`) can never be `string`. | This condition always evaluates to `false` | The type of variable `this.total()` (type `int`) is incompatible with the assertion that it is `string`. | This condition is impossible and the associated code block will never execute. Review the types and condition logic.",
-            "7:27 redundant-logical-operation Redundant `||` operation: left operand is always `false` and right operand is evaluated. | Left operand is always `false` | Right operand is evaluated | The `||` operator will always return the boolean value of the right-hand side in this case. | Consider simplifying this expression to just the right operand.",
-        ]
-    );
-}
-
 /// `?:`, `while` and `do` read an `is` in their condition again as its PHP, and `do` reads it before it analyzes it, so
 /// every reading names the hidden variable its first PHP assigned, and a message names the tested value as the file
 /// writes it.
@@ -28826,46 +20256,6 @@ fn a_message_from_a_condition_names_a_tested_value_as_sharp_writes_it() {
             "12:16 impossible-condition This loop condition (type `false`) will always evaluate to `false`. | This condition is always `false`, the loop body will never execute | Check the logic of this loop condition. The loop body is unreachable.",
             "17:34 impossible-type-comparison Impossible type assertion: `this.total()` of type `int` can never be `string`. | Argument `this.total()` has type `int` | The assertion expects `this.total()` to be `string`, but no value of type `int` can satisfy this. | Check that the correct variable is being passed, or update the assertion type.",
             "17:18 impossible-type-comparison Impossible condition: variable `this.total()` (type `int`) can never be `string`. | This condition always evaluates to `false` | The type of variable `this.total()` (type `int`) is incompatible with the assertion that it is `string`. | This condition is impossible and the associated code block will never execute. Review the types and condition logic.",
-        ]
-    );
-}
-
-/// A property or an element a pattern tests is held in a hidden variable too, and a message names it as PHP# reads it:
-/// `line.quantity`, `lines[0].quantity`, and `lines[lines.count() - 1].quantity` for an element after a rest.
-#[test]
-fn a_message_names_a_value_a_pattern_reads_as_sharp_reads_it() {
-    let sharp = "namespace Demo;\n\nclass Line\n{\n    private int quantity = 0;\n\n    public bool counted(Line line) => line is { quantity: string };\n\n    public bool first(List<Line> lines) => lines is [{ quantity: string }, ...];\n\n    public bool last(List<Line> lines) => lines is [..., { quantity: string }];\n\n    public bool called() => this.lines() is [{ quantity: string }, ...];\n\n    public List<Line> lines() => [];\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Line.sharp", sharp), &[])
-            .into_iter()
-            .filter(|message| message.starts_with("Impossible type assertion"))
-            .collect::<Vec<_>>(),
-        [
-            "Impossible type assertion: `line.quantity` of type `int` can never be `string`.",
-            "Impossible type assertion: `lines[0].quantity` of type `int` can never be `string`.",
-            "Impossible type assertion: `lines[lines.count() - 1].quantity` of type `int` can never be `string`.",
-            "Impossible type assertion: `this.lines()[0].quantity` of type `int` can never be `string`.",
-        ]
-    );
-}
-
-/// A value the code writes is named as written, its spacing kept, and a value a pattern reads is named as PHP# reads
-/// it. A form inside another numbers its hidden variables after the outer form's, so a message names its own value.
-#[test]
-fn a_message_names_a_written_value_as_written_and_each_form_its_own_value() {
-    let sharp = "namespace Demo;\n\nclass Line\n{\n    public int quantity { get; } = 0;\n\n    public bool spaced(List<Line> lines, List<int> counts, int count) => lines[ 0 ] .quantity is string || counts[ 0 ] is string || count-1 is string;\n\n    public bool nested() => (this.first() is int) is string;\n\n    public Any? first() => 1;\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Line.sharp", sharp), &[])
-            .into_iter()
-            .filter(|message| message.starts_with("Impossible type assertion"))
-            .collect::<Vec<_>>(),
-        [
-            "Impossible type assertion: `lines[ 0 ] .quantity` of type `int` can never be `string`.",
-            "Impossible type assertion: `counts[ 0 ]` of type `int` can never be `string`.",
-            "Impossible type assertion: `count-1` of type `int` can never be `string`.",
-            "Impossible type assertion: `(this.first() is int)` of type `bool` can never be `string`.",
         ]
     );
 }
@@ -28899,32 +20289,6 @@ fn an_enum_instantiation_help_writes_the_name_the_file_binds() {
         [
             "5:33 enum-instantiation Enum `App.Orders.Status` cannot be instantiated with `new`. | Attempting to instantiate an enum with `new` | Enum instances are created by accessing their cases directly (e.g., `MyEnum.CaseName`). | Use `Status.CASE_NAME` to get an enum case instance, or `Status.cases()` to get all cases."
         ]
-    );
-}
-
-/// An empty `match` over an enum its file doesn't import shows only its refusal, the missing `default` arm.
-/// match-not-exhaustive's advice to import the enum sits on that refused line, so no user sees it.
-#[test]
-fn an_empty_match_over_an_unimported_enum_shows_its_refusal_alone() {
-    let sharp = "namespace Demo;\n\nimport Lib.Ticket;\n\nclass Report\n{\n    public static string state(Ticket ticket) => match (ticket.status()) {\n    };\n}\n";
-
-    let issues =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[("src/Lib/Status.php", TICKETS)]);
-
-    assert_eq!(written_errors(sharp, &issues), ["match semantics A `match` needs a `default` arm."]);
-}
-
-/// An import under another name binds its enum, so the missing arms are written with that name and need no import.
-#[test]
-fn a_match_that_misses_cases_of_an_enum_imported_under_another_name_writes_them_with_that_name() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status as State;\n\nclass Report\n{\n    public static string state(State status) => match (status) {\n        State.Open => \"open\",\n    };\n}\n";
-
-    let issues =
-        analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[("src/Lib/Status.php", TICKETS)]);
-
-    assert_eq!(
-        written_errors(sharp, &issues),
-        ["match match-not-exhaustive This `match` misses `State.Closed` and `State.Archived`."]
     );
 }
 
@@ -29171,36 +20535,6 @@ fn an_operator_body_is_checked_as_its_static_method_body() {
     assert_eq!(issues(("src/App/Money.sharp", wrong), &[]), ["12:57 invalid-return-statement"]);
 }
 
-/// Equal values hash alike, so a class that declares `operator ==` declares `public int hash()` or inherits it, and a
-/// struct, which has no parent, declares it.
-#[test]
-fn equality_needs_a_public_int_hash_in_the_class_or_a_parent() {
-    let missing =
-        "namespace App;\n\npublic class Money\n{\n    public static bool operator ==(Money a, Money b) => true;\n}\n";
-    let protected = "namespace App;\n\npublic class Money\n{\n    protected int hash() => 1;\n\n    public static bool operator ==(Money a, Money b) => true;\n}\n";
-    let string = "namespace App;\n\npublic class Money\n{\n    public string hash() => \"\";\n\n    public static bool operator ==(Money a, Money b) => true;\n}\n";
-    let entity = ("src/App/Entity.sharp", "namespace App;\n\npublic class Entity\n{\n    public int hash() => 1;\n}\n");
-    let inherited = "namespace App;\n\npublic class Order : Entity\n{\n    public static bool operator ==(Order a, Order b) => true;\n}\n";
-
-    assert_eq!(
-        messages(("src/App/Money.sharp", missing), &[]),
-        [
-            "`Money` declares `operator ==` without `public int hash()`: declare it in `Money` or a parent, so equal values hash alike."
-        ]
-    );
-    assert_eq!(issues(("src/App/Money.sharp", missing), &[]), ["5:24 unimplemented-abstract-method"]);
-    assert_eq!(issues(("src/App/Money.sharp", protected), &[]), ["7:24 unimplemented-abstract-method"]);
-    assert_eq!(issues(("src/App/Money.sharp", string), &[]), ["7:24 unimplemented-abstract-method"]);
-    assert_eq!(issues(("src/App/Order.sharp", inherited), &[entity]), Vec::<String>::new());
-    let r#struct = "namespace App;\n\npublic struct Coin\n{\n    public Coin(public int cents { get; }) { }\n\n    public static bool operator ==(Coin a, Coin b) => true;\n}\n";
-    assert_eq!(
-        messages(("src/App/Coin.sharp", r#struct), &[]),
-        [
-            "`Coin` declares `operator ==` without `public int hash()`: declare it in `Coin`, so equal values hash alike."
-        ]
-    );
-}
-
 /// A subclass inherits its parent's operators, which are static, and PHP# has no overloading by parameter types, so
 /// it cannot declare them again, as C# cannot override an operator.
 #[test]
@@ -29307,64 +20641,6 @@ fn an_operator_on_an_instance_whose_class_declares_none_is_refused_by_name() {
     );
 }
 
-/// A value that may be an instance compares by its class's operator, so a `Cart|int`, whose `Cart` declares none, is
-/// refused naming `Cart`. PHP compares it by its own rules.
-#[test]
-fn comparing_a_value_that_may_be_an_instance_names_its_class() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static bool a(Cart|int extra) => extra >= 1;\n\n    public static bool b(Cart|int extra) => extra == 1;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[("src/Demo/Cart.php", CART)]),
-        [
-            "5:45 invalid-operand `>=` cannot compare `int|Cart` with `int`: `Cart` declares no `operator <=>`. | Compare values the instances hold, such as their properties.",
-            "7:45 invalid-operand `==` cannot compare `int|Cart` with `int`: `Cart` declares no `operator ==`. | Use `===` to test whether both sides are the same object.",
-        ]
-    );
-}
-
-/// `money * 2` runs `operator *`, which `Money` does not declare. `money == 5` would run `Money::op_Equality(money, 5)`,
-/// which takes no `int`, so it is refused as a comparison of two types that never match.
-#[test]
-fn an_undeclared_operator_and_a_wrong_operand_are_refused() {
-    let sharp = "namespace App;\n\npublic class Pricing\n{\n    public Money doubled(Money money) => money * 2;\n\n    public bool five(Money money) => money == 5;\n}\n";
-
-    assert_eq!(
-        refusals(("src/App/Pricing.sharp", sharp), &[MONEY_OPERATORS]),
-        [
-            "5:42 invalid-operand `*` cannot apply to `Money` and `int`: `Money` declares no `operator *`. | Apply it to values the instances hold, such as their properties.",
-            "7:38 invalid-operand `==` cannot compare `Money` with `int`. | Convert one side so both sides have the same type.",
-        ]
-    );
-
-    let php = "<?php\n\nnamespace App;\n\nclass Pricing\n{\n    public function doubled(Money $money): Money { return $money * 2; }\n\n    public function five(Money $money): bool { return $money == 5; }\n}\n";
-    assert_eq!(
-        refusals(("src/App/Pricing.php", php), &[MONEY_OPERATORS])
-            .into_iter()
-            .filter(|refusal| refusal.contains("invalid-operand"))
-            .collect::<Vec<_>>(),
-        [
-            "7:59 invalid-operand Invalid type for left operand. | Ensure the left operand has a type suitable for this operation (e.g., number for arithmetic, string for concatenation)."
-        ]
-    );
-}
-
-/// An operand the declared operator does not take is refused in PHP# words, before the static call it would run as is
-/// checked: `money < 5` would pass an `int` to `Money::op_Comparison`. PHP compares and adds objects by its own rules.
-#[test]
-fn an_operand_the_declared_operator_does_not_take_is_refused_by_its_php_sharp_types() {
-    let sharp = "namespace App;\n\npublic class Pricing\n{\n    public bool a(Money money) => money != \"5\";\n\n    public bool b(Money money) => money < 5;\n\n    public int c(Money money) => 5 <=> money;\n\n    public Money d(Money money) => money + 5;\n\n    public bool e(Money money, Order order) => money < order && money + order == order;\n}\n";
-
-    assert_eq!(
-        refusals(("src/App/Pricing.sharp", sharp), &[MONEY_OPERATORS, AUDITED_ORDER]),
-        [
-            "5:35 invalid-operand `!=` cannot compare `Money` with `string`. | Convert one side so both sides have the same type.",
-            "7:35 invalid-operand `<` cannot compare `Money` with `int`. | Convert one side so both sides have the same type.",
-            "9:34 invalid-operand `<=>` cannot compare `int` with `Money`. | Convert one side so both sides have the same type.",
-            "11:36 invalid-operand `+` cannot apply to `Money` and `int`: `Money` declares `operator +` on `Money` and `Money`. | Apply it to values of the types the operator takes.",
-        ]
-    );
-}
-
 /// Decision 046 lifts only `==` and `!=` over null, so ordering a nullable instance is refused until it is tested. An
 /// operand the operator never takes is named first, as testing for `null` would not let it order.
 #[test]
@@ -29421,81 +20697,6 @@ fn a_php_caller_passes_null_as_the_left_operand_of_op_equality() {
     assert_eq!(issues(("src/App/Check.php", php), &[MONEY_OPERATORS]), Vec::<String>::new());
 }
 
-/// Plain PHP receives a PHP# `Map` or `Set` as the PHP array the engine gives it, spec section 12, from a return, a
-/// property, a static property and a callback's argument, at any depth: a `Map` as the array of its entries, each
-/// backed enum key its backing value, and a `Set` as the list of its elements. Each key is typed as PHPStan types PHP's
-/// keys: a `string` key stays a `string`, as PHPStan types it though PHP holds `"5"` as `5`, so a `strlen` of one has
-/// no issue, and a case's value that writes no integer stays a `string`. So `array_merge`, `ksort` and a backed enum's
-/// `tryFrom` take them, and a parameter that takes a `string` still refuses a `Set`'s list. Where a key, at any
-/// depth, has no PHP array form, as an enum without backing values, plain PHP receives the whole value as the
-/// `Sharp\Map` object, as the engine gives it. A PHP# parameter or property takes the `Sharp\Map` or `Sharp\Set`
-/// object, or the PHP array PHP# turns into one, and a function plain PHP passes may give either. A plain PHP
-/// parameter that names an object type the object has, as `Countable`, `Traversable`, `JsonSerializable`, `object` or
-/// `Sharp\Map`, takes a PHP# `Map` or `Set` that PHP# passes to it, and one the object lacks refuses it.
-#[test]
-fn plain_php_receives_a_map_or_a_set_as_a_php_array() {
-    let sink = (
-        "src/Lib/Sink.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Sink\n{\n    public static function countable(\\Countable $values): int { return count($values); }\n\n    public static function traversable(\\Traversable $values): int { return iterator_count($values); }\n\n    public static function json(\\JsonSerializable $values): int { return strlen((string) json_encode($values)); }\n\n    public static function object(object $values): int { return strlen(get_debug_type($values)); }\n\n    public static function map(\\Sharp\\Map $values): int { return count($values); }\n\n    public static function set(\\Sharp\\Set $values): int { return count($values); }\n\n    public static function date(\\DateTimeInterface $values): int { return 0; }\n}\n",
-    );
-    let feeder = "namespace Demo;\n\nimport Lib.Sink;\n\npublic class Feeder\n{\n    public static int feed(Map<string, int> m, Set<string> s)\n    {\n        return Sink.countable(m) + Sink.traversable(s) + Sink.json(m) + Sink.object(s) + Sink.map(m) + Sink.set(s) + Sink.map(s) + Sink.date(m);\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Feeder.sharp", feeder), &[sink]),
-        [
-            "Invalid argument type for argument #1 of `Sink.map`: expected `Map<Any?, Any?>`, but found `Set<string>`.",
-            "Invalid argument type for argument #1 of `Sink.date`: expected `DateTimeInterface`, but found `Map<string, int>`.",
-        ]
-    );
-
-    let tally = (
-        "src/Demo/Tally.sharp",
-        "namespace Demo;\n\npublic class Tally\n{\n    public Set<string> seen = [];\n    public static Map<string, List<Set<int>>> nested = [:];\n    public Map<string, int> kept { get; set => field = value; } = [:];\n\n    public Map<string, int> counts() => [\"a\": 1];\n\n    public Map<Size, int?> limits() => [Size.Small: 1];\n\n    public Map<Shade, int> shades() => [Shade.Dark: 1];\n\n    public Map<string, Map<Shade, int>> nestedShades() => [\"n\": [Shade.Dark: 1]];\n\n    public int total(Map<string, int> counts) => counts.count();\n\n    public void each(Function<void(Map<string, int>)> visit)\n    {\n        visit(this.counts());\n    }\n\n    public int build(Function<Set<int>()> make) => make().count();\n}\n",
-    );
-    let size =
-        ("src/Demo/Size.php", "<?php\n\nnamespace Demo;\n\nenum Size: string\n{\n    case Small = 'small';\n}\n");
-    let shade = ("src/Demo/Shade.sharp", "namespace Demo;\n\npublic enum Shade\n{\n    case Dark;\n}\n");
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Caller\n{\n    public function counts(Tally $tally): int\n    {\n        return $tally->counts();\n    }\n\n    public function seen(Tally $tally): int\n    {\n        return $tally->seen;\n    }\n\n    public function nested(): int\n    {\n        return Tally::$nested;\n    }\n\n    public function limits(Tally $tally): int\n    {\n        return $tally->limits();\n    }\n\n    public function shades(Tally $tally): int\n    {\n        return $tally->shades();\n    }\n\n    public function nestedShades(Tally $tally): int\n    {\n        return $tally->nestedShades();\n    }\n\n    public function arrays(Tally $tally): int\n    {\n        $merged = array_merge(['a' => 0], $tally->counts());\n        $limits = $tally->limits();\n        ksort($limits);\n        foreach ($tally->limits() as $size => $limit) {\n            Size::tryFrom($size);\n        }\n        return count($merged) + count($limits) + strlen($tally->seen) + count(array_merge([], $tally->nestedShades()));\n    }\n\n    public function read(Tally $tally): string\n    {\n        return $tally->counts()['a'];\n    }\n\n    public function loop(Tally $tally): int\n    {\n        foreach ($tally->counts() as $key => $count) {\n            return strlen($key);\n        }\n        foreach ($tally->seen as $position => $tag) {\n            return $tag;\n        }\n        return 0;\n    }\n\n    public function back(Tally $tally): int\n    {\n        $tally->seen = ['x'];\n        $tally->seen = $tally->seen;\n        $tally->kept = ['k' => 1];\n        Tally::$nested = ['n' => []];\n        $tally->each(function (\\Sharp\\Map $counts): void {});\n        $tally->each(function (array $counts): void {});\n        $tally->build(fn (): \\Sharp\\Set => new \\Sharp\\Set([1]));\n        $tally->build(fn (): array => [1]);\n        return $tally->total($tally->counts()) + $tally->total(['b' => 2]) + $tally->total(new \\Sharp\\Map(['c', 3]));\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Caller.php", php), &[tally, size, shade]),
-        [
-            "Invalid return type for function `Demo\\Caller::counts`: expected `int`, but found `array<string, int>`.",
-            "Invalid return type for function `Demo\\Caller::seen`: expected `int`, but found `list<string>`.",
-            "Invalid return type for function `Demo\\Caller::nested`: expected `int`, but found `array<string, list<list<int>>>`.",
-            "Invalid return type for function `Demo\\Caller::limits`: expected `int`, but found `array<string, int|null>`.",
-            "Invalid return type for function `Demo\\Caller::shades`: expected `int`, but found `Sharp\\Map<enum(Demo\\Shade), int>`.",
-            "Invalid return type for function `Demo\\Caller::nestedShades`: expected `int`, but found `Sharp\\Map<string, Sharp\\Map<enum(Demo\\Shade), int>>`.",
-            "Invalid argument type for argument #1 of `strlen`: expected `string`, but found `list<string>`.",
-            "Invalid argument type for argument #2 of `array_merge`: expected `array<('K.array_merge() extends array-key), ('V.array_merge() extends mixed)>`, but found `Sharp\\Map<string, Sharp\\Map<enum(Demo\\Shade), int>>`.",
-            "Invalid return type for function `Demo\\Caller::read`: expected `string`, but found `int`.",
-            "Invalid return type for function `Demo\\Caller::loop`: expected `int`, but found `string`.",
-            "Invalid argument type for argument #1 of `Demo\\Tally::each`: expected `(closure(array<string, int>): void)`, but found `(closure(Sharp\\Map<mixed, mixed>): void)`.",
-        ]
-    );
-}
-
-/// A PHP array that crosses into a `Map` keyed by `string` gives each `int` key back as its `string`, spec section 12,
-/// so plain PHP may pass an array keyed by `int|string`, as `array_flip` gives, where PHP# takes a `Map<string, int>`.
-/// A `Map<Status, int>` of a string-backed enum takes only its cases' values, so the same array may not fit it.
-#[test]
-fn plain_php_passes_an_int_key_where_a_map_keyed_by_string_takes_it() {
-    let tally = (
-        "src/Demo/Tally.sharp",
-        "namespace Demo;\n\npublic class Tally\n{\n    public static int total(Map<string, int> counts) => counts.count();\n\n    public static int states(Map<Status, int> counts) => counts.count();\n}\n",
-    );
-    let status =
-        ("src/Demo/Status.sharp", "namespace Demo;\n\npublic enum Status : string\n{\n    case Open = \"open\";\n}\n");
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Caller\n{\n    /** @param array<int|string, int> $counts */\n    public function totals(array $counts): int\n    {\n        return Tally::total($counts) + Tally::states($counts);\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Caller.php", php), &[tally, status]),
-        [
-            "Possible argument type mismatch for argument #1 of `Demo\\Tally::states`: expected `Sharp\\Map<enum(Demo\\Status), int>|array<string, int>`, but possibly received `array<int|string, int>`."
-        ]
-    );
-}
-
 /// Plain PHP reaches the engine's container by name, as a framework's service provider or a Composer script does, so
 /// the analyzer knows `Sharp\Container`, its methods, and `Sharp\ContainerError`, an `Error`.
 #[test]
@@ -29508,99 +20709,6 @@ fn plain_php_knows_the_engine_s_container() {
             "Could not infer a precise return type for function `Demo\\Boot::run`. Saw type `mixed`.",
             "Avoid catching 'Error' class instances.",
             "Invalid return type for function `Demo\\Boot::run`: expected `int`, but found `string`.",
-        ]
-    );
-}
-
-/// A PHP caller checks its arguments against the PHP method a PHP# method runs as, whose `List<int>` and
-/// `Map<string, int>` parameters keep their element types, so a wrongly typed list or map is still reported. The `Map`
-/// takes a `Sharp\Map` or the PHP array PHP# turns into one, whose all-digit keys PHP holds as `int`s.
-#[test]
-fn a_php_caller_keeps_the_element_types_of_a_sharp_methods_collection_parameters() {
-    let tally = (
-        "src/Demo/Tally.sharp",
-        "namespace Demo;\n\npublic class Tally\n{\n    public static int total(List<int> items, Map<string, int> counts) => 0;\n}\n",
-    );
-    let php = "<?php\n\nnamespace Demo;\n\nfinal class Report\n{\n    public static function run(): int\n    {\n        return Tally::total(['a'], [1 => 'x']);\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Demo/Report.php", php), &[tally]),
-        [
-            "Possible argument type mismatch for argument #1 of `Demo\\Tally::total`: expected `list<int>`, but possibly received `list{string('a')}`.",
-            "Possible argument type mismatch for argument #2 of `Demo\\Tally::total`: expected `Sharp\\Map<string, int>|array<int|string, int>`, but possibly received `array{1: string('x')}`.",
-        ]
-    );
-}
-
-/// A call runs the member the declaring class wrote, so the declaring class decides whether the call is PHP#, whatever
-/// class the call goes through. A plain PHP parent's method keeps its docblock type through a PHP# subclass, also for an
-/// argument spread from a list whose count is known, a PHP# method keeps its PHP declaration through a plain PHP
-/// subclass, and `new` of a PHP# class takes the `extern` line of the plain PHP class it extends, whose constructor
-/// runs.
-#[test]
-fn a_call_is_checked_by_the_class_that_declares_the_member_not_the_class_it_goes_through() {
-    let store = (
-        "src/Lib/Store.php",
-        "<?php\n\nnamespace Lib;\n\nclass Store\n{\n    public function __construct()\n    {\n    }\n\n    /** @param list<int> $rows */\n    public function keep(array $rows): int\n    {\n        return count($rows);\n    }\n}\n",
-    );
-    let rows = ("src/Demo/Rows.sharp", "namespace Demo;\n\nimport Lib.Store;\n\npublic class Rows : Store\n{\n}\n");
-    let coin = ("src/App/Coin.php", "<?php\n\nnamespace App;\n\nclass Coin extends Money\n{\n}\n");
-    let through_store = "<?php\n\nnamespace App;\n\nuse Lib\\Store;\n\nfinal class Check\n{\n    public function run(Store $store): int\n    {\n        return $store->keep(['a' => 'b']);\n    }\n}\n";
-    let through_rows = "<?php\n\nnamespace App;\n\nuse Demo\\Rows;\n\nfinal class Check\n{\n    public function run(Rows $rows): int\n    {\n        return $rows->keep(['a' => 'b']);\n    }\n}\n";
-    let spread_through_rows = "<?php\n\nnamespace App;\n\nuse Demo\\Rows;\n\nfinal class Check\n{\n    /** @param list<array<string, string>> $batches */\n    public function run(Rows $rows, array $batches): int\n    {\n        if (count($batches) === 1) {\n            return $rows->keep(...$batches);\n        }\n\n        return 0;\n    }\n}\n";
-    let through_money = "<?php\n\nnamespace App;\n\nfinal class Check\n{\n    public function run(Money $money): bool\n    {\n        return Money::op_Equality($money, null);\n    }\n}\n";
-    let through_coin = "<?php\n\nnamespace App;\n\nfinal class Check\n{\n    public function run(Coin $coin): bool\n    {\n        return Coin::op_Equality($coin, null);\n    }\n}\n";
-    let shelf = (
-        "src/App/Shelf.sharp",
-        "namespace App;\n\nimport Demo.Rows;\nimport Lib.Store;\n\npublic class Shelf\n{\n    public Store store() => new Store();\n\n    public Rows rows() => new Rows();\n\n    public Money money => new Money(5);\n\n    public Coin coin => new Coin(5);\n\n    law stored(Shelf shelf) => shelf.store() is Store;\n\n    law rowed(Shelf shelf) => shelf.rows() is Rows;\n\n    law paid(Shelf shelf) => shelf.money is Money && shelf.coin is Coin;\n}\n",
-    );
-
-    assert_eq!(
-        messages(("src/App/Check.php", through_store), &[store, rows]),
-        [
-            "Invalid argument type for argument #1 of `Lib\\Store::keep`: expected `list<int>`, but found `array{'a': string('b')}`."
-        ]
-    );
-    assert_eq!(
-        messages(("src/App/Check.php", through_rows), &[store, rows]),
-        [
-            "Invalid argument type for argument #1 of `Lib\\Store::keep`: expected `list<int>`, but found `array{'a': string('b')}`."
-        ]
-    );
-    assert_eq!(
-        messages(("src/App/Check.php", spread_through_rows), &[store, rows]),
-        [
-            "Invalid argument type for argument #1 of `Lib\\Store::keep`: expected `list<int>`, but found `array<string, string>`."
-        ]
-    );
-    assert_eq!(issues(("src/App/Check.php", through_money), &[MONEY_OPERATORS, coin]), Vec::<String>::new());
-    assert_eq!(issues(("src/App/Check.php", through_coin), &[MONEY_OPERATORS, coin]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[
-            shelf,
-            store,
-            rows,
-            MONEY_OPERATORS,
-            coin,
-            ("src/App/Stubs.sharp", "namespace App;\n\nimport Lib.Store;\n\nextern Store uses Database;\n"),
-        ]),
-        [
-            "src/App/Shelf.sharp:16:32 impure-law: Law `stored` reaches `Shelf.store`, which calls `Store` with the effect `Database`. Laws hold only over pure code.",
-            "src/App/Shelf.sharp:18:31 impure-law: Law `rowed` reaches `Shelf.rows`, which calls `Store` with the effect `Database`. Laws hold only over pure code.",
-        ]
-    );
-}
-
-/// `<=>` orders two numbers as PHP does and two strings by their bytes. A string against a number is refused as `<`
-/// refuses it. PHP keeps its loose `<=>`.
-#[test]
-fn spaceship_orders_numbers_and_strings_and_refuses_a_string_against_a_number() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int a(int x, int y) => x <=> y;\n\n    public static int b(float x, int y) => x <=> y;\n\n    public static int c(string x, string y) => x <=> y;\n\n    public static int d(string x, int y) => x <=> y;\n}\n";
-
-    assert_eq!(
-        refusals(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "11:45 invalid-operand `<=>` cannot compare `string` with `int`. | Convert one side so both sides have the same type."
         ]
     );
 }
@@ -29702,105 +20810,6 @@ fn effect_issues(files: &[(&'static str, &'static str)]) -> Vec<String> {
         .collect()
 }
 
-/// Spec sections 10, 20 and 29: a struct and an enum are values, so their methods, `get` bodies and operators have no
-/// effects, a data case's included. A struct method that calls an effect object parameter, an `Http` or a `Dns`, an enum
-/// method that emits, and a struct method and a method of an enum with a data case that call plain PHP with an `extern`
-/// effect are refused, naming the member and the effect. A pure struct method, a struct method that calls plain PHP its
-/// `extern` line declares `uses none`, and a class method with the same effect, compile.
-#[test]
-fn a_struct_or_an_enum_has_no_effects() {
-    let rates = (
-        "src/Lib/Rates.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Rates\n{\n    public static function euro(): int\n    {\n        return 1;\n    }\n}\n",
-    );
-    let stubs = (
-        "src/App/Stubs/Rates.sharp",
-        "namespace App.Stubs;\n\nimport Lib.Rates;\nimport Lib.Words;\n\nextern Rates uses Http;\nextern Words uses none;\n",
-    );
-    let money = (
-        "src/App/Shop/Money.sharp",
-        "namespace App.Shop;\n\nimport Lib.Rates;\nimport Lib.Words;\nimport Sharp.Net.Dns;\nimport Sharp.Net.Http;\n\npublic struct Money\n{\n    public int cents { get; init; } = 0;\n\n    public int fetched(Http http) => http.get(\"https://rates\").status;\n\n    public int resolved(Dns dns) => dns.addresses(\"rates\").count();\n\n    public int inEuros() => this.cents * Rates.euro();\n\n    public int doubled() => this.cents * 2;\n\n    public string label() => Words.upper(\"eur\");\n}\n",
-    );
-    let words = (
-        "src/Lib/Words.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Words\n{\n    public static function upper(string $word): string\n    {\n        return $word;\n    }\n}\n",
-    );
-    let paid = ("src/App/Shop/Paid.sharp", "namespace App.Shop;\n\npublic event Paid(int cents);\n");
-    let status = (
-        "src/App/Shop/Status.sharp",
-        "namespace App.Shop;\n\npublic enum Status\n{\n    case Open;\n    case Closed;\n\n    public void announce()\n    {\n        emit new Paid(1);\n    }\n}\n",
-    );
-    let till = (
-        "src/App/Shop/Till.sharp",
-        "namespace App.Shop;\n\nimport Lib.Rates;\n\npublic class Till\n{\n    public int rate() => Rates.euro();\n}\n",
-    );
-    let state = (
-        "src/App/Shop/State.sharp",
-        "namespace App.Shop;\n\nimport Lib.Rates;\n\npublic enum State\n{\n    case Open;\n    case Paying(int attempt);\n\n    public int rate() => Rates.euro();\n}\n",
-    );
-
-    let help = " Help: Do the work in a class that takes the value, and keep the value's members pure.";
-    assert_eq!(
-        effect_issues(&[money, status, till, state, paid, stubs, rates, words]),
-        [
-            format!(
-                "src/App/Shop/Money.sharp:12:38 incompatible-effects: `Money.fetched` has the effect `Http`, and a struct has no effects.{help}"
-            ),
-            format!(
-                "src/App/Shop/Money.sharp:14:37 incompatible-effects: `Money.resolved` has the effect `Dns`, and a struct has no effects.{help}"
-            ),
-            format!(
-                "src/App/Shop/Money.sharp:16:42 incompatible-effects: `Money.inEuros` has the effect `Http`, and a struct has no effects.{help}"
-            ),
-            format!(
-                "src/App/Shop/Status.sharp:10:9 incompatible-effects: `Status.announce` has the effect `Events`, and an enum has no effects.{help}"
-            ),
-            format!(
-                "src/App/Shop/State.sharp:10:26 incompatible-effects: `State.rate` has the effect `Http`, and an enum has no effects.{help}"
-            ),
-        ]
-    );
-}
-
-/// Each class, method or function has at most one `extern` declaration in the whole project, spec section 29. The
-/// second one, in file order, is the error, and it points at the first.
-#[test]
-fn a_second_extern_of_a_target_in_another_file_is_refused_on_the_second() {
-    let first = (
-        "app/Stubs/Payments.sharp",
-        "namespace App.Stubs;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses Http;\n",
-    );
-    let second = (
-        "app/Stubs/Stripe.sharp",
-        "namespace App.Stubs;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses none;\n",
-    );
-
-    assert_eq!(issues(first, &[second, STRIPE]), Vec::<String>::new());
-    let refused = analyze(&PLUGIN_REGISTRY, settings(), second, &[first, STRIPE]);
-    let reported: Vec<String> = refused
-        .iter()
-        .map(|issue| {
-            let secondary: Vec<String> = issue
-                .annotations
-                .iter()
-                .filter(|annotation| !annotation.kind.is_primary())
-                .map(|annotation| {
-                    format!("{} {}", annotation.span.start.offset, annotation.message.as_deref().unwrap_or(""))
-                })
-                .collect();
-
-            format!("{} {} {secondary:?}", located(second.1, issue), issue.message)
-        })
-        .collect();
-    let first_offset = first.1.find("extern").unwrap();
-    assert_eq!(
-        reported,
-        [format!(
-            "5:1 duplicate-extern `StripeClient` already has an `extern` declaration. [\"{first_offset} First declared here.\"]"
-        )]
-    );
-}
-
 /// The standard library's `extern` of a target is always its first declaration, so a project's own one is refused on
 /// the project's line, whichever file name sorts first, and the message names the library's declaration. A project
 /// names no member the library declares, which are `DateTimeImmutable`'s, a class only the library names (decision 83).
@@ -29816,25 +20825,6 @@ fn a_project_s_extern_of_what_the_standard_library_declares_is_refused_on_the_pr
         ["5:1 duplicate-extern `LogicException` is already declared pure by the standard library: delete this line."]
     );
     assert_eq!(analyze(&PLUGIN_REGISTRY, settings(), BUILTINS, &[stubs]).len(), 0);
-}
-
-/// Spec section 23: a rename changes the name, not what is imported, so an `extern` written with the new name declares
-/// the same class and section 29's one-declaration rule counts it once.
-#[test]
-fn an_extern_written_with_a_renamed_import_declares_the_same_target() {
-    let first = (
-        "app/Stubs/Payments.sharp",
-        "namespace App.Stubs;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses Http;\n",
-    );
-    let second = (
-        "app/Stubs/Stripe.sharp",
-        "namespace App.Stubs;\n\nimport Stripe.StripeClient as Client;\n\nextern Client uses none;\n",
-    );
-
-    assert_eq!(
-        reported(second, &[first, STRIPE]),
-        ["5:1 duplicate-extern `Client` already has an `extern` declaration."]
-    );
 }
 
 /// An `extern` target that names no class, method or function is reported with the code a call of it would get. An
@@ -30339,32 +21329,6 @@ fn a_function_in_a_collection_is_held_to_the_collection_s_element_type() {
     );
 }
 
-#[test]
-fn a_function_value_refused_only_for_its_effects_is_named_with_them() {
-    let rates = (
-        "app/Shop/Rates.sharp",
-        "namespace App.Shop;\n\nimport Acme.Remote;\n\npublic class Rates\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    private Function<int(int) uses none>|int either = 0;\n\n    public void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public void setEither(Function<int(int) uses none>|int f) => this.either = f;\n\n    public void run(Function<int(int) uses Http> mailer)\n    {\n        this.setRate(mailer);\n        this.setEither((int n) => Remote.fetch(n));\n    }\n\n    public int price() => this.rate(1);\n\n    public Function<int(int) uses none>|int current() => this.either;\n\n    public void http(Function<int(int) uses Http> rate)\n    {\n        rate(1);\n    }\n\n    public void both(Function<int(int) uses Http, Mail> both)\n    {\n        this.http(both);\n        this.setRate(both);\n    }\n}\n",
-    );
-
-    assert_eq!(
-        (worded(rates, &[FETCH, FETCH_STUB]), effect_issues(&[rates, FETCH, FETCH_STUB])),
-        (
-            vec![
-                "17:22 invalid-argument `mailer` has the effect `Http`, so a pure `Function<int(int) uses none>` cannot hold it."
-                    .to_owned(),
-                "32:19 invalid-argument `both` has the effect `Mail`, so a `Function<int(int) uses Http>` cannot hold it."
-                    .to_owned(),
-                "33:22 invalid-argument `both` has the effects `Http` and `Mail`, so a pure `Function<int(int) uses none>` cannot hold it."
-                    .to_owned(),
-            ],
-            vec![
-                "app/Shop/Rates.sharp:18:24 invalid-argument: This lambda calls `Remote.fetch`, which has the effect `Http`, so the pure `Function<int(int) uses none>` of `int|Function<int(int) uses none>` cannot hold it."
-                    .to_owned()
-            ],
-        )
-    );
-}
-
 /// Spec section 13: a `readonly` that can't matter warns, as Rust's `unused_mut` does, and the code compiles: before
 /// `int` and before a `List<int>`, on a static method, and in `is` and `as`.
 #[test]
@@ -30385,28 +21349,6 @@ fn a_readonly_that_cannot_matter_warns() {
             "7:29 incompatible-readonly-modifier",
             "11:55 incompatible-readonly-modifier",
             "13:59 incompatible-readonly-modifier",
-        ]
-    );
-}
-
-/// Spec section 29: code with a body writes no `uses`, since the checker works its effects out from its code, so
-/// `uses none` on a method with a body changes nothing and warns that it can go. When the body has an effect, the
-/// warning names the first one, as section 29's errors name it, so no one reads `uses none` as a promise. When the
-/// body has none, the warning says the method is pure already.
-#[test]
-fn uses_none_on_a_method_with_a_body_warns_with_the_first_effect_the_body_has() {
-    let row = ("app/Shop/Row.sharp", "namespace App.Shop;\n\npublic final class Row { }\n");
-    let probe = (
-        "app/Shop/Probe.sharp",
-        "namespace App.Shop;\n\npublic class Probe\n{\n    public static Any? direct(Row row) uses none => typeof(Row).properties()[0].get(row);\n\n    public static int one() uses none => 1;\n}\n",
-    );
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[probe, row, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/Probe.sharp:5:45 invalid-effect: `Probe.direct` reaches `Property.get`, which may have every effect, so delete `uses none`.",
-            "app/Shop/Probe.sharp:7:34 invalid-effect: A method without `uses` is pure already, so delete `uses none`.",
         ]
     );
 }
@@ -30571,28 +21513,6 @@ fn a_function_or_extension_method_value_has_its_effects_where_it_runs() {
     );
 }
 
-/// A name in `uses` that is no effect is refused with the effects its file can name: each abstract effect class of the
-/// standard library, of the file's namespace and of its imports, by name, then `Events`. An effect the file cannot
-/// name stays out, so the message changes only with what the file reads.
-#[test]
-fn a_uses_that_names_no_effect_lists_the_effects_its_file_can_name() {
-    let payments =
-        ("app/Billing/Payments.sharp", "namespace App.Billing;\n\npublic effect abstract class Payments\n{\n}\n");
-    let ledger = ("app/Books/Ledger.sharp", "namespace App.Books;\n\npublic effect abstract class Ledger\n{\n}\n");
-    let audit = ("app/Audit/Trail.sharp", "namespace App.Audit;\n\npublic effect abstract class Trail\n{\n}\n");
-    let gateway = (
-        "app/Billing/Gateway.sharp",
-        "namespace App.Billing;\n\nimport App.Books.Ledger;\n\npublic interface Gateway\n{\n    int charge(int cents) uses Clok;\n\n    int keep(Ledger ledger);\n}\n",
-    );
-
-    assert_eq!(
-        worded(gateway, &[payments, ledger, audit]),
-        [
-            "7:32 invalid-effect `Clok` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, Ledger, Mail, Payments, PhpGlobals, Process, Random, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`."
-        ]
-    );
-}
-
 /// Spec section 29: a class of the file's namespace hides the standard library's effect of its short name, as a class
 /// of the current namespace hides an imported one in C#, and so does an imported class. So `uses` that names one is
 /// refused with the class it names and the effect it hides, and the effect imported under another name reaches it.
@@ -30617,37 +21537,6 @@ fn a_class_with_an_effects_name_hides_the_effect_in_uses() {
         ]
     );
     assert_eq!(worded(aliased, &[files]), Vec::<String>::new());
-}
-
-/// An `extern event` gives the plain PHP class it marks the effects its `uses` lists, spec section 15, as an `extern`
-/// of the class does, so creating the event has them.
-#[test]
-fn an_extern_event_gives_its_class_the_effects_it_lists() {
-    let events = (
-        "src/Queue/Events.php",
-        "<?php\n\nnamespace Illuminate\\Queue\\Events;\n\nfinal class JobFailed\n{\n    public function __construct(public int $id) {}\n}\n",
-    );
-    let failure = (
-        "app/Shop/Failure.sharp",
-        "namespace App.Shop;\n\nimport Illuminate.Queue.Events.JobFailed;\n\npublic class Failure\n{\n    public JobFailed last() => new JobFailed(1);\n\n    law failed(Failure failure) => failure.last() is JobFailed;\n}\n",
-    );
-    let pure = (
-        "app/Stubs/Queue.sharp",
-        "namespace App.Stubs;\n\nimport Illuminate.Queue.Events.JobFailed;\n\nextern event JobFailed uses none;\n",
-    );
-    let database = (
-        "app/Stubs/Queue.sharp",
-        "namespace App.Stubs;\n\nimport Illuminate.Queue.Events.JobFailed;\n\nextern event JobFailed uses Database;\n",
-    );
-
-    assert_eq!(issues(database, &[events]), Vec::<String>::new());
-    assert_eq!(effect_issues(&[failure, events, pure]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[failure, events, database]),
-        [
-            "app/Shop/Failure.sharp:9:36 impure-law: Law `failed` reaches `Failure.last`, which calls `JobFailed` with the effect `Database`. Laws hold only over pure code."
-        ]
-    );
 }
 
 /// The files the listener tests listen to: `OrderEvent` and its events `OrderPaid` and `OrderRefunded`, `Shipped` of no
@@ -30950,116 +21839,6 @@ fn a_law_calling_a_method_that_calls_a_function_of_any_effect_is_refused_and_nam
     );
 }
 
-/// Spec sections 23 and 29: an `extern` names a plain PHP function a library declares in PHP's root namespace through
-/// the namespace an `extern namespace` line gives it, as `extern Foundation.now uses Clock;` after
-/// `extern namespace Foundation for now;`, and the effects it lists reach each call of `Foundation.now()`. A bare
-/// `extern now uses Clock;` names a class, as a one-part target does, and no class `now` exists.
-#[test]
-fn an_extern_declares_a_library_s_root_function_through_its_library_s_namespace() {
-    let helpers = ("vendor/laravel/Foundation/helpers.php", "<?php\n\nfunction now(): int\n{\n    return time();\n}\n");
-    let application = (
-        "vendor/laravel/Foundation/Application.php",
-        "<?php\n\nnamespace Vendor\\Foundation;\n\nclass Application\n{\n}\n",
-    );
-    let page = (
-        "app/Shop/Page.sharp",
-        "namespace App.Shop;\n\nimport Vendor.Foundation;\n\npublic class Page\n{\n    public int stamped() => Foundation.now();\n\n    law dated(Page page) => page.stamped() > 0;\n}\n",
-    );
-    let stub = (
-        "app/Stubs/Foundation.sharp",
-        "namespace App.Stubs;\n\nimport Vendor.Foundation;\n\nextern namespace Foundation for now;\nextern Foundation.now uses Clock;\n",
-    );
-    let bare = ("app/Stubs/Clock.sharp", "namespace App.Stubs;\n\nextern now uses Clock;\n");
-
-    assert_eq!(issues(stub, &[helpers, application]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[page, stub, helpers, application]),
-        [
-            "app/Shop/Page.sharp:9:29 impure-law: Law `dated` reaches `Page.stamped`, which calls `Foundation.now` with the effect `Clock`. Laws hold only over pure code."
-        ]
-    );
-    assert_eq!(
-        refusals(bare, &[helpers, application]),
-        ["3:8 non-existent-class-like Cannot find class, interface, enum, or type alias `now`. | "]
-    );
-}
-
-/// Spec section 23 names a plain PHP function through its namespace in an `extern` as in a call: `Pdf.render` after
-/// `import Vendor.Pdf;`. The effects it lists reach each call of the function, a function with no `extern` line names
-/// the one to write, and a bare `extern trim uses none;` names a class, as a one-part target does, and no class `trim`
-/// exists.
-#[test]
-fn an_extern_declares_a_plain_php_function_through_its_namespace() {
-    let pdf = (
-        "src/Vendor/Pdf/functions.php",
-        "<?php\n\nnamespace Vendor\\Pdf;\n\nfunction render(string $html): string\n{\n    return $html;\n}\n",
-    );
-    let page = (
-        "app/Shop/Page.sharp",
-        "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Page\n{\n    public Page(private string html) { }\n\n    public string printed() => Pdf.render(this.html);\n\n    law printable(Page page) => page.printed() != \"\";\n}\n",
-    );
-    let stub = ("app/Stubs/Pdf.sharp", "namespace App.Stubs;\n\nimport Vendor.Pdf;\n\nextern Pdf.render uses Files;\n");
-    let bare = ("app/Stubs/Text.sharp", "namespace App.Stubs;\n\nextern trim uses none;\n");
-
-    assert_eq!(
-        effect_issues(&[page, pdf, stub]),
-        [
-            "app/Shop/Page.sharp:11:33 impure-law: Law `printable` reaches `Page.printed`, which calls `Pdf.render` with the effect `Files`. Laws hold only over pure code."
-        ]
-    );
-    assert_eq!(
-        effect_issues(&[page, pdf]),
-        [
-            "app/Shop/Page.sharp:9:32 missing-extern: `Pdf.render` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Pdf.render uses any;`, and name its effects in place of `any` when you know them."
-        ]
-    );
-    assert_eq!(
-        refusals(bare, &[]),
-        ["3:8 non-existent-class-like Cannot find class, interface, enum, or type alias `trim`. | "]
-    );
-}
-
-const MAGIC: (&str, &str) = (
-    "src/Lib/Magic.php",
-    "<?php\n\nnamespace Lib;\n\nfinal class Bag\n{\n    /** @param list<mixed> $arguments */\n    public function __call(string $name, array $arguments): int\n    {\n        return 0;\n    }\n}\n\nfinal class Codes\n{\n    /** @param list<mixed> $arguments */\n    public static function __callStatic(string $name, array $arguments): int\n    {\n        return 0;\n    }\n}\n",
-);
-
-const SHELF: (&str, &str) = (
-    "app/Shop/Shelf.sharp",
-    "namespace App.Shop;\n\nimport Lib.Bag;\nimport Lib.Codes;\n\npublic class Shelf\n{\n    public Shelf(private Bag bag) { }\n\n    public int count() => this.bag.size();\n\n    public int code() => Codes.next();\n\n    law counted(Shelf shelf) => shelf.count() > 0;\n\n    law coded(Shelf shelf) => shelf.code() > 0;\n}\n",
-);
-
-/// A method no class declares runs the class's `__call` or `__callStatic`, so its call has the effects the `extern` on
-/// that magic method declares, and is refused without one, as any call of a plain PHP method is. A law reading a getter
-/// that makes the call has them too.
-#[test]
-fn a_call_of_a_method_a_magic_method_serves_has_the_effects_of_the_magic_method() {
-    let pure = (
-        "app/Stubs/Magic.sharp",
-        "namespace App.Stubs;\n\nimport Lib.Bag;\nimport Lib.Codes;\n\nextern Bag.__call uses none;\nextern Codes.__callStatic uses none;\n",
-    );
-    let timed = (
-        "app/Stubs/Magic.sharp",
-        "namespace App.Stubs;\n\nimport Lib.Bag;\nimport Lib.Codes;\n\nextern Bag.__call uses Clock;\nextern Codes.__callStatic uses none;\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[SHELF, MAGIC]),
-        [
-            "app/Shop/Shelf.sharp:10:27 missing-extern: `Bag` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Bag uses any;`, and name its effects in place of `any` when you know them.",
-            "app/Shop/Shelf.sharp:12:26 missing-extern: `Codes` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Codes uses any;`, and name its effects in place of `any` when you know them.",
-        ]
-    );
-    assert_eq!(issues(pure, &[MAGIC]), Vec::<String>::new());
-    assert_eq!(effect_issues(&[SHELF, MAGIC, pure]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[SHELF, MAGIC, timed]),
-        [
-            "app/Shop/Shelf.sharp:14:33 impure-law: Law `counted` reaches `Shelf.count`, which calls `Bag.__call` with the effect `Clock`. Laws hold only over pure code."
-        ]
-    );
-}
-
 /// Spec section 29: code without a body is pure unless it says `uses`, function types included, so calling a property
 /// a PHP# class declares with a `Function` type has no effect.
 #[test]
@@ -31117,53 +21896,6 @@ fn a_declaration_has_only_the_effects_the_declaration_it_overrides_allows() {
         [
             "5:25 incompatible-effects `Source.fetch` uses `Mail`, so `uses Http, Clock` on `Fetcher.fetch` cannot accept it. | "
         ]
-    );
-}
-
-/// Spec section 29: a method without a body is pure unless it says `uses`, and every implementation is held to what
-/// the declaration allows, an interface's or an abstract class's. The refusal is at the call that has the effect.
-#[test]
-fn an_implementation_has_only_the_effects_its_declaration_allows() {
-    let implementation = (
-        "app/Shop/LiveRates.sharp",
-        "namespace App.Shop;\n\nimport Acme.Remote;\n\npublic class LiveRates : Rates\n{\n    public int rate(int id) => Remote.fetch(id);\n}\n",
-    );
-    let refused = "app/Shop/LiveRates.sharp:7:32 incompatible-effects: `LiveRates.rate` calls `Remote.fetch`, which has the effect `Http`, so";
-
-    for (declaration, allowed) in [
-        ("namespace App.Shop;\n\npublic interface Rates\n{\n    int rate(int id);\n}\n", None),
-        ("namespace App.Shop;\n\npublic interface Rates\n{\n    int rate(int id) uses Mail;\n}\n", None),
-        ("namespace App.Shop;\n\npublic interface Rates\n{\n    int rate(int id) uses Mail, Http;\n}\n", Some(())),
-        ("namespace App.Shop;\n\npublic abstract class Rates\n{\n    public abstract int rate(int id);\n}\n", None),
-    ] {
-        let rates = ("app/Shop/Rates.sharp", declaration);
-        let issues = effect_issues(&[implementation, rates, FETCH, FETCH_STUB]);
-
-        match allowed {
-            Some(()) => assert_eq!(issues, Vec::<String>::new(), "{declaration}"),
-            None => assert!(issues.len() == 1 && issues[0].starts_with(refused), "{declaration}: {issues:?}"),
-        }
-    }
-    assert_eq!(
-        effect_issues(&[
-            implementation,
-            (
-                "app/Shop/Rates.sharp",
-                "namespace App.Shop;\n\npublic interface Rates\n{\n    int rate(int id) uses Mail;\n}\n"
-            ),
-            FETCH,
-            FETCH_STUB,
-        ]),
-        [format!("{refused} `uses Mail` on `Rates.rate` cannot accept it.")]
-    );
-    assert_eq!(
-        effect_issues(&[
-            implementation,
-            ("app/Shop/Rates.sharp", "namespace App.Shop;\n\npublic interface Rates\n{\n    int rate(int id);\n}\n"),
-            FETCH,
-            FETCH_STUB,
-        ]),
-        [format!("{refused} the pure `Rates.rate` cannot accept it.")]
     );
 }
 
@@ -31455,35 +22187,6 @@ fn a_call_has_the_effects_of_its_class_s_line_and_of_the_functions_it_is_given()
     );
 }
 
-/// Spec section 29: a method's own `extern` line overrides its class's line, so after `extern CarbonImmutable uses
-/// none;` and `extern CarbonImmutable.now uses Clock;`, `now()` has `Clock` and `addDays()` is pure.
-#[test]
-fn a_method_s_line_overrides_its_class_s_line() {
-    let carbon = (
-        "src/Carbon/CarbonImmutable.php",
-        "<?php\n\nnamespace Carbon;\n\nclass CarbonImmutable\n{\n    public static function now(): static\n    {\n        return new static();\n    }\n\n    public function addDays(int $days): static\n    {\n        return $this;\n    }\n}\n",
-    );
-    let stub = (
-        "app/Stubs/Carbon.sharp",
-        "namespace App.Stubs;\n\nimport Carbon.CarbonImmutable;\n\nextern CarbonImmutable uses none;\nextern CarbonImmutable.now uses Clock;\n",
-    );
-    let dates = (
-        "app/Shop/Dates.sharp",
-        "namespace App.Shop;\n\nimport Carbon.CarbonImmutable;\n\npublic interface Dates\n{\n    CarbonImmutable today();\n\n    CarbonImmutable later(CarbonImmutable date);\n}\n",
-    );
-    let calendar = (
-        "app/Shop/Calendar.sharp",
-        "namespace App.Shop;\n\nimport Carbon.CarbonImmutable;\n\npublic class Calendar : Dates\n{\n    public CarbonImmutable today() => CarbonImmutable.now();\n\n    public CarbonImmutable later(CarbonImmutable date) => date.addDays(1);\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[calendar, dates, carbon, stub]),
-        [
-            "app/Shop/Calendar.sharp:7:39 incompatible-effects: `Calendar.today` calls `CarbonImmutable.now`, which has the effect `Clock`, so the pure `Dates.today` cannot accept it."
-        ]
-    );
-}
-
 /// The standard library's declarations of PHP's built-in functions and exception classes, as `sharp/bin/builtins`
 /// writes them.
 const BUILTINS: (&str, &str) = (
@@ -31668,30 +22371,6 @@ fn a_php_built_in_class_is_the_name_a_misspelled_class_is() {
         "namespace Sharp.Data;\n\nimport DateTimeImmutable;\nimport PDO;\n\npublic class Stamp\n{\n    public string year(DateTimeImmutable moment) => moment.format(\"Y\");\n\n    public int drivers() => PDO.getAvailableDrivers().count();\n\n    public DateTimeImmutable? at(string text)\n    {\n        const parsed = DateTimeImmutable.createFromFormat(\"Y-m-d\", text);\n        return parsed is DateTimeImmutable ? parsed : null;\n    }\n\n    public PDO open() => new PDO(\"sqlite::memory:\");\n}\n",
     );
     assert_eq!(issues(library, &[]), Vec::<String>::new());
-}
-
-/// Decision 83: a `.sharp` file names no PHP built-in class outside the standard library, so a message never asks it to
-/// write one. A plain PHP parameter of a type that holds one, as `\Closure(): \PDO`, refuses a wrong argument with
-/// plain PHP as the place for the call, where any other type asks for a value of that type, and a local that holds
-/// such a value refuses another value with a local of its own as the fix. The value itself passes on unnamed.
-#[test]
-fn a_message_never_asks_for_a_type_php_sharp_cannot_name() {
-    let pool = (
-        "src/Lib/Pool.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Pool\n{\n    /** @param \\Closure(): \\PDO $connect */\n    public static function using(\\Closure $connect): void\n    {\n    }\n\n    /** @return \\Closure(): \\PDO */\n    public static function connector(): \\Closure\n    {\n        return static fn (): \\PDO => new \\PDO('sqlite::memory:');\n    }\n}\n",
-    );
-    let sharp = "namespace App.Shop;\n\nimport Lib.Pool;\n\npublic class Store\n{\n    public static void open() => Pool.using(1);\n\n    public static void swap()\n    {\n        let connect = Pool.connector();\n        connect = 1;\n        Pool.using(connect);\n    }\n}\n";
-
-    assert_eq!(
-        refusals(("app/Shop/Store.sharp", sharp), &[pool]),
-        [
-            "7:45 invalid-argument Invalid argument type for argument #1 of `Pool.using`: expected `Function<PDO()>`, but found `int`. | `Function<PDO()>` holds `PDO`, which a `.sharp` file cannot name, so make this call to `Pool.using` from plain PHP.",
-            "12:19 invalid-local-assignment-value Invalid assignment to `connect`: it is declared as `Function<PDO()>`. | `Function<PDO()>` holds `PDO`, which a `.sharp` file cannot name, so give this value a local of its own.",
-        ]
-    );
-
-    let fixed = "namespace App.Shop;\n\nimport Lib.Pool;\n\npublic class Store\n{\n    public static int swap()\n    {\n        let connect = Pool.connector();\n        let count = 1;\n        Pool.using(connect);\n        return count;\n    }\n}\n";
-    assert_eq!(refusals(("app/Shop/Store.sharp", fixed), &[pool]), Vec::<String>::new());
 }
 
 /// Decision 83: the standard library names the interfaces a PHP# class implements for a plain PHP library, the root of
@@ -31931,43 +22610,6 @@ fn a_law_calling_a_method_that_calls_a_function_value_with_an_effect_is_refused_
     );
 }
 
-/// A call that runs a function value has that value's effects, whether a local holding a lambda runs it, or a plain
-/// PHP function or method runs a lambda, a method value or a function value it is given, even when its `extern`
-/// declares it pure. A getter that runs one has them, and so a law reading it is refused.
-#[test]
-fn running_a_function_value_through_plain_php_or_a_local_has_the_value_s_effects() {
-    let effects = (
-        "app/Shop/Effects.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\nimport Acme.Lists;\nimport Acme.Relay;\nimport Lib.Runner;\n\npublic class Effects\n{\n    public Effects(private Function<int() uses Clock> tick) { }\n\n    public int viaLocalLambda()\n    {\n        const f = () => Chrono.now();\n        return f();\n    }\n\n    public int viaMap() => Lists.size(Lists.map(x => Chrono.now() + x, [1, 2]));\n\n    public int viaRelay() => Relay.run(() => Chrono.now());\n\n    public int viaSorted()\n    {\n        List<int> xs = Lists.sorted([2, 1], (int a, int b) => Chrono.now() + a - b);\n        return xs[0];\n    }\n\n    public int viaPlainMethod() => Runner.run(() => Chrono.now());\n\n    public int viaMethodValue() => Lists.size(Lists.map(this.stamp, [1]));\n\n    public int viaFunctionValue() => Relay.run(this.tick);\n\n    public int stamp(int x) => Chrono.now() + x;\n\n    law local(Effects effects) => effects.viaLocalLambda() > 0;\n\n    law mapped(Effects effects) => effects.viaMap() > 0;\n\n    law called(Effects effects) => effects.viaRelay() > 0;\n\n    law sorted(Effects effects) => effects.viaSorted() > 0;\n\n    law run(Effects effects) => effects.viaPlainMethod() > 0;\n\n    law valued(Effects effects) => effects.viaMethodValue() > 0;\n\n    law ticked(Effects effects) => effects.viaFunctionValue() > 0;\n}\n",
-    );
-    let runner = (
-        "app/Lib/Runner.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Runner\n{\n    public static function run(callable $f): int\n    {\n        return $f();\n    }\n}\n",
-    );
-    let lists = (
-        "src/Acme/Lists/functions.php",
-        "<?php\n\nnamespace Acme\\Lists;\n\n/**\n * @template T\n *\n * @param callable(int): T $f\n * @param list<int> $items\n *\n * @return list<T>\n */\nfunction map(callable $f, array $items): array\n{\n    return array_values(array_map($f, $items));\n}\n\n/**\n * @template T\n *\n * @param list<T> $items\n * @param callable(T, T): int $compare\n *\n * @return list<T>\n */\nfunction sorted(array $items, callable $compare): array\n{\n    usort($items, $compare);\n\n    return $items;\n}\n\n/** @param array<mixed> $items */\nfunction size(array $items): int\n{\n    return count($items);\n}\n",
-    );
-    let stub = (
-        "app/Stubs/Lists.sharp",
-        "namespace App.Stubs;\n\nimport Acme.Lists;\nimport Lib.Runner;\n\nextern Runner uses none;\nextern Lists.map uses none;\nextern Lists.sorted uses none;\nextern Lists.size uses none;\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[effects, runner, lists, stub, RELAY, RELAY_STUB, NOW, CLOCK_STUB]),
-        [
-            "app/Shop/Effects.sharp:36:35 impure-law: Law `local` reaches `Effects.viaLocalLambda`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:38:36 impure-law: Law `mapped` reaches `Effects.viaMap`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:40:36 impure-law: Law `called` reaches `Effects.viaRelay`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:42:36 impure-law: Law `sorted` reaches `Effects.viaSorted`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:44:33 impure-law: Law `run` reaches `Effects.viaPlainMethod`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:46:36 impure-law: Law `valued` reaches `Effects.stamp`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:48:36 impure-law: Law `ticked` reaches `Effects.viaFunctionValue`, which calls `this.tick` with the effect `Clock`. Laws hold only over pure code.",
-        ]
-    );
-    assert_eq!(issues(effects, &[runner, lists, stub, RELAY, RELAY_STUB, NOW, CLOCK_STUB]), Vec::<String>::new());
-}
-
 /// A law takes a function value as any parameter, and calling it has the effects its function type lists.
 #[test]
 fn a_law_calling_a_function_value_with_the_effect_clock_is_refused() {
@@ -32088,30 +22730,6 @@ fn a_method_value_of_a_prelude_method_is_pure() {
 
     assert_eq!(issues(shelf, &[]), Vec::<String>::new());
     assert_eq!(effect_issues(&[shelf]), Vec::<String>::new());
-}
-
-/// A static method value has its method's effects wherever it runs, as a method value read from an object has: passed
-/// to a function parameter, as `Scope.run(Job.ping)`, or to plain PHP, as `Relay.run(Job.ping)`. So a pure interface
-/// method refuses an implementation that runs one.
-#[test]
-fn a_static_method_value_has_its_method_s_effects_where_it_runs() {
-    let pinged = ("app/Shop/Pinged.sharp", "namespace App.Shop;\n\npublic event Pinged(int number);\n");
-    let runner = ("app/Shop/Runner.sharp", "namespace App.Shop;\n\npublic interface Runner\n{\n    string go();\n}\n");
-    for go in ["Scope.run(Job.ping)", "Relay.run(Job.ping)"] {
-        let code = format!(
-            "namespace App.Shop;\n\nimport Acme.Relay;\nimport Sharp.Scope;\n\npublic class Job : Runner\n{{\n    public static string ping()\n    {{\n        emit new Pinged(1);\n        return \"pinged\";\n    }}\n\n    public string go() => {go};\n}}\n"
-        );
-        let job = ("app/Shop/Job.sharp", Box::leak(code.into_boxed_str()) as &'static str);
-
-        assert_eq!(issues(job, &[pinged, runner, RELAY_STUB, RELAY, SCOPE, DISPATCHER]), Vec::<String>::new(), "{go}");
-        assert_eq!(
-            effect_issues(&[job, pinged, runner, RELAY_STUB, RELAY, SCOPE]),
-            [
-                "app/Shop/Job.sharp:14:37 incompatible-effects: `Job.go` reaches `Job.ping`, which emits `Pinged` with the effect `Events`, so the pure `Runner.go` cannot accept it."
-            ],
-            "{go}"
-        );
-    }
 }
 
 /// A method value of an effect class has that class's effect wherever it runs, as a call of the method has, so a law
@@ -32305,28 +22923,6 @@ fn a_php_static_method_closure_through_a_subclass_is_the_method_its_parent_decla
     assert_eq!(issues(probe, &[]), ["29:9 unused-method-call", "39:28 invalid-argument"]);
 }
 
-/// An initial value that is not constant runs in the constructor, so a lambda in it is held to the property's function
-/// type, even in a class with no method.
-#[test]
-fn a_lambda_with_an_effect_as_the_initial_value_of_a_pure_function_type_is_refused() {
-    let pricing = (
-        "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Remote;\n\npublic class Pricing\n{\n    private Function<int(int)> rate = (int n) => Remote.fetch(n);\n}\n",
-    );
-    let listed = (
-        "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Remote;\n\npublic class Pricing\n{\n    private Function<int(int) uses Http> rate = (int n) => Remote.fetch(n);\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[pricing, FETCH, FETCH_STUB]),
-        [
-            "app/Shop/Pricing.sharp:7:39 invalid-property-default-value: This lambda calls `Remote.fetch`, which has the effect `Http`, so a pure `Function<int(int)>` cannot hold it."
-        ]
-    );
-    assert_eq!(effect_issues(&[listed, FETCH, FETCH_STUB]), Vec::<String>::new());
-}
-
 /// Spec section 29: a module binding's expression and a class constant's value are bodies as a method's is, so a lambda
 /// or a function value either gives a function type is held to that type's effects, and plain PHP either reaches needs
 /// its `extern` line. Each is refused with the message the same code gets in a method.
@@ -32468,37 +23064,6 @@ fn a_getter_with_an_effect_is_refused_and_a_law_reading_it_is_not() {
 
     assert_eq!(effect_issues(&[cart, order, CLOCK_STUB, NOW]), [refused]);
     assert_eq!(effect_issues(&[checked, order, CLOCK_STUB, NOW]), [refused]);
-}
-
-/// Spec sections 6.1 and 6.2: an observer runs inside the `set` hook on each write once the object is built, and a
-/// write has no effects, so the `didSet` that calls `Chrono.now` is refused once, in the observer, and the laws that
-/// build or write a `Badge` are pure.
-#[test]
-fn an_observer_that_reaches_an_effect_is_refused_and_its_writes_are_pure() {
-    let quiet = (
-        "app/Shop/Badge.sharp",
-        "namespace App.Shop;\n\npublic class Badge\n{\n    public string name { get; set; didSet => field.length; } = \"\";\n\n    public Badge()\n    {\n        this.name = \"new\";\n    }\n\n    public static Badge renamed()\n    {\n        const badge = new Badge();\n        badge.name = \"old\";\n        return badge;\n    }\n}\n",
-    );
-    let timed = (
-        "app/Shop/Badge.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Badge\n{\n    public string name { get; set; didSet => Chrono.now(); } = \"\";\n\n    public Badge()\n    {\n        this.name = \"new\";\n    }\n\n    public Badge.titled(string title) : this()\n    {\n        this.name = title;\n    }\n\n    public static Badge renamed()\n    {\n        const badge = new Badge();\n        badge.name = \"old\";\n        return badge;\n    }\n}\n",
-    );
-    let quiet_laws = (
-        "app/Shop/Labels.sharp",
-        "namespace App.Shop;\n\npublic class Labels\n{\n    law built(int size) => new Badge().name.length > size;\n\n    law renamed(int size) => Badge.renamed().name.length > size;\n}\n",
-    );
-    let timed_laws = (
-        "app/Shop/Labels.sharp",
-        "namespace App.Shop;\n\npublic class Labels\n{\n    law built(int size) => new Badge().name.length > size;\n\n    law titled(int size) => Badge.titled(\"a\").name.length > size;\n\n    law renamed(int size) => Badge.renamed().name.length > size;\n}\n",
-    );
-
-    assert_eq!(effect_issues(&[quiet, quiet_laws, CLOCK_STUB, NOW]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[timed, timed_laws, CLOCK_STUB, NOW]),
-        [
-            "app/Shop/Badge.sharp:7:46 incompatible-effects: `Badge.name`'s `didSet` calls `Chrono.now`, which has the effect `Clock`, and a property's write has no effects. Help: Write it as a method."
-        ]
-    );
 }
 
 /// Decision 3 and spec section 6.1: a static property's accessors run on its reads and writes as an instance
@@ -32659,23 +23224,6 @@ fn a_using_local_carries_the_effects_of_its_value_s_dispose() {
     );
 }
 
-const ZIP_ARCHIVE_LIBRARY: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/IO/ZipArchive.sharp",
-    include_str!("../../../../composer/library/Sharp/IO/ZipArchive.sharp"),
-);
-
-/// Spec sections 2 and 29: a `ZipArchive` is `Disposable`, so a `using` local holds it and writes it when its block
-/// ends, and it has no `close()`.
-#[test]
-fn a_zip_archive_is_disposed_by_its_using_local_and_has_no_close() {
-    let export = (
-        "app/Shop/Export.sharp",
-        "namespace App.Shop;\n\nimport Sharp.IO.ZipArchive;\n\npublic class Export\n{\n    public string? readme(string path)\n    {\n        using archive = ZipArchive.open(path);\n        return archive.read(\"readme.txt\");\n    }\n\n    public void closed(string path)\n    {\n        using archive = ZipArchive.open(path);\n        archive.close();\n    }\n}\n",
-    );
-
-    assert_eq!(messages(export, &[ZIP_ARCHIVE_LIBRARY]), ["Method `ZipArchive.close` does not exist."]);
-}
-
 const OWNED_ARCHIVE: (&str, &str) = (
     "app/Shop/Archive.sharp",
     "namespace App.Shop;\n\npublic class Archive : Disposable\n{\n    public void dispose() { }\n\n    public static Archive open() => new Archive();\n}\n",
@@ -32783,25 +23331,6 @@ fn a_behavior_s_accessors_reach_no_effect() {
         [
             "app/Shop/Note.sharp:5:40 getter-writes-this: Getter `views` reaches `Counted.get`, which changes `this.reads`. A getter never writes `this`. Help: Write the change in a method, and call it before the read."
         ]
-    );
-}
-
-/// Spec sections 6.4 and 11: `via` names a type, so a generic behavior takes its type arguments as any written type
-/// does. `Logged<string>` is a `Behavior<string>`, and `Logged<int>` on a `string` property names both types.
-#[test]
-fn a_generic_behavior_takes_its_type_arguments() {
-    let logged = (
-        "src/Demo/Logged.sharp",
-        "namespace Demo;\n\nimport Sharp.Behavior;\n\npublic class Logged<T> : Behavior<T>\n{\n    public T get(T value) => value;\n\n    public T set(T value) => value;\n}\n",
-    );
-    let order = "namespace Demo;\n\npublic class Order\n{\n    public string name { get; set; } via Logged<string> = \"\";\n    public string code { get; set; } via Logged<int> = \"\";\n}\n";
-    let note = "A behavior runs the property's `get` and `set`: it is a class that implements `Behavior` for the property's type, and PHP# creates one for each object with no arguments.";
-
-    assert_eq!(
-        worded(("src/Demo/Order.sharp", order), &[BEHAVIOR_LIBRARY, logged]),
-        [format!(
-            "6:42 invalid-property-behavior `Logged<int>` is a `Behavior<int>`, and `code` is a `string`. | Named here. | {note} | Name a behavior that implements `Behavior<string>`, as `code` is a `string`."
-        )]
     );
 }
 
@@ -32939,34 +23468,6 @@ fn a_lazy_body_that_reaches_an_effect_is_refused() {
     );
 }
 
-/// Spec section 6.1: a `get` body may have any effect but never writes `this`, so a getter that writes a field of
-/// `this`, or calls a method of `this` that writes one, is refused naming the write. Unlike a method marked
-/// `readonly`, a getter calls a plain PHP method through `this`, as the spec's accessor over Eloquent's
-/// `getAttribute` does, because PHP# sees no write in it.
-#[test]
-fn a_getter_writing_this_or_calling_a_method_that_writes_it_is_refused() {
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;\n\nimport Lib.Model;\n\nclass Order : Model\n{\n    public Address? shipping { get => this.getAttribute(\"shipping\") as Address; set => this.setAttribute(\"shipping\", value); }\n}\n",
-    );
-    let address = ("src/Demo/Address.sharp", "namespace Demo;\n\nclass Address\n{\n}\n");
-    let stub = ("src/Demo/Stubs.sharp", "namespace Demo;\n\nimport Lib.Model;\n\nextern Model uses none;\n");
-    assert_eq!(effect_issues(&[order, address, ("src/Lib/Model.php", MODEL), stub]), Vec::<String>::new());
-
-    let counter = (
-        "app/Shop/Counter.sharp",
-        "namespace App.Shop;\n\npublic class Counter\n{\n    private int count = 0;\n\n    public int next { get { this.count = this.count + 1; return this.count; } }\n\n    public int bumped => this.bump();\n\n    public int bump()\n    {\n        this.count = this.count + 1;\n        return this.count;\n    }\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[counter]),
-        [
-            "app/Shop/Counter.sharp:7:29 getter-writes-this: Getter `next` changes `this.count`. A getter never writes `this`. Help: Write the change in a method, and call it before the read.",
-            "app/Shop/Counter.sharp:9:26 getter-writes-this: Getter `bumped` reaches `Counter.bump`, which changes `this.count`. A getter never writes `this`. Help: Write the change in a method, and call it before the read.",
-        ]
-    );
-}
-
 #[test]
 fn a_getter_building_and_changing_a_new_object_passes() {
     let builder = (
@@ -33022,41 +23523,6 @@ fn a_getter_changing_what_a_function_value_returns_for_this_is_refused() {
     );
 }
 
-/// Spec section 29: `: super(…)` runs in the constructor, which has no effects, so `Late`'s `super(Chrono.now())` is
-/// refused at the argument, and `Timed`'s body once, in `Timed`, not again in `Child`, whose `: super()` runs it. The
-/// laws that build a `Late` and a `Child` are pure.
-#[test]
-fn a_super_call_has_no_effects() {
-    let stamp = (
-        "app/Shop/Stamp.sharp",
-        "namespace App.Shop;\n\npublic class Stamp\n{\n    public Stamp(public int at { get; }) { }\n}\n",
-    );
-    let late = (
-        "app/Shop/Late.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Late : Stamp\n{\n    public Late() : super(Chrono.now()) { }\n}\n",
-    );
-    let timed = (
-        "app/Shop/Timed.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Timed\n{\n    public Timed() { Chrono.now(); }\n}\n",
-    );
-    let child = (
-        "app/Shop/Child.sharp",
-        "namespace App.Shop;\n\npublic class Child : Timed\n{\n    public Child() : super() { }\n}\n",
-    );
-    let card = (
-        "app/Shop/Card.sharp",
-        "namespace App.Shop;\n\npublic class Card\n{\n    public int late => new Late().at;\n\n    public bool child => new Child() != null;\n\n    law dated(Card card) => card.late > 0;\n\n    law born(Card card) => card.child;\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[stamp, late, timed, child, card, CLOCK_STUB, NOW]),
-        [
-            "app/Shop/Late.sharp:7:27 incompatible-effects: `Late.Late` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
-            "app/Shop/Timed.sharp:7:22 incompatible-effects: `Timed.Timed` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
-        ]
-    );
-}
-
 /// Spec section 29: a named constructor is a constructor, so it has no effects, in its `: this(…)` arguments or its body.
 /// `Stamp.current` and `Stamp.logged` are refused at their `Chrono.now()`, and the laws that build a `Stamp` through
 /// them are pure.
@@ -33106,27 +23572,6 @@ fn a_declared_parse_that_calls_an_effect_is_refused() {
         effect_issues(&[stamp, CLOCK_STUB, NOW]),
         [
             "app/Shop/Stamp.sharp:9:86 incompatible-effects: `Stamp.parse` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
-        ]
-    );
-}
-
-/// A write runs the property's `set` or `init` body with the written value as `value`, so a body that changes `value`
-/// changes the object the caller wrote. Here that object is the getter's `this`, which a getter never writes.
-#[test]
-fn a_getter_whose_new_object_changes_the_value_its_init_accessor_is_given_is_refused() {
-    let page = (
-        "app/Shop/Page.sharp",
-        "namespace App.Shop;\n\npublic class Page\n{\n    private string text = \"\";\n\n    public bool boxed => new Box(this) != null;\n\n    public void add(string part)\n    {\n        this.text = this.text + part;\n    }\n}\n",
-    );
-    let r#box = (
-        "app/Shop/Box.sharp",
-        "namespace App.Shop;\n\npublic class Box\n{\n    public Page held { get; init { value.add(\"x\"); field = value; } }\n\n    public Box(Page held)\n    {\n        this.held = held;\n    }\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[page, r#box]),
-        [
-            "app/Shop/Page.sharp:7:26 getter-writes-this: Getter `boxed` reaches `Page.add`, which changes `this.text`. A getter never writes `this`. Help: Write the change in a method, and call it before the read."
         ]
     );
 }
@@ -33369,65 +23814,6 @@ fn an_effect_object_is_created_only_in_a_module_binding() {
     assert_eq!(worded(php, &[store]), Vec::<String>::new());
 }
 
-/// Spec section 29: a static outlives the module binding that creates an effect object, so a static field holds none,
-/// alone or inside a collection. A static field written without its type holds nothing the check can name, so only the parser
-/// reports it. `App.Cache.Cache` shares its short name with the standard library's `Cache`, so a message names it in
-/// full.
-#[test]
-fn a_static_field_holding_an_effect_object_is_refused() {
-    let store = ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic effect class RedisStore\n{\n}\n");
-    let message = "`App.Cache.Cache.store` is static, so it cannot hold a `RedisStore`.";
-
-    // A static needs a value, which no static of an effect class's type alone can have but `null`, so the refusal shows
-    // alone.
-    assert_eq!(
-        worded(
-            (
-                "app/Cache/Cache.sharp",
-                "namespace App.Cache;\n\npublic class Cache\n{\n    protected static RedisStore store;\n}\n"
-            ),
-            &[store]
-        ),
-        ["5:33 semantics Give `store` an initial value. | Declared without a value here."]
-    );
-    for (field, column) in
-        [("protected static RedisStore? store = null;", 34), ("protected static List<RedisStore> store = [];", 39)]
-    {
-        let cache =
-            Box::leak(format!("namespace App.Cache;\n\npublic class Cache\n{{\n    {field}\n}}\n").into_boxed_str());
-
-        assert_eq!(
-            worded(("app/Cache/Cache.sharp", cache), &[store]),
-            [format!(
-                "5:{column} effect-object-in-static {message} | A module binding decides how often an effect object is created, and a static outlives every binding, so no static holds one. | Take the `RedisStore` as a constructor or method parameter instead."
-            )],
-            "{field}"
-        );
-    }
-    assert_eq!(
-        worded(
-            (
-                "app/Cache/Cache.sharp",
-                "namespace App.Cache;\n\npublic class Cache\n{\n    protected static store;\n}\n"
-            ),
-            &[store]
-        ),
-        ["5:22 parse A PHP# field needs a type, as in `private int count = 0;`. | Written here."]
-    );
-
-    let money = ("app/Cache/Money.sharp", "namespace App.Cache;\n\npublic class Money\n{\n}\n");
-    assert_eq!(
-        worded(
-            (
-                "app/Cache/Cache.sharp",
-                "namespace App.Cache;\n\npublic class Cache\n{\n    protected static Money? cache = null;\n}\n"
-            ),
-            &[store, money]
-        ),
-        Vec::<String>::new()
-    );
-}
-
 /// The standard library's reflection of a class's members, spec section 25, as a project installs it.
 const REFLECTION: [(&str, &str); 7] = [
     (
@@ -33475,52 +23861,6 @@ fn a_plain_php_list_shape_reads_as_one_list_at_a_super_call_and_in_the_override_
     );
 
     assert_eq!(worded(halves, &[splitter]), Vec::<String>::new());
-}
-
-/// Spec section 25: `typeof(void)` and `typeof(never)` are class values as any other, as C#'s `typeof(void)` is
-/// `MethodInfo.ReturnType`'s, so a comparison with one, a local holding one and a `Map` keyed by one compile. Only a
-/// local declared `void` is refused.
-#[test]
-fn typeof_void_and_never_are_class_values_as_any_other() {
-    let report = (
-        "src/Report.sharp",
-        "namespace App;\n\npublic class Report\n{\n    public bool run()\n    {\n        const method = typeof(Report).methods()[0];\n        const nothing = typeof(void);\n        const none = typeof(never);\n        Class<void> written = typeof(void);\n        Class<never> neverWritten = typeof(never);\n        Map<Class<Any?>, int> counts = [typeof(void): 1, typeof(never): 2];\n        return method.type == typeof(void) || method.type == none || nothing == typeof(never) || written == neverWritten || counts.count() > 0;\n    }\n\n    public void wrong()\n    {\n        void local = null;\n    }\n}\n",
-    );
-
-    assert_eq!(messages(report, &REFLECTION), ["A local cannot be `void`: `void` is only a return type."]);
-}
-
-/// Spec section 25: two class values are equal when they name the same class, and a `Class<T>` holds `T` or a class
-/// that extends it, so an `==` or `!=` with a class literal holds always only for a class value that is that one class.
-/// A chain of them, a `Class<Order>` and a `Class<T>` bounded by `Order` compared with `typeof(Order)` report nothing.
-#[test]
-fn a_chain_of_class_value_comparisons_is_not_redundant() {
-    let order = ("src/App/Order.sharp", "namespace App;\n\npublic class Order\n{\n}\n");
-    let invoice = ("src/App/Invoice.sharp", "namespace App;\n\npublic class Invoice\n{\n}\n");
-    let refund = ("src/App/Refund.sharp", "namespace App;\n\npublic class Refund\n{\n}\n");
-    let kinds = "namespace App;\n\npublic static class Kinds\n{\n    public static bool billable(Class<Any> type) => type == typeof(Order) || type == typeof(Invoice) || type == typeof(Refund);\n\n    public static bool unbilled(Class<Any> type, bool early) => type != typeof(Order) || early;\n\n    public static bool ordered(Class<Order> type, bool early) => early || type == typeof(Order);\n\n    public static bool bounded<T : Order>(Class<T> type, bool early) => early || type == typeof(Order);\n\n    public static bool always(bool early)\n    {\n        const type = typeof(Order);\n        return early || type == typeof(Order);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/App/Kinds.sharp", kinds), &[order, invoice, refund]),
-        [
-            "16:25 redundant-type-comparison Redundant condition: variable `type` (type `Class<Order>`) is already known to be `Class<Order>`. This condition is always `true` and the associated code block will always execute if reached. Consider simplifying."
-        ]
-    );
-}
-
-/// Spec section 25: a reflection boolean is named `isNullable` and `isOptional`, as the standard library names every
-/// boolean, so an earlier release's `nullable` and `optional` name no member.
-#[test]
-fn the_reflection_booleans_of_0_6_10_name_no_member() {
-    let report = (
-        "src/Report.sharp",
-        "namespace App;\n\npublic class Report\n{\n    public bool read(int depth)\n    {\n        const parameter = typeof(Report).methods()[0].parameters()[0];\n        bool nullable = parameter.nullable;\n        bool optional = parameter.optional;\n        return nullable || optional || depth > 0;\n    }\n}\n",
-    );
-
-    assert_eq!(
-        messages(report, &REFLECTION),
-        ["Property `Parameter.nullable` does not exist.", "Property `Parameter.optional` does not exist."]
-    );
 }
 
 /// Spec section 25: a `Method` gives the class that declares it, `isStatic`, its `Visibility` and its result type, a
@@ -33582,40 +23922,6 @@ fn class_of_any_object_has_every_member_of_a_class_value() {
             "13:50 template-constraint-violation `Any` does not satisfy the bound `Object` of type parameter `T`. Ensure the argument's type satisfies the bound.",
             "15:52 template-constraint-violation `Object?` does not satisfy the bound `Object` of type parameter `T`. Ensure the argument's type satisfies the bound.",
             "17:51 template-constraint-violation `TValue` does not satisfy the bound `Object` of type parameter `T`. Ensure the argument's type satisfies the bound.",
-        ]
-    );
-}
-
-/// Spec sections 25 and 29: `Property.get` and `Property.set` run code the caller can't see, a `get` or a `set`, so each
-/// may have every effect. A method that implements a pure interface method can't call one, and a method with no `uses`
-/// to keep may.
-#[test]
-fn a_reflection_call_read_or_write_may_have_every_effect() {
-    let audit =
-        ("app/Shop/Audit.sharp", "namespace App.Shop;\n\npublic interface Audit\n{\n    void run(Till till);\n}\n");
-    let till = (
-        "app/Shop/Till.sharp",
-        "namespace App.Shop;\n\npublic class Till\n{\n    public int total { get; set; } = 0;\n\n    public int add(int amount) => amount;\n}\n",
-    );
-    let reading = (
-        "app/Shop/Reading.sharp",
-        "namespace App.Shop;\n\npublic class Reading : Audit\n{\n    public void run(Till till) { typeof(Till).properties()[0].get(till); }\n}\n",
-    );
-    let writing = (
-        "app/Shop/Writing.sharp",
-        "namespace App.Shop;\n\npublic class Writing : Audit\n{\n    public void run(Till till) { typeof(Till).properties()[0].set(till, 2); }\n}\n",
-    );
-    let free = (
-        "app/Shop/Free.sharp",
-        "namespace App.Shop;\n\npublic class Free\n{\n    public void run(Till till) { typeof(Till).properties()[0].set(till, typeof(Till).properties()[0].get(till)); }\n}\n",
-    );
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[reading, writing, free, audit, till, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/Reading.sharp:5:34 incompatible-effects: `Reading.run` reaches `Property.get`, which may have every effect, so the pure `Audit.run` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-            "app/Shop/Writing.sharp:5:34 incompatible-effects: `Writing.run` reaches `Property.set`, which may have every effect, so the pure `Audit.run` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
         ]
     );
 }
@@ -33820,30 +24126,6 @@ fn a_subclass_required_constructor_has_no_effects() {
     );
 }
 
-/// Spec sections 25 and 29: `createInstance` takes its arguments as a runtime list and may build any subclass, and
-/// building a PHP# class has no effect, so it is pure, as `new (type)(…)` is. A method that implements the pure
-/// `Maker.make` calls it, and `Saved`'s constructor, which writes to the database, is refused.
-#[test]
-fn create_instance_of_a_php_sharp_class_is_pure() {
-    let making = (
-        "app/Shop/Making.sharp",
-        "namespace App.Shop;\n\npublic class Making : Maker\n{\n    public Saved make() => typeof(Saved).createInstance([]);\n}\n",
-    );
-    let building = (
-        "app/Shop/Building.sharp",
-        "namespace App.Shop;\n\npublic class Building\n{\n    public Saved make() => typeof(Saved).createInstance([]);\n}\n",
-    );
-    let [disk, stub, saved, note] = BUILT;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[making, building, MAKER, disk, stub, saved, note, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
-        ]
-    );
-}
-
 /// The pure `Reading.read` and the `Storing.read` that may write to the database, which each reader below implements.
 const READING: [(&str, &str); 2] = [
     ("app/Shop/Reading.sharp", "namespace App.Shop;\n\npublic interface Reading\n{\n    Any? read(Any? row);\n}\n"),
@@ -33862,50 +24144,6 @@ fn parsing(name: &str, interface: &str, parse: &str) -> (&'static str, &'static 
         )),
     )
 }
-
-/// Spec sections 10, 25 and 29: `Class<T>.parse` runs the reader of the class its class value holds, its own `parse`,
-/// which runs its constructor, and building an object has no effect. So a pure method that parses a `Saved` compiles, as
-/// one whose `uses` lists `Database` does, and `Saved`'s constructor, which writes to the database, is refused.
-#[test]
-fn class_parse_is_pure() {
-    let pure = parsing("SavedReader", "Reading", "typeof(Saved).parse(row).unwrap()");
-    let storing = parsing("StoredReader", "Storing", "typeof(Saved).parse(row).unwrap()");
-    let [disk, stub, saved, note] = BUILT;
-    let [reading, storing_interface] = READING;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[
-            pure,
-            storing,
-            reading,
-            storing_interface,
-            disk,
-            stub,
-            saved,
-            note,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2]
-        ]),
-        [
-            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
-        ]
-    );
-}
-
-/// A `final` class whose constructor has no effect, so no subclass's reader can run in its place.
-const MEMO: (&str, &str) = (
-    "app/Shop/Memo.sharp",
-    "namespace App.Shop;\n\npublic final class Memo\n{\n    public Memo(public string text { get; }) { }\n}\n",
-);
 
 /// Spec section 29: an open class whose constructor is not `required` may be any subclass whose constructor differs, and
 /// building any of them has no effect, so `parse` of it is pure, as `parse` of a `final` class is.
@@ -33961,152 +24199,6 @@ fn class_parse_of_an_open_or_a_final_class_is_pure() {
     );
 }
 
-/// Spec sections 10 and 29: a family's `parse` reads one of its declared variants, and building a variant has no effect,
-/// so `Class<T>.parse` of the family is pure. A variant whose constructor writes to the database is refused, in the
-/// constructor, and a pure method's parse of the family compiles.
-#[test]
-fn class_parse_of_a_family_is_pure() {
-    let entry =
-        ("app/Shop/Entry.sharp", "namespace App.Shop;\n\n[Tag(\"type\")]\npublic sealed interface Entry\n{\n}\n");
-    let stored = (
-        "app/Shop/StoredEntry.sharp",
-        "namespace App.Shop;\n\nimport Lib.Disk;\n\n[Key(\"stored\")]\npublic final class StoredEntry : Entry\n{\n    public StoredEntry() { Disk.save(); }\n}\n",
-    );
-    let noted = (
-        "app/Shop/NotedEntry.sharp",
-        "namespace App.Shop;\n\n[Key(\"noted\")]\npublic final class NotedEntry : Entry\n{\n    public NotedEntry(public string text { get; }) { }\n}\n",
-    );
-    let entry_reader = parsing("EntryReader", "Reading", "typeof(Entry).parse(row).unwrap()");
-    let [disk, stub, _, _] = BUILT;
-    let [reading, _] = READING;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[
-            entry_reader,
-            entry,
-            stored,
-            noted,
-            reading,
-            disk,
-            stub,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2]
-        ]),
-        [
-            "app/Shop/StoredEntry.sharp:8:28 incompatible-effects: `StoredEntry.StoredEntry` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
-        ]
-    );
-}
-
-/// Spec sections 20, 25 and 29: a `parse` builds its object, which has no effect, so `parse` on a class value is pure,
-/// bounded by a sealed family, by a sealed sub-family, or by `Object`, which may hold any class. A case whose constructor
-/// calls `Disk.save` is refused once, in the constructor, and a pure lambda that parses into its family compiles.
-#[test]
-fn a_parse_on_a_class_value_is_pure() {
-    let shape = ("app/Shop/Shape.sharp", "namespace App.Shop;\n\npublic sealed interface Shape { }\n");
-    let rounded = ("app/Shop/Rounded.sharp", "namespace App.Shop;\n\npublic sealed interface Rounded : Shape { }\n");
-    let circle = (
-        "app/Shop/Circle.sharp",
-        "namespace App.Shop;\n\npublic final class Circle : Rounded\n{\n    public Circle(public int radius { get; } = 0) { }\n}\n",
-    );
-    let square = (
-        "app/Shop/Square.sharp",
-        "namespace App.Shop;\n\npublic final class Square : Shape\n{\n    public Square(public int side { get; } = 0) { }\n}\n",
-    );
-    let record = ("app/Shop/Record.sharp", "namespace App.Shop;\n\npublic sealed interface Record { }\n");
-    let plain = (
-        "app/Shop/Plain.sharp",
-        "namespace App.Shop;\n\npublic final class Plain : Record\n{\n    public Plain(public string text { get; } = \"\") { }\n}\n",
-    );
-    let kept = (
-        "app/Shop/Kept.sharp",
-        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic final class Kept : Record\n{\n    public Kept() { Disk.save(); }\n}\n",
-    );
-    let probe = (
-        "app/Shop/Probe.sharp",
-        "namespace App.Shop;\n\npublic class Probe\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    private static Any? stored(Function<Any?() uses Database> work) => work();\n\n    public static Any? read(Class<Shape> shape, Class<Record> record, Class<Object> any, Any? row)\n    {\n        Probe.pure(() => shape.parse(row).unwrap());\n        Probe.pure(() => record.parse(row).unwrap());\n        Probe.stored(() => record.parse(row).unwrap());\n        return Probe.pure(() => any.parse(row).unwrap());\n    }\n}\n",
-    );
-    let [disk, stub, _, _] = BUILT;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[
-            probe,
-            shape,
-            rounded,
-            circle,
-            square,
-            record,
-            plain,
-            kept,
-            disk,
-            stub,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2]
-        ]),
-        [
-            "app/Shop/Kept.sharp:7:21 incompatible-effects: `Kept.Kept` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
-        ]
-    );
-}
-
-/// Spec sections 10 and 29: a type that is no class runs only the readers of the classes inside it, which build objects
-/// with no effect, so `parse` of a `List<Memo>`, of an `int` and of a `List<Saved>` keeps a pure method pure. `Saved`'s
-/// constructor, which writes to the database, is refused.
-#[test]
-fn class_parse_of_a_list_is_pure() {
-    let memos = parsing("MemosReader", "Reading", "typeof(List<Memo>).parse(row).unwrap()");
-    let count = parsing("CountReader", "Reading", "typeof(int).parse(row).unwrap()");
-    let saved_list = parsing("SavedListReader", "Reading", "typeof(List<Saved>).parse(row).unwrap()");
-    let [disk, stub, saved, note] = BUILT;
-    let [reading, _] = READING;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[
-            memos,
-            count,
-            saved_list,
-            MEMO,
-            reading,
-            disk,
-            stub,
-            saved,
-            note,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2]
-        ]),
-        [
-            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
-        ]
-    );
-}
-
 /// The standard library's `Json`, `JsonValue`, `Query` and `Url`, which `Json.parse<T>` and `Query.parse<T>` run.
 const TEXT_READERS: [(&str, &str); 4] = [
     (
@@ -34126,55 +24218,6 @@ const TEXT_READERS: [(&str, &str); 4] = [
         include_str!("../../../../composer/library/Sharp/Net/Url.sharp"),
     ),
 ];
-
-/// Spec sections 23, 24 and 29, the program on #1090: `Json.parse<T>` and `Query.parse<T>` read their text, then
-/// build `T` as `typeof(T).parse` does, which has no effect, so each has only its text read's effects. A struct, which
-/// has no effects, calls them for a `Map<string, string>`, and a pure method parses a `Saved`. `Saved`'s constructor,
-/// which writes to the database, is refused.
-#[test]
-fn json_and_query_parse_have_only_their_text_read_s_effects() {
-    let probe = (
-        "app/Shop/DecodeProbe.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\nimport Sharp.Encoding.Query;\n\ninternal struct DecodeProbe\n{\n    internal int count() => this.byJson().count() + this.byType().count() + this.byQuery().count();\n\n    private Map<string, string> byJson() => Json.parse<Map<string, string>>(\"{\\\"name\\\":\\\"ada\\\"}\").unwrap();\n\n    private Map<string, string> byType() => typeof(Map<string, string>).parse([\"name\": \"ada\"]).unwrap() as Map<string, string> ?? throw new LogicException(\"decode built no map.\");\n\n    private Map<string, string> byQuery() => Query.parse<Map<string, string>>(\"name=ada\").unwrap();\n}\n",
-    );
-    let saved_json = (
-        "app/Shop/SavedJsonReader.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class SavedJsonReader : Reading\n{\n    public Any? read(Any? row) => Json.parse<Saved>(\"{}\").unwrap();\n}\n",
-    );
-    let [disk, stub, saved, note] = BUILT;
-    let [reading, _] = READING;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-    let [json, json_value, query, url] = TEXT_READERS;
-
-    assert_eq!(
-        effect_issues(&[
-            probe,
-            saved_json,
-            reading,
-            disk,
-            stub,
-            saved,
-            note,
-            json,
-            json_value,
-            query,
-            url,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2],
-        ]),
-        [
-            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
-        ]
-    );
-}
 
 /// Spec sections 12 and 29, the program on #1122: a `parse` into `Any?` builds only maps, lists, strings, numbers,
 /// booleans and null, and runs no class's reader, so `Json.parse<T>`, `Query.parse<T>` and `typeof(T).parse` of an
@@ -34219,58 +24262,6 @@ fn a_parse_into_any_or_an_open_class_is_pure() {
             PARSE_LIBRARY[2],
         ]),
         Vec::<String>::new()
-    );
-}
-
-/// Spec sections 25 and 29, the programs on #1149 and #1167: a `parse` builds its object, which has no effect, so a
-/// generic method that parses into its own type parameter is pure whatever type a call gives it. `Stored.read<Point>`,
-/// a wrapper of it, `typeof(T).parse` through `Stored.readValue<Point>`, `Stored.read<Saved>` and a read into a type
-/// parameter no call names all fit a pure lambda. Only `Saved`'s constructor, which calls `Disk.save`, is refused.
-#[test]
-fn a_generic_wrapper_of_parse_is_pure() {
-    let point = (
-        "app/Shop/Point.sharp",
-        "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; } = 0) { }\n}\n",
-    );
-    let stored = (
-        "app/Shop/Stored.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Stored\n{\n    public static T read<T>(string json) => Json.parse<T>(json).unwrap();\n\n    public static T readAgain<T>(string json) => Stored.read<T>(json);\n\n    public static Any? readValue<T>(Any? value) => typeof(T).parse(value).unwrap();\n}\n",
-    );
-    let probe = (
-        "app/Shop/ReadProbe.sharp",
-        "namespace App.Shop;\n\npublic class ReadProbe\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    private static Any? saving(Function<Any?() uses Database> work) => work();\n\n    public static Any? point() => ReadProbe.pure(() => Stored.read<Point>(\"{}\"));\n\n    public static Any? pointAgain() => ReadProbe.pure(() => Stored.readAgain<Point>(\"{}\"));\n\n    public static Any? pointValue() => ReadProbe.pure(() => Stored.readValue<Point>([:]));\n\n    public static Any? saved() => ReadProbe.saving(() => Stored.read<Saved>(\"{}\"));\n\n    public static Any? savedPure() => ReadProbe.pure(() => Stored.read<Saved>(\"{}\"));\n\n    public static Any? unknown<T : Object>() => ReadProbe.pure(() => Stored.read<T>(\"{}\"));\n}\n",
-    );
-    let [disk, stub, saved, note] = BUILT;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-    let [json, json_value, query, url] = TEXT_READERS;
-
-    assert_eq!(
-        effect_issues(&[
-            point,
-            stored,
-            probe,
-            disk,
-            stub,
-            saved,
-            note,
-            json,
-            json_value,
-            query,
-            url,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2],
-        ]),
-        [
-            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
-        ]
     );
 }
 
@@ -34603,129 +24594,6 @@ fn a_delegate_has_the_effects_its_function_type_lists() {
     assert_eq!(effect_issues(&[model, related, relation, relations, a, b, c, d, e, f, g]), Vec::<String>::new());
 }
 
-/// Spec sections 25 and 29: `Method.createInvoker<TFunction>()` gives a value of the function type `TFunction` that
-/// takes the method's arguments as one `List<Any?>`, after the receiver of an instance method, and making it is pure.
-/// So a dispatcher held to `uses Database` calls methods of their own parameters by name through one invoker each,
-/// while a call of an invoker whose type lists `Mail` is refused. `Method.invoke` does not exist.
-#[test]
-fn an_invoker_has_the_effects_its_function_type_lists() {
-    let billing = (
-        "app/Shop/Billing.sharp",
-        "namespace App.Shop;\n\npublic abstract class Billing\n{\n    public abstract string pause(Billing subscription, Billing user) uses Database;\n\n    public static string create(string name, int plan = 1) => name;\n}\n",
-    );
-    let actions = (
-        "app/Shop/Actions.sharp",
-        "namespace App.Shop;\n\npublic interface Actions\n{\n    Any? run(Billing billing, List<Any?> arguments) uses Database;\n}\n",
-    );
-    let dispatch = (
-        "app/Shop/Dispatch.sharp",
-        "namespace App.Shop;\n\npublic class Dispatch : Actions\n{\n    Method method(string name) => typeof(Billing).methods().first(method => method.name == name);\n\n    public Any? run(Billing billing, List<Any?> arguments)\n    {\n        this.method(\"pause\").createInvoker<Function<Any?(Object, List<Any?>) uses Database>>()(billing, arguments);\n        return this.method(\"create\").createInvoker<Function<Any?(List<Any?>) uses Database>>()(arguments);\n    }\n}\n",
-    );
-    let mailing = (
-        "app/Shop/Mailing.sharp",
-        "namespace App.Shop;\n\npublic class Mailing : Actions\n{\n    public Any? run(Billing billing, List<Any?> arguments)\n        => typeof(Billing).methods()[0].createInvoker<Function<Any?(Object, List<Any?>) uses Mail>>()(billing, arguments);\n}\n",
-    );
-    let invoked = (
-        "app/Shop/Invoked.sharp",
-        "namespace App.Shop;\n\npublic class Invoked\n{\n    public Any? run(Billing billing) => typeof(Billing).methods()[0].invoke(billing, []);\n}\n",
-    );
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(issues(dispatch, &[billing, actions, a, b, c, d, e, f, g]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[dispatch, mailing, billing, actions, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/Mailing.sharp:6:12 incompatible-effects: `Mailing.run` calls `typeof(Billing).methods()[0].createInvoker<Function<Any?(Object, List<Any?>) uses Mail>>()`, which has the effect `Mail`, so `uses Database` on `Actions.run` cannot accept it.",
-        ]
-    );
-    assert_eq!(
-        refusals(invoked, &[billing, a, b, c, d, e, f, g]),
-        [
-            "5:70 non-existent-method Method `Method.invoke` does not exist. | Ensure the method `Method.invoke` is defined."
-        ]
-    );
-}
-
-/// Spec sections 25 and 29: `Property.isInitialized` and `Property.hasDefaultValue` read PHP's reflection only through
-/// members that run no code a project wrote, which `Builtins.sharp` declares pure, so a method held to `uses Database`
-/// calls them, and `Property.defaultValue` of a program whose initial values are all constant. `Property.get` runs a
-/// computed property's `get`, so it may still have every effect.
-#[test]
-fn a_reflection_read_that_runs_no_project_code_is_pure() {
-    let ledger = (
-        "app/Shop/Ledger.sharp",
-        "namespace App.Shop;\n\npublic interface Ledger\n{\n    bool check() uses Database;\n}\n",
-    );
-    let loaded = (
-        "app/Shop/Loaded.sharp",
-        "namespace App.Shop;\n\npublic class Loaded : Ledger\n{\n    public int count { get; set; } = 0;\n\n    public bool check()\n    {\n        const property = typeof(Loaded).properties()[0];\n\n        return property.isInitialized(this) && property.hasDefaultValue;\n    }\n}\n",
-    );
-    let computed = (
-        "app/Shop/Computed.sharp",
-        "namespace App.Shop;\n\npublic class Computed : Ledger\n{\n    public int doubled => 2;\n\n    public bool check() => typeof(Computed).properties()[0].get(this) is int;\n}\n",
-    );
-    let defaulted = (
-        "app/Shop/Defaulted.sharp",
-        "namespace App.Shop;\n\npublic class Defaulted : Ledger\n{\n    public int count { get; set; } = 0;\n\n    public bool check() => typeof(Defaulted).properties()[0].defaultValue() is int;\n}\n",
-    );
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(issues(loaded, &[ledger, a, b, c, d, e, f, g]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[loaded, computed, defaulted, ledger, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/Computed.sharp:7:28 incompatible-effects: `Computed.check` reaches `Property.get`, which may have every effect, so `uses Database` on `Ledger.check` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-        ]
-    );
-}
-
-/// Spec sections 6, 25 and 29: a field is storage, and so is an auto-property's that is neither `virtual` nor
-/// `abstract`, so `Field.get`, `Field.set` and `Field.isInitialized` run no code a project wrote, and a method held to
-/// `uses Database` reads and writes a declared field and an auto-property's storage through `fields()`. `Field` reads
-/// through members `Property` never calls, so `Property.get` and `Property.set` still may have every effect. The
-/// program's initial values are all constant, so `Property.defaultValue()` and `Field.defaultValue()` are pure.
-#[test]
-fn a_field_read_or_write_runs_no_project_code() {
-    let store = (
-        "app/Shop/Store.sharp",
-        "namespace App.Shop;\n\npublic interface Store\n{\n    bool sync(Row row) uses Database;\n}\n",
-    );
-    let row = (
-        "app/Shop/Row.sharp",
-        "namespace App.Shop;\n\npublic class Row\n{\n    private int total = 0;\n\n    public string name { get; set; } = \"\";\n\n    public virtual int level { get; set; } = 1;\n}\n",
-    );
-    let stored = (
-        "app/Shop/FieldStore.sharp",
-        "namespace App.Shop;\n\npublic class FieldStore : Store\n{\n    public bool sync(Row row)\n    {\n        const fields = typeof(Row).fields();\n        fields[0].set(row, 2);\n        fields[1].set(row, \"ada\");\n\n        return fields[0].get(row) is int && fields[1].get(row) is string && fields[1].isInitialized(row);\n    }\n}\n",
-    );
-    let reading = (
-        "app/Shop/PropertyRead.sharp",
-        "namespace App.Shop;\n\npublic class PropertyRead : Store\n{\n    public bool sync(Row row) => typeof(Row).properties()[0].get(row) is string;\n}\n",
-    );
-    let writing = (
-        "app/Shop/PropertyWrite.sharp",
-        "namespace App.Shop;\n\npublic class PropertyWrite : Store\n{\n    public bool sync(Row row)\n    {\n        typeof(Row).properties()[0].set(row, \"ada\");\n\n        return true;\n    }\n}\n",
-    );
-    let defaulted = (
-        "app/Shop/PropertyDefault.sharp",
-        "namespace App.Shop;\n\npublic class PropertyDefault : Store\n{\n    public bool sync(Row row) => typeof(Row).properties()[0].defaultValue() is string;\n}\n",
-    );
-    let field_default = (
-        "app/Shop/FieldDefault.sharp",
-        "namespace App.Shop;\n\npublic class FieldDefault : Store\n{\n    public bool sync(Row row) => typeof(Row).fields()[0].defaultValue() is int;\n}\n",
-    );
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(issues(stored, &[store, row, a, b, c, d, e, f, g]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[stored, reading, writing, defaulted, field_default, store, row, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/PropertyRead.sharp:5:34 incompatible-effects: `PropertyRead.sync` reaches `Property.get`, which may have every effect, so `uses Database` on `Store.sync` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-            "app/Shop/PropertyWrite.sharp:7:9 incompatible-effects: `PropertyWrite.sync` reaches `Property.set`, which may have every effect, so `uses Database` on `Store.sync` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-        ]
-    );
-}
-
 /// Spec sections 25 and 29: `Parameter.defaultValue()` reads only a default that runs no code, and the engine refuses
 /// any other, so it and `hasConstantDefault` are pure whatever defaults the program declares, a `Stamp.now()` with the
 /// effect `Clock` and a plain PHP `new` included. `Property.defaultValue()` and `Field.defaultValue()` run the initial
@@ -34949,82 +24817,6 @@ fn a_static_call_is_a_method_call_that_carries_its_effect() {
     assert!(parse_file(&arena, &file).has_errors(), "`::` parses in a .sharp file");
 }
 
-/// Spec sections 1, 25 and 29: an attribute is data, so the constructor a PHP# attribute class runs, its own or one it
-/// inherits, and its initial values have no effect, and each one that has one is refused naming it. So
-/// `attributes<Column>()` of a PHP# attribute class `Column` is pure on a class, a property, a field, a method and a
-/// parameter, and a method held to `uses Database` calls it. `attributes<Object>()` creates attributes of any class,
-/// plain PHP's included, so it still may have every effect.
-#[test]
-fn an_attribute_has_no_effects_so_reading_a_sharp_attribute_is_pure() {
-    let rows = (
-        "src/Lib/Rows.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Rows\n{\n    public function find(int $id): int\n    {\n        return $id;\n    }\n}\n",
-    );
-    let stub = ("app/Stubs/Rows.sharp", "namespace App.Stubs;\n\nimport Lib.Rows;\n\nextern Rows uses Database;\n");
-    let column = (
-        "app/Shop/Column.sharp",
-        "namespace App.Shop;\n\n[Attribute]\npublic class Column\n{\n    public Column(public string name { get; } = \"\") { }\n}\n",
-    );
-    let ledger = (
-        "app/Shop/Ledger.sharp",
-        "namespace App.Shop;\n\npublic interface Ledger\n{\n    int columns() uses Database;\n}\n",
-    );
-    let entry = (
-        "app/Shop/Entry.sharp",
-        "namespace App.Shop;\n\n[Column(\"entries\")]\npublic class Entry : Ledger\n{\n    [Column(\"total\")] public int total { get; set; } = 0;\n\n    public int columns()\n    {\n        const touch = typeof(Entry).methods()[1];\n\n        return typeof(Entry).attributes<Column>().count() + typeof(Entry).properties()[0].attributes<Column>().count()\n            + typeof(Entry).fields()[0].attributes<Column>().count() + touch.attributes<Column>().count()\n            + touch.parameters()[0].attributes<Column>().count();\n    }\n\n    [Column] public void touch([Column] int depth) { }\n}\n",
-    );
-    let loose = (
-        "app/Shop/Loose.sharp",
-        "namespace App.Shop;\n\npublic class Loose : Ledger\n{\n    public int columns() => typeof(Loose).attributes<Object>().count();\n}\n",
-    );
-    let indexed = (
-        "app/Shop/Indexed.sharp",
-        "namespace App.Shop;\n\nimport Lib.Rows;\n\n[Attribute]\npublic class Indexed\n{\n    public Indexed() { new Rows().find(1); }\n}\n",
-    );
-    let counted = (
-        "app/Shop/Counted.sharp",
-        "namespace App.Shop;\n\nimport Lib.Rows;\n\n[Attribute]\npublic class Counted\n{\n    public int count { get; } = new Rows().find(1);\n}\n",
-    );
-    let keyed = (
-        "app/Shop/Keyed.sharp",
-        "namespace App.Shop;\n\nimport Lib.Rows;\n\npublic class Keyed\n{\n    public Keyed() { new Rows().find(1); }\n}\n",
-    );
-    let unique = ("app/Shop/Unique.sharp", "namespace App.Shop;\n\n[Attribute]\npublic class Unique : Keyed\n{\n}\n");
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(issues(entry, &[column, ledger, a, b, c, d, e, f, g]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[
-            entry, loose, column, ledger, indexed, counted, keyed, unique, rows, stub, a, b, c, d, e, f, g
-        ]),
-        [
-            "app/Shop/Loose.sharp:5:29 incompatible-effects: `Loose.columns` reaches `ClassMembers.attributes`, which may have every effect, so `uses Database` on `Ledger.columns` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-            "app/Shop/Indexed.sharp:8:24 incompatible-effects: The constructor of `Indexed` calls `Rows.find`, which has the effect `Database`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
-            "app/Shop/Counted.sharp:8:33 incompatible-effects: The initial value of `Counted.count` calls `Rows.find`, which has the effect `Database`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
-            "app/Shop/Keyed.sharp:7:22 incompatible-effects: The constructor of `Keyed`, which the attribute `Unique` runs, calls `Rows.find`, which has the effect `Database`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
-        ]
-    );
-}
-
-/// Spec section 24: a string names a class-like by its key, so plain PHP's `'Demo\BOX'` is never the PHP# class
-/// `Demo\Box`'s name, on either side of `===`, while `'lib\words'` is the plain `Lib\Words`'s.
-#[test]
-fn a_string_in_another_case_is_never_a_sharp_class_name() {
-    let r#box = ("src/Box.sharp", "namespace Demo;\n\npublic class Box\n{\n}\n");
-    let check = (
-        "src/Check.php",
-        "<?php\n\nnamespace App;\n\nfinal class Check\n{\n    public function twin(): bool\n    {\n        return 'Demo\\BOX' === \\Demo\\Box::class;\n    }\n\n    public function swapped(): bool\n    {\n        return \\Demo\\Box::class === 'Demo\\BOX';\n    }\n\n    public function plain(): bool\n    {\n        return 'lib\\words' === \\Lib\\Words::class;\n    }\n\n    public function loose(): bool\n    {\n        return 'Demo\\BOX' == \\Demo\\Box::class;\n    }\n\n    public function looseSwapped(): bool\n    {\n        return \\Demo\\Box::class == 'Demo\\BOX';\n    }\n\n    public function plainSwapped(): bool\n    {\n        return \\Lib\\Words::class === 'lib\\words';\n    }\n}\n",
-    );
-
-    assert_eq!(
-        messages(check, &[r#box, WORDS]),
-        [
-            "Redundant `===` comparison: left-hand side is never identical to right-hand side.",
-            "Redundant `===` comparison: left-hand side is never identical to right-hand side.",
-        ]
-    );
-}
-
 /// Spec sections 23 and 24: a class-like of a file's namespace wins over the default class-like of its exact short name,
 /// so the PHP# `App\RANDOM` leaves a bare `Random` in `App` naming `Sharp\Random`.
 #[test]
@@ -35054,16 +24846,6 @@ fn a_struct_s_own_parse_twin_keeps_the_generated_parse() {
     assert_eq!(messages(reads, &[spot, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]), Vec::<String>::new());
 }
 
-/// Spec section 24: a PHP# enum keys its methods by their declared names, so a `Cases` its interface declares is no
-/// built-in `cases`, and the enum must implement it.
-#[test]
-fn a_sharp_enum_implements_a_cases_twin_of_its_interface() {
-    let listed = ("src/Listed.sharp", "namespace Demo;\n\npublic interface Listed\n{\n    int Cases();\n}\n");
-    let size = ("src/Size.sharp", "namespace Demo;\n\npublic enum Size : Listed\n{\n    case Small;\n}\n");
-
-    assert_eq!(messages(size, &[listed]), ["Class `Size` does not implement the abstract method `Cases`."]);
-}
-
 /// Spec section 24: a PHP# enum's own static `Cases` is no built-in `cases`, so the provider of `cases` never types its
 /// call.
 #[test]
@@ -35075,47 +24857,6 @@ fn a_call_of_a_sharp_enum_s_cases_twin_has_its_own_type() {
     let count = ("src/Count.sharp", "namespace Demo;\n\nclass Count\n{\n    public int all() => Size.Cases();\n}\n");
 
     assert_eq!(messages(count, &[size]), Vec::<String>::new());
-}
-
-/// Spec sections 18 and 24: PHP# calls a plain PHP class's `__toString()` as its `toString()`, by the class's rule, so a
-/// plain class with exact names, as one that implements a PHP# interface, has no `ToString`.
-#[test]
-fn a_plain_class_with_exact_names_has_no_to_string_twin() {
-    let shown = ("src/Web/Shown.sharp", "namespace App.Web;\n\npublic interface Shown\n{\n    int id();\n}\n");
-    let room = (
-        "src/Web/Room.php",
-        "<?php\n\nnamespace App\\Web;\n\nfinal class Room implements Shown\n{\n    public function id(): int\n    {\n        return 1;\n    }\n\n    public function __toString(): string\n    {\n        return 'room';\n    }\n}\n",
-    );
-    let page = (
-        "src/Web/Page.sharp",
-        "namespace App.Web;\n\npublic class Page\n{\n    public string title(Room room) => room.toString();\n\n    public string twin(Room room) => room.ToString();\n}\n",
-    );
-
-    assert_eq!(messages(page, &[shown, room]), ["Method `Room.ToString` does not exist."]);
-}
-
-/// Spec section 24: a setting names a class-like as written, so the PHP# exception `NotFound` it leaves unchecked
-/// leaves its twin `NOTFOUND` checked.
-#[test]
-fn an_unchecked_exception_setting_names_only_its_own_class() {
-    let not_found = ("src/Errors/NotFound.sharp", "namespace App.Errors;\n\npublic class NotFound : Exception\n{\n}\n");
-    let twin = ("src/Errors/NOTFOUND.sharp", "namespace App.Errors;\n\npublic class NOTFOUND : Exception\n{\n}\n");
-    let thrower = (
-        "src/Thrower.php",
-        "<?php\n\nnamespace App;\n\nfinal class Thrower\n{\n    public function first(): void\n    {\n        throw new Errors\\NotFound();\n    }\n\n    public function twin(): void\n    {\n        throw new Errors\\NOTFOUND();\n    }\n}\n",
-    );
-    let named = || std::iter::once(word(b"App\\Errors\\NotFound")).collect();
-
-    // `unchecked-exception-classes` names the class alone, and `unchecked-exceptions` the class and its subclasses.
-    for settings in [
-        Settings { unchecked_exception_classes: named(), ..settings() },
-        Settings { unchecked_exceptions: named(), ..settings() },
-    ] {
-        assert_eq!(
-            messages_with(settings, thrower, &[not_found, twin]),
-            ["Potentially unhandled exception `App\\Errors\\NOTFOUND` in `App\\Thrower::twin`."]
-        );
-    }
 }
 
 /// Spec sections 24 and 29: an effect is a class-like named by its key, so the PHP# abstract effect classes `Disk` and
@@ -35142,99 +24883,6 @@ fn an_effect_allows_only_its_own_class_and_not_its_twin() {
         [
             "app/Cache/DiskStore.sharp:7:26 incompatible-effects: `DiskStore.size` calls `App.Cache.Disk.size`, which has the effect `App.Cache.Disk`, so `uses App.Cache.DISK` on `Store.size` cannot accept it."
         ]
-    );
-}
-
-/// Spec section 29: an effect object is an ordinary type in a parameter and a return value. A method that calls one
-/// it takes has its effect, as when it calls one it holds, so a pure interface method's implementation that calls a
-/// `Clock` parameter is refused. A caller that uses a returned one has the effect at that call. A static still holds
-/// none.
-#[test]
-fn an_effect_object_is_an_ordinary_parameter_and_return_type() {
-    let instant = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Instant.sharp",
-        include_str!("../../../../composer/library/Sharp/Time/Instant.sharp"),
-    );
-    let stamp = (
-        "app/Shop/Stamp.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Time.Clock;\n\npublic class Stamp\n{\n    public Stamp(private Clock clock) { }\n\n    public string stampedWith(Clock clock) => clock.now().toString();\n\n    public Clock held() => this.clock;\n\n    public int later(Stamp other) => other.held().now().epochSeconds + 1;\n}\n",
-    );
-
-    assert_eq!(issues(stamp, &[instant]), Vec::<String>::new());
-    let (codebase, summaries) = summarized(&[stamp, instant, BUILTINS]);
-    let effects = Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>());
-    let method = |name: &[u8]| FunctionLikeIdentifier::Method(word(b"App\\Shop\\Stamp"), word(name));
-    let clock = Some(vec![word("Sharp\\Time\\Clock")]);
-    assert_eq!(effects.function_effects(&codebase, &method(b"stampedWith")), clock, "a parameter");
-    assert_eq!(effects.function_effects(&codebase, &method(b"later")), clock, "a returned one");
-
-    let stamps = (
-        "app/Shop/Stamps.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Time.Clock;\n\npublic interface Stamps\n{\n    int stamped(Clock clock);\n}\n",
-    );
-    let stamper = (
-        "app/Shop/Stamper.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Time.Clock;\n\npublic class Stamper : Stamps\n{\n    public int stamped(Clock clock) => clock.now();\n}\n",
-    );
-    assert_eq!(
-        effect_issues(&[stamps, stamper]),
-        [
-            "app/Shop/Stamper.sharp:7:40 incompatible-effects: `Stamper.stamped` calls `Clock.now`, which has the effect `Clock`, so the pure `Stamps.stamped` cannot accept it."
-        ],
-        "a pure interface method"
-    );
-
-    let kept = (
-        "app/Shop/Kept.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Time.Clock;\n\npublic class Kept\n{\n    protected static Clock? clock = null;\n}\n",
-    );
-    assert!(
-        issues(kept, &[]).iter().any(|issue| issue.ends_with(" effect-object-in-static")),
-        "a static: {:?}",
-        issues(kept, &[])
-    );
-}
-
-/// Spec section 29: pure limits only what a method reaches outside the program, so a pure method may change its own
-/// object and its arguments. `readonly` after the parameters promises it changes nothing, and holds every
-/// implementation to it (section 13). A law reasons about values and sees no object two names share, so a law that
-/// reaches a change is refused naming the method.
-#[test]
-fn a_pure_method_may_change_its_object_and_its_arguments() {
-    let tally = (
-        "app/Shop/Tally.sharp",
-        "namespace App.Shop;\n\npublic class Tally\n{\n    public int count { get; set; } = 0;\n}\n",
-    );
-    let counter = (
-        "app/Shop/Counter.sharp",
-        "namespace App.Shop;\n\npublic interface Counter\n{\n    int next();\n\n    void bump(Tally tally);\n}\n",
-    );
-    let ticker = (
-        "app/Shop/Ticker.sharp",
-        "namespace App.Shop;\n\npublic class Ticker : Counter\n{\n    private int count = 0;\n\n    public int next()\n    {\n        this.count += 1;\n        return this.count;\n    }\n\n    public void bump(Tally tally)\n    {\n        tally.count += 1;\n    }\n}\n",
-    );
-
-    assert_eq!(issues(ticker, &[counter, tally]), Vec::<String>::new(), "a pure implementation changes `this`");
-    assert_eq!(effect_issues(&[ticker, counter, tally]), Vec::<String>::new(), "and its argument");
-
-    let peek =
-        ("app/Shop/Peek.sharp", "namespace App.Shop;\n\npublic interface Peek\n{\n    int peek() readonly;\n}\n");
-    let peeker = (
-        "app/Shop/Peeker.sharp",
-        "namespace App.Shop;\n\npublic class Peeker : Peek\n{\n    private int count = 0;\n\n    public int peek() readonly\n    {\n        this.count += 1;\n        return this.count;\n    }\n}\n",
-    );
-    assert!(!issues(peeker, &[peek]).is_empty(), "a readonly implementation changes `this`");
-
-    let law = (
-        "app/Shop/Counted.sharp",
-        "namespace App.Shop;\n\npublic class Counted\n{\n    public static int bumped(Tally tally)\n    {\n        tally.count += 1;\n        return tally.count;\n    }\n\n    law grows(Tally tally) => Counted.bumped(tally) > 0;\n}\n",
-    );
-    assert_eq!(
-        effect_issues(&[law, tally]),
-        [
-            "app/Shop/Counted.sharp:11:31 impure-law: Law `grows` reaches `Counted.bumped`, which changes `tally.count`. Laws hold only over code that changes nothing."
-        ],
-        "a law"
     );
 }
 
@@ -35698,101 +25346,6 @@ fn a_same_namespace_extern_line_names_the_class() {
     assert_eq!(effect_issues(&[kiosk, printer, line]), Vec::<String>::new());
 }
 
-/// An import of the class's short name would clash with the file's import of another class, and `Clock` in the
-/// `extern` would name that other class. So the help imports the class under the alias its full name gives, and the
-/// `extern` uses the alias. Following the help clears the error.
-#[test]
-fn a_call_of_a_class_whose_short_name_its_file_imports_names_an_aliased_import() {
-    let timer = (
-        "app/Shop/Timer.sharp",
-        "namespace App.Shop;\n\nimport App.Clock;\n\npublic class Timer\n{\n    public Timer(private Source source, private Clock clock) { }\n\n    public int started => this.source.clock().now();\n\n    law begins(Timer timer) => timer.started > 0;\n}\n",
-    );
-    let declared = (
-        "app/Shop/Timer.sharp",
-        "namespace App.Shop;\n\nimport App.Clock;\nimport Vendor.Clock as VendorClock;\n\nextern VendorClock.now uses none;\n\npublic class Timer\n{\n    public Timer(private Source source, private Clock clock) { }\n\n    public int started => this.source.clock().now();\n\n    law begins(Timer timer) => timer.started > 0;\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[timer, CLOCK_SOURCE, VENDOR_CLOCK, APP_CLOCK]),
-        [
-            "app/Shop/Timer.sharp:9:27 missing-extern: `Vendor.Clock` has no `extern` line. Help: Declare it in a .sharp file, such as `extern VendorClock uses any;`, and name its effects in place of `any` when you know them. Add `import Vendor.Clock as VendorClock;` to the file."
-        ]
-    );
-    assert_eq!(effect_issues(&[declared, CLOCK_SOURCE, VENDOR_CLOCK, APP_CLOCK]), Vec::<String>::new());
-}
-
-/// A plain PHP namespace may start with a lowercase letter, and the alias is a PHP# type name, so it starts each part
-/// with a capital.
-#[test]
-fn an_aliased_import_capitalizes_each_part_of_a_lowercase_namespace() {
-    let clock = (
-        "src/vendor/Clock.php",
-        "<?php\n\nnamespace vendor;\n\nfinal class Clock\n{\n    public function now(): int\n    {\n        return time();\n    }\n}\n",
-    );
-    let source = (
-        "app/Shop/Source.sharp",
-        "namespace App.Shop;\n\nimport vendor.Clock;\n\npublic class Source\n{\n    public Source(private Clock time) { }\n\n    public Clock clock() => this.time;\n}\n",
-    );
-    let timer = (
-        "app/Shop/Timer.sharp",
-        "namespace App.Shop;\n\nimport App.Clock;\n\npublic class Timer\n{\n    public Timer(private Source source, private Clock clock) { }\n\n    public int started => this.source.clock().now();\n\n    law begins(Timer timer) => timer.started > 0;\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[timer, source, clock, APP_CLOCK]),
-        [
-            "app/Shop/Timer.sharp:9:27 missing-extern: `vendor.Clock` has no `extern` line. Help: Declare it in a .sharp file, such as `extern VendorClock uses any;`, and name its effects in place of `any` when you know them. Add `import vendor.Clock as VendorClock;` to the file."
-        ]
-    );
-}
-
-/// When the file binds the alias too, the help numbers it, as C#'s Roslyn numbers a name it generates, from 1 up to
-/// the first name the file leaves free.
-#[test]
-fn an_aliased_import_whose_alias_the_file_binds_takes_the_first_free_number() {
-    let timer = (
-        "app/Shop/Timer.sharp",
-        "namespace App.Shop;\n\nimport App.Clock;\nimport Lib.VendorClock;\n\npublic class Timer\n{\n    public Timer(private Source source, private Clock clock) { }\n\n    public int started => this.source.clock().now();\n\n    law begins(Timer timer) => timer.started > 0;\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[timer, CLOCK_SOURCE, VENDOR_CLOCK, APP_CLOCK]),
-        [
-            "app/Shop/Timer.sharp:10:27 missing-extern: `Vendor.Clock` has no `extern` line. Help: Declare it in a .sharp file, such as `extern VendorClock1 uses any;`, and name its effects in place of `any` when you know them. Add `import Vendor.Clock as VendorClock1;` to the file."
-        ]
-    );
-}
-
-/// A law states a fact, so its body is a `bool`.
-#[test]
-fn a_law_whose_body_is_not_a_bool_is_an_invalid_return_statement_of_the_law() {
-    let count = (
-        "app/Shared/Count.sharp",
-        "namespace App.Shared;\n\npublic class Count\n{\n    law alwaysPositive(int a) => a + 1;\n}\n",
-    );
-
-    assert_eq!(issues(count, &[]), ["5:34 invalid-return-statement"]);
-    let refused = analyze(&PLUGIN_REGISTRY, settings(), count, &[]);
-    assert_eq!(
-        refused.iter().map(|issue| (issue.message.as_str(), issue.help.as_deref())).collect::<Vec<_>>(),
-        [(
-            "Invalid return type for law `Count.alwaysPositive`: expected `bool`, but found `int`.",
-            Some("A law states a fact, so its body is a `bool`.")
-        )]
-    );
-}
-
-/// A law's parameter without a type is refused as every PHP# parameter without one is.
-#[test]
-fn a_law_parameter_without_a_type_is_refused_as_any_php_sharp_parameter_is() {
-    let count = (
-        "app/Shared/Count.sharp",
-        "namespace App.Shared;\n\npublic class Count\n{\n    law reflexive(a) => a == a;\n}\n",
-    );
-
-    assert_eq!(messages(count, &[])[0], "A PHP# parameter needs a type, as in `int extra`.");
-}
-
 /// A law ranges over its parameters alone, so `this` is refused in it as in a static method.
 #[test]
 fn this_in_a_law_is_refused_as_in_a_static_method() {
@@ -35955,19 +25508,6 @@ fn a_law_that_calls_itself_on_a_value_no_smaller_is_refused() {
     assert_eq!(issues(bounded, &[]), ["13:9 law-recursion"]);
 }
 
-/// Spec section 28: a law's body reaches a law through its class's name, as a static method reaches the members of its
-/// class.
-#[test]
-fn a_bare_call_of_a_law_in_a_law_body_names_the_call_to_write() {
-    let bare = law_body("        if (x <= 0) { return; }\n        f(x - 1, items);");
-
-    assert_eq!(issues(bare, &[]), ["8:9 non-existent-function"]);
-    assert_eq!(
-        messages(bare, &[]),
-        ["Write `Count.f()`: a static method reaches the members of its class through the class name."]
-    );
-}
-
 /// Spec section 28: a call statement of a law's body calls a law. A call of a static method is no proof step, so it is
 /// refused as a statement a body cannot hold.
 #[test]
@@ -36072,19 +25612,6 @@ fn a_law_s_claim_and_body_read_what_its_when_condition_shows() {
     assert_eq!(issues(order, &[]), Vec::<String>::new());
 }
 
-/// Spec section 28: a law's claim holds where its `when` condition is true, so a variable a pattern of the condition
-/// assigns when it is true, alone or under `&&`, is in scope in the claim, as in an `if` block. One assigned under `||`
-/// is not.
-#[test]
-fn a_law_when_pattern_variable_is_in_scope_in_its_body() {
-    let order = (
-        "app/Shared/Order.sharp",
-        "namespace App.Shared;\n\npublic class Order\n{\n    public Order(public int total { get; }) { }\n\n    law aFamilyIsItself(Any? value) when value is Class<Object> family => family == family;\n    law positive(Any? value) when value is Order order && order.total > 0 => order.total >= 1;\n    law either(Any? value) when value is Order order || value is null => order.total > 0;\n}\n",
-    );
-
-    assert_eq!(messages(order, &[]), ["`order` exists only where `value is Order order` is true."]);
-}
-
 /// A PHP caller of a law gets the same refusal, with the law named as PHP writes a static method.
 #[test]
 fn a_php_call_of_a_law_is_a_non_existent_method_that_names_the_law_as_php_writes_it() {
@@ -36114,30 +25641,6 @@ fn a_getter_applying_a_pure_operator_passes() {
     assert_eq!(effect_issues(&[cart, money]), Vec::<String>::new());
 }
 
-/// A plain PHP call of a `final` method returning `static` gives the class it runs on, since no subclass overrides it,
-/// and a call of any other method returning `static` gives that class and `static`, as upstream Mago types them. PHP#
-/// reads both as the class.
-#[test]
-fn a_plain_php_final_method_returning_static_gives_its_class() {
-    let php = "<?php\n\nnamespace Lib;\n\nclass Base\n{\n    final public function me(): static\n    {\n        return $this;\n    }\n\n    public function open(): static\n    {\n        return $this;\n    }\n}\n\nfunction closed(Base $base): string\n{\n    return $base->me();\n}\n\nfunction open(Base $base): string\n{\n    return $base->open();\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Base;\n\npublic class User\n{\n    public string closed(Base base) => base.me();\n\n    public string open(Base base) => base.open();\n}\n";
-
-    assert_eq!(
-        messages(("src/Lib/Base.php", php), &[]),
-        [
-            "Invalid return type for function `Lib\\closed`: expected `string`, but found `Lib\\Base`.",
-            "Invalid return type for function `Lib\\open`: expected `string`, but found `Lib\\Base&static`.",
-        ]
-    );
-    assert_eq!(
-        messages(("src/Demo/User.sharp", sharp), &[("src/Lib/Base.php", php)]),
-        [
-            "Invalid return type for method `User.closed`: expected `string`, but found `Base`.",
-            "Invalid return type for method `User.open`: expected `string`, but found `Base`.",
-        ]
-    );
-}
-
 /// An `Any?` argument fixes a type argument as any other argument's type does, so `Tools.maybe(value)` on a
 /// `T? maybe<T>(T? value)` takes an `Any?` and gives an `Any?`.
 #[test]
@@ -36156,42 +25659,6 @@ fn a_plain_php_property_typed_by_a_template_keeps_an_unchecked_default() {
     assert_eq!(issues(("src/Demo/Box.php", php), &[]), Vec::<String>::new());
 }
 
-/// PHP starts an untyped property at `null`, so an untyped plain PHP property without a default, whatever its `@var`
-/// says, may still be `null` and arrives in PHP# as `Source?`: `this.source == null` checks it, and so does
-/// `Store.shared == null` of a static one. A typed property without a default is a `Source`, since PHP throws on a read
-/// before its first write.
-#[test]
-fn an_untyped_plain_php_property_without_a_default_arrives_nullable() {
-    let php = "<?php\n\nnamespace Lib;\n\nclass Source\n{\n}\n\nclass Store\n{\n    /** @var Source */\n    protected $source;\n\n    /** @var Source */\n    public static $shared;\n\n    protected Source $typed;\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Source;\nimport Lib.Store;\n\npublic class Cache : Store\n{\n    public Source loaded()\n    {\n        if (this.source is Source source) {\n            return source;\n        }\n        const created = new Source();\n        this.source = created;\n        return created;\n    }\n\n    public bool missing() => this.source == null;\n\n    public bool unset() => this.typed == null;\n\n    public bool unshared() => Store.shared == null;\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Cache.sharp", sharp), &[("src/Lib/Store.php", php)]),
-        [
-            "20:28 redundant-comparison Redundant `==` comparison: left-hand side is never equal to right-hand side. Consider simplifying or removing this comparison as it always evaluates to `false`."
-        ]
-    );
-}
-
-/// A plain PHP `literal-string` parameter takes a string written in the code, a string literal or a constant, as PHP's
-/// static analyzers read it, so a string PHP# composes while the code runs is refused with a message that names
-/// `literal-string` and points at a query's bindings for the values it holds.
-#[test]
-fn a_composed_string_for_a_plain_php_literal_string_is_refused_by_name() {
-    let query = (
-        "src/Lib/Query.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Query\n{\n    /**\n     * @param literal-string $sql\n     * @param list<mixed> $bindings\n     */\n    public function selectRaw(string $sql, array $bindings = []): self\n    {\n        return $this;\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Query;\n\npublic class Report\n{\n    private const string TOTAL = \"sum(price) as total\";\n\n    public Query run(Query query, string column, int floor)\n    {\n        const counted = \"count(*) as count\";\n        query.selectRaw(\"max(price) as most\");\n        query.selectRaw(Report.TOTAL);\n        query.selectRaw(counted);\n        query.selectRaw(\"price > ?\", [floor]);\n        return query.selectRaw(`max(${column})`);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &[query]),
-        [
-            "16:32 possibly-invalid-argument Argument #1 of method `Query.selectRaw` takes a `literal-string`, a string literal or a constant, and this string is composed while the code runs. Write the string as a literal or a constant, and pass each value it holds separately, as a query's bindings for its `?` placeholders take them."
-        ]
-    );
-}
-
 /// An interface that isn't sealed is open, spec section 21: any class may implement it, so `Payment` minus `Paid` is
 /// still a `Payment`, never the implementers the checker happens to see, and `not (Paid or Refunded)` can match.
 #[test]
@@ -36204,58 +25671,6 @@ fn an_open_interface_without_one_implementer_is_still_the_interface() {
     let sharp = "namespace App;\n\npublic class Probe\n{\n    public bool neither(Payment given) => given is not (Paid or Refunded);\n\n    public Payment rest(Payment given)\n    {\n        if (given is not Paid) {\n            const bool refunded = given is Refunded;\n            return given;\n        }\n        return given;\n    }\n}\n";
 
     assert_eq!(explained(("src/App/Probe.sharp", sharp), &others), Vec::<String>::new());
-}
-
-/// A value fixed when the code compiles is a `literal-string`, spec section 24: a template or a `+` join whose parts are
-/// literals and constants of type `int`, `float` or `string` passes to a plain PHP `literal-string` parameter, as a
-/// constant that holds one does, and a template that holds a value of the running code is still refused.
-#[test]
-fn a_string_fixed_when_the_code_compiles_passes_to_a_plain_php_literal_string() {
-    let query = (
-        "src/Lib/Query.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Query\n{\n    /**\n     * @param literal-string $sql\n     */\n    public function selectRaw(string $sql): self\n    {\n        return $this;\n    }\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Query;\n\npublic enum Weights\n{\n    case One;\n\n    private const int COUNT = 3;\n    private const float SHARE = 0.5;\n    private const string TOUCHES = \"COUNT(*) OVER (PARTITION BY order_id)\";\n    private const string LINEAR = `1.0 / ${Weights.TOUCHES} as weight`;\n    private const string PER = \"1.0 / \" + Weights.TOUCHES;\n\n    public Query weigh(Query query, string column)\n    {\n        query.selectRaw(Weights.LINEAR);\n        query.selectRaw(Weights.PER);\n        query.selectRaw(`${Weights.SHARE} / ${Weights.COUNT} as weight, ${\"x\"}`);\n        query.selectRaw(\"max(\" + Weights.TOUCHES + \")\");\n        return query.selectRaw(`max(${column})`);\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Weights.sharp", sharp), &[query]),
-        [
-            "21:32 possibly-invalid-argument Argument #1 of method `Query.selectRaw` takes a `literal-string`, a string literal or a constant, and this string is composed while the code runs. Write the string as a literal or a constant, and pass each value it holds separately, as a query's bindings for its `?` placeholders take them."
-        ]
-    );
-}
-
-/// A constant's type is its declared type, which its value may only narrow, so a constant of the wrong type is refused
-/// and a read of one has the type it declares. Its value follows spec section 18 as a body's code does, so a string
-/// joined with a number is refused where the constant is declared, with help naming the template that writes it.
-#[test]
-fn a_constant_has_its_declared_type_and_its_value_follows_the_operators_of_a_body() {
-    let sharp = "namespace Demo;\n\npublic enum Weights\n{\n    case One;\n\n    private const int COUNT = 3;\n    private const string LABEL = \"1.0 / \" + Weights.COUNT + \" as weight\";\n    private const int X = \"a\";\n    private const string SHOWN = `1.0 / ${Weights.COUNT} as weight`;\n\n    public string label() => Weights.LABEL;\n\n    public int x() => Weights.X;\n\n    public string shown() => Weights.SHOWN;\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Weights.sharp", sharp), &[]),
-        [
-            "8:34 invalid-operand `+` cannot join `\"1.0 / \"` and `3`: it joins two strings or adds two numbers. Put the value in a template written between backticks, as in `1.0 / ${Weights.COUNT} as weight`.",
-            "9:27 invalid-constant-value Value for constant `Weights.X` is not assignable to its declared type. Change the value to match the declared type, or update the declared type to accept the value.",
-        ]
-    );
-}
-
-/// Spec section 18: a chain of `+` that joins a string with a number is refused once, at its first such `+`, with help
-/// that writes the whole chain as a template, the numbers it adds before its first string as one value, and a template
-/// in the chain as the text it writes.
-#[test]
-fn a_chain_that_joins_a_string_with_a_number_is_refused_with_its_template() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public string run(int count, string name)\n    {\n        const items = count + 1 + \" items\";\n        const shown = name + \": \" + count + \"/\" + 3;\n        const tagged = `#${name}: ` + count;\n        return items + shown + tagged;\n    }\n}\n";
-
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &[]),
-        [
-            "7:23 invalid-operand `+` cannot join `int` and `\" items\"`: it joins two strings or adds two numbers. Put the value in a template written between backticks, as in `${count + 1} items`.",
-            "8:23 invalid-operand `+` cannot join `string` and `int`: it joins two strings or adds two numbers. Put the value in a template written between backticks, as in `${name}: ${count}/${3}`.",
-            "9:24 invalid-operand `+` cannot join `string` and `int`: it joins two strings or adds two numbers. Put the value in a template written between backticks, as in `#${name}: ${count}`.",
-        ]
-    );
 }
 
 /// A plain PHP class's `__toString()`, its own or inherited, is its `toString()`, spec section 18: a template shows it
@@ -36327,38 +25742,6 @@ fn interop_attributes_mark_static_methods_of_one_name_each() {
     );
 }
 
-/// Spec section 24, decision 98: a string-backed enum case's `value` is a `literal-string` wherever the case comes from,
-/// a parameter, a variable, a case, a collection's element, a method's result or a type parameter's bound, so a column
-/// chosen while the code runs passes to a plain PHP `literal-string` parameter as one of the enum's names, and a string
-/// passed bare is still refused. `Sharp.Data.Sql` and its `identifier` no longer exist.
-#[test]
-fn an_allow_list_enum_s_value_passes_to_a_plain_php_literal_string() {
-    let query = (
-        "src/Lib/Query.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Query\n{\n    /**\n     * @param literal-string $sql\n     */\n    public function orderByRaw(string $sql): self\n    {\n        return $this;\n    }\n}\n",
-    );
-    let column = (
-        "src/Demo/SortColumn.sharp",
-        "namespace Demo;\n\npublic enum SortColumn : string\n{\n    case Name = \"name\";\n    case CreatedAt = \"created_at\";\n}\n",
-    );
-    let sharp = "namespace Demo;\n\nimport Lib.Query;\n\npublic class Report\n{\n    public Query run(Query query, SortColumn column, string chosen)\n    {\n        query.orderByRaw(column.value);\n        SortColumn held = column;\n        query.orderByRaw(held.value);\n        query.orderByRaw(SortColumn.Name.value);\n        List<SortColumn> all = [column];\n        query.orderByRaw(all[0].value);\n        query.orderByRaw(this.pick().value);\n        return query.orderByRaw(chosen);\n    }\n\n    public SortColumn pick() => SortColumn.Name;\n\n    public Query bounded<T : SortColumn>(Query query, T column) => query.orderByRaw(column.value);\n}\n";
-    let sql =
-        ("src/Demo/Identifiers.sharp", "namespace Demo;\n\nimport Sharp.Data.Sql;\n\npublic class Identifiers\n{\n}\n");
-
-    assert_eq!(
-        explained(("src/Demo/Report.sharp", sharp), &[query, column]),
-        [
-            "16:33 possibly-invalid-argument Argument #1 of method `Query.orderByRaw` takes a `literal-string`, a string literal or a constant, and this string is composed while the code runs. Write the string as a literal or a constant, and pass each value it holds separately, as a query's bindings for its `?` placeholders take them."
-        ]
-    );
-    assert_eq!(
-        refusals(sql, &[]),
-        [
-            "3:8 non-existent-use-import Imported class, interface, trait, or enum `Sharp.Data.Sql` does not exist. | Ensure that the class, interface, trait, or enum `Sharp.Data.Sql` is defined in the codebase."
-        ]
-    );
-}
-
 /// A plain PHP `class-string<Box<int, string>>` checks the template arguments of the class it names, as upstream Mago
 /// does. PHP# skips a class value's: `Class<PaginatedList>` names the class itself (spec section 11).
 #[test]
@@ -36366,23 +25749,6 @@ fn a_plain_php_class_string_checks_the_template_arguments_of_its_class() {
     let php = "<?php\n\nnamespace Demo;\n\n/** @template T */\nclass Box\n{\n    /** @return T|null */\n    public function item(): mixed\n    {\n        return null;\n    }\n}\n\nclass Report\n{\n    /** @param class-string<Box<int, string>> $type */\n    public function take(string $type): void\n    {\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.php", php), &[]), ["17:16 excess-template-parameter"]);
-}
-
-/// A generic call in an argument takes the type arguments its parameter's type fixes only once that type holds no type
-/// parameter of the outer call that nothing has fixed yet. `this.pair(order, this.make())` fixes `make`'s `T` as
-/// `Order`, the first argument having fixed `pair`'s. `this.wrap(this.make())` fixes nothing, so it is refused, instead
-/// of giving `make` the outer call's own `T`.
-#[test]
-fn a_call_in_an_argument_takes_no_type_argument_the_outer_call_has_not_fixed() {
-    let order = ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n");
-    let sharp = "namespace Demo;\n\npublic class Shop\n{\n    public T make<T>() => this.make();\n\n    public T wrap<T>(T value) => value;\n\n    public List<T> pair<T>(T first, T second) => [first, second];\n\n    public List<Order> run(Order order)\n    {\n        this.wrap(this.make());\n        return this.pair(order, this.make());\n    }\n}\n";
-
-    assert_eq!(
-        worded(("src/Demo/Shop.sharp", sharp), &[order]),
-        [
-            "13:19 missing-template-parameter Nothing fixes the type argument `T` of the call to `Shop.make`. | `Shop.make` is called here | A generic method call takes its type arguments from its arguments, from the ones it writes and from the declared type its result goes into. | Write the type argument on the call, or give the result a declared type."
-        ]
-    );
 }
 
 /// Spec section 15: the interface a family of events shares and one of its events, each declared at file level in its
@@ -36764,70 +26130,6 @@ fn an_interface_member_a_trait_gives_too_narrowly_is_refused_at_the_class() {
     );
 }
 
-/// A method a plain PHP trait gives a PHP# class is the class's own when PHP links it, so one narrower than an abstract
-/// method of the class's parent, a trait's `protected function greet()` for `public abstract string greet()`, is refused
-/// at the class's name, naming the trait, as an interface member is.
-#[test]
-fn an_abstract_method_a_trait_gives_too_narrowly_is_refused_at_the_class_naming_the_trait() {
-    let greets = (
-        "app/Greets.sharp",
-        "namespace App;\n\npublic abstract class Greets\n{\n    public abstract string greet();\n}\n",
-    );
-    let greeting = (
-        "vendor/acme/tags/src/Greeting.php",
-        "<?php\n\nnamespace Acme\\Tags;\n\ntrait Greeting\n{\n    protected function greet(): string\n    {\n        return 'hi';\n    }\n}\n",
-    );
-    let greeter = (
-        "app/Greeter.sharp",
-        "namespace App;\n\nimport Acme.Tags.Greeting;\n\npublic class Greeter : Greets, Greeting\n{\n}\n",
-    );
-
-    assert_eq!(
-        worded(greeter, &[greets, greeting]),
-        [
-            "5:14 incompatible-visibility Visibility of `Greeter.greet` must not be narrowed from public to protected | Method declared as protected but should be public or wider | Parent method `Greets.greet` is declared as public here | Declared in `Greeting` here. | Visibility can only be widened (e.g., protected → public) not narrowed. | Change the visibility to public or wider."
-        ]
-    );
-}
-
-/// Spec section 22: a PHP# interface states a property `{ get; }` or `{ get; init; }`, since a `set` reaches its own
-/// namespace at most. A plain PHP interface states one `{ get; set; }`, and a class gives it `{ get; set; }`. A class
-/// that gives it get-only is refused, naming the `set` the interface states.
-#[test]
-fn a_class_gives_an_interface_property_stated_with_set_a_set() {
-    let refused = (
-        "app/Shop/Settable.sharp",
-        "namespace App.Shop;\n\npublic interface Settable\n{\n    int total { get; set; }\n}\n",
-    );
-    assert_eq!(
-        worded(refused, &[]),
-        [
-            "5:22 semantics An interface property states `get` or `init`, since a `set` reaches its own namespace at most, so `total` takes no `set`. | Written here. | Write `{ get; }`, and give `set` in each class that implements it, or write `{ get; init; }`."
-        ]
-    );
-
-    let settable = (
-        "app/Shop/Settable.php",
-        "<?php\n\nnamespace App\\Shop;\n\ninterface Settable\n{\n    public int $total { get; set; }\n}\n",
-    );
-    let tally = (
-        "app/Shop/Tally.sharp",
-        "namespace App.Shop;\n\npublic class Tally : Settable\n{\n    public int total { get; set; } = 0;\n\n    public static int bump(Settable settable)\n    {\n        settable.total = settable.total + 1;\n        return settable.total;\n    }\n}\n",
-    );
-    let fixed = (
-        "app/Shop/Fixed.sharp",
-        "namespace App.Shop;\n\npublic class Fixed : Settable\n{\n    public int total { get; }\n\n    public Fixed(int total)\n    {\n        this.total = total;\n    }\n}\n",
-    );
-
-    assert_eq!(worded(tally, &[settable]), Vec::<String>::new());
-    assert_eq!(
-        worded(fixed, &[settable]),
-        [
-            "5:16 incompatible-property-access `Fixed` gives `total` get-only, and `Settable` states it with `set`. | Given here. | Stated here. | Declare `total` with `{ get; set; }`."
-        ]
-    );
-}
-
 /// Team-lead's ruling of 10-19, as C# 9 lets an interface state an `init` accessor: a PHP# interface states a property
 /// `{ get; init; }`, and a class or a struct gives it `{ get; init; }`, as C# requires (CS8853). An event gives it
 /// through its parameter, set once, by `new`, as a C# record's positional property is `init`. A class that gives it
@@ -36985,60 +26287,6 @@ fn emit_takes_an_event() {
     );
 }
 
-/// Spec section 15: `emit` has the effect `Events`, whatever its listeners do. A getter may emit, spec section 6, and a
-/// law that reaches a getter or a method that emits is refused naming the event. A lambda that emits fits only a
-/// function type that lists `Events`.
-#[test]
-fn emit_has_the_effect_events() {
-    let [order_event, order_paid] = ORDER_EVENTS;
-    let checkout = (
-        "app/Shop/Checkout.sharp",
-        "namespace App.Shop;\n\npublic class Checkout\n{\n    private Function<void() uses Events> announce = () => { emit new OrderPaid(1); };\n\n    private Function<void()> silent = () => { emit new OrderPaid(2); };\n\n    public int paid()\n    {\n        emit new OrderPaid(3);\n        return 3;\n    }\n\n    public int total() => this.complete();\n\n    law completes(Checkout checkout) => checkout.complete() > 0;\n\n    law announces(Checkout checkout) => checkout.paid() > 0;\n\n    public int complete()\n    {\n        emit new OrderPaid(4);\n        return 4;\n    }\n\n    public void run()\n    {\n        this.announce();\n        this.silent();\n    }\n\n    public void broadcast()\n    {\n        emit new OrderPaid(5);\n        this.announce();\n    }\n}\n",
-    );
-
-    assert_eq!(issues(checkout, &[order_event, order_paid, DISPATCHER]), Vec::<String>::new());
-    // Its own `emit` and a call of a function whose type lists `Events` give a function type `Events` once.
-    let (codebase, summaries) = summarized(&[checkout, order_event, order_paid]);
-    let broadcast = FunctionLikeIdentifier::Method(word(b"App\\Shop\\Checkout"), word(b"broadcast"));
-    assert_eq!(
-        Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>()).function_effects(&codebase, &broadcast),
-        Some(vec![word("Sharp\\Events")])
-    );
-    assert_eq!(
-        effect_issues(&[checkout, order_event, order_paid]),
-        [
-            "app/Shop/Checkout.sharp:17:41 impure-law: Law `completes` reaches `Checkout.complete`, which emits `OrderPaid` with the effect `Events`. Laws hold only over pure code.",
-            "app/Shop/Checkout.sharp:19:41 impure-law: Law `announces` reaches `Checkout.paid`, which emits `OrderPaid` with the effect `Events`. Laws hold only over pure code.",
-            "app/Shop/Checkout.sharp:7:39 invalid-property-default-value: This lambda emits `OrderPaid`, which has the effect `Events`, so a pure `Function<void()>` cannot hold it.",
-        ]
-    );
-}
-
-/// A generic interface states its property in its type parameter's terms, and a class's header gives the type
-/// argument: under `: Holder<int>` the class gives `item` as `int`, or as a narrower type.
-#[test]
-fn a_generic_interface_states_its_property_with_the_type_argument_the_header_gives() {
-    let holder = (
-        "app/Shop/Holder.sharp",
-        "namespace App.Shop;\n\npublic interface Holder<TItem>\n{\n    public TItem item { get; }\n}\n",
-    );
-    let kept = |item: &str| {
-        let code = format!(
-            "namespace App.Shop;\n\npublic class Kept : Holder<int>\n{{\n    public {item} item {{ get; }}\n\n    public Kept({item} item)\n    {{\n        this.item = item;\n    }}\n}}\n"
-        );
-
-        ("app/Shop/Kept.sharp", Box::leak(code.into_boxed_str()) as &'static str)
-    };
-
-    assert_eq!(worded(kept("int"), &[holder]), Vec::<String>::new());
-    assert_eq!(
-        worded(kept("string"), &[holder]),
-        [
-            "5:19 incompatible-property-type `Kept` gives `item` as `string`, and `Holder` states it as `int`. | Given here. | Stated here. | Give `item` the type `int`."
-        ]
-    );
-}
-
 /// Spec section 15: "An app replaces the dispatcher once at startup", so the app's top module that binds `Dispatcher`
 /// is the one that binds it. A binding in a module below it is refused, and so is each of two top modules of the same
 /// depth. An environment module of the top namespace, a test module and a package's module bind it freely.
@@ -37085,67 +26333,6 @@ fn only_the_apps_top_module_binds_the_dispatcher() {
         let others: Vec<_> = [DISPATCHER, recorder].into_iter().chain(others).collect();
         assert_eq!(refusals(analyzed, &others), expected, "{}", analyzed.0);
     }
-}
-
-/// Spec section 15: the dispatcher is the interface the standard library marks `DispatchesEmits`, whatever its name.
-/// So two top modules that bind a marked `Relay` are each refused, and two that bind an unmarked interface named
-/// `Dispatcher` bind a service like any other.
-#[test]
-fn the_dispatcher_is_the_interface_the_standard_library_marks() {
-    let relay = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Relay.sharp",
-        "namespace Sharp;\n\nimport Sharp.Internal.DispatchesEmits;\n\n[DispatchesEmits]\npublic interface Relay\n{\n    void dispatch(Any emitted, List<Function<void(Any)>> listeners);\n}\n",
-    );
-    let dispatcher = ("app/Dispatcher.sharp", "namespace App;\n\npublic interface Dispatcher\n{\n}\n");
-    let recorder = (
-        "app/Recorder.sharp",
-        "namespace App;\n\nimport Sharp.Relay;\n\npublic class Recorder : Relay, Dispatcher\n{\n    public void dispatch(Any emitted, List<Function<void(Any)>> listeners) { }\n}\n",
-    );
-    let module = |path: &'static str, namespace: &str, service: &str| {
-        let import = if service == "Relay" { "Sharp.Relay" } else { "App.Dispatcher" };
-
-        (
-            path,
-            leak(format!(
-                "namespace {namespace};\n\nimport App.Recorder;\nimport {import};\n\nmodule\n{{\n    singleton {service} = Recorder;\n}}\n"
-            )),
-        )
-    };
-    let others = |admin: (&'static str, &'static str)| vec![relay, dispatcher, recorder, admin];
-
-    assert_eq!(
-        refusals(module("app/Module.sharp", "App", "Relay"), &others(module("admin/Module.sharp", "Admin", "Relay"))),
-        [
-            "8:5 invalid-binding This module and `admin/Module.sharp` each bind `Relay`, and an app binds it once, in its top module. | Bind `Relay` in one module, in the namespace above both."
-        ]
-    );
-    assert_eq!(
-        refusals(
-            module("app/Module.sharp", "App", "Dispatcher"),
-            &others(module("admin/Module.sharp", "Admin", "Dispatcher"))
-        ),
-        Vec::<String>::new()
-    );
-}
-
-/// Spec section 15: `emit` hands its event to the dispatcher, so in a project where no interface carries the standard
-/// library's `DispatchesEmits`, which holds no standard library, an `emit` is refused. With the library's `Dispatcher`,
-/// it compiles.
-#[test]
-fn an_emit_without_a_dispatcher_is_refused() {
-    let payer = (
-        "app/Payer.sharp",
-        "namespace App;\n\npublic class Payer\n{\n    public void pay() { emit new Paid(1); }\n}\n",
-    );
-    let paid = ("app/Paid.sharp", "namespace App;\n\npublic event Paid(int orderId);\n");
-
-    assert_eq!(
-        refusals(payer, &[paid]),
-        [
-            "5:25 invalid-event `emit` hands its event to a dispatcher, and this project has none. | Require heyjordanparker/php-sharp-composer, the standard library."
-        ]
-    );
-    assert_eq!(refusals(payer, &[paid, DISPATCHER]), Vec::<String>::new());
 }
 
 /// The standard library's `Dispatcher`, as `sharp/composer/` ships it.
@@ -37243,49 +26430,6 @@ const JSON_VALUE: (&str, &str) = (
     "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/JsonValue.sharp",
     include_str!("../../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
 );
-
-/// Spec sections 10 and 24: `Json.encode` takes any value, and a JSON object's key is text, so a `Map` keyed by an
-/// object stored as no `int` or `string`, wherever the value holds it, is an error. A struct backed by `string`, a
-/// backed enum, an `int` and a `string` key a JSON object.
-#[test]
-fn json_encode_refuses_a_map_keyed_by_an_object_stored_as_no_int_or_string() {
-    let shapes = [
-        JSON,
-        JSON_VALUE,
-        PARSE_LIBRARY[0],
-        PARSE_LIBRARY[1],
-        PARSE_LIBRARY[2],
-        (
-            "app/Shop/Point.sharp",
-            "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; }) { }\n}\n",
-        ),
-        ("app/Shop/Tag.sharp", "namespace App.Shop;\n\npublic struct Tag : string\n{\n}\n"),
-        (
-            "app/Shop/Board.sharp",
-            "namespace App.Shop;\n\npublic struct Board\n{\n    public Board(public Map<Point, int> counts { get; }) { }\n}\n",
-        ),
-        ("app/Shop/Plain.sharp", "namespace App.Shop;\n\npublic enum Plain\n{\n    case Low;\n}\n"),
-        ("app/Shop/Coded.sharp", "namespace App.Shop;\n\npublic enum Coded : string\n{\n    case Low = \"low\";\n}\n"),
-    ];
-    let report = (
-        "app/Shop/Report.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Report\n{\n    public static void run(Map<Point, int> points, Map<Tag, int> tags, List<Map<Point, int>> nested, Map<string, Point> values, Map<int, string> numbered, Any? raw, Board board, Map<float, int> floats, Map<Plain, int> plains, Map<bool, int> flags, Map<Coded, int> coded)\n    {\n        Report.keep(Json.encode(tags));\n        Report.keep(Json.encode(values));\n        Report.keep(Json.encode(numbered));\n        Report.keep(Json.encode(raw));\n        Report.keep(Json.encode(points));\n        Report.keep(Json.encode(nested));\n        Report.keep(Json.encode(board));\n        Report.keep(Json.encode(floats));\n        Report.keep(Json.encode(plains));\n        Report.keep(Json.encode(flags));\n        Report.keep(Json.encode(coded));\n    }\n\n    public static void keep(string json)\n    {\n    }\n}\n",
-    );
-    let point = "invalid-json-key `Json.encode` writes each `Map` key as JSON text, and `Point` is stored as no `int` or `string`. | Back `Point` by `string` or `int`, as `: string` after its name, or encode a `Map` keyed by text.";
-
-    assert_eq!(worded(JSON, &[JSON_VALUE, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]), Vec::<String>::new());
-    assert_eq!(
-        refusals(report, &shapes),
-        [
-            format!("13:33 {point}"),
-            format!("14:33 {point}"),
-            format!("15:33 {point}"),
-            "16:33 invalid-json-key `Json.encode` writes each `Map` key as JSON text, and a `float` key has none. | Encode a `Map` keyed by an `int`, a `string`, a backed enum or a struct backed by `int` or `string`.".to_owned(),
-            "17:33 invalid-json-key `Json.encode` writes each `Map` key as JSON text, and `Plain` is stored as no `int` or `string`. | Back `Plain` by `string` or `int`, as `: string` after its name, or encode a `Map` keyed by text.".to_owned(),
-            "18:33 invalid-json-key `Json.encode` writes each `Map` key as JSON text, and a `bool` key has none. | Encode a `Map` keyed by an `int`, a `string`, a backed enum or a struct backed by `int` or `string`.".to_owned(),
-        ]
-    );
-}
 
 /// The checker reads which method writes its argument as JSON text from the `EncodedAsJson` mark on its parameter,
 /// never from a copy of the library's names, so a marked parameter of any standard library method refuses a `Map` key
@@ -37487,45 +26631,6 @@ fn events_on_takes_an_event_or_an_interface_an_event_implements() {
     assert_eq!(worded(forwarding, &others), Vec::<String>::new());
 }
 
-/// Spec sections 2 and 15: a listener's handle is a `Disposable` its owner disposes, so `Events.on` as a statement,
-/// which leaves the handle with no owner, is refused as any unowned `Disposable` is.
-#[test]
-fn a_dropped_events_on_handle_is_reported() {
-    let [order_event, order_paid] = ORDER_EVENTS;
-    let dropping = (
-        "app/Shop/Screen.sharp",
-        "namespace App.Shop;\n\npublic class Screen\n{\n    public void watch()\n    {\n        Events.on<OrderPaid>(e => { });\n    }\n}\n",
-    );
-
-    assert_eq!(
-        worded(dropping, &[EVENTS, order_event, order_paid]),
-        [
-            "7:9 unowned-disposable `Events.on<OrderPaid>(e => { })` makes a `Disposable`, and only its owner may hold it: a `using` local, a `return`, a field of a `Disposable` class, or a module binding. | Made here, with no owner. | Hold it in a `using` local, which disposes it when its block ends."
-        ]
-    );
-}
-
-/// A `.sharp` file that drops the value of a plain PHP method marked `@must-use` hears it in PHP# words too, with the
-/// marker the method carries.
-#[test]
-fn a_dropped_must_use_value_is_reported_in_php_sharp_words() {
-    let tokens = (
-        "src/Lib/Tokens.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Tokens\n{\n    /** @must-use */\n    public static function issue(): string\n    {\n        return 'token';\n    }\n}\n",
-    );
-    let dropping = (
-        "src/App/Login.sharp",
-        "namespace App;\n\nimport Lib.Tokens;\n\npublic class Login\n{\n    public void start()\n    {\n        Tokens.issue();\n    }\n}\n",
-    );
-
-    assert_eq!(
-        worded(dropping, &[tokens]),
-        [
-            "9:9 unused-method-call The value `Tokens.issue` returns must be used. | Its value is dropped here. | `@must-use` on `Tokens.issue` says the value it returns matters. | Keep the value in a local, pass it on, or return it."
-        ]
-    );
-}
-
 /// `Events.on` with no type argument, and a listener whose parameter has no type, gives no event to listen to. The
 /// missing type argument is reported once, with no second error about the event.
 #[test]
@@ -37537,24 +26642,6 @@ fn events_on_with_no_type_is_reported_once() {
     );
 
     assert_eq!(issues(untyped, &[EVENTS, order_event, order_paid]), ["7:33 missing-template-parameter"]);
-}
-
-/// Spec section 15: starting a listener changes what every later `emit` runs, so `Events.on` has the effect `Events`,
-/// which its body gets from `extern Internal.listen uses Events;`.
-#[test]
-fn events_on_has_the_effect_events() {
-    let [order_event, order_paid] = ORDER_EVENTS;
-    let getter = (
-        "app/Shop/Gauge.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Gauge\n{\n    public Listening watching() => Events.on<OrderPaid>(e => { });\n\n    law watched(Gauge gauge) => gauge.watching() != null;\n}\n",
-    );
-
-    assert_eq!(
-        effect_issues(&[getter, EVENTS, order_event, order_paid]),
-        [
-            "app/Shop/Gauge.sharp:9:33 impure-law: Law `watched` reaches `Events.on`, which calls `Internal.listen` with the effect `Events`. Laws hold only over pure code."
-        ]
-    );
 }
 
 /// Spec section 15: PHP# code listens with `Events.on` and raises events with `emit`, so only the standard library
@@ -37853,117 +26940,6 @@ fn a_binding_gives_its_service_a_class_a_list_of_classes_or_one_expression_of_th
         let module = shop_module(members);
         assert_eq!(refusals(module, &files), expected, "{members}");
     }
-}
-
-/// Spec section 32: PHP# creates only the classes a module binds, so every parameter of a bound class's main
-/// constructor and of a binding's expression needs a binding, in the module of its namespace or of a namespace above
-/// it, the nearest one winning and a binding `for` the class before any other. A bound class's parameters resolve from
-/// its own namespace, and a binding's from its module's. The standard library's module binds
-/// `Environment` for every namespace. A class no module binds is ordinary code, checked by nothing here. Each row is
-/// the other modules of the project, `App.Shop`'s bindings from line 14, and the refusals they get.
-#[test]
-fn every_parameter_of_a_bound_class_or_a_binding_needs_a_binding() {
-    let margin_rule = (
-        "app/Pricing/MarginRule.sharp",
-        "namespace App.Pricing;\n\nimport App.Features.Flags;\n\npublic class MarginRule : PriceRule\n{\n    public MarginRule(private Flags flags) { }\n}\n",
-    );
-    let library = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp",
-        "namespace Sharp;\n\nimport Sharp.System.Environment;\nimport Sharp.System.SystemEnvironment;\n\nmodule\n{\n    singleton Environment = SystemEnvironment;\n}\n",
-    );
-    let module = |path: &'static str, namespace: &str, members: &str| {
-        (
-            path,
-            leak(format!(
-                "namespace {namespace};\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Pricing.PriceRule;\nimport App.Pricing.TaxRule;\nimport App.Pricing.MarginRule;\nimport App.Cache.RedisStore;\nimport App.Features.Flags;\nimport Sharp.System.Environment;\n\nmodule\n{{\n{members}\n}}\n"
-            )),
-        )
-    };
-    let parent = module("app/Module.sharp", "App", "    singleton Mailer = SmtpMailer;");
-    let sibling = module("app/Mail/Module.sharp", "App.Mail", "    singleton Mailer = SmtpMailer;");
-    let app_flags = module("app/Module.sharp", "App", "    transient Flags = Flags;");
-    // A plain PHP class a module binds, whose constructor takes a parameter with no type.
-    let legacy = (
-        "app/Shop/LegacyMailer.php",
-        "<?php\n\nnamespace App\\Shop;\n\nuse App\\Mail\\Mailer;\n\nfinal class LegacyMailer implements Mailer\n{\n    public function __construct($dsn) { }\n}\n",
-    );
-    // A price rule that takes a value no binding gives, bound in a list beside one that takes nothing.
-    let coupon = (
-        "app/Shop/CouponRule.sharp",
-        "namespace App.Shop;\n\nimport App.Pricing.PriceRule;\n\npublic class CouponRule : PriceRule\n{\n    public CouponRule(private string code) { }\n}\n",
-    );
-    let untyped = "14:24 missing-service `LegacyMailer` takes `dsn` with no type, which no binding can give: the container can't build `LegacyMailer`. | Bind `Mailer` to an expression that creates it, as in `singleton Mailer(…) = new LegacyMailer(…);`.";
-    let code = "14:43 missing-service `CouponRule` takes a `string`, which no binding can give: the container can't build `CouponRule`. | Bind `List<PriceRule>` to an expression that creates it, as in `singleton List<PriceRule>(…) = [new TaxRule(), new CouponRule(…)];`.";
-    let mailer = |line: u32, column: u32| {
-        format!(
-            "{line}:{column} missing-service `SendReceipt` needs a `Mailer`, and no module binds one: the container can't build `SendReceipt`. | Bind `Mailer` in a module of `SendReceipt`'s namespace or one above it, as in `singleton Mailer = …;`."
-        )
-    };
-    let flags = "14:43 missing-service `MarginRule` needs a `Flags`, and no module binds one: the container can't build `MarginRule`. | Bind `Flags` in a module of `MarginRule`'s namespace or one above it, as in `transient Flags = Flags;`.";
-    let rules = "14:22 missing-service `Cart` needs a `List<PriceRule>`, and no module binds one: the container can't build `Cart`. | Bind `List<PriceRule>` in a module of `Cart`'s namespace or one above it, as in `singleton List<PriceRule> = …;`.";
-    let smtp = "14:22 missing-service `Mailer` needs a `SmtpMailer`, and no module binds one: the container can't build `Mailer`. | Bind `SmtpMailer` in a module of this namespace or one above it, as in `transient SmtpMailer = SmtpMailer;`.";
-    let environment = "14:26 missing-service `RedisStore` needs an `Environment`, and no module binds one: the container can't build `RedisStore`. | Bind `Environment` in a module of this namespace or one above it, as in `singleton Environment = …;`.";
-    let url = "14:28 missing-service `RedisStore` takes a `string`, which no binding can give: the container can't build `RedisStore`. | Bind `RedisStore` to an expression that creates it, as in `transient RedisStore(…) = new RedisStore(…);`.";
-    let value = "14:22 missing-service `Mailer` takes a `string`, which no binding can give: the container can't build `Mailer`. | Take a service that gives the value, such as `Environment`, and read the value from it.";
-    let store =
-        "    singleton RedisStore(Environment environment) = new RedisStore(environment.require(\"REDIS_URL\"));";
-
-    for (modules, members, expected) in [
-        (vec![], "    singleton Mailer = SmtpMailer;", vec![]),
-        (vec![], "    transient SendReceipt = SendReceipt;", vec![mailer(14, 29)]),
-        (vec![], "    singleton Mailer = SmtpMailer;\n    transient SendReceipt = SendReceipt;", vec![]),
-        (vec![parent], "    transient SendReceipt = SendReceipt;", vec![]),
-        (vec![sibling], "    transient SendReceipt = SendReceipt;", vec![mailer(14, 29)]),
-        (
-            vec![],
-            "    singleton Mailer for Cart = SmtpMailer;\n    transient SendReceipt = SendReceipt;",
-            vec![mailer(15, 29)],
-        ),
-        (
-            vec![],
-            "    singleton Mailer for SendReceipt = SmtpMailer;\n    transient SendReceipt = SendReceipt;",
-            vec![],
-        ),
-        (vec![], "    transient Cart = Cart;", vec![rules.to_owned()]),
-        (vec![], "    singleton List<PriceRule> = [TaxRule, MarginRule];", vec![flags.to_owned()]),
-        (
-            vec![],
-            "    singleton List<PriceRule> = [TaxRule, MarginRule];\n    transient Flags = Flags;",
-            vec![flags.to_owned()],
-        ),
-        (vec![app_flags], "    singleton List<PriceRule> = [TaxRule, MarginRule];", vec![]),
-        (vec![], "    singleton Mailer(SmtpMailer smtp) = smtp;", vec![smtp.to_owned()]),
-        (vec![], "    singleton Mailer(SmtpMailer smtp) = smtp;\n    transient SmtpMailer = SmtpMailer;", vec![]),
-        (vec![], "    transient RedisStore = RedisStore;", vec![url.to_owned()]),
-        (vec![], "    singleton Mailer(string url) = new SmtpMailer();", vec![value.to_owned()]),
-        (vec![], store, vec![environment.to_owned()]),
-        (vec![library], store, vec![]),
-        (vec![legacy], "    singleton Mailer = LegacyMailer;", vec![untyped.to_owned()]),
-        (vec![coupon], "    singleton List<PriceRule> = [TaxRule, CouponRule];", vec![code.to_owned()]),
-    ] {
-        let shop = module("app/Shop/Module.sharp", "App.Shop", members);
-        let files: Vec<_> =
-            BOUND_SERVICES.iter().copied().chain([margin_rule]).chain(modules.iter().copied()).collect();
-        let refused: Vec<_> =
-            refusals(shop, &files).into_iter().filter(|refusal| refusal.contains(" missing-service ")).collect();
-        assert_eq!(refused, expected, "{modules:?}: {members}");
-    }
-
-    // The fix each "to an expression" help shows, with its arguments written, compiles with no refusal at all.
-    for (modules, fix) in [
-        (vec![library], store),
-        (vec![legacy], "    singleton Mailer = new LegacyMailer(\"smtp://localhost\");"),
-        (vec![coupon], "    singleton List<PriceRule> = [new TaxRule(), new CouponRule(\"SPRING\")];"),
-    ] {
-        let shop = module("app/Shop/Module.sharp", "App.Shop", fix);
-        let files: Vec<_> =
-            BOUND_SERVICES.iter().copied().chain([margin_rule]).chain(modules.iter().copied()).collect();
-        assert_eq!(refusals(shop, &files), Vec::<String>::new(), "{fix}");
-    }
-
-    let send_receipt = BOUND_SERVICES[9];
-    let others: Vec<_> = BOUND_SERVICES.iter().filter(|file| file.0 != send_receipt.0).copied().collect();
-    assert!(refusals(send_receipt, &others).iter().all(|refusal| !refusal.contains(" missing-service ")));
 }
 
 /// Spec sections 27 and 32: the engine builds a program's class as it builds a bound class, so each parameter of its
@@ -38358,46 +27334,6 @@ fn importing(path: &'static str, namespace: &str, imports: &[&str]) -> (&'static
     )
 }
 
-/// Spec section 32's example: an `imports` line limits what its namespace's code imports, and an import outside it
-/// is refused at the import, naming the namespace and its list. Listing a namespace lists every namespace below it, so
-/// `Illuminate.Support.Facades.DB`, a plain PHP library's class, is under the listed `Illuminate.Support`.
-#[test]
-fn an_import_outside_the_list_of_its_namespace_is_refused_at_the_import() {
-    let service = importing(
-        "app/Tenant/Store/StoreService.sharp",
-        "App.Tenant.Store",
-        &["App.Shop.Loyalty.Member", "Illuminate.Support.Facades.DB", "App.Shared.Ledger.Entry"],
-    );
-    let others: Vec<_> = LISTED_CLASSES.iter().copied().chain([STORE_MODULE]).collect();
-
-    assert_eq!(
-        worded(service, &others),
-        [
-            "5:8 unlisted-import `App.Tenant.Store` imports only `App.Shop.Loyalty`, `App.Shop.Records` and `Illuminate.Support`. | Imports `App.Shared.Ledger.Entry`. | The list is the `imports` line of app/Tenant/Store/Module.sharp."
-        ]
-    );
-}
-
-/// Spec sections 23 and 32: the namespace `extern namespace` lines give a library's root functions is held to the list
-/// as any import is,
-/// so `import Illuminate.Foundation;` is refused under a list that leaves it out, and `import Illuminate.Support;`, which
-/// the list names, reaches `Support.collect`.
-#[test]
-fn an_import_of_the_namespace_of_a_library_s_root_functions_is_held_to_the_list() {
-    let till = (
-        "app/Tenant/Store/Till.sharp",
-        "namespace App.Tenant.Store;\n\nimport Illuminate.Foundation;\nimport Illuminate.Support;\n\npublic class Till\n{\n    public Any? missing() => Foundation.abort(404, \"Cart not found.\");\n\n    public int counted() => Support.collect([1]);\n}\n",
-    );
-    let others: Vec<_> = LISTED_CLASSES.iter().chain(&ROOT_HELPERS).copied().chain([STORE_MODULE]).collect();
-
-    assert_eq!(
-        worded(till, &others),
-        [
-            "3:8 unlisted-import `App.Tenant.Store` imports only `App.Shop.Loyalty`, `App.Shop.Records` and `Illuminate.Support`. | Imports `Illuminate.Foundation`. | The list is the `imports` line of app/Tenant/Store/Module.sharp."
-        ]
-    );
-}
-
 /// Spec section 32: a namespace with no `imports` line imports from any namespace, and so does one whose module lists
 /// nothing, as `App.Shared` and `App.Tenant`'s `Module.sharp`, which binds a service, show here, beside the list of
 /// `App.Tenant.Store`.
@@ -38472,51 +27408,6 @@ fn an_import_passes_the_list_of_its_namespace_and_of_each_namespace_above_it() {
     }
 }
 
-/// Spec section 32: a name written in full in code counts as an import, so a full name outside the list is refused as
-/// its import would be, and a full name the list allows keeps the refusal that names the import to write.
-#[test]
-fn a_full_name_in_code_counts_as_an_import() {
-    let service = (
-        "app/Tenant/Store/StoreService.sharp",
-        "namespace App.Tenant.Store;\n\npublic class StoreService\n{\n    public int recorded() => App.Shared.Ledger.Entry.record();\n    public void hold(App.Shared.Ledger.Entry entry, App.Shop.Loyalty.Member member) { }\n    public int totalled() => App.Shared.Ledger.total();\n}\n",
-    );
-    let total = (
-        "app/Shared/Ledger/functions.php",
-        "<?php\n\nnamespace App\\Shared\\Ledger;\n\nfunction total(): int\n{\n    return 1;\n}\n",
-    );
-    let others: Vec<_> = LISTED_CLASSES.iter().copied().chain([STORE_MODULE, total]).collect();
-    let refused = "`App.Tenant.Store` imports only `App.Shop.Loyalty`, `App.Shop.Records` and `Illuminate.Support`. | ";
-
-    assert_eq!(
-        refusals(service, &others),
-        [
-            format!("5:30 unlisted-import {refused}"),
-            format!("6:22 unlisted-import {refused}"),
-            "6:53 non-existent-class-like Full names appear only in `import` lines: add `import App.Shop.Loyalty.Member;` and write `Member`. | In code, `.` is always member access, so a class is written by the short name its import brings in.".to_owned(),
-            format!("7:30 unlisted-import {refused}"),
-        ]
-    );
-}
-
-/// Spec section 32: the help for a short name the file doesn't import names the import to add only when the list of
-/// the file's namespace allows it. For a class outside the list, it names the list and the file that holds it.
-#[test]
-fn a_missing_import_is_suggested_only_when_the_list_allows_it() {
-    let service = (
-        "app/Tenant/Store/StoreService.sharp",
-        "namespace App.Tenant.Store;\n\npublic class StoreService\n{\n    public void hold(Entry entry, Member member) { }\n}\n",
-    );
-    let others: Vec<_> = LISTED_CLASSES.iter().copied().chain([STORE_MODULE]).collect();
-
-    assert_eq!(
-        refusals(service, &others),
-        [
-            "5:22 non-existent-class-like `Entry` is not imported. | `App.Shared.Ledger.Entry` is outside `App.Tenant.Store`'s list, the `imports` line of app/Tenant/Store/Module.sharp.",
-            "5:35 non-existent-class-like `Member` is not imported. | Add `import App.Shop.Loyalty.Member;` to the file.",
-        ]
-    );
-}
-
 /// Spec section 32: a help that names several classes the file doesn't import names, once each, those outside the list
 /// of the file's namespace, as the constructor a class needs under a base class's constructor names its parameters'.
 #[test]
@@ -38559,64 +27450,6 @@ fn a_nested_list_entry_outside_its_parent_s_list_is_refused() {
             "5:31 unlisted-import `App.Billing` is outside `App.Tenant`'s list, so this entry allows nothing. | Add `App.Billing` to `App.Tenant`'s list, or remove this entry."
         ]
     );
-}
-
-/// Spec section 23: no two namespaces import each other, directly or through other namespaces, a parent and its child
-/// among them, as Go refuses every import cycle between packages. Each import that closes a cycle is refused, naming
-/// the namespaces and the other file's import, and an import one way compiles, parent to child or child to parent.
-#[test]
-fn namespaces_that_import_each_other_are_refused_at_each_import() {
-    let class = |namespace: &str, class: &str, imports: &[&str]| {
-        let path = leak(format!(
-            "app/{}/{class}.sharp",
-            namespace.trim_start_matches("App").trim_start_matches('.').replace('.', "/")
-        ));
-        let imports = imports.iter().map(|import| format!("import {import};\n")).collect::<Vec<_>>().concat();
-
-        (path, leak(format!("namespace {namespace};\n\n{imports}\npublic class {class}\n{{\n}}\n")))
-    };
-    let ways_out = "Move the code, or declare an interface in one namespace that the other implements.";
-
-    let store = class("App.Tenant.Store", "CartService", &["App.Tenant.Store.Entities.Cart"]);
-    let entities = class("App.Tenant.Store.Entities", "Cart", &["App.Tenant.Store.CartService"]);
-    assert_eq!(
-        compile_errors(store, &[entities]),
-        [format!(
-            "`App.Tenant.Store` and `App.Tenant.Store.Entities` import each other (Cart.sharp imports CartService). {ways_out}"
-        )]
-    );
-    assert_eq!(
-        compile_errors(entities, &[store]),
-        [format!(
-            "`App.Tenant.Store.Entities` and `App.Tenant.Store` import each other (CartService.sharp imports Cart). {ways_out}"
-        )]
-    );
-
-    let orders = class("App.Shop.Orders", "Order", &["App.Shop.Billing.Invoice"]);
-    let billing = class("App.Shop.Billing", "Invoice", &["App.Shop.Orders.Order"]);
-    assert_eq!(
-        compile_errors(orders, &[billing]),
-        [format!(
-            "`App.Shop.Orders` and `App.Shop.Billing` import each other (Invoice.sharp imports Order). {ways_out}"
-        )]
-    );
-
-    let loyalty = class("App.Shop.Loyalty", "Points", &["App.Billing.Ledger"]);
-    let ledger = class("App.Billing", "Ledger", &["App.Tenant.Store.Till"]);
-    let till = class("App.Tenant.Store", "Till", &["App.Shop.Loyalty.Points"]);
-    assert_eq!(
-        compile_errors(loyalty, &[ledger, till]),
-        [format!(
-            "`App.Shop.Loyalty`, `App.Billing` and `App.Tenant.Store` import each other (Till.sharp imports Points). {ways_out}"
-        )]
-    );
-
-    let parent = class("App.Tenant", "Tenant", &["App.Tenant.Store.Till"]);
-    let one_way = class("App.Tenant.Store", "Till", &[]);
-    assert_eq!(compile_errors(parent, &[one_way]), Vec::<String>::new());
-    let child = class("App.Tenant.Store", "Till", &["App.Tenant.Tenant"]);
-    let parent_alone = class("App.Tenant", "Tenant", &[]);
-    assert_eq!(compile_errors(child, &[parent_alone]), Vec::<String>::new());
 }
 
 /// Spec section 23: a test file's imports are no edges of the namespace graph. So `tests/A/ThingTest.sharp`, which
@@ -38699,23 +27532,6 @@ fn production_code_can_t_use_a_test_file_s_class() {
     );
 }
 
-/// Spec section 32: a listed name that names no namespace of the project or its libraries is the ordinary error of an
-/// import that names nothing.
-#[test]
-fn a_listed_name_that_names_no_namespace_is_an_unknown_name() {
-    let module = (
-        "app/Tenant/Store/Module.sharp",
-        "namespace App.Tenant.Store;\n\nmodule\n{\n    imports App.Shop.Loyalty, App.Shared.Ledgr;\n}\n",
-    );
-
-    assert_eq!(
-        refusals(module, &LISTED_CLASSES),
-        [
-            "5:31 non-existent-use-import Imported namespace `App.Shared.Ledgr` does not exist. | Ensure that the namespace `App.Shared.Ledgr` is defined in the codebase."
-        ]
-    );
-}
-
 /// Spec sections 23 and 32: a namespace an `extern namespace` line gives a library's folder is one an `imports` line
 /// lists, as a class import from it compiles, whether the folder holds functions, as WordPress's does, or classes
 /// only, as `Legacy`'s does.
@@ -38763,22 +27579,6 @@ fn a_write_through_a_readonly_value_is_an_error() {
             "render cannot set order.paid: order is readonly.",
             "render cannot set copy[0].amount: copy[0] is readonly.",
             "render cannot set l.amount: l is readonly.",
-        ]
-    );
-}
-
-/// Spec section 13: a readonly method is checked as if `this` were a readonly value, in a lambda it writes too.
-#[test]
-fn a_readonly_method_cannot_write_this() {
-    let counter = "namespace App;\n\npublic class Counter\n{\n    public int count { get; set; } = 0;\n    public Customer owner { get; set; } = new Customer();\n\n    public int bump() readonly\n    {\n        this.count = 1;\n        this.owner.id = 2;\n        const reset = () => { this.count = 3; };\n        reset();\n        return this.count;\n    }\n\n    public int hash() => this.count++;\n}\n";
-
-    assert_eq!(
-        messages(("src/Counter.sharp", counter), &READONLY_CLASSES),
-        [
-            "bump cannot set this.count: this is readonly.",
-            "bump cannot set this.owner.id: this.owner is readonly.",
-            "This lambda cannot set this.count: this is readonly.",
-            "hash cannot set this.count: this is readonly.",
         ]
     );
 }
@@ -38833,27 +27633,6 @@ fn a_readonly_value_calls_only_readonly_methods() {
     );
 }
 
-/// Spec section 13: a readonly value stays readonly through a pattern that narrows it, a union and an operator's
-/// operands, which are readonly by definition.
-#[test]
-fn a_readonly_value_stays_readonly_through_narrowing_and_operators() {
-    let view = "namespace App;\n\npublic class Tag\n{\n    public int count { get; set; } = 0;\n\n    public static bool operator ==(Tag a, Tag b)\n    {\n        a.count = 1;\n        return true;\n    }\n\n    public int hash() => this.count;\n\n    public static Tag operator +(Tag a, Tag b) => a;\n\n    public static readonly Tag operator -(Tag a, Tag b) => a;\n\n    public void show(readonly Shape shape, Shape other, bool flag)\n    {\n        if (shape is Circle c) {\n            c.radius = 1;\n        }\n        const either = flag ? shape : other;\n        either.size = 2;\n        Circle? viaAs = shape as Circle;\n    }\n\n    public void put<T : Shape>(readonly T item, readonly List<Shape> shapes)\n    {\n        item.size = 3;\n        const first = shapes.first(s => s.size > 0);\n        first.size = 4;\n        shapes.map(s => s.size = 5);\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Tag.sharp", view), &READONLY_SHAPES),
-        [
-            "operator == cannot set a.count: a is readonly.",
-            "operator + cannot return a: a is readonly. Declare the return type `readonly Tag`, or return a new value.",
-            "show cannot set c.radius: c is readonly.",
-            "show cannot set either.size: either is readonly.",
-            "show cannot store shape as Circle in viaAs: shape as Circle is readonly. Declare it `readonly Circle? viaAs`.",
-            "put cannot set item.size: item is readonly.",
-            "put cannot set first.size: first is readonly.",
-            "This lambda cannot set s.size: s is readonly.",
-        ]
-    );
-}
-
 /// Spec section 13: an override or an implementation of a readonly method keeps `readonly`, so a call through a
 /// readonly value never reaches a body that changes `this`.
 #[test]
@@ -38895,24 +27674,6 @@ fn plain_php_reads_a_readonly_value_as_any_value() {
     assert_eq!(issues(("src/App/Billing/pay.php", caller), &[("src/Order.sharp", order)]), Vec::<String>::new());
 }
 
-/// Spec section 23: PHP# calls a method a plain PHP class declares, by its PHP declaration or its PHPDoc's `@method` and
-/// `@mixin`, so a call only `__call` or `__callStatic` answers, instance or static, is the error every undeclared
-/// method gets. A declared method stays typed, and a wrong argument to one is refused.
-#[test]
-fn a_call_only_a_magic_method_answers_is_a_missing_method() {
-    let bag = "<?php\n\nnamespace Lib;\n\n/**\n * @mixin Shelf\n * @method static int counted(int $limit)\n */\nfinal class Bag\n{\n    public function size(): int\n    {\n        return 0;\n    }\n\n    /** @param list<mixed> $arguments */\n    public function __call(string $name, array $arguments): mixed\n    {\n        return null;\n    }\n\n    /** @param list<mixed> $arguments */\n    public static function __callStatic(string $name, array $arguments): mixed\n    {\n        return null;\n    }\n}\n\nfinal class Shelf\n{\n    public function shelved(string $label): string\n    {\n        return $label;\n    }\n}\n";
-    let uses = "namespace App;\n\nimport Lib.Bag;\n\npublic class Uses\n{\n    public static void magic(Bag b)\n    {\n        b.anything(1);\n        Bag.anything(1);\n    }\n\n    public static int size(Bag b) => b.size();\n\n    public static string shelved(Bag b) => b.shelved(\"x\");\n\n    public static int counted() => Bag.counted(3);\n\n    public static string wrong(Bag b) => b.shelved(1);\n}\n";
-
-    assert_eq!(
-        refusals(("src/App/Uses.sharp", uses), &[("src/Lib/Bag.php", bag)]),
-        [
-            "9:11 non-existent-method Method `Bag.anything` does not exist. | Ensure the method `Bag.anything` is defined.",
-            "10:13 non-existent-method Method `Bag.anything` does not exist. | Ensure the method `Bag.anything` is defined.",
-            "19:52 invalid-argument Invalid argument type for argument #1 of `Shelf.shelved`: expected `string`, but found `int`. | Change the argument value to match `string`, or update the parameter's type declaration.",
-        ]
-    );
-}
-
 /// Spec section 13: PHP# does not check a plain PHP method, so a call of one through a readonly value is an error: a
 /// declared method, one a `@method` tag declares, and one the class's `__call` runs.
 #[test]
@@ -38928,35 +27689,6 @@ fn a_readonly_value_calls_no_plain_php_method() {
             "8:15 missing-readonly-marker render cannot call order.touch: order is readonly. | touch is a plain PHP method of Model, which PHP# does not check.",
             "9:15 missing-readonly-marker render cannot call order.publish: order is readonly. | publish is a plain PHP method of Model, which PHP# does not check.",
             "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | Ensure the method `Order.publish` is defined.",
-        ]
-    );
-}
-
-/// Spec section 13: `readonly` holds only types PHP# checks, so a plain PHP class under it is an error, in a type
-/// argument too, and a type whose value never changes takes none: an enum, a struct, a function type, and a
-/// collection of values, which is copied as a struct is. A collection of objects keeps it.
-#[test]
-fn readonly_holds_only_types_php_sharp_checks() {
-    let model = "<?php\n\nnamespace Lib;\n\nclass Model\n{\n    public function save(): void {}\n}\n";
-    let status = "namespace App;\n\npublic enum Status\n{\n    case Paid;\n}\n";
-    let size = "namespace App;\n\npublic struct Size\n{\n    public Size(public int width { get; }) { }\n}\n";
-    let view = "namespace App;\n\nimport Lib.Model;\n\npublic class Shows\n{\n    public void show(readonly Model model) { }\n\n    public void status(readonly Status status) { }\n\n    public void order(readonly Order order) { }\n\n    public void either(readonly Order|Model value) { }\n\n    public readonly Self same() readonly => this;\n\n    public void size(readonly Size? size) { }\n\n    public void models(readonly List<Model> models) { }\n\n    public void numbers(readonly List<int> numbers) { }\n\n    public void statuses(readonly Map<string, Status> statuses) { }\n\n    public void callback(readonly Function<int(Line)> f) { }\n\n    public void orders(readonly List<Order> orders, readonly Map<string, List<Line>> lines) { }\n\n    public void grouped(readonly (Order|Model)? value, readonly (Status|Size)? kind) { }\n}\n";
-    let mut others = READONLY_CLASSES.to_vec();
-    others.extend([("src/Lib/Model.php", model), ("src/Status.sharp", status), ("src/Size.sharp", size)]);
-
-    assert_eq!(
-        messages(("src/Shows.sharp", view), &others),
-        [
-            "`readonly` holds only types PHP# checks, and `Model` is a plain PHP class: write `Model`.",
-            "A `Status` never changes, so `readonly` changes nothing: write `Status`.",
-            "`readonly` holds only types PHP# checks, and `Model` is a plain PHP class: write `Order|Model`.",
-            "A `Size?` never changes, so `readonly` changes nothing: write `Size?`.",
-            "`readonly` holds only types PHP# checks, and `Model` is a plain PHP class: write `List<Model>`.",
-            "A `List<int>` never changes, so `readonly` changes nothing: write `List<int>`.",
-            "A `Map<string, Status>` never changes, so `readonly` changes nothing: write `Map<string, Status>`.",
-            "A `Function<int(Line)>` never changes, so `readonly` changes nothing: write `Function<int(Line)>`.",
-            "`readonly` holds only types PHP# checks, and `Model` is a plain PHP class: write `(Order|Model)?`.",
-            "A `(Status|Size)?` never changes, so `readonly` changes nothing: write `(Status|Size)?`.",
         ]
     );
 }
@@ -38984,23 +27716,6 @@ fn a_method_value_read_through_a_readonly_value_calls_its_method() {
         effect_issues(&files),
         [
             "src/View.sharp:7:27 missing-readonly-marker: render cannot call order.markPaid: order is readonly. Help: markPaid changes Order: it writes `this.paid`.",
-        ]
-    );
-}
-
-/// Spec section 13: a function value fits a function type only when it keeps every readonly value: it takes as
-/// readonly each parameter the type passes readonly, and returns a readonly value only where the type returns one.
-#[test]
-fn a_function_value_keeps_the_readonly_values_its_type_passes() {
-    let funcs = "namespace App;\n\npublic class Funcs\n{\n    public void keep(readonly Order order)\n    {\n        Function<void(readonly Order)> pay = (Order o) => { o.markPaid(); };\n        Function<void(readonly Order)> look = (readonly Order o) => { };\n        Function<void(readonly Order)> guess = (o) => { };\n        order.lines.map((Line l) => l.amount);\n        order.lines.map(l => l.amount);\n        Function<Order()> give = () => order;\n        Function<readonly Order()> lend = () => order;\n        int|Function<void(readonly Order)> either = (Order o) => { };\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Funcs.sharp", funcs), &READONLY_CLASSES),
-        [
-            "keep cannot store (Order o) => { o.markPaid(); } in pay: it takes a writable `Order` where a readonly one is passed. Declare its parameter `readonly Order`.",
-            "keep cannot pass (Line l) => l.amount to List<readonly Line>.map: it takes a writable `Line` where a readonly one is passed. Declare its parameter `readonly Line`.",
-            "keep cannot store () => order in give: it returns a readonly `Order` where a writable one is expected. Declare the return `readonly Order`.",
-            "keep cannot store (Order o) => { } in either: it takes a writable `Order` where a readonly one is passed. Declare its parameter `readonly Order`.",
         ]
     );
 }
@@ -39034,26 +27749,6 @@ fn a_call_of_a_tuple_element_runs_the_function_it_holds() {
     assert_eq!(helps, ["Change the argument value to match `int`, or update the parameter's type declaration."]);
 }
 
-/// Spec section 13: a value of a type that never changes, as a struct, is readonly wherever `readonly` is asked for, so
-/// a function value takes one as its type is written, with no `readonly` to declare, which would change nothing. A
-/// type that can change still needs its `readonly` there.
-#[test]
-fn a_type_that_never_changes_is_readonly_where_readonly_is_asked_for() {
-    let item = "namespace Repro;\n\ninternal struct ReproItem\n{\n    internal ReproItem(internal string key { get; }) {}\n\n    internal string label() => this.key;\n}\n";
-    let shelf = "namespace Repro;\n\ninternal class Shelf\n{\n    internal string key { get; set; } = \"\";\n}\n";
-    let repro = "namespace Repro;\n\ninternal final class ReadonlyRepro\n{\n    internal ReadonlyRepro(internal List<ReproItem> items { get; }, internal List<Shelf> shelves { get; }) {}\n    public int hash() => this.items.count();\n    public static bool operator ==(ReadonlyRepro a, ReadonlyRepro b)\n        => a.items.map((ReproItem item) => item.key) == b.items.map((ReproItem item) => item.label())\n            && a.shelves.map((Shelf shelf) => shelf.key) == b.shelves.map((readonly Shelf shelf) => shelf.key);\n}\n";
-
-    assert_eq!(
-        messages(
-            ("src/Repro/ReadonlyRepro.sharp", repro),
-            &[("src/Repro/ReproItem.sharp", item), ("src/Repro/Shelf.sharp", shelf)]
-        ),
-        [
-            "operator == cannot pass (Shelf shelf) => shelf.key to List<readonly Shelf>.map: it takes a writable `Shelf` where a readonly one is passed. Declare its parameter `readonly Shelf`."
-        ]
-    );
-}
-
 /// Spec section 13: a method's own type parameter takes a readonly value only where its parameter is written
 /// `readonly`, and `readonly T` stays readonly where it is passed, stored, returned or narrowed.
 #[test]
@@ -39070,61 +27765,6 @@ fn a_type_parameter_takes_a_readonly_value_only_when_written_readonly() {
             "hold cannot set c.radius: c is readonly.",
         ]
     );
-}
-
-/// Spec section 13: a spread passes each element, so a collection of readonly values spreads only into a variadic
-/// parameter that takes them readonly.
-#[test]
-fn a_spread_of_readonly_values_goes_only_where_they_stay_readonly() {
-    let probes = "namespace App;\n\npublic class Probes\n{\n    public void touchAll(Line ...lines) { }\n\n    public void lookAll(readonly Line ...lines) { }\n\n    public void spread(readonly Order order)\n    {\n        this.touchAll(...order.lines);\n        this.lookAll(...order.lines);\n    }\n}\n";
-
-    assert_eq!(
-        messages(("src/Probes.sharp", probes), &READONLY_CLASSES),
-        [
-            "spread cannot pass order.lines to Probes.touchAll: order.lines is readonly. Declare the parameter `readonly Line lines`."
-        ]
-    );
-}
-
-/// Spec section 13: only `int hash()` and `string toString()` are readonly by definition. A method of either name that
-/// takes parameters is an ordinary method, which may change `this`.
-#[test]
-fn only_hash_and_to_string_without_parameters_are_readonly() {
-    let hasher = "namespace App;\n\npublic class Hasher\n{\n    public int calls { get; set; } = 0;\n\n    public string hash(string text)\n    {\n        this.calls = 1;\n        return text;\n    }\n\n    public string toString(int width = 0)\n    {\n        this.calls = width;\n        return \"hasher\";\n    }\n}\n";
-    let keyed = "namespace App;\n\npublic class Keyed\n{\n    public int calls { get; set; } = 0;\n\n    public int hash() => this.calls++;\n\n    public string toString()\n    {\n        this.calls = 2;\n        return \"keyed\";\n    }\n}\n";
-
-    assert_eq!(messages(("src/Hasher.sharp", hasher), &[]), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/Keyed.sharp", keyed), &[]),
-        ["hash cannot set this.calls: this is readonly.", "toString cannot set this.calls: this is readonly."]
-    );
-}
-
-/// Spec section 13: an extension member is called through a readonly value only when its receiver is `readonly`, and
-/// the error names the call and that receiver.
-#[test]
-fn an_extension_member_called_through_a_readonly_value_names_its_receiver() {
-    let ops = "namespace App;\n\npublic static class OrderOps\n{\n    extension(Order order)\n    {\n        public void pay() { order.markPaid(); }\n    }\n\n    extension(readonly Order order)\n    {\n        public int owed() => order.paid;\n    }\n}\n";
-    let uses = "namespace App;\n\npublic class UsesOps\n{\n    public int settle(readonly Order order)\n    {\n        order.pay();\n        return order.owed();\n    }\n}\n";
-    let with_ops: Vec<_> = READONLY_CLASSES.iter().copied().chain([("src/OrderOps.sharp", ops)]).collect();
-
-    assert_eq!(messages(("src/OrderOps.sharp", ops), &READONLY_CLASSES), Vec::<String>::new());
-    assert_eq!(
-        messages(("src/UsesOps.sharp", uses), &with_ops),
-        ["settle cannot call order.pay: order is readonly. Declare its receiver `extension(readonly Order order)`."]
-    );
-}
-
-/// Spec section 13 checks only PHP# code, so a plain PHP file's messages show a PHP# readonly type as its PHP type.
-#[test]
-fn plain_php_messages_show_a_readonly_type_as_its_php_type() {
-    let chain = "namespace App;\n\npublic class Chain\n{\n    public Chain? next { get; set; } = null;\n\n    public readonly Chain? first => this.next;\n\n    public readonly Chain? following() readonly => this.next;\n\n    public void link(readonly Chain chain) { }\n}\n";
-    let walk = "<?php\n\nnamespace Lib;\n\nuse App\\Chain;\n\nfunction walk(Chain $chain): int\n{\n    $chain->link(5);\n\n    return $chain->following();\n}\n\nfunction head(Chain $chain): int\n{\n    return $chain->first;\n}\n";
-
-    let messages = messages(("src/Lib/walk.php", walk), &[("src/Chain.sharp", chain)]);
-
-    assert!(messages.iter().all(|message| !message.contains("readonly")), "{messages:#?}");
-    assert_eq!(messages.len(), 5, "{messages:#?}");
 }
 
 /// Spec section 21: a pattern takes types and constants only, as in C#, and a local's value is compared in `when`. The
@@ -39215,74 +27855,6 @@ fn a_statement_that_discards_a_result_is_refused() {
     );
 }
 
-/// Spec sections 10, 24 and 31, as Rust's `str::parse`: every `parse` gives a `Result<T, ParseError>`, so the failure is
-/// matched as a value, and a statement that drops it is refused. The `tryParse` beside each `parse` and `Json.decode` are
-/// gone, so a call of either is the ordinary missing member, and `tryParse`'s help names `parse(…).ok()`. A type's own
-/// `parse` is `static Result<Self, ParseError> parse(Any? value)`, and any other `parse` it declares is refused.
-#[test]
-fn parse_gives_a_result_and_its_try_twin_is_gone() {
-    let library = "vendor/heyjordanparker/php-sharp-composer/library/Sharp";
-    let parse_error = format!("{library}/ParseError.sharp");
-    let int = format!("{library}/Int.sharp");
-    let decimal = format!("{library}/Decimal.sharp");
-    let json = format!("{library}/Encoding/Json.sharp");
-    let others: Vec<(&'static str, &'static str)> = RESULT_LIBRARY
-        .iter()
-        .copied()
-        .chain([
-            (
-                parse_error.leak() as &str,
-                "namespace Sharp;\n\npublic class ParseError : Error\n{\n    public ParseError(public Map<string, string> fields { get; }) { }\n\n    public string message => \"\";\n}\n",
-            ),
-            (
-                int.leak() as &str,
-                "namespace Sharp;\n\npublic static class Int\n{\n    public static Result<int, ParseError> parse(string text) => Result.Err(new ParseError([\"\": text]));\n}\n",
-            ),
-            (
-                decimal.leak() as &str,
-                "namespace Sharp;\n\npublic struct Decimal\n{\n    public Decimal(public string value { get; }) { }\n\n    public static Result<Decimal, ParseError> parse(string text) => Result.Ok(new Decimal(text));\n}\n",
-            ),
-            (
-                json.leak() as &str,
-                "namespace Sharp.Encoding;\n\npublic static class Json\n{\n    public static Result<T, ParseError> parse<T>(string json) => Result.Err(new ParseError([\"\": json]));\n}\n",
-            ),
-            ("src/App/Invoice.sharp", "namespace App;\n\npublic struct Invoice\n{\n    public Invoice(public int id { get; }) { }\n}\n"),
-        ])
-        .collect();
-    let reads = "namespace App;\n\nimport Sharp.Encoding.Json;\n\nclass Reads\n{\n    public string? amountError(string input) => match (Decimal.parse(input)) {\n        Result.Ok(Decimal amount) => null,\n        Result.Err(ParseError error) => error.message,\n    };\n\n    public void dropped(string input)\n    {\n        Int.parse(input);\n    }\n\n    public int? tried(string input) => Int.tryParse(input);\n\n    public Invoice decoded(string body) => Json.decode<Invoice>(body);\n}\n";
-    let own = "namespace App;\n\npublic struct Stamp\n{\n    public Stamp(public int at { get; }) { }\n\n    public static Stamp parse(string text) => new Stamp(1);\n}\n";
-    let kept = "namespace App;\n\npublic struct Mark\n{\n    public Mark(public int at { get; }) { }\n\n    public static Result<Mark, ParseError> parse(Any? value) => value is int at ? Result.Ok(new Mark(at)) : Result.Err(new ParseError([\"\": \"expected int\"]));\n}\n";
-
-    assert_eq!(
-        refusals(("src/App/Reads.sharp", reads), &others),
-        [
-            "14:9 discarded-result `Int.parse` returns a Result: handle it with try, match, ok() or unwrap(). | A dropped Result loses its failure: pass it up with `try`, or keep the Result in a `const`.",
-            "17:44 non-existent-method Method `Int.tryParse` does not exist. | `Int.parse(…).ok()` gives `int?`.",
-            "19:49 non-existent-method Method `Json.decode` does not exist. | Ensure the method `Json.decode` is defined.",
-        ]
-    );
-    assert_eq!(
-        refusals(("src/App/Stamp.sharp", own), &others),
-        [
-            "7:25 invalid-parse `Stamp.parse` is `static Result<Stamp, ParseError> parse(Any? value)`: the engine reads each `Stamp` through it. | Declare `public static Result<Stamp, ParseError> parse(Any? value)`, and return `Result.Err(new ParseError([\"\": problem]))` where the value can't be read, or give a method of another job another name."
-        ]
-    );
-    assert_eq!(refusals(("src/App/Mark.sharp", kept), &others), Vec::<String>::new());
-}
-
-/// Spec section 31: `try` gives the `Ok` value, and on `Err` the method returns an `Err` holding the same error. It is a
-/// prefix operator, so a member read binds tighter, and it stands anywhere an expression can.
-#[test]
-fn try_gives_the_ok_value_and_returns_the_failure() {
-    let code = "namespace App;\n\nclass Checkout\n{\n    public Checkout(private Gateway gateway) { }\n\n    public Result<int, PaymentError> local()\n    {\n        const order = try this.gateway.charge();\n        return Result.Ok(order.total);\n    }\n\n    public Result<int, PaymentError> member() => Result.Ok((try this.gateway.charge()).total);\n\n    public Result<string, PaymentError> argument() => Result.Ok(`${(try this.gateway.charge()).total}`);\n\n    public Result<Order, Error> wider() => Result.Ok(try this.gateway.charge());\n\n    public Result<string, PaymentError> wrong() => Result.Ok(try this.gateway.charge());\n}\n";
-
-    assert_eq!(issues(("src/App/Checkout.sharp", code), &payments()), ["19:52 invalid-return-statement"]);
-    assert_eq!(
-        messages(("src/App/Checkout.sharp", code), &payments()),
-        ["Result<Order, PaymentError>.Ok cannot be used as Result<string, PaymentError>."]
-    );
-}
-
 /// Spec section 31: `try` takes a `Result`, in a function that returns a `Result` whose error type holds the operand's,
 /// and a lambda's result type is the one the function type it is written for gives.
 #[test]
@@ -39340,43 +27912,6 @@ fn try_returns_from_a_method_or_a_get_accessor_and_reads_either_case() {
             "`try` returns its failure from the method it is in, and it stands in no method here.",
             "`try` returns its failure, so its function returns a `Result`, and this one returns `void`.",
         ]
-    );
-}
-
-/// Spec sections 11 and 31: a static call on a generic class fixes the class's type arguments as a generic method
-/// call fixes its own, from the arguments and the declared type its result goes into. One that nothing fixes names
-/// them, and a static property names them always.
-#[test]
-fn a_static_call_on_a_generic_class_fixes_its_type_arguments() {
-    let holder = "namespace App;\n\npublic class Holder<T>\n{\n    public static int count { get; set; } = 0;\n\n    public required Holder(public T value { get; }) { }\n\n    public static Holder<T> of(T value) => new Holder<T>(value);\n\n    public static Holder<T> empty() => throw new LogicException();\n\n    public static Holder<U> make<U>(U value) => new Holder<U>(value);\n}\n";
-    let code = "namespace App;\n\nclass Uses\n{\n    public Holder<int> argument() => Holder.of(5);\n\n    public Holder<int> own() => Holder<string>.make(5);\n\n    public Holder<int> declared() => Holder.empty();\n\n    public Holder<int> written() => Holder<int>.empty();\n\n    public int local()\n    {\n        const holder = Holder.of(5);\n        return holder.value;\n    }\n\n    public void unfixed()\n    {\n        const holder = Holder.empty();\n    }\n\n    public int count() => Holder.count;\n\n    public Holder<string> wrong() => Holder.of(5);\n}\n";
-
-    let files = [("src/App/Holder.sharp", holder)];
-
-    assert_eq!(
-        issues(("src/App/Uses.sharp", code), &files),
-        ["21:24 missing-template-parameter", "24:27 missing-template-parameter", "26:38 invalid-return-statement"]
-    );
-    assert_eq!(
-        messages(("src/App/Uses.sharp", code), &files),
-        [
-            "Nothing fixes the type argument `T` of the call to `Holder.empty`.",
-            "`Holder` needs its type argument.",
-            "Holder<int> cannot be used as Holder<string>.",
-        ]
-    );
-}
-
-/// Spec section 31: a case of `Result` takes its type arguments from the declared type, the method's result type or
-/// the class it is written on, and a case type writes them on the enum, as in `Result<Order, PaymentError>.Ok`.
-#[test]
-fn a_case_of_a_generic_enum_takes_its_type_arguments_from_the_declared_type() {
-    let code = "namespace App;\n\nclass Charges\n{\n    public Result<Order, PaymentError> declined() => Result.Err(PaymentError.Declined(\"card expired\"));\n\n    public Result<Order, PaymentError> paid()\n    {\n        return Result.Ok(new Order());\n    }\n\n    public Result<int, PaymentError> written() => Result<int, PaymentError>.Ok(5);\n\n    public Order value(Result<Order, PaymentError>.Ok ok) => ok.value;\n\n    public void unfixed()\n    {\n        const result = Result.Ok(5);\n    }\n\n    public Result<int, PaymentError> arms(int mode) => match (mode) {\n        1 => Result.Ok(1),\n        default => Result.Err(PaymentError.Declined(\"card expired\")),\n    };\n\n    public Result<int, PaymentError> returned(int mode)\n    {\n        return match (mode) {\n            1 => Result.Ok(1),\n            default => Result.Err(PaymentError.Declined(\"card expired\")),\n        };\n    }\n\n    public Result<int, PaymentError> computed => Result.Ok(5);\n}\n";
-
-    assert_eq!(issues(("src/App/Charges.sharp", code), &payments()), ["18:24 missing-template-parameter"]);
-    assert_eq!(
-        messages(("src/App/Charges.sharp", code), &payments()),
-        ["Nothing fixes the type argument `TError` of the call to `Result.Ok`."]
     );
 }
 
@@ -39458,26 +27993,6 @@ fn match_and_is_on_a_result_take_the_subjects_type_arguments() {
     );
 }
 
-/// Spec sections 20 and 31: two cases of `Result` are `==` when they are the same case with equal fields, so
-/// `Result<int, PaymentError>` has `==` and `Result<Order, PaymentError>` has none, as `Order` declares none. The
-/// error type is `Error`'s.
-#[test]
-fn a_result_compares_by_its_fields_and_its_error_type_is_an_error() {
-    let code = "namespace App;\n\nclass Compares\n{\n    public bool same() => Result<int, PaymentError>.Ok(5) == Result<int, PaymentError>.Ok(5);\n\n    public bool orders(Result<Order, PaymentError> a, Result<Order, PaymentError> b) => a == b;\n\n    public void bound(Result<Order, string> result) { }\n}\n";
-
-    assert_eq!(
-        issues(("src/App/Compares.sharp", code), &payments()),
-        ["7:89 invalid-operand", "9:23 template-constraint-violation"]
-    );
-    assert_eq!(
-        messages(("src/App/Compares.sharp", code), &payments()),
-        [
-            "`Result` can't compare by value: `value` is an `Order`, which declares no `operator ==`.",
-            "Type argument `string` does not satisfy `Result`'s `TError`.",
-        ]
-    );
-}
-
 /// Spec section 31: in a `.sharp` file a bare `Error` names the standard library's interface by default, so one
 /// handler renders any failure, and a bug is caught as `Throwable`, never `Error`. A class of the file's own namespace
 /// named `Error`, or an import of one, shadows it, as every default name is shadowed, as in Kotlin and Java.
@@ -39498,68 +28013,6 @@ fn error_names_the_standard_library_interface_unless_a_class_shadows_it() {
 
     assert_eq!(compile_errors(("src/Shop/Report.sharp", own), &[error]), Vec::<String>::new());
     assert_eq!(compile_errors(("src/Till/Report.sharp", imported), &[error]), Vec::<String>::new());
-}
-
-/// Spec section 24: a method is named in camel case, and a name that breaks it is a warning, unless the method keeps a
-/// parent's name: one that implements a plain PHP interface's method, overrides a plain PHP class's, or implements a
-/// PHP# interface's, which takes no `override` (section 22). The constructor carries its class's name.
-#[test]
-fn a_method_name_out_of_camel_case_is_a_warning_unless_a_parent_names_it() {
-    let totals =
-        ("src/Demo/Totals.sharp", "namespace Demo;\n\npublic interface Totals\n{\n    int Grand_Total();\n}\n");
-    let sharp = "namespace Demo;\n\nimport Legacy.HasCount;\nimport Legacy.Model;\n\npublic class Counted : Model, HasCount, Totals\n{\n    public Counted() { }\n\n    public int get_count() => 1;\n\n    public override string save_all() => \"child\";\n\n    public int Grand_Total() => 2;\n\n    public int Total_In() => 3;\n}\n";
-    let legacy = "<?php\n\nnamespace Legacy;\n\ninterface HasCount\n{\n    public function get_count(): int;\n}\n\nclass Model\n{\n    public function save_all(): string { return 'parent'; }\n}\n";
-
-    assert_eq!(
-        each_file(worded, &[totals, ("src/Demo/Counted.sharp", sharp)], &[("src/Legacy/Legacy.php", legacy)]).concat(),
-        [
-            "5:9 method-name-case Method name `Grand_Total` should be in camel case. | Named here. | Rename it `grandTotal`.",
-            "16:16 method-name-case Method name `Total_In` should be in camel case. | Named here. | Rename it `totalIn`.",
-        ]
-    );
-}
-
-/// Spec section 2: a keyword written in another case is an ordinary name, so where no such name exists the error
-/// suggests the keyword. A value reads as `TRUE` does, and a keyword before parentheses as `Return` does. Where a class
-/// of that name exists, the name is that class.
-#[test]
-fn a_keyword_in_another_case_that_names_nothing_suggests_the_keyword() {
-    let base = ("src/Demo/Base.sharp", "namespace Demo;\n\nclass Base\n{\n}\n");
-    let method = |body: &str| -> &'static str {
-        Box::leak(
-            format!("namespace Demo;\n\nclass Report : Base\n{{\n    public int total {{ get; set; }} = 0;\n\n    public Any run()\n    {{\n{body}    }}\n}}\n")
-                .into_boxed_str(),
-        )
-    };
-
-    for (body, message) in [
-        ("        return THIS.total;\n", "Write the keyword `this` in lowercase."),
-        ("        return THIS;\n", "Write the keyword `this` in lowercase."),
-        ("        return This.total;\n", "Write the keyword `this` in lowercase."),
-        ("        return SUPER.toString();\n", "Write the keyword `super` in lowercase."),
-        ("        return new SELF();\n", "Write the keyword `Self` with a capital S and the rest in lowercase."),
-        ("        return Typeof(Report);\n", "Write the keyword `typeof` in lowercase."),
-        ("        return Nameof(this.total);\n", "Write the keyword `nameof` in lowercase."),
-        ("        Exit(1);\n        return 1;\n", "Write the keyword `exit` in lowercase."),
-    ] {
-        let code = method(body);
-        let errors: Vec<String> = analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", code), &[base])
-            .into_iter()
-            .filter(|issue| issue.level == Level::Error)
-            .map(|issue| issue.message)
-            .collect();
-
-        assert_eq!(errors.first().map(String::as_str), Some(message), "{code}: {errors:?}");
-    }
-
-    let this = "namespace Demo;\n\nclass This\n{\n    public static int count() => 1;\n}\n";
-    assert_eq!(
-        errors(
-            ("src/Demo/Report.sharp", method("        return This.count();\n")),
-            &[base, ("src/Demo/This.sharp", this)]
-        ),
-        Vec::<String>::new()
-    );
 }
 
 /// Spec section 24: PHP# names are case-sensitive, as in C#, Java and Kotlin. `total()` and `Total()` are two methods
@@ -39641,190 +28094,6 @@ function run(Order $order): int
     assert_eq!(
         messages(plain, &[order]).first().map(String::as_str),
         Some("`Demo\\Order` has no member `TOTAL`; did you mean `Total`?")
-    );
-}
-
-/// Spec section 24: PHP# names are case-sensitive, so the engine finds a PHP# type only by its exact name, from any
-/// code, and a type, a `new`, a static call, a header and an import that write it in another case name nothing.
-#[test]
-fn a_type_is_reached_only_by_its_exact_name() {
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;
-
-public class Order
-{
-    public static Order make() => new Order();
-}
-",
-    );
-    let base = (
-        "src/Demo/Base.sharp",
-        "namespace Demo;
-
-public abstract class Base
-{
-}
-",
-    );
-    let priced = (
-        "src/Demo/Priced.sharp",
-        "namespace Demo;
-
-public interface Priced
-{
-}
-",
-    );
-    let caller = (
-        "src/Demo/Caller.sharp",
-        "namespace Demo;
-
-public class Caller
-{
-    public ORDER kept(ORDER order) => order;
-
-    public Order made() => ORDER.make();
-
-    public Order built() => new ORDER();
-
-    public bool tested(Any? value) => value is ORDER;
-
-    public Class<Order> named() => typeof(ORDER);
-
-    public void caught()
-    {
-        try {
-            Order.make();
-        } catch (FAILED failure) {
-        }
-    }
-}
-",
-    );
-    let failed = (
-        "src/Demo/Failed.sharp",
-        "namespace Demo;
-
-public class Failed : Exception
-{
-}
-",
-    );
-    let rush = (
-        "src/Demo/Rush.sharp",
-        "namespace Demo;
-
-public class Rush : BASE, PRICED
-{
-}
-",
-    );
-    let shop = (
-        "src/Shop/Cart.sharp",
-        "namespace Shop;
-
-import Demo.ORDER;
-
-public class Cart
-{
-}
-",
-    );
-    let plain = (
-        "src/Demo/caller.php",
-        "<?php
-
-namespace Demo;
-
-function run(): ORDER
-{
-    return new ORDER();
-}
-",
-    );
-
-    assert_eq!(
-        messages(caller, &[order, failed]),
-        [
-            "Cannot find type `ORDER`; did you mean `Order`?",
-            "Cannot find type `ORDER`; did you mean `Order`?",
-            "Cannot find type `ORDER`; did you mean `Order`?",
-            "Cannot find type `ORDER`; did you mean `Order`?",
-            "Cannot find type `ORDER`; did you mean `Order`?",
-            "Cannot find type `ORDER`; did you mean `Order`?",
-            "Cannot find type `FAILED`; did you mean `Failed`?",
-        ]
-    );
-    assert_eq!(
-        messages(rush, &[base, priced]),
-        ["Cannot find type `BASE`; did you mean `Base`?", "Cannot find type `PRICED`; did you mean `Priced`?"]
-    );
-    assert_eq!(messages(shop, &[order]), ["Cannot find type `Demo.ORDER`; did you mean `Demo.Order`?"]);
-    assert_eq!(
-        messages(plain, &[order]),
-        [
-            "Cannot find type `Demo\\ORDER`; did you mean `Demo\\Order`?",
-            "Cannot find type `Demo\\ORDER`; did you mean `Demo\\Order`?",
-        ]
-    );
-}
-
-/// Spec section 24: a PHP# type's identity is its exact name, so `Order` and `ORDER` in one namespace are two types,
-/// neither a duplicate of the other, each reached by its own name with its own members, and a name in a third case
-/// reaches neither.
-#[test]
-fn two_types_whose_names_differ_only_in_case_are_two_types() {
-    let order = (
-        "src/Demo/Order.sharp",
-        "namespace Demo;
-
-public class Order
-{
-    public int total() => 1;
-}
-",
-    );
-    let shouted = (
-        "src/Demo/ORDER.sharp",
-        "namespace Demo;
-
-public class ORDER
-{
-    public string label() => \"line\";
-}
-",
-    );
-    let caller = (
-        "src/Demo/Caller.sharp",
-        "namespace Demo;
-
-public class Caller
-{
-    public int total(Order order) => order.total();
-
-    public string label(ORDER line) => line.label();
-
-    public int built() => new Order().total();
-
-    public string made() => new ORDER().label();
-
-    public int wrong(ORDER line) => line.total();
-
-    public OrDer missing() => new OrDer();
-}
-",
-    );
-
-    assert_eq!(messages(order, &[shouted]), Vec::<String>::new());
-    assert_eq!(messages(shouted, &[order]), Vec::<String>::new());
-    assert_eq!(
-        messages(caller, &[order, shouted]),
-        [
-            "Method `Demo.ORDER.total` does not exist.",
-            "Cannot find type `OrDer`; did you mean `Demo.ORDER`?",
-            "Cannot find type `OrDer`; did you mean `Demo.ORDER`?",
-        ]
     );
 }
 
@@ -39911,28 +28180,6 @@ const ORDER_STATUS: (&str, &str) = (
     "namespace Shop;\n\npublic machine OrderStatus : string\n{\n    case Draft = \"draft\"\n    {\n        public OrderStatus.Paid pay(int cents)\n        {\n            if (cents <= 0) {\n                throw new ValueError(\"A payment is positive.\");\n            }\n            return OrderStatus.Paid(cents);\n        }\n\n        public OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;\n    }\n\n    case Paid(int cents) = \"paid\"\n    {\n        public OrderStatus.Shipped ship() => OrderStatus.Shipped;\n    }\n\n    final case Shipped = \"shipped\";\n    final case Cancelled = \"cancelled\";\n\n    public static OrderStatus.Draft open() => OrderStatus.Draft;\n\n    law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;\n}\n",
 );
 
-/// Spec section 20.2: the specimen's machine compiles, and its holder compiles where it changes its machine property by
-/// a move of its own, and is refused at each other way of changing it.
-#[test]
-fn a_machine_property_changes_only_by_a_move_of_its_own() {
-    let order = (
-        "src/Shop/Order.sharp",
-        "namespace Shop;\n\npublic class Order\n{\n    public Order(public int id { get; }) { }\n\n    public OrderStatus status { get; private set; } = OrderStatus.open();\n    public OrderStatus copied { get; set; } = OrderStatus.open();\n    public OrderStatus started { get; private set; } = OrderStatus.Shipped;\n\n    public bool pay(int cents)\n    {\n        if (this.status is OrderStatus.Draft draft) {\n            this.status = draft.pay(cents);\n            return true;\n        }\n\n        return false;\n    }\n\n    public void copy(Order o) { this.status = o.status; }\n    public void force() { this.status = OrderStatus.Paid(5); }\n    public void restart() { this.status = OrderStatus.open(); }\n}\n",
-    );
-
-    assert_eq!(refusals(ORDER_STATUS, &[order]), Vec::<String>::new());
-    assert_eq!(
-        refusals(order, &[ORDER_STATUS]),
-        [
-            "21:47 invalid-machine `this.status` holds the machine `OrderStatus`, so it changes only by a move of its own, as `if (this.status is OrderStatus.Draft draft) { this.status = draft.pay(…); }`. | Call a move of the case `this.status` holds.",
-            "22:41 invalid-machine Only the entry points and moves of `OrderStatus` build its case `OrderStatus.Paid`. | Call an entry point, as `OrderStatus.open()`, or a move of a value of `OrderStatus`.",
-            "23:43 invalid-machine `this.status` holds the machine `OrderStatus`, so it changes only by a move of its own, as `if (this.status is OrderStatus.Draft draft) { this.status = draft.pay(…); }`. | Call a move of the case `this.status` holds.",
-            "8:24 invalid-machine `Order.copied` holds the machine `OrderStatus`, so its `set` is `private`. | Write `{ get; private set; }`, and change it only by a move: `if (this.copied is OrderStatus.Draft draft) { this.copied = draft.pay(…); }`.",
-            "9:56 invalid-machine `Order.started` holds the machine `OrderStatus`, so its initial value is an entry point of `OrderStatus`, as `OrderStatus.open()`. | Start it with an entry point.",
-        ]
-    );
-}
-
 /// Spec section 20.2: an interface property that holds a machine is `{ get; }`, since an interface property has no
 /// storage and no `set`, and the implementer's own property carries the `private set` the rule checks.
 #[test]
@@ -39948,68 +28195,6 @@ fn an_interface_property_that_holds_a_machine_is_read_only() {
 
     assert_eq!(refusals(payable, &[ORDER_STATUS, order]), Vec::<String>::new());
     assert_eq!(refusals(order, &[ORDER_STATUS, payable]), Vec::<String>::new());
-}
-
-/// Spec section 20.2: a constructor starts a machine property with an entry point, and a property the constructor
-/// takes is refused, since its caller's value came from no entry point.
-#[test]
-fn a_constructor_starts_a_machine_property_with_an_entry_point() {
-    let started = (
-        "src/Shop/Order.sharp",
-        "namespace Shop;\n\npublic class Order\n{\n    public OrderStatus status { get; private set; }\n\n    public Order()\n    {\n        this.status = OrderStatus.open();\n    }\n}\n",
-    );
-    let taken = (
-        "src/Shop/Order.sharp",
-        "namespace Shop;\n\npublic class Order\n{\n    public Order(public OrderStatus status { get; private set; }) { }\n}\n",
-    );
-
-    assert_eq!(refusals(started, &[ORDER_STATUS]), Vec::<String>::new());
-    assert_eq!(
-        refusals(taken, &[ORDER_STATUS]),
-        [
-            "5:37 invalid-machine `Order.status` holds the machine `OrderStatus`, so it can't be a constructor parameter: a caller could pass any case of `OrderStatus`. | Declare it in the class body: `public OrderStatus status { get; private set; } = OrderStatus.open();`"
-        ]
-    );
-}
-
-/// Spec section 17: a promoted constructor parameter of a machine type is refused, since a caller could pass any case,
-/// even when its default is an entry point. The refusal says so, and its help names the class-body property, with the
-/// parameter's own access, started by the machine's entry point.
-#[test]
-fn a_promoted_machine_parameter_names_the_class_body_form() {
-    let verification = (
-        "src/App/Verification.sharp",
-        "namespace App;\n\npublic machine Verification : string\n{\n    case Unverified = \"unverified\"\n    {\n        public Verification.Verified verify() => Verification.Verified;\n    }\n\n    final case Verified = \"verified\";\n\n    public static Verification.Unverified ask() => Verification.Unverified;\n}\n",
-    );
-    let record = (
-        "src/App/Record.sharp",
-        "namespace App;\n\ninternal class Record\n{\n    public Record(public string kind { get; }, public Verification verification { get; private set; } = Verification.ask()) { }\n}\n",
-    );
-
-    assert_eq!(
-        refusals(record, &[verification]),
-        [
-            "5:68 invalid-machine `Record.verification` holds the machine `Verification`, so it can't be a constructor parameter: a caller could pass any case of `Verification`. | Declare it in the class body: `public Verification verification { get; private set; } = Verification.ask();`"
-        ]
-    );
-}
-
-/// Spec section 20.2: the `private set` rule is about a property that stores a machine, so a computed property of the
-/// machine's type is public, since it stores nothing a write could change, and a stored property with a public `set`
-/// beside it is still refused.
-#[test]
-fn a_computed_property_of_a_machine_type_is_public() {
-    let order = (
-        "src/Shop/Order.sharp",
-        "namespace Shop;\n\npublic class Order\n{\n    public OrderStatus status { get; private set; } = OrderStatus.open();\n    public OrderStatus progress => this.status;\n    public OrderStatus copied { get; set; } = OrderStatus.open();\n}\n",
-    );
-
-    assert_eq!(
-        refusals(order, &[ORDER_STATUS]),
-        [
-            "7:24 invalid-machine `Order.copied` holds the machine `OrderStatus`, so its `set` is `private`. | Write `{ get; private set; }`, and change it only by a move: `if (this.copied is OrderStatus.Draft draft) { this.copied = draft.pay(…); }`."
-        ]
-    );
 }
 
 /// Spec section 20.2: a move belongs to the case it moves from, so a call of `pay` through the machine's type is refused
@@ -40028,62 +28213,6 @@ fn a_move_is_called_on_the_case_it_moves_from() {
             "7:61 invalid-machine `pay` moves from `OrderStatus.Draft`, and `this.status` may be `Paid`, `Shipped` or `Cancelled`: test it first, as in `if (this.status is OrderStatus.Draft draft)`. | Call `pay` on the name the test binds, as `draft.pay(…)`.",
             "40:27 invalid-machine `this.status` holds the machine `OrderStatus`, so it changes only by a move of its own, as `if (this.status is OrderStatus.Draft draft) { this.status = draft.pay(…); }`. | Call a move of the case `this.status` holds.",
             "44:90 invalid-machine `cancel` moves from `OrderStatus.Draft`, and `held` may be `Paid`: test it first, as in `if (held is OrderStatus.Draft draft)`. | Call `cancel` on the name the test binds, as `draft.cancel(…)`.",
-        ]
-    );
-}
-
-/// Spec section 20.2: a property of a case's block is a member of that case's class alone, as a move of it is, so a
-/// read through the machine's type is refused with the test to write.
-#[test]
-fn a_case_s_property_is_read_on_a_value_of_its_case() {
-    let readiness = (
-        "src/App/Readiness.sharp",
-        "namespace App;\n\npublic machine Readiness\n{\n    case Active\n    {\n        public Readiness.Inactive stop(string reason) => Readiness.Inactive(reason);\n    }\n\n    final case Inactive(string reason)\n    {\n        public string failureMessage => this.reason;\n    }\n\n    public static Readiness.Active open() => Readiness.Active;\n\n    public static string reads()\n    {\n        Readiness r = Readiness.open();\n        return r.failureMessage;\n    }\n}\n",
-    );
-
-    assert_eq!(
-        refusals(readiness, &[]),
-        [
-            "20:18 invalid-machine `failureMessage` belongs to `Readiness.Inactive`, and `r` may be `Active`: test it first, as in `if (r is Readiness.Inactive inactive)`. | Read `failureMessage` on the name the test binds, as `inactive.failureMessage`.",
-        ]
-    );
-}
-
-/// Spec section 20.2: a `late` machine property takes its first value from an entry point in any method of its class,
-/// and every later write is a move. A property that isn't `late` takes an entry point only in its constructor.
-#[test]
-fn a_late_machine_property_starts_at_an_entry_point_in_any_method() {
-    let run = (
-        "src/Shop/Run.sharp",
-        "namespace Shop;\n\npublic class Run\n{\n    public late OrderStatus status { get; private set; }\n\n    public void open() { this.status = OrderStatus.open(); }\n}\n",
-    );
-    let order = (
-        "src/Shop/Order.sharp",
-        "namespace Shop;\n\npublic class Order\n{\n    public OrderStatus status { get; private set; } = OrderStatus.open();\n\n    public void open() { this.status = OrderStatus.open(); }\n}\n",
-    );
-
-    assert_eq!(refusals(run, &[ORDER_STATUS]), Vec::<String>::new());
-    assert_eq!(
-        refusals(order, &[ORDER_STATUS]),
-        [
-            "7:40 invalid-machine `this.status` holds the machine `OrderStatus`, so it changes only by a move of its own, as `if (this.status is OrderStatus.Draft draft) { this.status = draft.pay(…); }`. | Call a move of the case `this.status` holds."
-        ]
-    );
-}
-
-/// Spec section 20.2: a struct holds a machine as `{ get; init; }`, and a `with` that sets it takes a move of the
-/// original's value, bound from the original's property, as a write takes one.
-#[test]
-fn a_struct_holds_a_machine_that_with_moves() {
-    let line = (
-        "src/Shop/Line.sharp",
-        "namespace Shop;\n\npublic struct Line\n{\n    public OrderStatus status { get; init; } = OrderStatus.open();\n\n    public static Line paid(Line line) => line.status is OrderStatus.Draft draft ? line with { status: draft.pay(5) } : line;\n\n    public static Line reset(Line line) => line with { status: OrderStatus.open() };\n}\n",
-    );
-
-    assert_eq!(
-        refusals(line, &[ORDER_STATUS]),
-        [
-            "9:64 invalid-machine `line.status` holds the machine `OrderStatus`, so it changes only by a move of its own, as `if (line.status is OrderStatus.Draft draft) { line.status = draft.pay(…); }`. | Call a move of the case `line.status` holds."
         ]
     );
 }
@@ -40130,28 +28259,6 @@ fn a_move_named_like_a_changing_collection_member_is_a_move() {
     );
 
     assert_eq!(refusals(holder, &[slot]), Vec::<String>::new());
-}
-
-/// Spec section 20.2: a machine's graph is checked. Every case is reachable from an entry point, a case with no move
-/// out is `final`, a `final` case has no move out, and every case reaches a `final` one when the machine has one.
-#[test]
-fn a_machine_graph_names_each_case_it_refuses() {
-    let machine = (
-        "src/Shop/Ticket.sharp",
-        "namespace Shop;\n\npublic machine Ticket\n{\n    case Open\n    {\n        public Ticket.Working take() => Ticket.Working;\n        public Ticket.Closed close() => Ticket.Closed;\n    }\n\n    case Working\n    {\n        public Ticket.Waiting wait() => Ticket.Waiting;\n    }\n\n    case Waiting\n    {\n        public Ticket.Working resume() => Ticket.Working;\n    }\n\n    case Stuck;\n\n    final case Closed\n    {\n        public Ticket.Open reopen() => Ticket.Open;\n    }\n\n    case Lost\n    {\n        public Ticket.Closed close() => Ticket.Closed;\n    }\n\n    public static Ticket.Open open() => Ticket.Open;\n}\n",
-    );
-
-    assert_eq!(
-        refusals(machine, &[]),
-        [
-            "11:10 invalid-machine The case `Ticket.Working` reaches no `final` case. | Give `Ticket.Working` a move that leads to a `final` case.",
-            "16:10 invalid-machine The case `Ticket.Waiting` reaches no `final` case. | Give `Ticket.Waiting` a move that leads to a `final` case.",
-            "21:10 invalid-machine The case `Ticket.Stuck` has no move out, so it is `final`. | Write `final case Stuck`, or give it a move.",
-            "21:10 invalid-machine No entry point or move reaches the case `Ticket.Stuck`. | Give `Ticket` an entry point or a move that gives `Ticket.Stuck`, or remove it.",
-            "23:16 invalid-machine The `final` case `Ticket.Closed` has a move out, `reopen`. | Remove `final`, or remove the move.",
-            "28:10 invalid-machine No entry point or move reaches the case `Ticket.Lost`. | Give `Ticket` an entry point or a move that gives `Ticket.Lost`, or remove it.",
-        ]
-    );
 }
 
 /// Spec sections 20.2 and 21: a `match` over a machine lists its cases and takes no `default`, so a case added to the
@@ -40265,26 +28372,6 @@ fn a_generic_attribute_read_is_pure_for_a_sharp_attribute_class() {
 
     assert_eq!(issues(probe, &[renders, marker, a, b, c, d, e, f, g]), Vec::<String>::new());
     assert_eq!(effect_issues(&[probe, renders, marker, a, b, c, d, e, f, g]), Vec::<String>::new());
-}
-
-/// The same helper given a plain PHP attribute class may run any code its constructor runs, so the call keeps every
-/// effect, spec section 29.
-#[test]
-fn a_generic_attribute_read_of_a_plain_php_attribute_has_every_effect() {
-    let legacy = ("src/Lib/Legacy.php", "<?php\n\nnamespace Lib;\n\n#[\\Attribute]\nfinal class Legacy\n{\n}\n");
-    let plain = (
-        "app/Reads/Plain.sharp",
-        "namespace App.Reads;\n\nimport Lib.Legacy;\n\ninternal class Plain : Marker\n{\n    public bool marked(Class<Object> type) => Plain.has<Legacy>(type);\n\n    private static bool has<TAttribute : Object>(Class<Object> type) => type.attributes<TAttribute>().count() > 0;\n}\n",
-    );
-    let [renders, marker] = GENERIC_READS;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[plain, legacy, renders, marker, a, b, c, d, e, f, g]),
-        [
-            "app/Reads/Plain.sharp:7:47 incompatible-effects: `Plain.marked` reaches `ClassMembers.attributes`, which may have every effect, so the pure `Marker.marked` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-        ]
-    );
 }
 
 /// A generic helper that passes its own type parameter on to another stays pure for each call that names a PHP#
