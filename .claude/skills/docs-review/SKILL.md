@@ -29,7 +29,7 @@ Template:
 
 ## 3. Measure what agents read
 
-From the last 24 hours of the maintainer's and the four lane builders' sessions, through `cmod sessions read`:
+From the last 24 hours of the maintainer's and the three lane builders' sessions, through `cmod sessions read`:
 
 - each file an agent opened, by `Read` or `trace read`, and how often
 - each file that loaded but no turn acted on, and each that never loaded

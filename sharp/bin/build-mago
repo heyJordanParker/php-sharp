@@ -411,10 +411,13 @@ build_engine() {
   # finds no objects of these folders for its configure installs the package from the prerelease of the same name, each
   # .lo with its .o and its .libs entry as make left them, which libtool links the non-PIC object to the PIC one
   # (experiment 11-30-1332), and sets their modification times to one moment after their sources', so make builds only
-  # the rest. The package holds every file make wrote in these folders, the sources, headers and tools it generates
-  # beside the objects, since a missing one is built again and compiles each object that includes it, as ir_emit_aarch64.h
-  # does ext/opcache's. With no such release it builds every object, and packs these folders' after make. A staging run,
-  # whose MAGO_DEPS_PUBLISH is set, publishes the package it built.
+  # the rest. The package holds every file make wrote in these folders of the engine's tree, and in these folders of the
+  # source tree, where the engine, configured out of it, has re2c and bison write each scanner, parser and header: the
+  # sources, headers and tools it generates beside the objects, since a missing one is built again and compiles each
+  # object that includes it, as ir_emit_aarch64.h does ext/opcache's, and an object's .dep names the ones it reads. It
+  # keeps the first in engine/ and the second in source/, and its recipe hashes this script, which packs it (#2111). With
+  # no such release it builds every object, and packs these folders' after make. A staging run, whose MAGO_DEPS_PUBLISH
+  # is set, publishes the package it built.
   upstream_folders=(Zend main TSRM sapi)
   local ext_folder
   for ext_folder in "$root"/ext/*/; do
@@ -428,6 +431,7 @@ build_engine() {
         printf '%s\n' "${configured//"$root"/@@ROOT@@}"
         "${CC:-cc}" --version
         cd "$root"
+        git hash-object -- sharp/bin/build-mago
         git ls-files -z -- "${upstream_folders[@]}" ':(exclude)*/tests/*' | xargs -0 git hash-object --
         git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
       } | shasum -a 256 | cut -c1-12)"
@@ -460,9 +464,16 @@ build_engine() {
       fi
     fi
     if [[ -f $upstream_file ]]; then
-      tar -xzf "$upstream_file" -C "$engine"
+      upstream_stage="$engine/upstream-stage"
+      rm -rf "$upstream_stage"
+      mkdir -p "$upstream_stage"
+      tar -xzf "$upstream_file" -C "$upstream_stage"
+      (cd "$upstream_stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+      (cd "$upstream_stage/source" && tar -cf - .) | tar -xf - -C "$root"
       printf '%s\n' "$upstream_package" > "$upstream_marker"
-      tar -tzf "$upstream_file" | tr '\n' '\0' | (cd "$engine" && xargs -0 touch -r "$upstream_marker")
+      (cd "$upstream_stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 touch -r "$upstream_marker")
+      (cd "$upstream_stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 touch -r "$upstream_marker")
+      rm -rf "$upstream_stage"
       echo "The engine's upstream objects installed from their package $upstream_package"
     else
       upstream_pack=true
@@ -496,15 +507,24 @@ build_engine() {
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" >/dev/null
   if $upstream_pack; then
     existing=()
+    source_existing=()
     for folder in "${upstream_folders[@]}"; do
       [[ -d "$engine/$folder" ]] && existing+=("$folder")
+      [[ -d "$root/$folder" ]] && source_existing+=("$folder")
     done
     mkdir -p "$deps/packages"
     temporaries+=("$upstream_file.part.$$")
     outputs=()
     for program in "${programs[@]}"; do outputs+=(! -path "$program"); done
-    (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0 \
-      | tar --null -T - -czf "$upstream_file.part.$$")
+    upstream_stage="$engine/upstream-stage"
+    rm -rf "$upstream_stage"
+    mkdir -p "$upstream_stage/engine" "$upstream_stage/source"
+    (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0 | tar --null -T - -cf -) \
+      | tar -xf - -C "$upstream_stage/engine"
+    (cd "$root" && find "${source_existing[@]}" \( -type f -o -type l \) -newer "$stamp" -print0 | tar --null -T - -cf -) \
+      | tar -xf - -C "$upstream_stage/source"
+    tar -czf "$upstream_file.part.$$" -C "$upstream_stage" .
+    rm -rf "$upstream_stage"
     mv "$upstream_file.part.$$" "$upstream_file"
     echo "The engine's upstream objects built and packed into their package $upstream_package"
     if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
