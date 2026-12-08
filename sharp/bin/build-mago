@@ -86,9 +86,11 @@ package_status() {
 # uploads it. The run that packs a package builds from its own tree, which holds every file, so a package that misses
 # one passes that run and fails each later build that installs it (#2128). `kind` is libraries, objects or crates, and
 # each package follows as its name, its file and its release notes. The copy is a detached worktree of this checkout's
-# HEAD in a folder of sharp/build, as release.yml makes its own, since the build reads its tracked files through git and
-# git archive leaves out every file sharp/mago/.gitattributes marks export-ignore. It takes the package files into the
-# folders they came from and runs this run's build with MAGO_DEPS_PUBLISH unset, so it publishes and verifies nothing.
+# HEAD in a temporary folder outside every checkout, as release.yml's sits in RUNNER_TEMP, since Cargo reads each
+# config above its folder, so a copy inside this checkout would read this checkout's own, and the build reads its
+# tracked files through git and git archive leaves out every file sharp/mago/.gitattributes marks export-ignore. It
+# takes the package files into the folders they came from and runs this run's build with MAGO_DEPS_PUBLISH unset, so it
+# publishes and verifies nothing.
 # The packages are published only when that build installs each from its file and builds none of what it holds: no
 # library from its archive, no object of Zend, main, TSRM, sapi or an ext folder but ext/sharp's, and no third-party
 # crate. Otherwise the run fails, naming the package and the first file the build made. The copy goes either way.
@@ -97,8 +99,7 @@ publish_packages() {
   local kind=$1 clean log package file notes first folder problem=''
   local -a files=() existing=()
   shift
-  mkdir -p "$root/sharp/build"
-  clean="$(mktemp -d "$root/sharp/build/clean.XXXXXX")"
+  clean="$(mktemp -d "${TMPDIR:-/tmp}/clean.XXXXXX")"
   log="$clean.log"
   temporaries+=("$log")
   git -C "$root" worktree add -q --detach "$clean" HEAD
@@ -970,8 +971,11 @@ third_party_crates() {
   # build's inputs alike.
   recipe="$({
       for path in "${manifests[@]}" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}"; do
-        name=${path#"$root"/}
-        name=${name/#"${CARGO_HOME:-$HOME/.cargo}"/CARGO_HOME}
+        if [[ $path == "${CARGO_HOME:-$HOME/.cargo}"/* ]]; then
+          name=CARGO_HOME/${path#"${CARGO_HOME:-$HOME/.cargo}"/}
+        else
+          name=${path#"$root"/}
+        fi
         printf '%s\n' "$name"
         cat "$path"
       done
