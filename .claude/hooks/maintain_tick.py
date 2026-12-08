@@ -525,14 +525,25 @@ def retro():
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
         stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
     now = datetime.datetime.now(datetime.timezone.utc)
-    if stamps:
-        month, day, hour, minute = map(int, stamps[-1])
-        age = (now - now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)).total_seconds() / 3600
+    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
+    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
+    # report reached intake (retro 12-07 10:3xZ, finding 1). The newest retro is the newest of those starts and the
+    # log's lines: on 12-08 00:5xZ the 22:27Z start, never logged by hand, showed as a retro 6.3 h old.
+    with open(STATE, encoding="utf-8") as fh:
+        maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+    tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
+                           capture_output=True, text=True, timeout=30, check=True).stdout
+    starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
+              if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
+    logged = [now.replace(month=int(month), day=int(day), hour=int(hour), minute=int(minute), second=0, microsecond=0)
+              for month, day, hour, minute in stamps]
+    if starts or logged:
+        age = (now - max(starts + logged)).total_seconds() / 3600
         if age > 4.5:
-            lines.append(f"RETRO, ACT FIRST: log.md's last retro line is {age:.1f} h old, past the 4-hour cadence. Check "
+            lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
                          "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
     else:
-        lines.append("RETRO, ACT FIRST: log.md records no retro. Run one now.")
+        lines.append("RETRO, ACT FIRST: no retro has run. Run one now.")
     # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
     # the 12-01 10:2xZ retro found it restarted only after it had died, at 08:07Z and 09:08Z.
     beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
@@ -553,18 +564,12 @@ def retro():
     # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next. Every retro of the last
     # day is checked, since the 12-05 22:2xZ retro's 10 findings stayed out of intake for 3.8 h while only the newest
     # start was checked, and the 02:3xZ start hid it (retro 12-06 02:3xZ, finding 6).
-    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
-    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
-    # report reached intake (retro 12-07 10:3xZ, finding 1).
-    with open(STATE, encoding="utf-8") as fh:
-        maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
-    tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
-                           capture_output=True, text=True, timeout=30, check=True).stdout
-    starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
-              if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
+    # A worked entry moves to intake-archive.md, so both files hold the entries: on 12-08 00:5xZ seven retros whose
+    # entries were archived showed as never entered.
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), encoding="utf-8") as fh:
+        headings = re.findall(r"(?m)^## Retro .*$", intake + fh.read())
     for at in starts:
         hours = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
-        headings = re.findall(r"(?m)^## Retro .*$", intake)
         if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in hours):
             lines.append(f"RETRO, ACT FIRST: the retro started {at:%m-%d %H:%M}Z has no `## Retro` entry in intake. "
                          "Read its report with `cmod sessions read messages <its session>` and enter every finding now.")
