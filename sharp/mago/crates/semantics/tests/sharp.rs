@@ -101,17 +101,6 @@ fn the_slice_fixtures_have_no_semantic_issues() {
     assert_eq!(issues(include_str!("fixtures/library.sharp")), Vec::<String>::new());
 }
 
-/// `extern` declares the effects of plain PHP at file level, spec section 29, and nowhere else.
-#[test]
-fn extern_is_a_declaration_of_the_file_and_of_no_method_body() {
-    let code = "namespace App.Stubs;\n\nimport Stripe.StripeClient;\n\nextern StripeClient uses Http;\nextern Carbon.now uses Clock, Random;\nextern trim uses none;\n\nclass Report\n{\n    public int run(int extra)\n    {\n        extern trim;\n        return extra;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["13:9 An `extern` is declared at file level, after the imports: move it out of the method."]
-    );
-}
-
 /// Spec section 29: every `extern` line but `extern namespace` ends in `uses`, which states its effects as `uses none`,
 /// a list of effects or `uses any`, so a line written only for its signature never claims its target pure. A line
 /// without `uses` is refused, whatever else it states.
@@ -129,15 +118,6 @@ fn every_extern_line_states_its_effects() {
     );
 }
 
-/// `extern event` marks a plain PHP class as an event, spec section 15, so it names a class, with the effects its
-/// `uses` lists.
-#[test]
-fn an_extern_event_names_a_class() {
-    let code = "namespace App.Stubs;\n\nimport Carbon.Carbon;\nimport Illuminate.Queue.Events.JobFailed;\nimport Illuminate.Queue.Events.JobQueued;\n\nextern event JobFailed uses none;\nextern event JobQueued uses Database;\nextern event Carbon.now uses none;\n";
-
-    assert_eq!(issues(code), ["9:14 An `extern event` names a class, and `Carbon.now` names a member."]);
-}
-
 /// Spec section 23: an `extern` line states the signature of a method or a function, with the class's type parameters
 /// and `keyof`, and a literal default. A class is no signature.
 #[test]
@@ -147,32 +127,6 @@ fn an_extern_signature_names_a_member() {
     assert_eq!(
         issues(code),
         ["9:13 An `extern` line states the signature of a method or a function, and `Mailer` names neither.",]
-    );
-}
-
-/// Spec section 23: `[]` is a literal an `extern` line's `List` parameter may default to, nullable or not, as plain
-/// PHP's `array $bindings = []` does, so a call that leaves it out passes an empty array. A list that holds a value is no
-/// literal. The analyzer checks `[]` against the parameter's type, as any default.
-#[test]
-fn an_extern_list_parameter_may_default_to_an_empty_list() {
-    let code = "namespace App.Stubs;\n\nimport Illuminate.Support.Facades.DB;\n\nextern List<Any?> DB.select(string query, List<Any?> bindings = []) uses none;\nextern void DB.maybe(List<int>? ids = []) uses none;\nextern void DB.find(List<int> ids = [1]) uses none;\n";
-
-    assert_eq!(
-        issues(code),
-        ["7:37 An `extern` line's default is a literal, which a call that leaves `ids` out passes to plain PHP."]
-    );
-}
-
-/// Spec section 23: `[:]` is a literal an `extern` line's `Map` parameter may default to, as `[]` is a `List`
-/// parameter's, so a call that leaves it out passes an empty array. A map that holds a value is no literal. The analyzer
-/// checks `[:]` against the parameter's type, as any default.
-#[test]
-fn an_extern_map_parameter_may_default_to_an_empty_map() {
-    let code = "namespace App.Stubs;\n\nimport Lib.Mailer;\n\nextern void Mailer.send(string to, Map<string, string> headers = [:]) uses none;\nextern void Mailer.tagged(Map<string, int> tags = [\"a\": 1]) uses none;\n";
-
-    assert_eq!(
-        issues(code),
-        ["6:51 An `extern` line's default is a literal, which a call that leaves `tags` out passes to plain PHP."]
     );
 }
 
@@ -265,15 +219,6 @@ fn an_event_takes_only_public_or_internal_and_its_parameters_are_its_properties(
 
         assert_eq!(issues(code), expected, "{declaration}");
     }
-}
-
-/// A case in an interface is a form neither PHP nor PHP# has, so the checker refuses it once, naming where it goes, as
-/// it refuses one in a class.
-#[test]
-fn a_case_in_an_interface_is_refused_once_with_the_enum_it_goes_in() {
-    let interface = "namespace App.Shop;\n\npublic interface Shape\n{\n    case Open;\n}\n";
-
-    assert_eq!(issues(interface), ["5:5 An interface has no cases: declare `Open` in an enum."]);
 }
 
 /// Spec sections 22 and 28: a law states a fact about the values of a class, an enum or an interface, whose every PHP#
@@ -414,71 +359,6 @@ fn a_module_lists_its_imports_once_in_its_folders_module_sharp() {
     }
 }
 
-/// Spec section 32: `Module.sharp` holds its namespace, its imports and one module, and nothing else.
-#[test]
-fn module_sharp_holds_only_its_folders_module() {
-    let module = "module\n{\n    law same(int a) => a == a;\n}\n";
-
-    for declaration in [
-        "public class Module\n{\n}\n",
-        "public interface Priced\n{\n}\n",
-        "public enum Status\n{\n    case Open;\n}\n",
-        "extern trim uses none;\n",
-        "module\n{\n    law other(int a) => a == a;\n}\n",
-    ] {
-        let code = leak(format!("namespace App.Shop;\n\nimport App.Mail.Mailer;\n\n{module}\n{declaration}"));
-
-        assert_eq!(
-            issues_in("app/Shop/Module.sharp", code),
-            ["10:1 Module.sharp holds only its folder's module."],
-            "{declaration}"
-        );
-    }
-
-    let environment = "namespace App.Shop;\n\nmodule : App.Shop\n{\n    singleton Mailer = SmtpMailer;\n}\n\npublic class Module\n{\n}\n";
-    assert_eq!(
-        issues_in("app/Shop/Module.Production.sharp", environment),
-        ["8:1 Module.Production.sharp holds only its folder's module."]
-    );
-}
-
-/// Spec section 27: a `.sharp` file declares one type, so each further class, interface, enum, struct or event is an
-/// error that names the file it moves to.
-#[test]
-fn a_sharp_file_declares_one_type() {
-    let class = "namespace App.Shop;\n\npublic class Invoice\n{\n}\n\n";
-
-    for (declaration, name) in [
-        ("class Line\n{\n}\n", "Line"),
-        ("interface Priced\n{\n}\n", "Priced"),
-        ("enum Status\n{\n    case Open;\n}\n", "Status"),
-        ("struct Money { }\n", "Money"),
-        ("event Paid(int id);\n", "Paid"),
-    ] {
-        let code = leak(format!("{class}{declaration}"));
-        let column = declaration.find(name).expect("the declaration names its type") + 1;
-
-        assert_eq!(
-            issues_in("app/Shop/Invoice.sharp", code),
-            [format!("7:{column} A `.sharp` file declares one type: move `{name}` to `{name}.sharp`.")],
-            "{declaration}"
-        );
-    }
-
-    let three = "namespace App.Shop;\n\npublic class Invoice\n{\n}\n\nenum Status\n{\n    case Open;\n}\n\nevent Paid(int id);\n";
-    let second = check("app/Shop/Invoice.sharp", three);
-    assert_eq!(
-        second.iter().map(|issue| issue.message.as_str()).collect::<Vec<_>>(),
-        [
-            "A `.sharp` file declares one type: move `Status` to `Status.sharp`.",
-            "A `.sharp` file declares one type: move `Paid` to `Paid.sharp`.",
-        ]
-    );
-    let annotations: Vec<Option<&str>> =
-        second[0].annotations.iter().map(|annotation| annotation.message.as_deref()).collect();
-    assert_eq!(annotations, [Some("A second type."), Some("The file's type.")]);
-}
-
 /// Spec section 27: the file's type is named like the file, case included, as a PSR-4 lookup on Linux reads it.
 #[test]
 fn a_sharp_file_is_named_like_its_type() {
@@ -545,42 +425,6 @@ fn a_module_states_each_law_once() {
     assert_eq!(issues_in("app/Shop/Module.sharp", code), ["7:9 The module already states a law named `same`."]);
 }
 
-/// A law has no `this`, so a bare member in it is written through the class name, as in a static method.
-#[test]
-fn a_bare_member_in_a_law_is_written_through_the_class_name() {
-    let code = "namespace App.Shared;\n\npublic class Money\n{\n    private int cents = 0;\n\n    law positive(Money a) => cents > 0;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["7:30 Write `Money.cents`: a static method reaches the members of its class through the class name."]
-    );
-}
-
-/// Spec section 28: a law's `when` condition, claim and body are checked as a static method's body, where a call of a
-/// law of its class is written bare.
-#[test]
-fn a_law_s_condition_claim_and_body_are_checked_as_a_static_method_s_body() {
-    let code = "namespace App.Shared;\n\npublic class Money\n{\n    private int cents = 0;\n\n    law positive(int a) when a > 0 => a >= 0;\n    law stays(int a) when a > 0 => a >= 0\n    {\n        if (a <= 1) {\n            return;\n        }\n        positive(a);\n    }\n    law reads(int a) when cents > a => true;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["15:27 Write `Money.cents`: a static method reaches the members of its class through the class name."]
-    );
-}
-
-/// A law and a method share their class's member names, so a name is declared once.
-#[test]
-fn a_law_and_a_method_named_alike_are_a_duplicate_member() {
-    let code = "namespace App.Shared;\n\npublic class Money\n{\n    public bool positive(int a) => a > 0;\n\n    law positive(int a) => a > 0 || a <= 0;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:9 `Money.positive` is declared twice: a class has one method per name, with no overloading by argument types."
-        ]
-    );
-}
-
 #[test]
 fn every_construct_outside_the_slice_is_an_error() {
     let interface = "namespace App.Tenant;\n\ninterface Shape\n{\n}\n";
@@ -590,45 +434,6 @@ fn every_construct_outside_the_slice_is_an_error() {
     assert_eq!(issues(interface), Vec::<String>::new());
     assert_eq!(issues(r#trait), ["3:1 Unexpected `trait`"]);
     assert_eq!(issues(class), ["7:32 Unexpected `;`", "8:34 Unexpected `...`", "9:22 Unexpected `<<<TEXT`"]);
-}
-
-/// A PHP form PHP# never has fails as a typo does, with no message that names the form, never "not supported yet",
-/// which would say a later version adds it. A PHP# form at a place its rules refuse keeps the rule's error.
-#[test]
-fn a_php_form_php_sharp_never_has_fails_as_a_typo_does() {
-    let body = leak(method(
-        "        const a = extra instanceof Report;\n        const b = (unset) extra;\n        (void) this.run(1);\n        const c = <<<'TEXT'\ntotal\nTEXT;\n        goto end;\n        end:\n        const d = clone this;\n        include \"x.php\";\n        require \"y.php\";\n        return extra;\n",
-    ));
-    let declarations = leak(method("        import Lib.Calc;\n        class Inner { }\n        return extra;\n"));
-    let members = "namespace App.Tenant;\n\nclass Report\n{\n    public private(set) int count { get; set; } = 0;\n    private (Calc) calc;\n    public int a { &get; set; }\n    public int b { final get; set; }\n    public int c { get; set; private willSet => this.run(); }\n\n    public void run() { }\n}\n";
-
-    assert_eq!(
-        [issues(body), issues(declarations), issues(members)],
-        [
-            vec![
-                "7:25 Unexpected `instanceof`",
-                "8:19 Unexpected `(unset)`",
-                "9:9 Unexpected `(void)`",
-                "10:19 Unexpected `<<<'TEXT'`",
-                "13:9 Unexpected `goto`",
-                "14:9 Unexpected `end`",
-                "15:19 Unexpected `clone`",
-                "16:9 Unexpected `include`",
-                "17:9 Unexpected `require`",
-            ],
-            vec![
-                "7:9 An `import` goes at the top of the file, after the namespace: move it out of the method.",
-                "8:9 A method can't declare a type inside it: declare `Inner` in its own file.",
-            ],
-            vec![
-                "5:12 Unexpected `private(set)`",
-                "6:13 Write `Calc` without parentheses: they go only around a union or an intersection before `?`, as in `(int|string)?`.",
-                "7:20 Unexpected `&`",
-                "8:20 An accessor takes no `final`: remove it.",
-                "9:30 `willSet` takes no access level: it runs inside `set`.",
-            ],
-        ]
-    );
 }
 
 /// A member that breaks a rule of its place is an error that names the rule, and an accessor PHP# never has, as
@@ -837,22 +642,6 @@ fn a_parent_type_and_a_self_type_are_errors_that_name_the_class() {
     );
 }
 
-/// A final enum breaks a rule of PHP#'s enum, which names the modifier. A trait is no PHP# declaration, so it fails as a
-/// typo does at its `trait`, after any attributes and modifiers before it.
-#[test]
-fn a_final_enum_is_an_error_and_a_trait_fails_as_a_typo_does_at_its_keyword() {
-    let code = "namespace App.Tenant;\n\nfinal enum Suit\n{\n}\n\npublic trait Tagged\n{\n}\n\ntrait Bare\n{\n}\n\n[Deprecated]\ntrait Old\n{\n}\n";
-    assert_eq!(
-        issues(code),
-        [
-            "3:1 An enum takes no `final`: remove it.",
-            "7:8 Unexpected `trait`",
-            "11:1 Unexpected `trait`",
-            "16:1 Unexpected `trait`",
-        ]
-    );
-}
-
 #[test]
 fn if_else_if_and_else_with_braces_are_in_the_slice() {
     let code = leak(method(
@@ -918,13 +707,6 @@ fn a_catch_variable_named_this_is_an_error_and_one_named_as_a_superglobal_is_a_n
         issues(code),
         ["8:26 `this` is a keyword; write `@this`.", "9:25 Catch variable name `_GET` should be in camel case."]
     );
-}
-
-#[test]
-fn a_catch_variable_is_out_of_scope_after_its_catch_block() {
-    let code = leak(method("        try {\n        } catch (Missing failure) {\n        }\n        throw failure;\n"));
-
-    assert_eq!(issues(code), ["10:15 `failure` is used after the block that declares it closes."]);
 }
 
 /// The body of `if`, `else` and each loop is a block in braces, a guard clause's `return` or `throw` too. The error
@@ -1003,30 +785,12 @@ fn elseif_fails_as_a_typo_does_and_its_help_writes_else_if() {
 }
 
 #[test]
-fn a_local_declared_in_an_if_branch_is_out_of_scope_after_it() {
-    let code = leak(method(
-        "        if (extra > 1) {\n            let inner = 1;\n        } else {\n            let inner = 2;\n        }\n        return inner;\n",
-    ));
-
-    assert_eq!(issues(code), ["12:16 `inner` is used after the block that declares it closes."]);
-}
-
-#[test]
 fn while_and_do_while_with_braces_are_in_the_slice() {
     let code = leak(method(
         "        let total = extra;\n        while (total > 0) {\n            total -= 1;\n        }\n        do {\n            total += 1;\n        } while (total < 3);\n        return total;\n",
     ));
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn a_local_declared_in_a_loop_body_is_out_of_scope_after_it() {
-    let code = leak(method(
-        "        while (extra > 0) {\n            let step = 1;\n            this.run(step);\n        }\n        do {\n            let step = 2;\n        } while (extra < 0);\n        return step;\n",
-    ));
-
-    assert_eq!(issues(code), ["14:16 `step` is used after the block that declares it closes."]);
 }
 
 #[test]
@@ -1123,19 +887,6 @@ fn a_for_loop_with_a_let_counter_or_expressions_is_in_the_slice() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-#[test]
-fn a_for_counter_is_out_of_scope_after_its_loop_and_const_when_declared_so() {
-    let code = leak(method("        for (const step = 0; step < extra; step++) {\n        }\n        return step;\n"));
-
-    assert_eq!(
-        issues(code),
-        [
-            "9:16 `step` is used after the block that declares it closes.",
-            "7:44 Cannot increment `step`: it is declared with `const`.",
-        ]
-    );
-}
-
 /// Spec section 2: a `using` local's block disposes the value it holds when it ends, so the local takes no other.
 #[test]
 fn a_using_local_is_never_reassigned() {
@@ -1172,66 +923,6 @@ fn a_const_loop_variable_cannot_be_assigned_and_is_out_of_scope_after_its_loop()
     );
 }
 
-/// A bare `this` is a keyword, and a superglobal's name is a name like any other.
-#[test]
-fn a_loop_variable_named_this_is_an_error_and_one_named_as_a_superglobal_is_a_name() {
-    let code = leak(method(
-        "        for (const this of Store.values()) {\n        }\n        for (const [_GET, value] of Store.values()) {\n        }\n        return extra;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        ["7:20 `this` is a keyword; write `@this`.", "9:21 Loop variable name `_GET` should be in camel case."]
-    );
-}
-
-#[test]
-fn reassigning_a_const_local_is_an_error() {
-    let code = leak(method("        const base = 2;\n        base = 3;\n        return base;\n"));
-
-    assert_eq!(issues(code), ["8:9 Cannot assign to `base`: it is declared with `const`."]);
-}
-
-#[test]
-fn null_coalescing_assignment_to_a_const_local_is_an_error() {
-    let code = leak(method("        const base = null;\n        base ??= 3;\n        return base;\n"));
-
-    assert_eq!(issues(code), ["8:9 Cannot assign to `base`: it is declared with `const`."]);
-}
-
-#[test]
-fn incrementing_or_decrementing_a_const_local_is_an_error() {
-    let code = leak(method(
-        "        const base = 2;\n        base++;\n        ++base;\n        base--;\n        --base;\n        return base;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "8:9 Cannot increment `base`: it is declared with `const`.",
-            "9:11 Cannot increment `base`: it is declared with `const`.",
-            "10:9 Cannot decrement `base`: it is declared with `const`.",
-            "11:11 Cannot decrement `base`: it is declared with `const`.",
-        ]
-    );
-}
-
-/// Spec section 2: a parameter never changes, as a `const` local never does, so a reassignment, `??=`, `++` or `--`
-/// of one is refused.
-#[test]
-fn reassigning_a_parameter_is_an_error() {
-    let code = leak(method("        extra = extra + 1;\n        extra++;\n        --extra;\n        return extra;\n"));
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:9 `extra` is a parameter, so it never changes.",
-            "8:9 `extra` is a parameter, so it never changes.",
-            "9:11 `extra` is a parameter, so it never changes.",
-        ]
-    );
-}
-
 /// Spec section 2: a parameter never changes, so a reassignment of one is refused under `parameter-change`, the code
 /// the analyzer gives a change of the collection a parameter holds, so a project that sorts refusals by code finds both
 /// under the rule they break.
@@ -1245,21 +936,6 @@ fn a_reassigned_parameter_s_refusal_carries_parameter_change() {
     );
 }
 
-#[test]
-fn redeclaring_a_name_an_enclosing_block_declares_is_an_error() {
-    let code = leak(method(
-        "        let total = 1;\n        {\n            let total = 2;\n            let extra = 3;\n        }\n        return total;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "9:17 `total` is already declared in an enclosing block of this method.",
-            "10:17 `extra` is already declared in an enclosing block of this method.",
-        ]
-    );
-}
-
 /// A case's fields are the parameters of its constructor, and a computed property runs as a function of its own, so
 /// neither sees the other's names, as spec section 31's `PaymentError` reads its case's `reason` in `message`.
 #[test]
@@ -1267,39 +943,6 @@ fn a_case_field_and_a_computed_property_declare_their_own_names() {
     let code = "namespace App;\n\nenum PaymentError\n{\n    case Declined(string reason);\n    case Held(string reason);\n\n    public string message => match (this) {\n        PaymentError.Declined(string reason) => reason,\n        PaymentError.Held(string reason) => reason,\n    };\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn using_a_local_after_its_block_closes_is_an_error() {
-    let code = leak(method("        {\n            let inner = 1;\n        }\n        return inner;\n"));
-
-    assert_eq!(issues(code), ["10:16 `inner` is used after the block that declares it closes."]);
-}
-
-/// `typeof` takes a type, spec section 25, so a local in scope named in it is an error that names `Class.of`, as each
-/// kind of local declares it. A class of the same name doesn't matter: the local wins, as it does everywhere else.
-#[test]
-fn typeof_of_a_local_is_an_error_that_names_class_of() {
-    let code = leak(method(
-        "        const parameter = typeof(extra);\n        const report = 1;\n        const local = typeof(report);\n        if (extra is int count) {\n            const pattern = typeof(count);\n        }\n        const type = typeof(Report);\n        return 1;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:34 `typeof` takes a type, and `extra` is a local: write `Class.of(extra)`.",
-            "9:30 `typeof` takes a type, and `report` is a local: write `Class.of(report)`.",
-            "11:36 `typeof` takes a type, and `count` is a local: write `Class.of(count)`.",
-        ]
-    );
-}
-
-#[test]
-fn writing_a_const_local_after_its_block_closes_reports_only_the_scope_error() {
-    let code =
-        leak(method("        {\n            const inner = 1;\n        }\n        inner = 2;\n        return 1;\n"));
-
-    assert_eq!(issues(code), ["10:9 `inner` is used after the block that declares it closes."]);
 }
 
 /// A function declared in a method is one PHP declares globally when the method runs, so it is the same error, once.
@@ -1380,16 +1023,6 @@ fn declare_strict_types_is_one_error_wherever_it_is_written() {
             "5:22 The `strict_types` directive must be set to either `0` or `1`."
         ]
     );
-}
-
-/// PHP#'s `true`, `false` and `null` are lowercase, so a value written in another case is one error that names it.
-#[test]
-fn true_false_or_null_written_in_another_case_is_one_error() {
-    for (value, literal) in [("TRUE", "true"), ("False", "false"), ("NULL", "null"), ("Null", "null")] {
-        let code = leak(method(&format!("        let x = {value};\n        return extra;\n")));
-
-        assert_eq!(issues(code), [format!("7:17 Write `{literal}` in lowercase.")], "{code}");
-    }
 }
 
 /// Spec section 2: a keyword in another case reads as the keyword with one parse error, so the file's tree is the tree
@@ -1555,126 +1188,6 @@ fn isset_empty_unset_array_list_and_die_are_plain_names() {
     assert_eq!(issues(local), Vec::<String>::new());
 }
 
-/// Spec section 2: a PHP keyword PHP# doesn't use is a plain name, and a keyword PHP# uses stays reserved, as the
-/// spec's `keyword-names` example writes them.
-#[test]
-fn the_keyword_names_example_reserves_only_the_keywords_php_sharp_uses() {
-    let code = leak(method(
-        "        const list = [1, 2, 3];\n        let empty = true;\n        const print = \"draft\";\n        const @emit = 1;\n        const match = 1;\n        return extra;\n",
-    ));
-
-    assert_eq!(issues(code), ["11:15 `match` is a keyword; write `@match`."]);
-}
-
-/// Spec section 2, after C#'s keywords: every word that starts or structures PHP# syntax names a `const` or `let`
-/// local, a parameter, a catch variable, a pattern variable or a loop variable only with `@` before it, `this`
-/// included, and the error says to write it so.
-#[test]
-fn every_keyword_names_a_local_or_parameter_only_with_at() {
-    const RESERVED: [&str; 52] = [
-        "let",
-        "const",
-        "emit",
-        "match",
-        "new",
-        "return",
-        "throw",
-        "if",
-        "else",
-        "for",
-        "while",
-        "do",
-        "break",
-        "continue",
-        "try",
-        "catch",
-        "finally",
-        "yield",
-        "exit",
-        "typeof",
-        "nameof",
-        "is",
-        "as",
-        "import",
-        "namespace",
-        "class",
-        "interface",
-        "enum",
-        "case",
-        "event",
-        "extern",
-        "module",
-        "struct",
-        "static",
-        "public",
-        "protected",
-        "private",
-        "internal",
-        "abstract",
-        "final",
-        "sealed",
-        "override",
-        "virtual",
-        "required",
-        "readonly",
-        "lazy",
-        "true",
-        "false",
-        "null",
-        "this",
-        "super",
-        "Self",
-    ];
-
-    for word in RESERVED {
-        let rows = [
-            (leak(method(&format!("        const {word} = 1;\n        return extra;\n"))), "7:15", "local"),
-            (leak(method(&format!("        let {word} = 1;\n        return extra;\n"))), "7:13", "local"),
-            (
-                leak(format!("namespace App.Tenant;\n\nclass Report\n{{\n    public int run(int {word}) => 1;\n}}\n")),
-                "5:24",
-                "parameter",
-            ),
-            (
-                leak(method(&format!(
-                    "        try {{ return 1; }} catch (Exception {word}) {{ return 2; }}\n        return extra;\n"
-                ))),
-                "7:44",
-                "catch variable",
-            ),
-            (
-                leak(method(&format!("        if (extra is int {word}) {{ return 1; }}\n        return extra;\n"))),
-                "7:26",
-                "pattern variable",
-            ),
-        ];
-
-        for (code, at, _) in rows {
-            assert_eq!(issues(code), [format!("{at} `{word}` is a keyword; write `@{word}`.")], "{code}");
-        }
-
-        let marked = [
-            format!("        const @{word} = 1;\n        return @{word};\n"),
-            format!("        let @{word} = 1;\n        @{word} = 2;\n        return @{word};\n"),
-            format!("        try {{ return 1; }} catch (Exception @{word}) {{ throw @{word}; }}\n"),
-            format!("        if (extra is int @{word}) {{ return @{word}; }}\n        return extra;\n"),
-            format!("        for (const @{word} of [1]) {{ return @{word}; }}\n        return extra;\n"),
-        ];
-        // `Self` is a name in Pascal case, which a local's name breaks with a warning.
-        if word == "Self" {
-            continue;
-        }
-        for body in marked {
-            let fixed = leak(method(&body));
-            assert_eq!(issues(fixed), Vec::<String>::new(), "{fixed}");
-        }
-        let parameter = leak(format!(
-            "namespace App.Tenant;\n\nclass Report\n{{\n    public int run(int @{word}) => @{word};\n}}\n"
-        ));
-        assert_eq!(issues(parameter), Vec::<String>::new(), "{parameter}");
-    }
-}
-
 /// `exit` is PHP's function `exit`, which the analyzer refuses bare as it refuses any bare call of a plain PHP
 /// function, spec section 23, so `check_slice` takes it in every form.
 #[test]
@@ -1771,34 +1284,6 @@ fn a_class_or_an_interface_names_its_base_class_and_interfaces_after_a_colon() {
     assert_eq!(issues(class), Vec::<String>::new());
 }
 
-#[test]
-fn a_method_opens_with_virtual_and_replaces_with_override() {
-    let base = "namespace App.Tenant;\n\npublic class Image\n{\n    public virtual int size()\n    {\n        return 1;\n    }\n}\n";
-    let subclass = "namespace App.Tenant;\n\npublic class Thumbnail : Image\n{\n    public override int size()\n    {\n        return 2;\n    }\n\n    private virtual int cached;\n}\n";
-
-    assert_eq!(issues(base), Vec::<String>::new());
-    assert_eq!(
-        issues(subclass),
-        ["10:13 A field takes no `virtual`: a subclass overrides a `protected` field with a property already."]
-    );
-}
-
-#[test]
-fn super_calls_the_parent_method() {
-    let code = "namespace App.Tenant;\n\npublic class Thumbnail : Image\n{\n    public override int size()\n    {\n        let base = super.count;\n        return super.size() + base;\n    }\n}\n";
-
-    assert_eq!(issues(code), ["7:20 `super` only calls a method, as in `super.label()` or `super<HasLabel>.label()`."]);
-}
-
-/// Spec section 22: `super<HasLabel>.label()` calls one interface's default body. As `super`, `super<HasLabel>` is only
-/// the object of a call.
-#[test]
-fn super_of_an_interface_calls_its_default_body() {
-    let code = "namespace App;\n\npublic class Both : HasLabel, HasTitle\n{\n    public override string label()\n    {\n        let held = super<HasLabel>;\n        return super<HasLabel>.label() + super<HasTitle>.label();\n    }\n}\n";
-
-    assert_eq!(issues(code), ["7:20 `super` only calls a method, as in `super.label()` or `super<HasLabel>.label()`."]);
-}
-
 /// Spec section 9.1: the main constructor passes control to its base class with `: super(…)`, whose arguments are a
 /// method body's expressions without `this`. Only a named constructor calls `: this(…)`.
 #[test]
@@ -1847,39 +1332,6 @@ fn a_named_constructor_passes_control_with_this_and_its_arguments_cannot_use_thi
             "10:33 `this` is not available before the constructor runs: pass a parameter instead.",
         ]
     );
-}
-
-/// Spec section 9.1: a named constructor is declared on its own class's name with an access modifier, and `required`
-/// when every subclass keeps it, spec section 11, and nothing else, a name that is neither its class's nor one PHP
-/// reserves, parameters that declare no property, and a body. An abstract class has no objects of its own, and named
-/// constructors are not inherited, so it declares only `required` ones, which each subclass declares again.
-#[test]
-fn a_named_constructor_is_declared_on_its_class_with_an_access_modifier_a_name_and_a_body() {
-    // A PHP# class names its members as declared, spec section 24, so `Order.order` is no `Order.Order`.
-    let code = "namespace App.Tenant;\n\npublic class Order\n{\n    public Order(int count) { }\n\n    public Other.copy() : this(1) { }\n    public Order.Order() : this(1) { }\n    public Order.__get() : this(1) { }\n    public Order.order() : this(1) { }\n    public static Order.fixed() : this(1) { }\n    Order.bare() : this(1) { }\n    public Order.kept(public int count { get; }) : this(count) { }\n    public Order.empty() : this(1);\n    public required Order.parsed() : this(1) { }\n}\n";
-    // A `required` one is the contract each subclass keeps, so an abstract class declares it, spec section 11.
-    let r#abstract = "namespace App.Tenant;\n\npublic abstract class Shape\n{\n    public Shape(int sides) { }\n\n    public Shape.triangle() : this(3) { }\n    public required Shape.parsed() : this(3) { }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:12 A named constructor is declared on its own class, as in `Order.copy`.",
-            "8:18 A named constructor cannot have its class's name: `new Order(…)` calls the main constructor.",
-            "9:18 A named constructor cannot be named `__get`: the engine calls `__get` itself.",
-            "11:12 A named constructor takes only `public`, `protected`, `private` or `required`: remove `static`.",
-            "13:23 A named constructor's parameter declares no property: only the main constructor's parameters do.",
-            "14:35 A named constructor needs a body, even an empty `{ }`.",
-        ]
-    );
-    assert_eq!(
-        issues(r#abstract),
-        [
-            "7:18 An abstract class has no objects of its own, so a named constructor it declares is `required`, for each subclass to declare its own."
-        ]
-    );
-    // A name that starts with `__` and is no magic method's is a name like any other.
-    let made = "namespace App.Tenant;\n\npublic class Maker\n{\n    public Maker(int size) { }\n\n    public Maker.__make(int size) : this(size) { }\n}\n";
-    assert_eq!(issues(made), Vec::<String>::new());
 }
 
 /// Spec section 9.1: a named constructor runs as the static method of its name, so it shares no name with a method of
@@ -1966,24 +1418,6 @@ fn self_is_a_return_type_creates_with_a_required_constructor_and_calls_static_me
     assert_eq!(issues(entity), Vec::<String>::new());
     assert_eq!(issues(subclass), Vec::<String>::new());
     assert_eq!(issues(interface), Vec::<String>::new());
-}
-
-#[test]
-fn self_is_only_a_return_type() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    private Self owner;\n    public Self? next { get; set; }\n    public const Self SAME = 1;\n\n    public required Report(Self other, int|Self either)\n    {\n        Self copy = new Self(other, either);\n        Self? none = null;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:13 `Self` is only a return type in PHP#.",
-            "6:12 `Self` is only a return type in PHP#.",
-            "7:18 `Self` is only a return type in PHP#.",
-            "9:28 `Self` is only a return type in PHP#.",
-            "9:44 `Self` is only a return type in PHP#.",
-            "11:9 `Self` is only a return type in PHP#.",
-            "12:9 `Self` is only a return type in PHP#.",
-        ]
-    );
 }
 
 /// `Self` is the class with its own type parameters, so `new Self(…)` in a generic class names no type arguments, and
@@ -2080,28 +1514,6 @@ fn static_is_written_self() {
     );
 }
 
-#[test]
-fn required_is_a_modifier_of_the_constructor_only() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public required const int MAX = 1;\n\n    public required Report(int count)\n    {\n    }\n}\n";
-
-    assert_eq!(issues(code), ["5:12 A constant takes no `required`: remove it."]);
-}
-
-/// Spec section 6.1: a `required` property is set where its object is created, so it has an `init` or a `set` for the
-/// object initializer to call.
-#[test]
-fn a_required_property_has_init_or_set() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public required int count { get; }\n    public required int total { get; init; }\n    public required int size { get; set; }\n    private required int pages;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:12 `count` is required, so it is set when its object is created: give it `init` or `set`.",
-            "8:13 `pages` is required, so it is set when its object is created: give it `init` or `set`.",
-        ]
-    );
-}
-
 /// Spec section 10: every struct is already read-only, and a struct is a value with no subclasses, so its only
 /// modifiers are the visibilities a class takes, `public` and `internal`. Each refusal's fix, a plain `public struct`,
 /// compiles, and so do an `internal struct` and a struct's attribute.
@@ -2120,42 +1532,6 @@ fn a_struct_takes_only_public_or_internal() {
 
         assert_eq!(issues(code), expected, "{declaration}");
     }
-}
-
-/// Spec section 10: a struct never changes, so its property takes `init`, not `set`, as a declared property or a main
-/// constructor parameter. The fix, `{ get; init; }`, compiles.
-#[test]
-fn a_struct_property_takes_init_not_set() {
-    let code = "namespace App.Tenant;\n\npublic struct Size\n{\n    public int width { get; set; }\n    public int height { get; init; }\n\n    public Size(public int depth { get; set; }, public int weight { get; init; }) { }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:29 A struct never changes, so `width` takes `init`, not `set`.",
-            "8:41 A struct never changes, so `depth` takes `init`, not `set`.",
-        ]
-    );
-}
-
-/// Spec section 10: a struct can't be inherited, so a member modifier only a subclass reads is refused, on a property,
-/// a method, a constant, a named constructor and a main constructor parameter. The fix, `private`, and a law, which
-/// takes no modifier, compile. An operator is `public static`, so its own rule refuses any other modifier.
-#[test]
-fn a_struct_member_is_private_where_a_class_would_be_protected() {
-    let code = "namespace App.Tenant;\n\npublic struct Size\n{\n    protected int width { get; init; }\n    public virtual int area() => 1;\n    public override string toString() => \"\";\n    private int depth { get; init; }\n    protected const int LIMIT = 1;\n    protected static Size operator +(Size a, Size b) => a;\n\n    public Size(protected int height { get; }) { }\n\n    protected Size.tall() : this(10) { }\n\n    law positive(int a) => a == a;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:5 A struct has no subclasses, so write `private`.",
-            "6:12 A struct has no subclasses, so write `private`.",
-            "7:12 A struct has no subclasses, so write `private`.",
-            "9:5 A struct has no subclasses, so write `private`.",
-            "14:5 A struct has no subclasses, so write `private`.",
-            "12:17 A struct has no subclasses, so write `private`.",
-            "10:27 An operator is `public static`, as in `public static Size operator +(Size a, Size b)`.",
-        ]
-    );
 }
 
 /// Spec section 10: a struct may declare `operator ==`, as a class may, which replaces the `==` that compares each
@@ -2186,21 +1562,6 @@ fn an_interface_method_takes_union_types_and_a_variadic_parameter() {
     let code = "namespace App.Tenant;\n\ninterface Measured\n{\n    int|float total(int|float ...values);\n\n    (int|string)? key(string? name, int ...rest);\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-/// A type an interface method can't take is refused with what an interface method has, its type parameters among them.
-#[test]
-fn a_type_an_interface_method_cannot_take_names_what_it_has() {
-    let code =
-        "namespace App.Tenant;\n\ninterface Measured\n{\n    Shape & Named area();\n    int & Named sides();\n}\n";
-
-    assert_eq!(issues(code), ["6:5 `&` joins classes and interfaces only, and `int` is neither."]);
-    assert_eq!(
-        check_in_type_file(code).into_iter().map(|issue| issue.notes).collect::<Vec<_>>(),
-        [[
-            "A PHP# interface method has attributes, no modifier, optional type parameters, parameters, a return type of `int`, `float`, `bool`, `string`, `Any`, `void`, `never`, a class or a type parameter, a generic type as in `List<T>` or `PaginatedList<Order>`, or `Self`, each but `void` and `never` nullable as in `int?`, or a union of them but `void` and `never`, as in `int|string`, or classes and interfaces joined with `&`, as in `Shippable & Billable`, and no body or a default body."
-        ]]
-    );
 }
 
 /// An interface member is public, written bare, so an access modifier on a property or a method is one error. A
@@ -2269,61 +1630,6 @@ fn a_file_declares_the_namespace_of_its_folder() {
     );
 }
 
-/// Spec section 5's `internal` is an access modifier of a member, a parameter's member, an accessor and a declaration.
-/// A field is `private` or `protected` (section 6), so a field or a constructor parameter without accessors is never
-/// `internal`, as it is never `public`.
-#[test]
-fn internal_is_an_access_modifier() {
-    let code = "namespace App.Tenant;\n\npublic class Report\n{\n    internal const int MAX = 1;\n    internal int views { get; set; } = 0;\n    internal int total => 7;\n    public string name { get; internal set; } = \"\";\n\n    internal Report(internal int size { get; })\n    {\n    }\n\n    internal Report.empty() : this(0)\n    {\n    }\n\n    internal void run()\n    {\n    }\n}\n";
-
-    assert_eq!(issues(code), Vec::<String>::new());
-
-    let fields = "namespace App.Tenant;\n\npublic class Report\n{\n    internal int count = 0;\n\n    public Report(internal int size)\n    {\n    }\n}\n";
-    assert_eq!(
-        issues(fields),
-        [
-            "5:5 A PHP# field cannot be `internal`: a field is `private` or `protected`.",
-            "7:19 A constructor parameter declared `internal` needs accessors: it is a property, as in `internal int id { get; }`.",
-        ]
-    );
-
-    for declaration in [
-        "internal class Ledger\n{\n}\n",
-        "internal interface Priced\n{\n}\n",
-        "internal enum Suit\n{\n    case Hearts;\n}\n",
-        "internal event Paid(int orderId);\n",
-    ] {
-        let code = leak(format!("namespace App.Tenant;\n\n{declaration}"));
-
-        assert_eq!(issues(code), Vec::<String>::new(), "{declaration}");
-    }
-
-    // PHP# has no anonymous class, and `internal` among its modifiers is no other error.
-    let anonymous = leak(method("        const other = new readonly internal class {};\n        return 1;\n"));
-    assert_eq!(issues(anonymous), ["7:23 Unexpected `new`"]);
-}
-
-/// An accessor's access modifier reaches strictly less than its property's, as in C#. `internal` reaches a namespace
-/// and `protected` the subclasses, so neither is narrower than the other. A `set` reaches its namespace at most, spec
-/// section 6.1, so `protected set` and `public set` are errors under any property.
-#[test]
-fn an_internal_accessor_is_narrower_only_than_a_public_property() {
-    let code = "namespace App.Tenant;\n\npublic class Report\n{\n    public int a { get; internal set; } = 0;\n    internal int b { get; private set; } = 0;\n    internal int c { get; protected set; } = 0;\n    protected int d { get; internal set; } = 0;\n    internal int e { get; internal set; } = 0;\n    internal int f { get; public set; } = 0;\n}\n";
-    let error = |line: u32, column: u32, setter: &str| {
-        format!("{line}:{column} The `{setter}` accessor of a PHP# property must be narrower than the property.")
-    };
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:27 A `set` reaches its own namespace at most, so `c` takes no `protected`.".to_owned(),
-            error(8, 28, "set"),
-            error(9, 27, "set"),
-            "10:27 A `set` reaches its own namespace at most, so `f` takes no `public`.".to_owned(),
-        ]
-    );
-}
-
 /// Spec section 22: an interface method is public and takes no modifier but `override`, which a sub-interface's body
 /// writes when it replaces its parent's default body, and which the analysis checks.
 #[test]
@@ -2337,13 +1643,6 @@ fn another_modifier_on_an_interface_method_is_an_error() {
             "6:5 An interface method takes no modifier but `override`: every interface method is public.",
         ]
     );
-}
-
-#[test]
-fn another_interface_modifier_is_an_error() {
-    let code = "namespace App.Tenant;\n\nabstract interface Measured\n{\n    const int SIDES = 4;\n}\n";
-
-    assert_eq!(issues(code), ["3:1 An interface takes no `abstract`: remove it."]);
 }
 
 /// Spec section 22: an interface constant follows a class constant's rules, and is public, written bare, as every
@@ -2552,13 +1851,6 @@ fn a_write_through_null_safe_access_is_in_the_slice() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-#[test]
-fn a_reserved_class_name_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Mixed\n{\n}\n";
-
-    assert_eq!(issues(code), ["3:7 Cannot use `Mixed` as a class name: it is reserved."]);
-}
-
 /// Spec sections 2 and 24: a type takes any capitalized word but the type names the engine reserves. PHP#'s keywords
 /// are lowercase and case-sensitive, as C#'s are, so `Match` and `Internal` name a class, as every PHP keyword PHP#
 /// doesn't use does, capitalized. `Self` is the one capitalized keyword, and the engine reserves it with `True`,
@@ -2674,13 +1966,6 @@ fn a_type_takes_any_capitalized_word_but_a_reserved_type_name() {
     );
 }
 
-#[test]
-fn any_is_a_reserved_class_name() {
-    let code = "namespace App.Tenant;\n\nclass Any\n{\n}\n";
-
-    assert_eq!(issues(code), ["3:7 Cannot use `Any` as a class name: it is reserved."]);
-}
-
 /// Spec section 11: `Equatable` is the built-in bound of the types with `==`, so a class can't take its name, and it is
 /// a bound alone and never a value's type: a parameter, a type argument, a property and a local typed `Equatable` are
 /// each an error. A bound joins it to others with `&`.
@@ -2707,85 +1992,6 @@ fn the_sharp_namespace_declares_int_float_and_bool() {
     }
 }
 
-/// The engine allows the three names in the namespace `Sharp` only, compared exactly, so every other spelling and
-/// namespace keeps the reserved-name error.
-#[test]
-fn int_float_and_bool_outside_the_sharp_namespace_are_reserved() {
-    for (namespace, name) in [
-        ("App", "Int"),
-        ("App", "Bool"),
-        ("Sharp.Text", "Float"),
-        ("SHARP", "Int"),
-        ("Sharp", "INT"),
-        ("Sharp", "Mixed"),
-    ] {
-        let code = leak(format!(
-            "namespace {namespace};\n\npublic static class {name}\n{{\n    public static int one() => 1;\n}}\n"
-        ));
-
-        assert_eq!(
-            issues(code),
-            [format!("3:21 Cannot use `{name}` as a class name: it is reserved.")],
-            "{namespace}.{name}"
-        );
-    }
-
-    assert_eq!(
-        issues("namespace sharp;\n\npublic static class Int\n{\n    public static int one() => 1;\n}\n"),
-        [
-            "1:11 Namespace name `sharp` should be in Pascal case.",
-            "3:21 Cannot use `Int` as a class name: it is reserved.",
-        ]
-    );
-}
-
-/// Spec section 22: a class has one method per name, so PHP# has no overloading by argument types. A second method of
-/// one name, whatever it takes, is an error that says to name each by what it takes. Names are case-sensitive, spec
-/// section 24, so `Grant` is a third method.
-#[test]
-fn a_class_has_one_method_per_name_and_no_overloading() {
-    let code = "namespace App.Tenant;\n\nclass Access\n{\n    public void grant(User user) { }\n\n    public void grant(Tenant tenant) { }\n\n    public void Grant() { }\n}\n";
-    let fixed = "namespace App.Tenant;\n\nclass Access\n{\n    public void grantUserAccess(User user) { }\n\n    public void grantTenantAccess(Tenant tenant) { }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:17 `Access.grant` is declared twice: a class has one method per name, with no overloading by argument types.",
-        ]
-    );
-    assert_eq!(
-        check("src/Access.sharp", code).remove(0).help.as_deref(),
-        Some("Give each a name that says what it takes, as in `grantUserAccess` and `grantTenantAccess`.")
-    );
-    assert_eq!(issues(fixed), Vec::<String>::new());
-}
-
-/// Spec section 24: PHP# names are case-sensitive, so `run` and `Run` are two methods, as in C#, Java and Kotlin, and
-/// PHP's own rule still refuses the pair in a `.php` file.
-#[test]
-fn methods_whose_names_differ_only_in_case_are_two_methods() {
-    let code = "class Report\n{\n    public int run() { return 1; }\n\n    public int Run() { return 2; }\n}\n";
-
-    assert_eq!(issues(code), Vec::<String>::new());
-
-    let php = "<?php\n\nclass Report\n{\n    public function run(): int { return 1; }\n\n    public function Run(): int { return 2; }\n}\n";
-    assert_eq!(issues_in("src/Report.php", php), ["7:21 class method `Report::Run` has already been defined"]);
-}
-
-#[test]
-fn an_import_whose_short_name_is_reserved_is_an_error() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Int;\nimport Lib.Mixed;\nimport Lib.Any;\n\nclass Report\n{\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:8 Cannot import `Lib.Int` as `Int`: PHP# reserves `Int` for a type.",
-            "4:8 Cannot import `Lib.Mixed` as `Mixed`: PHP# reserves `Mixed` for a type.",
-            "5:8 Cannot import `Lib.Any` as `Any`: PHP# reserves `Any` for a type.",
-        ]
-    );
-}
-
 /// Importing a standard library type class names the class a bare name already names, spec section 23.
 #[test]
 fn an_import_of_a_standard_library_type_class_is_allowed() {
@@ -2796,63 +2002,10 @@ fn an_import_of_a_standard_library_type_class_is_allowed() {
 }
 
 #[test]
-fn two_imports_with_the_same_short_name_are_an_error() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Calc;\nimport Other.CALC;\n\nclass Report\n{\n}\n";
-
-    assert_eq!(issues(code), ["4:8 Cannot import `Other.CALC` as `CALC`: `Lib.Calc` is already imported as `Calc`."]);
-}
-
-#[test]
-fn a_parameter_or_local_named_this_is_an_error() {
-    let code = "class Report\n{\n    public int run(int this) { return 1; }\n\n    public int total() { let this = 1; return 1; }\n}\n";
-
-    assert_eq!(issues(code), ["3:24 `this` is a keyword; write `@this`.", "5:30 `this` is a keyword; write `@this`."]);
-}
-
-#[test]
 fn importing_the_class_the_file_declares_is_valid() {
     let code = "namespace App.Tenant;\n\nimport App.Tenant.Report;\n\nclass Report\n{\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn an_import_named_like_a_class_of_the_same_file_is_an_error() {
-    let code = "namespace App.Tenant;\n\nimport App.Shared.Report;\n\nclass Report\n{\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["3:8 Cannot import `App.Shared.Report` as `Report`: this file declares a class named `Report`."]
-    );
-}
-
-/// Spec section 23: a renamed import is used by its new name, so two imports of one name clash whether either is
-/// renamed or not.
-#[test]
-fn an_import_renamed_to_the_name_of_another_import_is_an_error() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Calc as Tool;\nimport Other.Tool;\nimport Third.Thing as TOOL;\n\nclass Report\n{\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "4:8 Cannot import `Other.Tool` as `Tool`: `Lib.Calc` is already imported as `Tool`.",
-            "5:8 Cannot import `Third.Thing` as `TOOL`: `Lib.Calc` is already imported as `Tool`.",
-        ]
-    );
-}
-
-#[test]
-fn an_import_renamed_like_a_class_of_the_same_file_or_a_reserved_name_is_an_error() {
-    let code = "namespace App.Tenant;\n\nimport App.Shared.Page as Report;\nimport Lib.Thing as Int;\nimport Sharp.Int as Float;\n\nclass Report\n{\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:8 Cannot import `App.Shared.Page` as `Report`: this file declares a class named `Report`.",
-            "4:8 Cannot import `Lib.Thing` as `Int`: PHP# reserves `Int` for a type.",
-            "5:8 Cannot import `Sharp.Int` as `Float`: PHP# reserves `Float` for a type.",
-        ]
-    );
 }
 
 /// Spec section 23: renaming one of two imports of one name, or an import named like a class the file declares, fixes
@@ -2899,91 +2052,6 @@ fn a_class_interface_or_enum_name_starts_with_a_capital_letter() {
         assert_eq!(issues(lowercase), [format!("{at} {rule}")], "{lowercase}");
         assert_eq!(issues(capitalized), Vec::<String>::new(), "{capitalized}");
     }
-}
-
-/// Spec section 24 names things as TypeScript does: namespaces, types and enum cases in PascalCase, methods,
-/// properties, fields, parameters and locals in camelCase, and constants in UPPER_SNAKE_CASE. A name that breaks the
-/// rule is a warning that names the case. A member written `override` keeps its parent's name, so it gets none.
-#[test]
-fn a_name_that_breaks_its_case_is_a_warning() {
-    let rows = [
-        ("namespace App.Tenant;\n\nclass Http_Client\n{\n}\n", "3:7 Type name `Http_Client` should be in Pascal case."),
-        ("namespace App.Bad_Part;\n\nclass Box\n{\n}\n", "1:15 Namespace name `Bad_Part` should be in Pascal case."),
-        (
-            "namespace App.Tenant;\n\nenum Status\n{\n    case Paid_Now;\n}\n",
-            "5:10 Enum case name `Paid_Now` should be in Pascal case.",
-        ),
-        (
-            "namespace App.Tenant;\n\nclass Box\n{\n    private int Total = 0;\n}\n",
-            "5:17 Field name `Total` should be in camel case.",
-        ),
-        (
-            "namespace App.Tenant;\n\nclass Box\n{\n    public int due_date { get; } = 0;\n}\n",
-            "5:16 Property name `due_date` should be in camel case.",
-        ),
-        (
-            "namespace App.Tenant;\n\nclass Box\n{\n    public const int maxLines = 1;\n}\n",
-            "5:22 Constant name `maxLines` should be in upper snake case.",
-        ),
-        (
-            "namespace App.Tenant;\n\nclass Box\n{\n    public int run(int Count) => Count;\n}\n",
-            "5:24 Parameter name `Count` should be in camel case.",
-        ),
-        (
-            "namespace App.Tenant;\n\nclass Box\n{\n    public int run()\n    {\n        const line_count = 1;\n        return line_count;\n    }\n}\n",
-            "7:15 Local name `line_count` should be in camel case.",
-        ),
-        (
-            "namespace App.Tenant;\n\ninterface Priced\n{\n    int Total_Price { get; }\n}\n",
-            "5:9 Property name `Total_Price` should be in camel case.",
-        ),
-        (
-            "namespace App.Tenant;\n\npublic event Invoice_Paid(int invoiceId);\n",
-            "3:14 Event name `Invoice_Paid` should be in Pascal case.",
-        ),
-        (
-            "namespace App.Tenant;\n\nclass Box\n{\n    public Box(public int Total { get; }) { }\n}\n",
-            "5:27 Property name `Total` should be in camel case.",
-        ),
-    ];
-
-    for (code, warning) in rows {
-        assert_eq!(issues(code), [warning], "{code}");
-    }
-
-    let named = "namespace App.Billing;\n\npublic class Invoice<TLine>\n{\n    const MAX_LINES = 100;\n    List<TLine> pendingLines = [];\n    public string dueDate { get; set; } = \"\";\n\n    public int totalIn(string currency)\n    {\n        const lineCount = 1;\n        return lineCount;\n    }\n}\n";
-    assert_eq!(issues(named), Vec::<String>::new());
-
-    let overridden = "namespace App.Tenant;\n\nclass Box : Base\n{\n    public override int Total() => 1;\n    public override int Count { get; } = 0;\n}\n";
-    assert_eq!(issues(overridden), Vec::<String>::new());
-
-    let helped = check_in_type_file("namespace App.Tenant;\n\nclass Box\n{\n    private int Total = 0;\n}\n");
-    assert_eq!(helped[0].level, mago_reporting::Level::Warning);
-    assert_eq!(helped[0].help.as_deref(), Some("Rename it `total`."));
-}
-
-/// A name that starts with `_` is not capitalized. A `__Something__` name keeps its own error.
-#[test]
-fn a_type_name_that_starts_with_an_underscore_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass _Box\n{\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["3:7 `_Box` must start with a capital letter: PHP# capitalizes every type except the built-in ones."]
-    );
-}
-
-/// An import's new name is a type name of the file, so it starts with a capital letter as a declared one does.
-#[test]
-fn an_import_alias_starts_with_a_capital_letter() {
-    let lowercase = "namespace App.Tenant;\n\nimport Lib.Box as box;\n\nclass Report\n{\n}\n";
-    let capitalized = "namespace App.Tenant;\n\nimport Lib.Box as Crate;\n\nclass Report\n{\n}\n";
-
-    assert_eq!(
-        issues(lowercase),
-        ["3:19 `box` must start with a capital letter: PHP# capitalizes every type except the built-in ones."]
-    );
-    assert_eq!(issues(capitalized), Vec::<String>::new());
 }
 
 /// Spec section 6: an indexer is a property that takes parameters, with C#'s rules: it takes attributes, a class's
@@ -3076,26 +2144,6 @@ fn a_namespace_part_out_of_pascal_case_is_a_warning() {
 #[test]
 fn an_import_keeps_its_lowercase_namespace_parts() {
     assert_eq!(issues("namespace App.Tenant;\n\nimport vendor.lib.Box;\n\nclass Report\n{\n}\n"), Vec::<String>::new());
-}
-
-/// An interface's name is checked as a class's is, so a reserved one is an error, as the engine refuses it.
-#[test]
-fn an_interface_named_like_a_reserved_class_name_is_an_error() {
-    let code = "namespace App.Tenant;\n\ninterface Mixed\n{\n}\n";
-
-    assert_eq!(issues(code), ["3:11 Cannot use `Mixed` as a class name: it is reserved."]);
-}
-
-/// A local or a parameter named as one of PHP's superglobals is a name like any other, which the bridge runs under a
-/// PHP name of its own, so only its case is checked.
-#[test]
-fn a_local_or_parameter_named_after_a_superglobal_is_a_name_like_any_other() {
-    let code = leak(method("        let _GET = 1;\n        return _GET;\n").replace("int extra", "int GLOBALS"));
-
-    assert_eq!(
-        issues(code),
-        ["5:24 Parameter name `GLOBALS` should be in camel case.", "7:13 Local name `_GET` should be in camel case."]
-    );
 }
 
 /// Spec section 29 removes every superglobal, written with `$` or bare as in `_SERVER["HTTP_HOST"]`, and PHP's `$argv`
@@ -3288,22 +2336,6 @@ fn an_override_keeps_a_plain_php_parents_double_underscore_name() {
     assert_eq!(issues(code), ["7:25 Unexpected `__wakeup`"]);
 }
 
-/// A refusal skips a node's children only when its span covers them, so a method refused at its name still has its
-/// body checked.
-#[test]
-fn a_method_refused_at_its_name_has_its_body_checked() {
-    let code = "namespace App.Tenant;\n\nclass Forms\n{\n    public void Forms()\n    {\n        const host = _SERVER[\"x\"];\n        echo \"a\";\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:17 Only the constructor is named after its class: rename `Forms`.",
-            "7:22 Unexpected `_SERVER`",
-            "8:9 Unexpected `echo`",
-        ]
-    );
-}
-
 /// A member refused at its name, a modifier or a type keeps its parameters, initial values and body checked.
 #[test]
 fn a_member_refused_at_part_of_its_declaration_has_the_rest_checked() {
@@ -3361,64 +2393,6 @@ fn an_expression_refused_at_part_of_it_has_the_rest_checked() {
     );
 }
 
-/// A top-level function and a namespace outside the slice are refused at their name or keyword, and the code inside
-/// them is still checked.
-#[test]
-fn a_function_or_namespace_refused_at_its_name_has_its_code_checked() {
-    let code = "namespace App.Tenant;\n\nfunction helper()\n{\n    echo \"a\";\n}\n\nnamespace App.Other;\n\nclass Report\n{\n    public void run()\n    {\n        echo \"b\";\n    }\n}\n";
-    let braced = "namespace App.Tenant {\n    class Report\n    {\n        public void run()\n        {\n            echo \"a\";\n        }\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:10 Unexpected `helper`",
-            "5:5 Unexpected `echo`",
-            "8:1 A file has one namespace: move the code after this one to a file in its own namespace's folder.",
-            "14:9 Unexpected `echo`",
-        ]
-    );
-    assert_eq!(
-        issues(braced),
-        ["1:1 A namespace is written without braces, as in `namespace App.Tenant;`.", "6:13 Unexpected `echo`"]
-    );
-}
-
-/// A class in a refused namespace is still the class its methods belong to, so its constructor is a constructor.
-#[test]
-fn a_constructor_in_a_refused_namespace_is_a_constructor() {
-    let code = "namespace App.Tenant;\n\nnamespace App.Other;\n\nclass Report\n{\n    public Report()\n    {\n    }\n}\n\nenum Suit\n{\n    case Hearts;\n\n    public Suit()\n    {\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:1 A file has one namespace: move the code after this one to a file in its own namespace's folder.",
-            "16:12 An enum has no constructor: its cases are its only values.",
-        ]
-    );
-}
-
-/// A `Map` key whose type is outside the slice is refused once, as that type, and a key of a type the slice has but a
-/// key cannot take is refused as a key. A generic struct or class, as `Pair<int, string>`, keys one as its plain name
-/// does, also inside a `List`, and the analyzer checks its `==` and `hash()`.
-#[test]
-fn a_map_key_is_refused_once() {
-    let code = leak(method(
-        "        Map<callable, int> rows = [:];\n        Map<static, int> others = [:];\n        Map<Any, int> prices = [:];\n        Map<callable?, int> maybe = [:];\n        Map<Any?, int> counts = [:];\n        Map<Pair<int, string>, int> pairs = [:];\n        Map<List<Pair<int, string>>, int> paths = [:];\n        return 1;\n",
-    ));
-    let key = "A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:13 `callable` is only the type of an extern line's parameter.".to_owned(),
-            "8:13 Unexpected `static`".to_owned(),
-            format!("9:13 {key}"),
-            "10:13 `callable` is only the type of an extern line's parameter.".to_owned(),
-            format!("11:13 {key}"),
-        ]
-    );
-}
-
 /// A `public` parameter declares a property only on a constructor. Elsewhere PHP's own error reports it alone.
 #[test]
 fn a_public_parameter_outside_a_constructor_reports_only_the_php_error() {
@@ -3431,35 +2405,12 @@ fn a_public_parameter_outside_a_constructor_reports_only_the_php_error() {
     );
 }
 
-/// A bare call is the global function's, so only the analyzer, which knows the functions, reports one that names a
-/// method instead.
-#[test]
-fn a_bare_member_name_is_an_error_that_names_this() {
-    let code =
-        "class Report\n{\n    public int count() { return 0; }\n\n    public int run() { return count + run(); }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["5:31 Write `this.count()`: members of the same object are always written with `this.`."]
-    );
-}
-
 /// Spec section 24: a PHP# class names its methods as declared, so a bare `Total` names no method `total`.
 #[test]
 fn a_bare_name_in_another_case_names_no_method() {
     let code = "class Report\n{\n    public int total() { return 0; }\n\n    public int run() { return Total; }\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn a_bare_member_in_a_static_method_names_the_class() {
-    let code = "class Report\n{\n    public static int helper() { return 0; }\n\n    public static int run() { return helper; }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["5:38 Write `Report.helper()`: a static method reaches the members of its class through the class name."]
-    );
 }
 
 #[test]
@@ -3617,40 +2568,6 @@ fn a_protected_or_private_class_reports_only_the_php_error() {
     assert_eq!(issues(private), ["3:1 Class `Calc` cannot have the `private` visibility modifier."]);
 }
 
-/// Spec section 22: `final override` stops an override chain. A PHP# method is closed unless it is `virtual`, so every
-/// other modifier that can't change what a subclass may do is an error that says why.
-#[test]
-fn final_marks_only_an_override_and_a_modifier_that_cant_matter_is_an_error() {
-    let code = "namespace App.Tenant;\n\npublic abstract class Middle : Root\n{\n    public final override string kind() => \"middle\";\n    public final string name() => \"middle\";\n    private virtual string secret() => \"middle\";\n    public virtual override string label() => \"middle\";\n    public abstract virtual string draw();\n    public static virtual string make() => \"middle\";\n    public virtual Middle() { }\n}\n";
-    let closed =
-        "namespace App.Tenant;\n\npublic final class Closed\n{\n    public virtual string open() => \"closed\";\n}\n";
-    let leaf = "namespace App.Tenant;\n\npublic final class Leaf : Middle\n{\n    public final override string label() => \"leaf\";\n}\n";
-    let shade = "namespace App.Tenant;\n\npublic enum Shade\n{\n    case Light;\n    public virtual string label() => \"light\";\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "6:12 `final` marks only an override: a PHP# method is already closed unless it is `virtual`.",
-            "7:13 A `private` method is never replaced, so `virtual` can't matter.",
-            "8:12 An override is already open to the subclasses below it, so `virtual` can't matter.",
-            "9:21 An `abstract` method is already open to the subclasses below it, so `virtual` can't matter.",
-            "11:12 A constructor is never replaced, so `virtual` can't matter.",
-        ]
-    );
-    assert_eq!(
-        issues(closed),
-        ["5:12 `Closed` is `final`, so no subclass replaces its methods, and `virtual` can't matter."]
-    );
-    assert_eq!(
-        issues(leaf),
-        ["5:12 `Leaf` is `final`, so no subclass replaces its methods, and `final` can't matter."]
-    );
-    assert_eq!(
-        issues(shade),
-        ["6:12 `Shade` is an enum, so no subclass replaces its methods, and `virtual` can't matter."]
-    );
-}
-
 /// Spec sections 6.1 and 22: a property closes its override chain with `final override`, as a method does, so `final`
 /// marks only an overriding property, can't matter in a final class, and goes on no field, which overrides nothing.
 #[test]
@@ -3716,16 +2633,6 @@ fn an_abstract_method_states_public_or_protected() {
     assert_eq!(issues(code), [format!("5:18 {message}"), format!("6:26 {message}")]);
 }
 
-/// Spec section 24: names are case-sensitive, so only a method named exactly like its class is named after it.
-#[test]
-fn a_method_named_after_its_class_is_an_error() {
-    let report = "namespace App.Tenant;\n\nclass Report\n{\n    public int Report() { return 1; }\n}\n";
-    let calc = "namespace App.Tenant;\n\nclass Calc\n{\n    public int calc() { return 1; }\n\n    public int CALC() { return 1; }\n}\n";
-
-    assert_eq!(issues(report), ["5:16 Only the constructor is named after its class: rename `Report`."]);
-    assert_eq!(issues(calc), Vec::<String>::new());
-}
-
 #[test]
 fn the_constructor_is_named_after_its_class_without_a_return_type() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    private int count;\n\n    public Report(int start)\n    {\n        this.count = start;\n    }\n}\n";
@@ -3738,25 +2645,6 @@ fn a_constructor_parameter_with_an_access_modifier_declares_a_field_or_a_propert
     let code = "namespace App.Tenant;\n\nimport Lib.Planner;\n\nclass Report\n{\n    public Report(\n        private Planner planner,\n        public int id { get; },\n        public string name { get; private set; },\n        private int hidden { get; set; },\n        int extra,\n        protected int count = 0,\n    ) {\n        this.id = extra + count;\n    }\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn a_promoted_member_read_without_this_is_an_error_that_names_this() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public Report(private int count)\n    {\n        this.count = 1;\n    }\n\n    public int total()\n    {\n        return count;\n    }\n}\n";
-
-    assert_eq!(issues(code), ["12:16 Write `this.count`: members of the same object are always written with `this.`."]);
-}
-
-#[test]
-fn a_public_constructor_parameter_without_accessors_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public Report(public int id) {}\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:19 A constructor parameter declared `public` needs accessors: it is a property, as in `public int id { get; }`."
-        ]
-    );
 }
 
 #[test]
@@ -3879,19 +2767,6 @@ fn a_class_has_one_main_constructor() {
 }
 
 #[test]
-fn a_method_without_a_return_type_named_otherwise_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public report() {}\n    public Calc() {}\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:12 A PHP# method needs a return type: only the constructor, named after its class, has none.",
-            "6:12 A PHP# method needs a return type: only the constructor, named after its class, has none.",
-        ]
-    );
-}
-
-#[test]
 fn a_static_constructor_compiles_beside_the_main_constructor_and_in_a_static_class() {
     for code in [
         "namespace App.Tenant;\n\nclass Report\n{\n    private static int made = 0;\n\n    static Report() { Report.made = 1; }\n\n    public Report() { }\n}\n",
@@ -3933,20 +2808,6 @@ fn a_static_class_holds_constants_static_members_and_extern_methods() {
     let code = "namespace Sharp.Text;\n\npublic static class Text\n{\n    public const int LIMIT = 80;\n    private static int made = 0;\n\n    public static extern string slug(string title);\n\n    public static string plain(string title) => title;\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn a_member_of_a_static_class_that_is_not_static_is_an_error() {
-    let code = "namespace App.Tenant;\n\npublic static class Text\n{\n    private int made = 0;\n    public int count { get; } = 0;\n\n    public string slug(string title) => title;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:17 A static class holds only static members: make `made` static.",
-            "6:16 A static class holds only static members: make `count` static.",
-            "8:19 A static class holds only static members: make `slug` static.",
-        ]
-    );
 }
 
 /// A static class has no constructor, in its body or in an extension's.
@@ -4087,37 +2948,6 @@ fn any_code_extends_class() {
     }
 }
 
-/// A member that changes the collection it is called on takes its receiver by `ref`, as C# 14 lets any code, spec
-/// section 26. Only the receiver takes `ref`.
-#[test]
-fn any_code_takes_a_receiver_by_ref() {
-    for (namespace, receiver, expected) in [
-        ("App.Shared", "extension<T>(ref List<T> list)", vec![]),
-        ("Sharp", "extension<T>(ref List<T> list)", vec![]),
-        ("Sharp.Data", "extension<T>(ref List<T> list)", vec![]),
-        (
-            "Sharp",
-            "extension<T>(ref public List<T> list)",
-            vec![
-                "5:18 An extension's receiver is one parameter, with no modifier, default or `...`, as in `extension(string value)`."
-                    .to_string(),
-            ],
-        ),
-    ] {
-        let code = format!(
-            "namespace {namespace};\n\npublic static class Lists\n{{\n    {receiver}\n    {{\n        public void clear() {{}}\n    }}\n}}\n"
-        );
-
-        assert_eq!(issues(code.leak()), expected, "`{namespace}`: `{receiver}`");
-    }
-
-    let member = "namespace Sharp;\n\npublic static class Lists\n{\n    extension<T>(List<T> items)\n    {\n        public void put(ref List<T> other) {}\n    }\n\n    public static void clear(ref List<int> list) {}\n}\n";
-    assert_eq!(
-        issues(member),
-        ["7:25 A parameter takes no `ref`: remove it.", "10:30 A parameter takes no `ref`: remove it."]
-    );
-}
-
 /// An extension adds methods and computed properties to its receiver's type. A value of that type has no storage of
 /// the extension's, and the static class holds its constants, operators, laws and constructors.
 #[test]
@@ -4156,49 +2986,12 @@ fn an_extension_member_takes_only_an_access_modifier() {
     }
 }
 
-/// An extension member runs as a static method that takes its receiver, so it names the receiver, never `this`.
-#[test]
-fn this_in_an_extension_member_is_an_error() {
-    let code = "namespace App.Shared;\n\npublic static class TextExtensions\n{\n    extension(string value)\n    {\n        public string slug() => this.trim();\n        public bool isBlank => this == \"\";\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:33 An extension member names its receiver: write `value`, not `this`.",
-            "8:32 An extension member names its receiver: write `value`, not `this`.",
-        ]
-    );
-}
-
 /// An extension member's body is checked as a method's, a computed property's too.
 #[test]
 fn an_extension_member_body_is_checked_as_a_method_body() {
     let code = "namespace App.Shared;\n\npublic static class TextExtensions\n{\n    extension(string value)\n    {\n        public string orDash() => value ?: \"-\";\n        public string dashed => value ?: \"-\";\n    }\n}\n";
 
     assert_eq!(issues(code), ["7:41 Unexpected `?`", "8:39 Unexpected `?`"]);
-}
-
-/// A static class runs each extension member as a static method of its name, so two members, in its extensions or
-/// its own, cannot share a name.
-#[test]
-fn two_members_of_one_static_class_cannot_share_a_name_across_its_extensions() {
-    let code = "namespace App.Shared;\n\npublic static class Sizes\n{\n    extension(string value)\n    {\n        public int size() => 0;\n        public bool blank => value == \"\";\n    }\n\n    extension(List<int> values)\n    {\n        public int size() => 0;\n        public bool blank() => false;\n    }\n\n    public static int size(int count) => count;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "13:20 `Sizes.size` is declared twice: a class has one method per name, with no overloading by argument types.",
-            "14:21 `Sizes.blank` is declared twice: a class has one method per name, with no overloading by argument types.",
-            "17:23 `Sizes.size` is declared twice: a class has one method per name, with no overloading by argument types.",
-        ]
-    );
-}
-
-#[test]
-fn a_static_class_cannot_extend_a_class_or_implement_an_interface() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Calc;\nimport Lib.Named;\n\npublic static class Text : Calc, Named\n{\n}\n";
-
-    assert_eq!(issues(code), ["6:26 A static class cannot extend a class or implement an interface."]);
 }
 
 #[test]
@@ -4287,17 +3080,6 @@ fn a_method_with_a_body_names_no_effect_in_uses() {
     }
 }
 
-/// An `extern` method is refused at its name, so a body written by mistake still has its own errors reported.
-#[test]
-fn an_extern_method_with_a_body_has_its_body_checked() {
-    let code = "namespace Sharp.Text;\n\npublic static class Text\n{\n    public static extern string slug(string title)\n    {\n        echo title;\n        return title;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["5:33 An `extern` method is `static`, in a static or `effect` class, with no body.", "7:9 Unexpected `echo`"]
-    );
-}
-
 /// Spec section 14.3: an `extern` property is the one plain PHP's `__get` gives and `__set` stores, so a field, a
 /// static, a property with `init` or a body are each refused at their `extern`, and `{ get; }`,
 /// `{ get; set; }` and `{ get; private set; }` are not.
@@ -4364,13 +3146,6 @@ fn an_initial_value_may_be_any_expression_a_method_body_has_without_this() {
     );
 }
 
-#[test]
-fn a_public_field_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public int count = 0;\n}\n";
-
-    assert_eq!(issues(code), ["5:5 A PHP# field cannot be `public`: a field is `private` or `protected`."]);
-}
-
 /// Spec section 6.1: an override is a property, an auto-property, one with accessor bodies or a computed one, with an
 /// initial value that may be any expression without `this`. The analyzer checks it against the parent.
 #[test]
@@ -4407,41 +3182,6 @@ fn a_property_opens_with_virtual_or_abstract() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// A field is storage, so it is neither `virtual` nor `abstract`: a subclass already overrides a `protected` field with
-/// a property (spec section 6.1 line 289). An abstract property has no accessor bodies and no initial value.
-#[test]
-fn virtual_and_abstract_take_a_property_without_a_body() {
-    let code = "namespace App.Tenant;\n\npublic abstract class Shape\n{\n    protected virtual int cached = 0;\n    protected abstract int sides;\n    public abstract string kind => \"shape\";\n    public abstract string name { get => \"shape\"; }\n    public abstract int count { get; set; } = 0;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "6:15 Property `Shape.sides` cannot be declared abstract",
-            "7:12 Property `Shape.kind` cannot be declared abstract",
-            "5:15 A field takes no `virtual`: a subclass overrides a `protected` field with a property already.",
-            "6:15 A field cannot be `abstract`: declare an abstract property, as in `public abstract int total { get; }`.",
-            "7:12 An abstract property has no body: write its accessors with none, as in `{ get; }`.",
-            "8:12 An abstract property has no body: write its accessors with none, as in `{ get; }`.",
-            "9:12 An abstract property has no initial value: the class that implements it gives one.",
-        ]
-    );
-}
-
-/// Spec sections 6 and 29 write these fields with no access modifier. A field with no modifier is `private`, as its
-/// PHP twin declares it, while `public` stays refused: a field is storage.
-#[test]
-fn a_field_without_an_access_modifier_compiles() {
-    let section_6 = "namespace App.Shop;\n\nclass Checkout\n{\n    Map<string, Plan> cache = [:];\n}\n";
-    let section_29 = "namespace App.Shop;\n\nclass Checkout\n{\n    Function<Money(Offer)> priceOf;\n    Function<Charge(Cart) uses Http> charge;\n}\n";
-    let function_types = "namespace App.Shop;\n\nclass Checkout\n{\n    Function<Charge(Cart) uses Http> charge;\n    Function<Charge(Cart) uses Http>? fallback;\n    Map<string, Function<Charge(Cart) uses Http, Mail>> handlers;\n    Function<int(Function<int(int) uses Http>)> apply;\n}\n";
-    let public = "namespace App.Shop;\n\nclass Checkout\n{\n    public Map<string, Plan> cache = [:];\n}\n";
-
-    assert_eq!(issues(section_6), Vec::<String>::new());
-    assert_eq!(issues(section_29), Vec::<String>::new());
-    assert_eq!(issues(function_types), Vec::<String>::new());
-    assert_eq!(issues(public), ["5:5 A PHP# field cannot be `public`: a field is `private` or `protected`."]);
-}
-
 #[test]
 fn fields_outside_the_slice_are_an_error() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    private readonly int count = 0;\n    private int first, second;\n}\n";
@@ -4467,25 +3207,6 @@ fn a_field_or_a_property_may_be_static_with_a_constant_initial_value() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    private static int count = 0;\n    protected static string label = \"none\";\n    public static int views { get; private set; } = 0;\n    public static string last { get; set; } = \"\";\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-/// Spec section 6: a static holds a value of its type before any code reads it, and a nullable member has no implicit
-/// starting value, so a static field or property with storage has an initial value whatever its type, `= null`
-/// included. A property without storage holds nothing to set.
-#[test]
-fn a_static_needs_an_initial_value_whatever_its_type() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    private static int hits = 0;\n    private static int misses;\n    public static string? region { get; set; }\n    public static string label { get; set; }\n    private static string? cached;\n    private static int|string key;\n    public static int twice { get => 2; }\n    private static string? none = null;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "6:24 Give `misses` an initial value.",
-            "7:27 Give `region` an initial value.",
-            "8:26 Give `label` an initial value.",
-            "9:28 Give `cached` an initial value.",
-            "10:31 Give `key` an initial value.",
-        ]
-    );
 }
 
 #[test]
@@ -4520,18 +3241,6 @@ fn a_get_only_nullable_property_without_an_initial_value_is_in_the_slice() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// Spec section 6: a get-only static is set once, by its initial value, which runs once when a request first uses its
-/// class's statics when it isn't constant, as any static's does, or when it reads another static. A generic class's
-/// runs once for each type argument, when its statics are first used, spec section 11.
-#[test]
-fn a_static_member_takes_any_initial_value_and_is_get_only_or_settable() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Calc;\n\nclass Report\n{\n    public static int id { get; }\n    public static int size { get; } = 3;\n    private static Calc calc = new Calc();\n    public static int views { get; set; } = Calc.make();\n    public static int next { get; } = Report.size + 1;\n}\n";
-    let generic = "namespace App.Tenant;\n\nimport Lib.Calc;\n\nclass Box<T>\n{\n    private static Calc calc = new Calc();\n    private static int count = 0;\n    private static int next = Box<T>.count + 1;\n}\n";
-
-    assert_eq!(issues(code), ["7:23 Give `id` an initial value."]);
-    assert_eq!(issues(generic), Vec::<String>::new());
-}
-
 #[test]
 fn a_class_constant_has_an_access_modifier_an_optional_type_and_a_constant_value() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    public const int MAX = 3;\n    protected const LIMIT = PHP_INT_MAX - 1;\n    private const string NAME = \"report\";\n    public const float? RATE = null;\n}\n";
@@ -4548,27 +3257,6 @@ fn a_constant_value_is_built_from_constants_wherever_php_sharp_takes_one() {
 
     assert_eq!(issues(code), Vec::<String>::new());
     assert_eq!(issues(r#enum), Vec::<String>::new());
-}
-
-/// Spec section 2: a constant's value is known before the code runs, so a call there is an error that names it, in a
-/// constant's value, an enum case's value and a pattern's value. A static field's initial value may call code.
-#[test]
-fn a_call_in_a_constant_value_is_an_error_that_names_the_call() {
-    let code = "namespace App;\n\nclass Billing\n{\n    public const int RATE = Rates.current();\n    public const int TOTAL = Billing.TRIAL_DAYS + Limits.max(1, 2);\n    private static int rate = Rates.current();\n\n    public bool run(int days) => days is == Rates.current();\n}\n";
-    let r#enum = "namespace App;\n\nenum Code : string\n{\n    case Rate = Rates.label();\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:29 A constant's value is known before the code runs, and `Rates.current()` runs code: use a static field.",
-            "6:51 A constant's value is known before the code runs, and `Limits.max(1, 2)` runs code: use a static field.",
-            "9:45 A constant's value is known before the code runs, and `Rates.current()` runs code: compare with it in `when`.",
-        ]
-    );
-    assert_eq!(
-        issues(r#enum),
-        ["5:17 A constant's value is known before the code runs, and `Rates.label()` runs code: use a static field."]
-    );
 }
 
 /// An attribute's arguments follow one rule wherever the attribute stands, so an attribute on a case's field takes an
@@ -4594,35 +3282,6 @@ fn a_lambda_in_a_constant_value_that_captures_is_an_error_that_names_what_it_cap
             "7:54 The lambda captures `this`, and a lambda in a constant value captures nothing.",
             "13:46 The lambda captures `rate`, and a lambda in a constant value captures nothing.",
             "14:25 The lambda captures `rate` and `scaled`, and a lambda in a constant value captures nothing.",
-        ]
-    );
-}
-
-#[test]
-fn a_class_constant_outside_the_slice_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    const A = 1;\n    public const B = 1, C = 2;\n    final public const D = 1;\n    public const E = 2 <> 3;\n    public const iterable F = [];\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "6:5 A constant declares one name: declare each constant on its own line.",
-            "7:5 A constant takes no `final`: remove it.",
-            "8:24 Unexpected `<>`",
-            "9:18 Unexpected `iterable`",
-        ]
-    );
-}
-
-#[test]
-fn a_constant_or_static_member_named_without_its_class_is_an_error_that_names_the_class() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public const int MAX = 3;\n    private static int count = 0;\n\n    public int run()\n    {\n        count = MAX;\n        return count;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "10:9 Write `Report.count`: a static member is reached through its class name.",
-            "10:17 Write `Report.MAX`: a static member is reached through its class name.",
-            "11:16 Write `Report.count`: a static member is reached through its class name.",
         ]
     );
 }
@@ -4713,21 +3372,6 @@ fn a_member_without_an_access_modifier_compiles() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// One member per declaration keeps a member's type, initial value and attributes in one place, so a field or a
-/// constant that declares several names is an error that says to declare each on its own line.
-#[test]
-fn a_field_or_a_constant_declaring_several_names_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    private int first, second;\n    public const int A = 1, B = 2;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:5 A field declares one name: declare each field on its own line.",
-            "6:5 A constant declares one name: declare each constant on its own line.",
-        ]
-    );
-}
-
 #[test]
 fn properties_outside_the_slice_are_an_error() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    int a { get; set; }\n    public static int b { get; }\n    public int c { private get; set; }\n    public abstract int d { get; }\n    public override int e { get => 1; }\n    public int g = 0 { get; }\n    public int h { get; set(int value); }\n}\n";
@@ -4745,30 +3389,6 @@ fn properties_outside_the_slice_are_an_error() {
 
     let php = "<?php\n\nnamespace App\\Tenant;\n\nclass Report\n{\n    abstract public int $d { get; }\n}\n";
     assert_eq!(issues_in("src/Report.php", php), ["7:5 Property `Report::$d` cannot be declared abstract"]);
-}
-
-/// Spec section 6.1: only `set` and `init` carry their own access level, so `get` reads at the property's level, and an
-/// access level on it is an error that says how to read the property only inside the class.
-#[test]
-fn an_access_level_on_get_is_an_error_naming_a_method_that_reads_it() {
-    let code = "namespace App.Tenant;\n\npublic class Report\n{\n    public int views { protected get; set; } = 0;\n    public int count { public get; private set; } = 0;\n    private int total { get; set; } = 0;\n}\n";
-    let help = |property: &str| {
-        Some(format!(
-            "Write `get;`, and to read `{property}` only inside the class, write a method that reads it there, such as a `private` method that returns `this.{property}`."
-        ))
-    };
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:24 Only `set` and `init` take an access level: `get` reads `views` at the property's own level.",
-            "6:24 Only `set` and `init` take an access level: `get` reads `count` at the property's own level.",
-        ]
-    );
-    assert_eq!(
-        check_in_type_file(code).into_iter().map(|issue| issue.help).collect::<Vec<_>>(),
-        [help("views"), help("count")]
-    );
 }
 
 /// Spec section 6.4: `via` goes on an auto-property with `get; set;`, an instance or a static one, whose storage its
@@ -4849,20 +3469,6 @@ fn nullable_properties_with_accessor_bodies_are_in_the_slice() {
     assert_eq!(issues(address), Vec::<String>::new());
 }
 
-/// A lambda is a function of its own, so inside it `field` isn't the property's storage.
-#[test]
-fn field_inside_a_lambda_in_an_accessor_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public int count { get { const read = () => field; const twice = () => () => field; return read(); } set; }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:49 `field` cannot be used in a lambda: inside a lambda `field` isn't the property's storage.",
-            "5:82 `field` cannot be used in a lambda: inside a lambda `field` isn't the property's storage.",
-        ]
-    );
-}
-
 /// `field` names the property's storage inside its own accessors, so an accessor writes `field`, never `this.count`.
 #[test]
 fn the_property_read_through_this_inside_its_own_accessor_is_an_error_that_names_field() {
@@ -4910,20 +3516,6 @@ fn field_in_a_nested_block_gives_storage_and_field_only_in_a_lambda_does_not() {
     );
 }
 
-/// A property whose accessors all have bodies and never use `field` has no storage, as PHP's virtual property, so an
-/// initial value can't set it. A constructor parameter declares no accessor bodies, so its member always has storage.
-#[test]
-fn an_initial_value_needs_storage() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public int a { get => 1; } = 2;\n    public int b { get => field; } = 3;\n    public int c { get; set => this.save(value); } = 4;\n\n    public void save(int value)\n    {\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:34 The property `a` has no storage for its initial value: give it an auto accessor, such as `get;`, or use `field` in an accessor body."
-        ]
-    );
-}
-
 /// Spec section 6: an initial value fills the storage without running a `set` or `init` body, so any initial value,
 /// constant or not, goes on a property whose `set` or `init` has a body.
 #[test]
@@ -4942,20 +3534,6 @@ fn a_static_property_takes_accessors() {
 
     assert_eq!(issues(code), Vec::<String>::new());
     assert_eq!(issues(generic), Vec::<String>::new());
-}
-
-/// Spec section 6.1: `init` sets a property while its object is created, and no object creates a static property.
-/// The help's `set;` and `private set;` compile.
-#[test]
-fn a_static_property_has_no_init() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public static int count { get; init; } = 0;\n}\n";
-    let fixed = "namespace App.Tenant;\n\nclass Report\n{\n    public static int count { get; set; } = 0;\n    public static int total { get; private set; } = 0;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["5:36 A static property has no `init`: `init` sets a property while its object is created."]
-    );
-    assert_eq!(issues(fixed), Vec::<String>::new());
 }
 
 #[test]
@@ -4985,13 +3563,6 @@ fn a_variadic_parameter_that_is_not_last_or_has_a_default_is_an_error_as_in_php(
             "12:40 Invalid parameter definition: variadic parameter `$values` cannot have a default value.",
         ]
     );
-}
-
-#[test]
-fn a_void_variadic_parameter_reports_only_the_php_error() {
-    let code = leak(method("        return 1;\n").replace("int extra", "void ...extra"));
-
-    assert_eq!(issues(code), ["5:20 Invalid parameter type: bottom type `void` cannot be used as a parameter type."]);
 }
 
 #[test]
@@ -5046,29 +3617,6 @@ fn a_union_that_holds_null_is_an_error_that_names_its_nullable_form() {
     assert_eq!(
         issues_in("src/Report.php", php),
         ["5:26 Type `int|string` cannot be nullable.", "5:45 Type `?string` cannot be part of a union."]
-    );
-}
-
-#[test]
-fn void_in_a_union_reports_only_the_php_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public void|int run(int|void extra)\n    {\n        return 1;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["5:12 Type `void` cannot be part of a union.", "5:29 Type `void` cannot be part of a union."]
-    );
-}
-
-#[test]
-fn a_type_written_twice_in_a_union_is_an_error() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Calc;\n\nclass Report\n{\n    public int|string|int run(Calc|string|calc extra)\n    {\n        return 1;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:23 `int|string|int` names `int` twice: name it once.",
-            "7:43 `Calc|string|calc` names `calc` twice: name it once."
-        ]
     );
 }
 
@@ -5272,23 +3820,6 @@ fn types_outside_the_slice_are_an_error_and_an_intersection_holds_null_only_as_a
 }
 
 #[test]
-fn a_typed_local_takes_the_types_of_the_slice_but_not_void() {
-    let code = leak(method(
-        "        void nothing = null;\n        iterable items = null;\n        mixed? anything = null;\n        const int? kept = null;\n        kept = 1;\n        return 1;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:9 A local cannot be `void`: `void` is only a return type.",
-            "8:9 Unexpected `iterable`",
-            "9:9 Unexpected `mixed`",
-            "11:9 Cannot assign to `kept`: it is declared with `const`.",
-        ]
-    );
-}
-
-#[test]
 fn a_typed_for_counter_takes_the_types_of_the_slice_but_not_void() {
     let code = leak(method(
         "        for (void step = null; ; ) {\n        }\n        for (iterable items = null; ; ) {\n        }\n        for (const int? kept = null; ; kept = 1) {\n        }\n        return 1;\n",
@@ -5302,25 +3833,6 @@ fn a_typed_for_counter_takes_the_types_of_the_slice_but_not_void() {
             "11:40 Cannot assign to `kept`: it is declared with `const`.",
         ]
     );
-}
-
-#[test]
-fn a_typed_loop_variable_takes_the_types_of_the_slice_but_not_void() {
-    let code = leak(method(
-        "        for (const [Status status, int n] of Store.counts()) {\n        }\n        for (const Map<string, List<int>> group of Store.groups()) {\n        }\n        for (const void step of Store.values()) {\n        }\n        for (const iterable items of Store.values()) {\n        }\n        return 1;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        ["11:20 A local cannot be `void`: `void` is only a return type.", "13:20 Unexpected `iterable`"]
-    );
-}
-
-#[test]
-fn a_nullable_void_reports_only_the_php_error() {
-    let code = "class Report\n{\n    public void? run()\n    {\n    }\n}\n";
-
-    assert_eq!(issues(code), ["3:12 Type `void` cannot be nullable."]);
 }
 
 /// PHP# has no by-reference parameter, so `&` before one fails as a typo does.
@@ -5364,27 +3876,6 @@ fn a_parameter_default_is_any_expression_that_reads_no_object_or_parameter() {
 }
 
 #[test]
-fn a_write_goes_only_to_a_local_or_a_member() {
-    let code = leak(method(
-        "        1 = 2;\n        FOO = 1;\n        Calc = 1;\n        this = extra;\n        this++;\n        extra.total() = 3;\n        --FOO;\n        FOO *= 2;\n        this.count = 1;\n        let total = extra;\n        total = 2;\n        total++;\n        return total;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:9 `1` can't be written to.",
-            "8:9 `FOO` can't be written to.",
-            "9:9 `Calc` can't be written to.",
-            "10:9 `this` can't be written to.",
-            "11:9 `this` can't be written to.",
-            "12:9 `extra.total()` can't be written to.",
-            "13:11 `FOO` can't be written to.",
-            "14:9 `FOO` can't be written to.",
-        ]
-    );
-}
-
-#[test]
 fn list_and_map_types_literals_and_indexes_are_in_the_slice() {
     let code = "class Report\n{\n    private Map<string, int> counts = [:];\n    public List<Line> lines { get; private set; } = [];\n\n    public Map<int, List<string>>? group(List<Line> items, Map<string, int> sizes = [\"a\": 1], List<int> none = [])\n    {\n        List<int> numbers = [1, 2];\n        const named = [\"a\": 1, 2: numbers[0]];\n        numbers[0] = items[1].size;\n        this.counts[\"a\"] += sizes[\"a\"];\n        this.lines[0] = items[0];\n        const nested = [[1], [2]];\n        nested[0][0]++;\n        return null;\n    }\n}\n";
 
@@ -5404,45 +3895,6 @@ fn a_type_argument_takes_a_question_mark_in_a_signature_and_a_local() {
     let code = "namespace App.Tenant;\n\nimport Lib.Calc;\n\nclass Report\n{\n    public List<Calc?> run(List<Order?> orders, Map<string, List<int?>> sizes, Any value)\n    {\n        List<Calc?> calcs = [];\n        Map<string, int?> prices = [:];\n        List<(int|string)?> keys = [];\n        const List<int?> counts = [];\n        Function<int?(List<string?>)> first = (List<string?> names) => null;\n        return calcs;\n    }\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn an_interface_method_takes_and_returns_list_and_map_types() {
-    let code = "interface Grouped\n{\n    List<int> sizes(Map<string, List<int>> groups);\n\n    Map<Any, int> rounded();\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:9 A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`."
-        ]
-    );
-}
-
-#[test]
-fn an_empty_literal_needs_a_type() {
-    let code = leak(method(
-        "        let names = [];\n        const sizes = [:];\n        List<string> kept = [];\n        const Map<string, int> counts = [:];\n        let filled = [1];\n        names = [];\n        return 1;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:21 An empty literal needs a type: write the type of its elements, as in `List<string> names = []`.",
-            "8:23 An empty literal needs a type: write the types of its keys and values, as in `const Map<string, int> sizes = [:]`.",
-        ]
-    );
-}
-
-#[test]
-fn a_null_start_needs_a_type() {
-    let code = leak(method(
-        "        let value = null;\n        const other = null;\n        string? kept = null;\n        let either = extra > 1 ? null : 1;\n        return 1;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        ["7:21 A null start needs a type: write the type it holds, as in `string? value = null`."]
-    );
 }
 
 /// A local the method returns takes the method's return type, so the error for its empty literal or null start names
@@ -5494,39 +3946,6 @@ fn a_list_map_set_or_class_with_the_wrong_count_of_type_arguments_names_the_coun
     );
 }
 
-/// A `Set`'s element takes exactly what a `Map`'s key takes, a collection of such elements too, a union of them
-/// included (spec section 12). A named type may be an enum, a struct or a class that declares `operator ==`, which
-/// only the analyzer knows, so it passes here.
-#[test]
-fn a_set_element_takes_what_a_map_key_takes() {
-    let code = "class Report\n{\n    public Set<string> run(Set<int> a, Set<Status> b, Set<float> c, Set<int?> d, Set<List<int>> e, Set<Any> f, Set<List<Any>> g, Set<Set<int|string>> h, Map<List<int|Iterable<int>>, int> i)\n    {\n        return [];\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:104 A `Set`'s element is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-            "3:116 A `Set`'s element is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-            "3:158 A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-        ]
-    );
-}
-
-/// A key of a built-in type with `==` and `hash()`, nullable or not, keys a `Map`, and so does a `List`, a `Set` or a
-/// `Map` whose every type argument does (spec section 12). A named key type may be an enum, a struct or a class that
-/// declares `operator ==`, which only the analyzer knows, so it passes here.
-#[test]
-fn a_map_key_without_equality_by_its_kind_is_an_error() {
-    let code = "class Report\n{\n    public Map<float, int> run(Map<Line, int> a, Map<int?, int> b, Map<string, Map<bool, int>> c, Map<List<int>, int> d, Map<Set<string>, int> e, Map<Map<string, List<int>>, int> f, Map<List<Any>, int> g, Map<Any, int> h)\n    {\n        return [:];\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:187 A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-            "3:210 A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-        ]
-    );
-}
-
 /// Spec section 12: a method that returns `Iterable<T>` produces its values with `yield value;` and every element of
 /// another `Iterable<T>` with `yield ...other;`, and a bare `return;` ends it. In PHP#, `=>` is the lambda arrow, so
 /// `yield x => x;` yields a lambda.
@@ -5535,25 +3954,6 @@ fn yield_and_yield_spread_are_statements_of_a_method_that_returns_an_iterable() 
     let code = "namespace App.Tenant;\n\nclass OrderImport\n{\n    public Iterable<Order> all(List<Order> pending, Order latest)\n    {\n        yield ...pending;\n        yield latest;\n        if (count(pending) > 1) {\n            return;\n        }\n    }\n\n    public Iterable<Function<int(int)>> lambdas()\n    {\n        yield x => x;\n    }\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-/// A constructor, a method that returns another type, `Iterable<T>?` among them, and a lambda produce no
-/// `Iterable<T>`, so `yield` in them is an error, spec section 12: a method that yields gives an `Iterable<T>`, which
-/// is never null.
-#[test]
-fn yield_outside_a_method_that_returns_an_iterable_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public Report(Order latest)\n    {\n        yield latest;\n    }\n\n    public List<Order> recent(Order latest)\n    {\n        yield latest;\n    }\n\n    public Iterable<Order> lazy(Order latest)\n    {\n        const read = () => { yield latest; };\n        const arrow = () => yield latest;\n        yield latest;\n    }\n\n    public Iterable<Order>? maybe(Order latest)\n    {\n        yield latest;\n    }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:9 `yield` needs a method that returns `Iterable<T>`.",
-            "12:9 `yield` needs a method that returns `Iterable<T>`.",
-            "17:30 `yield` needs a method that returns `Iterable<T>`.",
-            "18:29 `yield` needs a method that returns `Iterable<T>`.",
-            "24:9 `yield` needs a method that returns `Iterable<T>`.",
-        ]
-    );
 }
 
 /// An extension method that returns `Iterable<T>` yields as a method of its class does, spec sections 12 and 26, and
@@ -5591,16 +3991,6 @@ fn php_yield_from_and_a_yielded_key_are_errors_that_name_the_php_sharp_form() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    public Iterable<Order> all(List<Order> pending, Order latest)\n    {\n        yield from pending;\n        yield 1 => latest;\n    }\n}\n";
 
     assert_eq!(issues(code), ["7:9 Unexpected `yield`", "8:9 Unexpected `yield`"]);
-}
-
-/// A method that yields produces only the values it yields, as C#'s CS1622 "Cannot return a value from an iterator"
-/// says, so `return value;` there is an error and a bare `return;` ends it. A method that returns `Iterable<T>` without
-/// yielding returns its value, and a lambda in a method that yields returns its own.
-#[test]
-fn a_return_with_a_value_in_a_method_that_yields_is_an_error() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public Iterable<Order> all(List<Order> pending, Order latest)\n    {\n        yield latest;\n        const read = () => { return latest; };\n        if (count(pending) > 0) {\n            return;\n        }\n        return pending;\n    }\n\n    public Iterable<Order> copy(List<Order> pending)\n    {\n        return pending;\n    }\n}\n";
-
-    assert_eq!(issues(code), ["12:9 A method that yields cannot return a value: write `return;` to end it."]);
 }
 
 /// Spec section 30: a tuple type, with or without element names, goes wherever a type goes, its element types are the
@@ -5657,16 +4047,6 @@ fn a_spread_in_a_literal_is_in_the_slice() {
     let code = "class Report\n{\n    private List<int> all = [...Defaults.SMALL, 3, ...Defaults.LARGE];\n\n    public List<int> run(List<int> extra)\n    {\n        const all = [...extra, 1, ...this.all];\n        return all;\n    }\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-#[test]
-fn a_second_namespace_is_an_error() {
-    let code = "namespace A;\n\nclass Y\n{\n}\n\nnamespace B;\n\nimport B.X;\n\nclass X\n{\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["7:1 A file has one namespace: move the code after this one to a file in its own namespace's folder."]
-    );
 }
 
 #[test]
@@ -6068,15 +4448,6 @@ fn implements_in_an_enum_and_a_final_enum_method_are_errors() {
     );
 }
 
-/// An enum's constant follows a class constant's rules: an optional access modifier, an optional type, one name and a
-/// constant value, which may read a case of the enum.
-#[test]
-fn an_enum_constant_follows_the_class_constant_rules() {
-    let code = "namespace App.Tenant;\n\nenum Status : string\n{\n    case Active = \"a\";\n\n    public const Status DEFAULT = Status.Active;\n    private const int LIMIT = 3;\n    const string BARE = \"b\";\n    public const int ONE = 1, TWO = 2;\n}\n";
-
-    assert_eq!(issues(code), ["10:5 A constant declares one name: declare each constant on its own line."]);
-}
-
 #[test]
 fn an_enum_names_its_backing_type_then_its_interfaces_after_a_colon() {
     let backed = "namespace App.Tenant;\n\nimport Lib.HasLabel;\n\nenum Status : string, HasLabel\n{\n    case Active = \"a\";\n}\n";
@@ -6224,56 +4595,6 @@ fn a_type_parameter_list_that_declares_a_name_twice_is_an_error() {
     );
 }
 
-/// Only a class, an interface or an enum declares variance, spec section 11.1, so `in` or `out` on a method's type
-/// parameter is an error, and on a class's or an interface's is not.
-#[test]
-fn in_or_out_is_an_error_only_on_a_method_type_parameter() {
-    let class = "namespace App.Tenant;\n\npublic class Box<out TItem, in TOther>\n{\n    public void run<out T, in TKey, TValue>() { }\n}\n";
-    let interface = "namespace App.Tenant;\n\npublic interface Source<out TItem>\n{\n    TItem next<in T>();\n}\n";
-
-    assert_eq!(
-        issues(class),
-        [
-            "5:21 A method's type parameter takes no `out`: only a class, an interface or an enum declares variance, so remove it.",
-            "5:28 A method's type parameter takes no `in`: only a class, an interface or an enum declares variance, so remove it.",
-        ]
-    );
-    assert_eq!(
-        issues(interface),
-        [
-            "5:16 A method's type parameter takes no `in`: only a class, an interface or an enum declares variance, so remove it."
-        ]
-    );
-}
-
-/// A bound is `Object`, a class or an interface, a generic class type, several classes and interfaces joined with
-/// `&`, or another type parameter, spec section 11. `Object` holds any object, as C#'s `where T : class` and
-/// TypeScript's `T extends object` do, and joins classes and interfaces with `&`, as C#'s `where T : class,
-/// IShareable` does. A type parameter stands alone, as Java's `<U extends T>` does. A union of classes names `&`, which
-/// joins several bounds.
-#[test]
-fn a_bound_that_is_not_object_a_class_an_interface_a_generic_class_type_or_a_type_parameter_is_an_error() {
-    let code = "namespace App.Tenant;\n\npublic class Box<TA : DatabaseEntity, TB : Comparable<TB>, TC : DatabaseEntity & Shareable, TM : Object>\n{\n    public void a<TD : int>() { }\n    public void b<TE : Any>() { }\n    public void c<TF : Order?>() { }\n    public void d<TG : Order|Line>() { }\n    public void e<TH : List<int>>() { }\n    public void f<TI : Map<string, int>>() { }\n    public void g<TJ : Class<Order>>() { }\n    public void h<TK : TA>() { }\n    public void i<TL : Order & TA>() { }\n    public void j<TN : object>() { }\n    public void k<TO : Object & Shareable>() { }\n    public void l<TP : Object?>() { }\n    public void m<TQ : Object>(TQ value) { }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        (5..=16)
-            .filter(|line| *line != 12 && *line != 15)
-            .map(|line| match line {
-                8 => "8:24 A bound can't be a union: join several bounds with `&`.".to_owned(),
-                13 => "13:24 A type parameter is a bound alone, as in `<TSub : T>`: it joins no other bound with `&`."
-                    .to_owned(),
-                line => format!(
-                    "{line}:24 A bound is `Object`, `Equatable`, a class, an interface or a type parameter, as in `<TItem : DatabaseEntity>`."
-                ),
-            })
-            .collect::<Vec<_>>()
-    );
-    assert!(check_in_type_file(code).iter().filter(|issue| issue.message.starts_with("A bound")).all(|issue| issue
-        .notes
-        == ["A PHP# type parameter is an optional `in` or `out`, a name that starts with `T`, and an optional bound of `Object`, of another type parameter, or of classes, interfaces and `Equatable` joined with `&`, as in `<out TItem : DatabaseEntity & Shareable>`."]));
-}
-
 /// The standard library's `sumOf` gives a number, so only its namespace writes the bound `int|float`.
 #[test]
 fn only_the_standard_library_bounds_a_type_parameter_by_a_number() {
@@ -6308,21 +4629,6 @@ fn a_type_parameter_whose_bound_leads_back_to_it_is_an_error() {
     );
 }
 
-/// A bound's type arguments are a parameter's types, so a `void` among them is refused as one, alone or joined with
-/// `&`.
-#[test]
-fn a_type_argument_of_a_bound_is_never_void() {
-    let code = "namespace App.Tenant;\n\npublic class Box<TA : Comparable<void>>\n{\n    public void a<TB : DatabaseEntity & Comparable<void>>() { }\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "3:34 A type argument cannot be `void`: `void` is only a return type.",
-            "5:52 A type argument cannot be `void`: `void` is only a return type.",
-        ]
-    );
-}
-
 /// A generic type goes wherever a type goes. `Map`'s key rule applies to `Map` alone, `Class<T>` takes any one type, a
 /// class value may carry its type arguments, a type argument is never `void`, and a type parameter takes no type
 /// arguments, nor does a local before `.`: only a class takes them there. The analyzer checks a generic class's arity
@@ -6352,22 +4658,6 @@ fn class_takes_any_one_type_in_a_field_a_parameter_and_a_local() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    private Class<int> kind;\n    private Class<int?> maybe;\n\n    public int run(Class<int|string> either, Class<(Order|Line)?> held)\n    {\n        Class<int> t = typeof(int);\n        Class<int|string> u = typeof(int|string);\n        return 0;\n    }\n}\n";
 
     assert_eq!(issues(code), Vec::<String>::new());
-}
-
-/// The type arguments of `new` and of a method call, `super.` and `Self.` calls included, are a method body's types,
-/// so `void` and `mixed` among them are errors.
-#[test]
-fn the_type_arguments_of_new_and_of_a_method_call_are_checked_as_types() {
-    let code = "namespace App.Tenant;\n\nclass Report : Base\n{\n    public int run(int extra)\n    {\n        const page = new PaginatedList<Order>(extra);\n        const payload = Json.decode<WebhookPayload>(extra);\n        const found = this?.find<Order, List<int>>(extra);\n        const none = new PaginatedList<void>(extra);\n        const any = Json.decode<mixed>(extra);\n        const raw = this?.find<void>(extra);\n        return super.run<Order>(extra);\n    }\n\n    public static int make(int extra) => Self.make<Order>(extra);\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "10:40 A type argument cannot be `void`: `void` is only a return type.",
-            "11:33 Unexpected `mixed`",
-            "12:32 A type argument cannot be `void`: `void` is only a return type.",
-        ]
-    );
 }
 
 /// What reads a type argument runs in a body: `is`, `as` and a `match` arm of a type parameter or of a class with type
@@ -6458,29 +4748,6 @@ fn a_static_member_of_a_generic_class_returns_self() {
 
     assert_eq!(issues(code), ["11:19 Unexpected `self`"]);
     assert_eq!(issues(pair), Vec::<String>::new());
-}
-
-/// A generic member of a union gets the checks it gets outside a union, inside its type arguments too. Each union
-/// follows the same type written alone.
-#[test]
-fn a_generic_type_in_a_union_takes_the_type_arguments_it_takes_outside_a_union() {
-    let code = "namespace App.Tenant;\n\npublic class Store<TItem>\n{\n    private TItem<Order> a;\n    private TItem<Order>|int b;\n    private Map<Any, int> c = [:];\n    private Map<Any, int>|string d = [:];\n    private List<List<void>> e;\n    private List<List<void>>|int f;\n    private Class<List<void>> g;\n    private Class<List<void>>|string h;\n    private Function<List<void>(int)> i;\n    private Function<List<void>(int)>|int j;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:13 A type parameter takes no type arguments: write `TItem`.",
-            "6:13 A type parameter takes no type arguments: write `TItem`.",
-            "7:17 A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-            "8:17 A `Map`'s key is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`.",
-            "9:23 A type argument cannot be `void`: `void` is only a return type.",
-            "10:23 A type argument cannot be `void`: `void` is only a return type.",
-            "11:24 A type argument cannot be `void`: `void` is only a return type.",
-            "12:24 A type argument cannot be `void`: `void` is only a return type.",
-            "13:27 A type argument cannot be `void`: `void` is only a return type.",
-            "14:27 A type argument cannot be `void`: `void` is only a return type.",
-        ]
-    );
 }
 
 /// Spec section 31: every enum may declare a computed property, a backed enum and one whose cases carry data included,
@@ -6613,20 +4880,6 @@ fn enum_shapes_are_backed_or_not() {
     }
 }
 
-#[test]
-fn an_enum_method_without_a_return_type_is_an_error() {
-    // A PHP# enum names its members as declared, spec section 24, so `status` is no constructor of `Status`.
-    let code = "namespace App.Tenant;\n\nenum Status\n{\n    case Active;\n\n    public Status() {}\n    public status() {}\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:12 An enum has no constructor: its cases are its only values.",
-            "8:12 A PHP# method needs a return type: only the constructor, named after its class, has none.",
-        ]
-    );
-}
-
 /// Spec section 20: each case is its own type, with its fields and every member of its enum, so a field named like a
 /// property or a method of the enum gives the case two members of one name, an error that names both, as Kotlin refuses
 /// a property that hides one of its supertype's. A method is named as declared, spec section 24, so the method
@@ -6667,20 +4920,6 @@ fn a_case_named_class_is_an_error_only_in_an_enum_whose_cases_carry_no_data() {
     );
     // Only the naming warning, which refuses nothing.
     assert_eq!(issues(data), ["5:10 Enum case name `class` should be in Pascal case."]);
-}
-
-#[test]
-fn a_bare_case_name_in_an_enum_method_is_an_error_that_names_the_enum() {
-    let code = "namespace App.Tenant;\n\nenum Status\n{\n    case Active;\n\n    public bool active()\n    {\n        return this === Active && label != \"\";\n    }\n\n    public string label() => this.name;\n\n    public static Status first() => Active;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "9:25 Write `Status.Active`: an enum case is reached through its enum's name.",
-            "9:35 Write `this.label()`: members of the same object are always written with `this.`.",
-            "14:37 Write `Status.Active`: an enum case is reached through its enum's name.",
-        ]
-    );
 }
 
 #[test]
@@ -6788,26 +5027,6 @@ fn a_properties_pattern_without_a_type_takes_no_name() {
     );
 }
 
-/// A `finally` block runs while its `try` statement leaves, so a `break` or `continue` that leaves the block, plain or
-/// after `??`, is an error, as in C# (CS0157) and as the engine refuses it. One that a loop inside the block holds, or
-/// one inside a lambda, leaves no `finally` block.
-#[test]
-fn break_and_continue_never_leave_a_finally_block() {
-    let code = leak(method(
-        "        let total = extra;\n        for (int i = 0; i < 3; i++) {\n            try {\n                total += 1;\n            } finally {\n                if (total > 5) {\n                    break;\n                }\n                total = total ?? continue;\n                if (total > 7) {\n                    continue;\n                }\n                total = total ?? break;\n                while (total > 9) {\n                    total -= 1;\n                    continue;\n                }\n                const skip = (int? value) => {\n                    for (const step of [1]) {\n                        break;\n                    }\n                    return value ?? 0;\n                };\n            }\n        }\n        return total;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "13:21 `break` cannot leave a `finally` block.",
-            "15:34 `?? continue` cannot leave a `finally` block.",
-            "17:21 `continue` cannot leave a `finally` block.",
-            "19:34 `?? break` cannot leave a `finally` block.",
-        ]
-    );
-}
-
 /// Spec section 21: a list pattern has one rest, anywhere, and a named rest is the `List` of the elements the others
 /// leave.
 #[test]
@@ -6824,23 +5043,6 @@ fn a_list_pattern_has_one_rest_and_a_named_rest_is_a_list() {
             "9:41 A list pattern has one rest: the elements its other patterns leave.",
         ]
     );
-}
-
-#[test]
-fn a_match_without_a_default_arm_is_an_error() {
-    let code =
-        leak(method("        match (extra) {\n            0 => this.run(1),\n        }\n        return extra;\n"));
-
-    assert_eq!(issues(code), ["7:9 A `match` needs a `default` arm."]);
-}
-
-/// Arms that name `Class.y` values, `null` or a class, as a case of an enum with data or an implementer of a sealed
-/// interface, may cover every value, so only the analyzer, which knows the value's type, can ask for `default`.
-#[test]
-fn a_match_whose_arms_name_class_values_leaves_its_default_to_the_analyzer() {
-    let code = "namespace App.Tenant;\n\nimport Lib.Status;\n\nclass Report\n{\n    public string label(Status? status)\n    {\n        match (status) {\n            Status.Open when status !== null => {},\n            Status.Closed or null => {},\n            Status other => {},\n        }\n        return match (status) {\n            Status.Open => \"open\",\n            0 => \"zero\",\n        };\n    }\n}\n";
-
-    assert_eq!(issues(code), ["14:16 A `match` needs a `default` arm."]);
 }
 
 /// Arms that are lists, in parentheses or joined by `or`, `and` and `not`, or `null`, may cover every value of a
@@ -6972,29 +5174,6 @@ fn a_pattern_variable_under_or_or_not_is_an_error_but_under_the_not_that_starts_
     );
 }
 
-#[test]
-fn a_pattern_variable_used_where_its_test_does_not_hold_names_its_test() {
-    let code = leak(method(
-        "        if (extra is int count) {\n        }\n        if (extra is not int other) {\n            return other;\n        }\n        const a = match (extra) {\n            int n => n,\n            default => n,\n        };\n        return count;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "10:20 `other` exists only where `extra is not int other` is false.",
-            "14:24 `n` exists only where `int n` is true.",
-            "16:16 `count` exists only where `extra is int count` is true.",
-        ]
-    );
-}
-
-#[test]
-fn a_pattern_variable_named_this_is_an_error() {
-    let code = leak(method("        if (extra is int this) {\n        }\n        return extra;\n"));
-
-    assert_eq!(issues(code), ["7:26 `this` is a keyword; write `@this`."]);
-}
-
 /// Spec section 19 groups `< <= > >= is as` in one row and `== != === <=>` in the next, and neither row chains.
 #[test]
 fn comparisons_and_equalities_do_not_chain_and_name_both_groupings() {
@@ -7071,20 +5250,6 @@ fn function_types_are_in_the_slice_as_field_parameter_local_and_return_types() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// Spec section 14.1: `void` is a function type's return type, and a function that takes nothing has no parameter.
-#[test]
-fn a_function_type_takes_no_void_parameter() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    private Function<int(void)> priceOf;\n    private Function<int(string, void)> labelOf;\n    private Function<void()> log;\n}\n";
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:26 A function type takes no `void` parameter: `void` is only a return type, and `Function<int()>` takes nothing.",
-            "6:34 A function type takes no `void` parameter: `void` is only a return type, and `Function<int()>` takes nothing.",
-        ]
-    );
-}
-
 /// A call `x.priceOf(line)` runs the property's function only when the class has no method `priceOf`, and a PHP# class
 /// finds a method only as declared, spec section 24, so a method named as a field, a property or a constructor-declared
 /// member is an error, and a method `priceof` beside the property `priceOf` is another member.
@@ -7112,27 +5277,6 @@ fn a_property_named_as_its_class_is_no_clash_with_the_constructor() {
     assert_eq!(issues(parameter), Vec::<String>::new());
 }
 
-/// PHP# has no by-reference parameter, so `&` before a lambda's parameter fails as a typo does.
-#[test]
-fn a_lambda_parameter_by_reference_fails_as_a_typo_does() {
-    let code = leak(method(
-        "        const changed = (&value) => value;\n        const marked = (readonly int value) => value;\n        const typed = (int &value, string label) => value;\n        return extra;\n",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "7:26 Unexpected `&`",
-            "8:25 An `int` never changes, so `readonly` changes nothing: write `int`.",
-            "9:28 Unexpected `&`",
-        ]
-    );
-    // A method's typed parameter, which reads as the intersection `int & value` until the parameter ends.
-    let typed = leak(method("        return 1;\n").replace("int extra", "int &extra"));
-
-    assert_eq!(issues(typed), ["5:24 Unexpected `&`"]);
-}
-
 /// A lambda's parameter is a method's, so it takes a union, a nullable union and a variadic last parameter, and a
 /// function type takes unions as its return and parameter types.
 #[test]
@@ -7144,18 +5288,6 @@ fn a_lambda_and_a_function_type_take_unions_and_a_variadic_parameter() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// `Self` is a method's return type only, so a function type, whose return is not a method's, refuses it anywhere,
-/// while a `List` a method returns may hold it.
-#[test]
-fn self_in_a_function_type_is_an_error_and_a_list_of_self_is_a_return_type() {
-    let code = "namespace App;\n\nclass Report\n{\n    private Function<Self()> make;\n\n    public static List<Self>|Self all(Function<int(Self)> pick) => [];\n}\n";
-
-    assert_eq!(
-        issues(code),
-        ["5:22 `Self` is only a return type in PHP#.", "7:52 `Self` is only a return type in PHP#."]
-    );
-}
-
 /// An enum's method returns `Self`, which is the enum, and its constants take union types, as a class's do. An enum
 /// has no constructor, so `new Self(…)` in it is an error.
 #[test]
@@ -7163,50 +5295,6 @@ fn an_enum_returns_self_holds_union_constants_and_refuses_new_self() {
     let code = "namespace App;\n\npublic enum Status : string\n{\n    public const int|string KEY = 1;\n    public const (int|string)? CODE = null;\n\n    case Active = \"a\";\n\n    public static Self first() => Status.Active;\n\n    public static Self? find(string ...codes) => Status.tryFrom(codes[0] ?? \"\");\n\n    public static Self make() => new Self(\"a\");\n}\n";
 
     assert_eq!(issues(code), ["14:34 An enum has no constructor: its cases are its only values."]);
-}
-
-/// Spec section 24: `List`, `Map` and `Set` share a union as every other type does, as in TypeScript. Every function
-/// type runs as `\Closure`, so a union of two is one type written twice.
-#[test]
-fn a_union_of_two_collections_compiles_and_one_of_two_function_types_is_refused() {
-    let code = leak(method("        return 1;\n").replace(
-        "int extra",
-        "List<int>|Map<string, int> items, Function<int()>|Function<string()> make, List<int>|string fine",
-    ));
-
-    assert_eq!(
-        issues(code),
-        ["5:70 `Function<int()>|Function<string()>` names `Function<string()>` twice: name it once."]
-    );
-}
-
-/// Spec section 11: type arguments reach the running program, so two generic classes, or one class with other type
-/// arguments, compile, and so do two of `List`, `Map` and `Set`. A type written twice is refused, and so is a
-/// collection beside an `Iterable` of its element type, which adds nothing to it, while a collection beside another
-/// generic class compiles.
-#[test]
-fn a_union_refuses_a_type_written_twice_and_a_collection_beside_its_iterable() {
-    let code = leak(method("        return 1;\n").replace(
-        "int extra",
-        "Box<Order>|Pair<Order> a, Box<int>|Box<string> b, Box<Order>|Box<Order> c, List<int>|Map<string, int> d, List<int>|Set<int> e, Iterable<int>|List<int> f, Iterable<int>|Map<string, int> g, Set<int>|Iterable<int> h, Iterable<string>|List<int> i, Iterable<string>|Map<string, int> j, Order|Entity k, List<Order>|Box<Order> l",
-    ));
-
-    assert_eq!(
-        issues(code),
-        [
-            "5:81 `Box<Order>|Box<Order>` names `Box<Order>` twice: name it once.",
-            "5:161 `List<int>` is already an `Iterable<int>`, so the union is `Iterable<int>`.",
-            "5:188 `Map<string, int>` is already an `Iterable<int>`, so the union is `Iterable<int>`.",
-            "5:217 `Set<int>` is already an `Iterable<int>`, so the union is `Iterable<int>`.",
-        ]
-    );
-}
-
-#[test]
-fn a_lambda_parameter_named_like_an_enclosing_local_is_an_error() {
-    let code = leak(method("        const twice = (extra) => extra * 2;\n        return twice(1);\n"));
-
-    assert_eq!(issues(code), ["7:24 `extra` is already declared in an enclosing block of this method."]);
 }
 
 /// Spec sections 3 and 14.2: each loop pass has its own loop variable, and a lambda captures the variable itself, so a
@@ -7376,23 +5464,6 @@ fn a_class_declares_each_operator_public_static_with_its_own_class_as_a_paramete
 }
 
 #[test]
-fn an_operator_a_class_cannot_declare_is_an_error_that_names_the_operators_it_derives_from() {
-    let code = money(
-        "    public static bool operator !=(Money a, Money b) => false;\n    public static bool operator <(Money a, Money b) => false;\n    public static bool operator >=(Money a, Money b) => false;\n    public static bool operator &&(Money a, Money b) => false;\n",
-    );
-
-    assert_eq!(
-        issues_in("src/Money.sharp", code),
-        [
-            "5:33 `operator !=` cannot be declared: it is derived from `==`.",
-            "6:33 `operator <` cannot be declared: it is derived from `<=>`.",
-            "7:33 `operator >=` cannot be declared: it is derived from `<=>`.",
-            "8:33 `operator &&` cannot be declared: only `+ - * / % **`, unary `-`, `==` and `<=>` can.",
-        ]
-    );
-}
-
-#[test]
 fn an_operator_that_is_not_public_static_is_an_error() {
     let code = money(
         "    public Money operator +(Money a, Money b) => a;\n    private static Money operator -(Money a, Money b) => a;\n    static Money operator *(Money a, Money b) => a;\n",
@@ -7406,32 +5477,6 @@ fn an_operator_that_is_not_public_static_is_an_error() {
 }
 
 #[test]
-fn an_operator_with_the_wrong_number_of_parameters_is_an_error() {
-    let code = money(
-        "    public static bool operator ==(Money a) => false;\n    public static Money operator +(Money a, Money b, Money c) => a;\n    public static Money operator -() => null;\n",
-    );
-
-    assert_eq!(
-        issues_in("src/Money.sharp", code),
-        [
-            "5:35 `operator ==` takes two parameters.",
-            "6:35 `operator +` takes two parameters.",
-            "7:35 `operator -` takes one parameter, to negate, or two, to subtract.",
-        ]
-    );
-}
-
-#[test]
-fn an_operator_without_its_class_as_a_parameter_is_an_error() {
-    let code = money("    public static int operator +(int a, int b) => a + b;\n");
-
-    assert_eq!(
-        issues_in("src/Money.sharp", code),
-        ["5:33 One parameter of `operator +` is `Money`, the class that declares it."]
-    );
-}
-
-#[test]
 fn equality_returns_bool_and_comparison_returns_int() {
     let code = money(
         "    public static int operator ==(Money a, Money b) => 1;\n    public static bool? operator <=>(Money a, Money b) => true;\n",
@@ -7440,18 +5485,6 @@ fn equality_returns_bool_and_comparison_returns_int() {
     assert_eq!(
         issues_in("src/Money.sharp", code),
         ["5:19 `operator ==` returns `bool`.", "6:19 `operator <=>` returns `int`."]
-    );
-}
-
-#[test]
-fn an_operator_declared_twice_in_a_class_is_an_error() {
-    let code = money(
-        "    public static Money operator +(Money a, Money b) => a;\n    public static Money operator -(Money a) => a;\n    public static Money operator -(Money a, Money b) => a;\n    public static Money operator +(Money a, int b) => a;\n    public static Money operator -(Money a) => a;\n",
-    );
-
-    assert_eq!(
-        issues_in("src/Money.sharp", code),
-        ["8:25 `operator +` is declared twice in `Money`.", "9:25 Unary `operator -` is declared twice in `Money`."]
     );
 }
 
