@@ -861,6 +861,25 @@ def main():
                               for check in pr["statusCheckRollup"])]
         if unreviewed:
             held = (f"REVIEW PENDING: read each diff against its brief, then post REVIEW: {', '.join(unreviewed)}\n" + held)
+        # Nor while a lane's next item names a brief that isn't posted: on 12-08 the laws lane's next held "#2126's whole
+        # Agent Brief, my design owed" from 15:55 to 17:27 and passed as briefed, and the lane sat 154 minutes idle on
+        # the maintainer (retro 12-08 17:3xZ, finding 2).
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
+            nexts = re.findall(r"^- (\w+): [^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
+        unposted = []
+        # A lane's first next item is a brief still waiting for it: the issue's newest comment, posted at its stamp.
+        for lane, upcoming in nexts:
+            for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", upcoming)[:1]:
+                comments = json.loads(subprocess.run(
+                    ["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
+                    capture_output=True, text=True, timeout=60).stdout or "{}").get("comments", [])
+                newest = comments[-1] if comments else {"createdAt": "", "body": ""}
+                if not (newest["createdAt"][11:16] == stamp
+                        and any(mark in newest["body"] for mark in ("## Agent Brief", "## Research brief", "Brief update:"))):
+                    unposted.append(f"{lane}: #{issue}@{stamp} is not the issue's newest comment and a brief")
+        if unposted:
+            held = ("NEXT NOT BRIEFED: post each brief, then write its issue and stamp as the lane's next: "
+                    + "; ".join(unposted) + "\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
