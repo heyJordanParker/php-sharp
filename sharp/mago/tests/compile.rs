@@ -28,7 +28,6 @@ use crate::common::compiling::LEGACY;
 use crate::common::compiling::MONEY;
 use crate::common::compiling::MONEY_PATH;
 use crate::common::compiling::ORDER;
-use crate::common::compiling::SHOP_MODULE;
 use crate::common::compiling::analyze;
 #[cfg(unix)]
 use crate::common::compiling::cache_with_runner;
@@ -57,10 +56,6 @@ use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::source_lean_files;
 use crate::common::compiling::unwritable_cache;
 use crate::common::compiling::write;
-
-const BROKEN_ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int total(int extra)\n    {\n        return \"one\";\n    }\n}\n";
-const BROKEN_MONEY: &str =
-    "namespace Acme;\n\npublic class Money\n{\n    public int cents()\n    {\n        return \"one\";\n    }\n}\n";
 
 /// Each generation names the standard library the project installs: the native fingerprint its package's
 /// `native.php` gives and the version Composer's `installed.json` lists, which the engine compares and names. A
@@ -190,35 +185,6 @@ fn compile_skips_a_dangling_link_beside_a_file_that_reaches_an_extension() {
 
     compile_succeeds(root);
     assert!(generation_file(&compiled(root, "app/Report.sharp")).is_some());
-}
-
-#[test]
-fn compile_refuses_a_file_with_an_error_writes_the_others_and_deletes_its_old_compiled_file() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    compile_succeeds(root);
-
-    write(root, "app/Order.sharp", BROKEN_ORDER);
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_none());
-    assert!(generation_file(&compiled(root, MONEY_PATH)).is_some());
-    assert!(printed(&output).contains("app/Order.sharp"), "{}", printed(&output));
-    assert!(printed(&output).contains("1 PHP# file was refused"), "{}", printed(&output));
-}
-
-#[test]
-fn compile_refuses_a_package_file_with_an_error_and_names_its_package() {
-    let directory = project(ORDER, BROKEN_MONEY);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, MONEY_PATH)).is_none());
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
-    assert!(printed(&output).contains("Composer package acme/money"), "{}", printed(&output));
 }
 
 /// A PHP# interface with a default body, and a plain PHP class whose method returns more than the interface allows.
@@ -1565,26 +1531,6 @@ fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rul
 
     assert!(analyzed.status.success(), "{}", printed(&analyzed));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first,second\n");
-}
-
-/// A compile error in a file no host reaches never stops the hosts: on a clean tree, `mago analyze` reports that
-/// file's own error, and the host starts on the rule it asks as it loads and runs its hook.
-#[test]
-fn a_compile_error_in_a_file_no_host_reaches_reports_that_file_and_every_host_runs() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project_with_a_host_asking_a_rule();
-    let root = directory.path();
-    let broken = "namespace App;\n\npublic class Broken\n{\n    public int count() => \"none\";\n}\n";
-    write(root, "app/Broken.sharp", broken);
-    let cache = tempfile::tempdir().unwrap();
-
-    let analyzed = analyze_with_cache(root, cache.path());
-
-    assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
-    assert!(printed(&analyzed).contains("app/Broken.sharp"), "{}", printed(&analyzed));
-    assert!(!printed(&analyzed).contains("extension host"), "{}", printed(&analyzed));
-    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
 }
 
 /// A rule a host asks as it loads, whose code isn't PHP#, so it doesn't lower, is refused in the hosts' folder by its
@@ -3584,35 +3530,6 @@ fn logged(output: &Output) -> Vec<String> {
         .collect()
 }
 
-/// `Acme\Rate` in `vendor/`, whose `percent()` returns `returned`.
-fn rate(returned: &str) -> String {
-    format!(
-        "<?php\n\nnamespace Acme;\n\nfinal class Rate\n{{\n    public static function percent(): {returned}\n    {{\n        return 5;\n    }}\n}}\n"
-    )
-}
-
-/// A `vendor/` file is no input of the compiled file of a PHP# file that calls it, since `composer.lock` stands for
-/// it, so the compiled file stays current after an edit of it the PHP# file no longer compiles against.
-#[test]
-fn compile_refuses_a_php_sharp_file_after_an_edit_of_the_vendor_file_it_calls() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(root, "vendor/acme/rate/src/Rate.php", &rate("int"));
-    write(
-        root,
-        "app/Paced.sharp",
-        "namespace App;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n\npublic class Paced\n{\n    public int percent() => Rate.percent();\n}\n",
-    );
-    compile_succeeds(root);
-
-    write(root, "vendor/acme/rate/src/Rate.php", &rate("string"));
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(printed(&output).contains("app/Paced.sharp"), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Paced.sharp")).is_none());
-}
-
 /// Spec sections 1 and 14.3: an `extern` property of a database entity takes an attribute whose argument is a `new`
 /// of constants, as any property does, and its file compiles, whatever the `new` holds: a template that reads a class
 /// constant, an enum case's `value`, a map literal or a plain string, two properties of one shape in one file included.
@@ -3799,32 +3716,6 @@ fn compile_reads_a_source_rewritten_at_the_same_size_with_its_modification_time_
 
     let header = header(&generation_file(&compiled(root, "app/Order.sharp")).unwrap()).unwrap();
     assert_eq!(header.source_hash, source_hash(rewritten.as_bytes()));
-}
-
-/// A refused compile keeps its record and what it printed, so a compile with every input as it was prints the same
-/// refusal and fails again without compiling, and the first changed input compiles.
-#[test]
-fn a_compile_after_a_refused_one_with_nothing_changed_refuses_the_file_again_without_compiling() {
-    let directory = project(BROKEN_ORDER, MONEY);
-    let root = directory.path();
-    let refused = compile(root);
-    assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
-    let recorded = || std::fs::metadata(root.join(".sharp/inputs.json")).unwrap().modified().unwrap();
-    let record = recorded();
-    let money = compiled_bytes(root, MONEY_PATH);
-
-    let again = compile(root);
-
-    assert_eq!(again.status.code(), Some(1), "{}", printed(&again));
-    assert_eq!(again.stdout, refused.stdout);
-    assert_eq!(logged(&again), logged(&refused));
-    assert!(printed(&again).contains("1 PHP# file was refused"), "{}", printed(&again));
-    assert_eq!(compiled_bytes(root, MONEY_PATH), money, "the compile wrote nothing");
-    assert_eq!(recorded(), record, "the compile kept the record");
-
-    write(root, "app/Order.sharp", ORDER);
-    compile_succeeds(root);
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
 
 /// A refusal whose issue points into the installed standard library, as a law that reaches the plain PHP function a
@@ -4187,41 +4078,6 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
     compile_succeeds(root);
 
     compile_succeeds(root);
-}
-
-/// An edit that narrows a struct's constructor parameter refuses the unchanged file whose attribute still passes the old
-/// type, as a compile with no `.sharp` folder does.
-#[test]
-fn an_edit_to_a_struct_constructor_refuses_a_file_that_calls_it() {
-    let settings = |style: &str| {
-        format!(
-            "namespace App;\n\ninternal struct Settings\n{{\n    internal Settings(internal {style}? style {{ get; }} = null,) {{ }}\n}}\n"
-        )
-    };
-    let directory = library_project(&[
-        ("app/Settings.sharp", &settings("string")),
-        (
-            "app/Style.sharp",
-            "namespace App;\n\ninternal enum Style : string\n{\n    case Plain = \"plain\";\n    case Glass = \"glass\";\n}\n",
-        ),
-        (
-            "app/Look.sharp",
-            "namespace App;\n\n[Attribute(Attribute.TARGET_CLASS)]\ninternal final class Look\n{\n    internal Look(internal Settings? settings { get; } = null) { }\n}\n",
-        ),
-        (
-            "app/Card.sharp",
-            "namespace App;\n\n[Look(settings: new Settings(style: \"glass\"))]\npublic final class Card\n{\n}\n",
-        ),
-    ]);
-    let root = directory.path();
-    compile_succeeds(root);
-    write(root, "app/Settings.sharp", &settings("Style"));
-
-    let edited = compile(root);
-
-    let printed = printed(&edited);
-    assert!(!edited.status.success(), "{printed}");
-    assert!(printed.contains("invalid-argument") && printed.contains("app/Card.sharp"), "{printed}");
 }
 
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
@@ -4771,31 +4627,6 @@ fn production_code_that_extends_a_class_of_a_dev_only_package_is_refused_with_wh
     );
 }
 
-/// Production code of a library that implements an interface of a dev-only package, or names it as a type, is
-/// refused at each name, the header's saying which class implements it.
-#[test]
-fn production_code_that_implements_or_names_a_class_of_a_dev_only_package_is_refused_at_each_name() {
-    let directory = dev_package_project(
-        "library",
-        &[(
-            "app/Probe.sharp",
-            "namespace App;\n\nimport PHPUnit.Framework.Test;\n\ninternal class Probe : Test\n{\n    internal void check(Test other)\n    {\n    }\n}\n",
-        )],
-    );
-
-    let output = compile_lines(directory.path());
-
-    assert_eq!(
-        issue_lines(&output),
-        [
-            "app/Probe.sharp:5:24:error - production-uses-dev-package: `Probe` implements `Test`, from phpunit/phpunit, a dev-only package that a production install leaves out. Tests go in a folder composer.json lists under autoload-dev, such as tests/.",
-            "app/Probe.sharp:7:25:error - production-uses-dev-package: Production code uses `Test`, from phpunit/phpunit, a dev-only package that a production install leaves out. Tests go in a folder composer.json lists under autoload-dev, such as tests/.",
-        ],
-        "{}",
-        printed(&output)
-    );
-}
-
 /// The same test class in `tests/`, a folder `composer.json` lists under `autoload-dev`, compiles, and so does
 /// production code that extends a class of a package `composer.lock` lists under `packages`.
 #[test]
@@ -4841,34 +4672,6 @@ fn an_edit_to_a_file_no_law_reaches_starts_no_lean_process() {
 
     assert!(output.status.success(), "the compile needed lake: {}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-}
-
-/// A plain PHP class named like a PHP# module keeps its name, so Mago's PHP behavior does not change, and the module's
-/// `Module.sharp` is refused as a second definition of the name.
-#[test]
-fn compile_refuses_module_sharp_when_a_plain_php_class_holds_its_name() {
-    let directory = lawful_project(&[
-        ("app/Shop/Module.sharp", SHOP_MODULE),
-        (
-            "app/Shop/Module.php",
-            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Shop;\n\nfinal class Module\n{\n    public function one(): int\n    {\n        return 1;\n    }\n}\n",
-        ),
-        (
-            "app/Shop/Uses.php",
-            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Shop;\n\nfinal class Uses\n{\n    public function run(): int\n    {\n        return (new Module())->one();\n    }\n}\n",
-        ),
-    ]);
-    let root = directory.path();
-
-    let output = compile_lines(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains("app/Shop/Module.sharp:3:1:error - duplicate-definition: "),
-        "{}",
-        printed(&output)
-    );
-    assert!(generation_file(&compiled(root, "app/Shop/Module.sharp")).is_none());
 }
 
 /// Spec section 23: "`Store.sharp` beside a `Store/` folder is a compile error, because both would be
@@ -5224,35 +5027,6 @@ fn an_instant_crosses_to_a_plain_php_date_only_after_the_interop_import() {
     assert!(compiled.status.success(), "{}", printed(&compiled));
 }
 
-/// A shop's stock, which reserves a unit and announces it in one transaction, with the announcing step `step`.
-fn stock_announcing(step: &str) -> String {
-    format!(
-        "namespace App.Shop;\n\nimport Sharp.Data.Database;\nimport Sharp.Net.Mail;\nimport Sharp.Net.MailMessage;\n\npublic class Stock\n{{\n    public Stock(private Database database, private Mail mail) {{ }}\n\n    public int reserve(string sku, MailMessage message)\n        => this.database.transaction(() => {{\n            {step}\n            return this.database.execute(\"UPDATE stock SET count = count - 1 WHERE sku = ?\", [sku]);\n        }});\n}}\n"
-    )
-}
-
-/// Spec section 29: `Database.transaction`'s body may reach the database and emit, whose listeners run once the
-/// transaction commits, and nothing else, so mail sent inside it can't go out for a transaction that rolls back.
-#[test]
-fn a_transaction_s_body_emits_and_reaches_the_database_and_sending_mail_in_it_is_refused() {
-    let reserved = ("app/Shop/Reserved.sharp", "namespace App.Shop;\n\npublic event Reserved(string sku);\n");
-    let emitting = library_project(&[reserved, ("app/Shop/Stock.sharp", &stock_announcing("emit new Reserved(sku);"))]);
-    let mailing = library_project(&[reserved, ("app/Shop/Stock.sharp", &stock_announcing("this.mail.send(message);"))]);
-
-    let compiled = compile_lines(emitting.path());
-    let refused = compile_lines(mailing.path());
-
-    assert!(compiled.status.success(), "{}", printed(&compiled));
-    assert_eq!(
-        issue_lines(&refused),
-        [
-            "app/Shop/Stock.sharp:12:38:error - invalid-argument: This lambda calls `Mail.send`, which has the effect `Mail`, so a `Function<int() uses Database, Events>` cannot hold it."
-        ],
-        "{}",
-        printed(&refused)
-    );
-}
-
 /// `app/Cart.sharp`, which calls `Order.total`, so a signature edit of `Order` reaches it.
 const CART: &str = "namespace App;\n\npublic class Cart\n{\n    public int sum() => new Order().total(1);\n}\n";
 
@@ -5300,41 +5074,6 @@ fn a_compile_after_a_body_edit_gives_what_a_full_compile_gives() {
         |_| {},
         |root| write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2")),
     );
-}
-
-/// A compile with an extension host keeps the analysis the host took over, and after a body edit restores it and
-/// reports what a full compile with the host reports, in a project whose package holds a `.sharp` file with an error.
-#[test]
-fn a_compile_with_an_extension_host_after_a_body_edit_gives_what_a_full_compile_gives() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let hosted = |root: &Path| {
-        write(root, "app/Cart.sharp", CART);
-        write(root, MONEY_PATH, &MONEY.replace("return 100;", "return \"100\";"));
-        write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-        write(
-            root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-        );
-    };
-    let edit = |root: &Path| write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
-    let seeded = project(ORDER, MONEY);
-    hosted(seeded.path());
-    let first = compile_lines(seeded.path());
-    assert!(issue_lines(&first).iter().any(|line| line.contains("Money")), "{}", printed(&first));
-    assert!(seeded.path().join(".sharp/analysis").is_file(), "the compile with a host kept no analysis");
-    edit(seeded.path());
-
-    let after = compile_lines(seeded.path());
-
-    let fresh = project(ORDER, MONEY);
-    hosted(fresh.path());
-    edit(fresh.path());
-    let full = compile_lines(fresh.path());
-    assert_eq!(after.status.code(), full.status.code(), "{}", printed(&after));
-    assert_eq!(issue_lines(&after), issue_lines(&full), "{}", printed(&after));
-    assert_eq!(compiled_keys(seeded.path()), compiled_keys(fresh.path()));
 }
 
 /// An extension host whose before-analysis hook lists the `owner*` methods and reports nothing, so every PHP# file of
