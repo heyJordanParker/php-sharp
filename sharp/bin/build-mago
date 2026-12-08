@@ -599,8 +599,15 @@ build_engine() {
   if $shared; then
     programs+=(libphp.la)
   fi
+  # A debug engine's shared zend_test builds here too, before its objects are packed: the install of it below compiles
+  # nothing, so a clean copy that installs the package compiles none of ext/zend_test's objects (#2128).
+  modules=()
+  if $debug; then
+    modules=(build-modules)
+  fi
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
-    make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" >/dev/null
+    make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" \
+    ${modules[@]+"${modules[@]}"} >/dev/null
   if $upstream_pack; then
     existing=()
     source_existing=()
@@ -612,6 +619,8 @@ build_engine() {
     temporaries+=("$upstream_file.part.$$")
     outputs=()
     for program in "${programs[@]}"; do outputs+=(! -path "$program"); done
+    # The shared zend_test's link, which holds symlinks, is no object: its install links it again from the objects.
+    for module in 'ext/*/*.la' 'ext/*/.libs/*.la' 'ext/*/.libs/*.lai' 'ext/*/.libs/*.so'; do outputs+=(! -path "$module"); done
     upstream_stage="$engine/upstream-stage"
     rm -rf "$upstream_stage"
     mkdir -p "$upstream_stage/engine" "$upstream_stage/source"
