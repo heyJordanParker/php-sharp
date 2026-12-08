@@ -1008,9 +1008,9 @@ jobs:
       # each Rust executable, a build script's included, links through a linker that names the image's libasan.so first,
       # as gcc's own link puts it, and starts with no preload, as readelf shows. A -shared link, as a proc-macro library
       # rustc loads into itself, links as cc links it: rustc compiling serde stopped on ASan's "runtime does not come
-      # first" once such a library named libasan first (run 47494498191). ASan's checks make gcc misread curl's bounded
-      # copy, so -Wno-error=stringop-truncation keeps its warning from stopping this build, as the release builds keep it
-      # an error (run 48061902273).
+      # first" once such a library named libasan first (run 47494498191). The engine compiles at -O0, as php-src's ASAN job
+      # does, since gcc's -O2 analysis under ASan raises warnings that --enable-werror makes errors (runs 48061902273
+      # and 48066637750).
       - name: Build with AddressSanitizer
         run: |
           # shellcheck disable=SC2016 # The container's shell expands them.
@@ -1020,7 +1020,7 @@ jobs:
                 "$(gcc -print-file-name=libasan.so)" > sharp/build/asan-cc &&
               chmod +x sharp/build/asan-cc &&
               RUSTFLAGS="-Clinker=/src/sharp/build/asan-cc --cfg tokio_unstable" \
-                CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC -Wno-error=stringop-truncation" LDFLAGS=-fsanitize=address \
+                CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC -O0" LDFLAGS=-fsanitize=address \
                 sharp/bin/build-mago --engine --debug &&
               readelf -d sharp/build/linux-x86_64/install/bin/php-http | grep NEEDED'
       # sharp/bin/test builds mago, and sharp/bin/build-mago the engine it links first.
