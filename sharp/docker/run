@@ -67,13 +67,14 @@ volumes+=(--volume "$state/php-sharp:$state/php-sharp")
 # no step sets RUST_BACKTRACE. The table was 94.5 of mago's 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
 # mago-engine links the debug engine's libphp.so, so each binary carries the engine once in place of its 17 MB of code
 # (#1742), and finds it at the install's lib, where every job that runs one unpacks it: a build script's rpath reaches
-# its own package's binaries alone.
+# its own package's binaries alone. The rpath is the target's rustflags and not [build]'s, since a target's come before
+# [build]'s and never join them, and the image's own link flags for arm64 are a target's too.
 read -r -d '' usage << 'SH' || true
 set -e
 mkdir -p sharp/build/cargo
 config="$(mktemp sharp/build/cargo/config.XXXXXX)"
 {
-  printf '[build]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)"
+  printf '[target.%s-unknown-linux-gnu]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)" "$(uname -m)"
   printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n'
 } > "$config"
 chmod 644 "$config"
