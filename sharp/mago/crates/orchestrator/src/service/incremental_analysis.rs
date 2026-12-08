@@ -3376,8 +3376,9 @@ impl IncrementalAnalysisService {
             }
         }
 
-        // A restored state's first analysis runs the hooks over it, which this process's extension hosts never saw.
-        if changed_files.is_empty() && deleted_count == 0 && !self.codebase_scan_unsent {
+        // A restored state with no change runs no hook. Its first change sends the hosts the whole codebase scan, which
+        // `codebase_scan_unsent` holds back until then, before any hook runs, since this process's hosts never saw it.
+        if changed_files.is_empty() && deleted_count == 0 {
             scan_phase.end();
             self.analyzed_files.clear();
             self.last_change = Some(PassChange::default());

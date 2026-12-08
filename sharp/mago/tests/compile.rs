@@ -587,6 +587,114 @@ fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
     (issue_lines(&output), analyzed)
 }
 
+/// An extension host whose codebase-scan hook targets `app/Word.sharp`, and whose hooks each append a line to
+/// `hooks.log`: `scan` with the files of the batch, `before`, `file` with the file, and `after`.
+const HOST_LOGGING_ITS_HOOKS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\AfterAnalysisContext;
+use Mago\Sdk\Analyzer\AfterAnalysisHook;
+use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
+use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\CodebaseScanContext;
+use Mago\Sdk\Analyzer\CodebaseScanHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class LogsHooks implements Plugin, CodebaseScanHook, BeforeAnalysisHook, AfterFileAnalysisHook, AfterAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('logs-hooks', 'Logs hooks', 'Logs each hook it runs.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerCodebaseScanHook($this);
+        $registry->registerBeforeAnalysisHook($this);
+        $registry->registerAfterFileAnalysisHook($this);
+        $registry->registerAfterAnalysisHook($this);
+    }
+
+    public function getTargets(): array
+    {
+        return ['app/Word.sharp'];
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function scan(CodebaseScanContext $context): void
+    {
+        $files = array_map(static fn($file): string => $file->path, $context->files);
+        file_put_contents('hooks.log', 'scan ' . implode(',', $files) . "\n", FILE_APPEND);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        file_put_contents('hooks.log', "before\n", FILE_APPEND);
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        file_put_contents('hooks.log', "file {$context->analysis->file}\n", FILE_APPEND);
+    }
+
+    public function afterAnalysis(AfterAnalysisContext $context): void
+    {
+        file_put_contents('hooks.log', "after\n", FILE_APPEND);
+    }
+}
+
+(new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new LogsHooks()])))->run();
+"#;
+
+/// A compile with nothing changed keeps the analysis the last compile stored and runs none of the host's hooks, and the
+/// compile after an edit gives the host the scan of every file it targets before it runs a hook, as a compile that
+/// restores a stored analysis does.
+#[test]
+fn a_restored_record_with_no_change_runs_no_hook_and_the_next_edit_sends_the_scan_first() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let word = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"word\";\n}\n";
+    write(root, "app/Word.sharp", word);
+    write(
+        root,
+        "app/Caller.sharp",
+        "namespace App;\n\npublic class Caller\n{\n    public static string call() => \"caller\";\n}\n",
+    );
+    write(root, "tools/host.php", HOST_LOGGING_ITS_HOOKS);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.logger]\nfile = \"tools/host.php\"\n",
+    );
+    let (cold, _) = compile_counting_analyzed(root);
+    let logged = || read(root, "hooks.log").lines().map(str::to_owned).collect::<Vec<_>>();
+    assert!(logged().iter().any(|line| line == "after"), "{:?}", logged());
+    write(root, "hooks.log", "");
+
+    let (unchanged, _) = compile_counting_analyzed(root);
+
+    assert_eq!(logged(), Vec::<String>::new());
+    assert_eq!(unchanged, cold);
+
+    write(root, "app/Caller.sharp", &read(root, "app/Caller.sharp").replace("\"caller\"", "\"called\""));
+    compile_counting_analyzed(root);
+
+    assert_eq!(logged(), ["scan app/Word.sharp", "before", "file app/Caller.sharp", "after"]);
+}
+
 /// The compiled files of `root`'s `.sharp` folder, by name, with their bytes.
 fn compiled_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     generation_files(&newest_generation(root))
