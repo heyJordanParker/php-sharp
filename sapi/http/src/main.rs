@@ -1,5 +1,6 @@
-//! php-http serves a PHP# app over HTTP/1.1 from inside the engine's process: `php-http <front controller> [--listen
-//! <address>]`. PHP runs inline on the runtime's threads: each keeps one PHP context open for its life, and runs each
+//! php-http serves a PHP# app over HTTP/1.1, and over HTTP/2 on TLS, from inside the engine's process: `php-http <front
+//! controller> [--listen <address>]`. PHP runs inline on the runtime's threads: each keeps one PHP context open for its
+//! life, and runs each
 //! HTTP request it polls through http_sapi.c, which runs the front controller's `main` in a scope of its own. The
 //! runtime has one thread more than CPUs and one permit to run PHP per CPU, so one thread is always outside PHP to read
 //! requests, write responses and refuse malformed ones. One thread outside the runtime accepts connections. Once every
@@ -18,10 +19,13 @@
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
 //!
-//! With `[server.certificate]`, every connection is HTTPS: TLS 1.2 or 1.3 with ALPN's `http/1.1`. Its transport holds a
-//! rustls session, which is sans-I/O, so the same paths go through it: the connection reads TLS records into it and
-//! parses its plaintext, and a worker's writes go into it as plaintext, then out to the socket as far as the socket takes
-//! them. What the socket doesn't take stays in the session, which the connection drains before it reads again.
+//! With `[server.certificate]`, every connection is HTTPS: TLS 1.2 or 1.3 with ALPN's `h2` then `http/1.1`, Kestrel's
+//! `Http1AndHttp2` endpoint. A client that offers `h2` gets HTTP/2: each stream is its own request, run as HTTP/1.1's is,
+//! and its response goes to the stream as the app flushes and as it ends. Any other client gets HTTP/1.1, whose transport
+//! holds the handshake's rustls session, which is sans-I/O, so the same paths go through it: the connection reads TLS
+//! records into it and parses its plaintext, and a worker's writes go into it as plaintext, then out to the socket as far
+//! as the socket takes them. What the socket doesn't take stays in the session, which the connection drains before it
+//! reads again. Cleartext connections are HTTP/1.1 alone.
 //!
 //! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
 //! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
@@ -38,18 +42,24 @@ use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use bytes::Bytes;
+use h2::server::SendResponse;
+use h2::{RecvStream, SendStream};
 use http::StatusCode;
 use rustls::ServerConnection;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Deserializer};
 use socket2::{Domain, SockRef, Socket, Type};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
 
@@ -112,8 +122,8 @@ struct Certificate {
     key_path: PathBuf,
 }
 
-/// The TLS configuration `certificate`'s files give, on ring's provider: TLS 1.2 and 1.3, ALPN's `http/1.1` alone, and no
-/// client certificate. Its error names the file that failed and why.
+/// The TLS configuration `certificate`'s files give, on ring's provider: TLS 1.2 and 1.3, ALPN's `h2` then `http/1.1`, and
+/// no client certificate. Its error names the file that failed and why.
 fn tls_config(certificate: &Certificate) -> Result<rustls::ServerConfig, String> {
     let failed = |file: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
     let chain = CertificateDer::pem_file_iter(&certificate.path)
@@ -125,7 +135,7 @@ fn tls_config(certificate: &Certificate) -> Result<rustls::ServerConfig, String>
         .with_safe_default_protocol_versions()
         .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
         .map_err(|error| failed(&certificate.path, &error))?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
 
@@ -462,6 +472,7 @@ unsafe extern "C" {
 
 /// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them, and the
 /// connection's local address and port, the authority of a request that names no `Host`.
+#[derive(Clone)]
 struct Peer {
     remote_addr: CString,
     remote_port: CString,
@@ -495,11 +506,26 @@ impl Write for TryStream<'_> {
     }
 }
 
-/// The response the worker's current request writes: the connection's transport, how its head frames it, and the bytes
+/// Where the response the worker's current request writes goes.
+enum Output {
+    /// No request runs.
+    None,
+    /// HTTP/1.1 on the connection's transport, which outlives the request.
+    Http1(*const Transport),
+    /// The request's stream of an HTTP/2 connection.
+    Http2(Http2Stream),
+}
+
+/// The stream of an HTTP/2 request: where its response's head goes, and where its body goes once the head went.
+struct Http2Stream {
+    response: SendResponse<Bytes>,
+    body: Option<SendStream<Bytes>>,
+}
+
+/// The response the worker's current request writes: where it goes, how its head frames it, and on HTTP/1.1 the bytes
 /// its socket hasn't taken yet, which the connection writes once the request ends.
 struct Writing {
-    /// The connection's transport, which outlives the request, or null while no request runs.
-    transport: *const Transport,
+    output: Output,
     /// An HTTP/1.0 request, whose response goes out with no chunks, as HTTP/1.0 has none.
     old: bool,
     /// A HEAD request, whose response sends its head alone.
@@ -517,10 +543,10 @@ struct Writing {
 }
 
 impl Writing {
-    /// A response with nothing written yet, on no transport.
+    /// A response with nothing written yet, on no output.
     const fn new(old: bool, head_only: bool, keep_alive: bool) -> Self {
         Self {
-            transport: std::ptr::null(),
+            output: Output::None,
             old,
             head_only,
             keep_alive,
@@ -623,6 +649,17 @@ enum Framing {
     None,
 }
 
+/// Each header line `http_handle` gave whose name and value a header can hold, as its name and its value.
+fn fields(headers: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    headers.split(|byte| *byte == b'\n').filter_map(|line| {
+        let colon = line.iter().position(|byte| *byte == b':')?;
+        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii_start());
+        let token = |byte: &u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte);
+        let visible = |byte: &u8| *byte == b'\t' || (*byte >= b' ' && *byte != 0x7f);
+        (!name.is_empty() && name.iter().all(token) && value.iter().all(visible)).then_some((name, value))
+    })
+}
+
 /// The response's head: its status line, each header line `http_handle` gave whose name and value a header can hold, as
 /// hyper sent them, lower-cased, a `date` unless the app sent one, its framing, and `connection` when it differs from
 /// the version's default. The server owns the framing and the connection, so the app's own such headers are dropped,
@@ -635,14 +672,7 @@ fn head(writing: &mut Writing, status: StatusCode, headers: &[u8], framing: Fram
     out.extend_from_slice(status.canonical_reason().unwrap_or("").as_bytes());
     out.extend_from_slice(b"\r\n");
     let mut dated = false;
-    for line in headers.split(|byte| *byte == b'\n') {
-        let Some(colon) = line.iter().position(|byte| *byte == b':') else { continue };
-        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii_start());
-        let token = |byte: &u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte);
-        let visible = |byte: &u8| *byte == b'\t' || (*byte >= b' ' && *byte != 0x7f);
-        if name.is_empty() || !name.iter().all(token) || !value.iter().all(visible) {
-            continue;
-        }
+    for (name, value) in fields(headers) {
         if name.eq_ignore_ascii_case(b"content-length") || name.eq_ignore_ascii_case(b"transfer-encoding") {
             continue;
         }
@@ -695,10 +725,11 @@ fn chunk(out: &mut Vec<u8>, data: &[u8]) {
 /// the socket takes them and keeps the rest. A write that fails any other way finds the client gone: the rest is
 /// dropped, nothing more is written, and the connection ends after the request.
 fn send(writing: &mut Writing, extra: &[u8]) {
-    let Writing { transport, out, queued, gone, keep_alive, .. } = writing;
+    let Writing { output, out, queued, gone, keep_alive, .. } = writing;
+    let Output::Http1(transport) = *output else { return };
     if !*gone {
-        // SAFETY: respond points `transport` at its connection's, which outlives the request.
-        let transport = unsafe { &**transport };
+        // SAFETY: respond points the output at its connection's transport, which outlives the request.
+        let transport = unsafe { &*transport };
         // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
         let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(transport.stream.as_raw_fd()) });
         if let Some(session) = &transport.tls {
@@ -775,10 +806,12 @@ extern "C" fn http_connection_flush(
         unsafe { (std::slice::from_raw_parts(headers, headers_len), std::slice::from_raw_parts(body, body_len)) };
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
-        if writing.transport.is_null() {
-            return false;
-        }
         let status = status(status_code);
+        match writing.output {
+            Output::None => return false,
+            Output::Http2(_) => return http2_flush(&mut writing, status, headers, body),
+            Output::Http1(_) => {}
+        }
         let without_body = writing.head_only || bodiless(status);
         if !writing.head_sent {
             writing.head_sent = true;
@@ -827,10 +860,12 @@ extern "C" fn http_connection_finish(
 fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
-        if writing.transport.is_null() {
-            return;
-        }
         let status = status(status_code);
+        match writing.output {
+            Output::None => return,
+            Output::Http2(_) => return http2_finish(&mut writing, status, headers, rest),
+            Output::Http1(_) => {}
+        }
         let without_body = writing.head_only || bodiless(status);
         if writing.head_sent {
             if !without_body && writing.old {
@@ -840,9 +875,14 @@ fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
                 writing.out.extend_from_slice(b"0\r\n\r\n");
             }
             send(&mut writing, &[]);
-            if !without_body && writing.old && writing.queued.is_empty() && !writing.gone {
-                // SAFETY: respond points `transport` at its connection's, which outlives the request.
-                let transport = unsafe { &*writing.transport };
+            if let Output::Http1(transport) = writing.output
+                && !without_body
+                && writing.old
+                && writing.queued.is_empty()
+                && !writing.gone
+            {
+                // SAFETY: respond points the output at its connection's transport, which outlives the request.
+                let transport = unsafe { &*transport };
                 if transport.tls.is_none() {
                     let _ = SockRef::from(&transport.stream).shutdown(std::net::Shutdown::Write);
                 }
@@ -859,8 +899,85 @@ fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
                 send(&mut writing, &[]);
             }
         }
-        writing.transport = std::ptr::null();
+        writing.output = Output::None;
     });
+}
+
+/// The HTTP/2 response's head: `status`, the app's header fields but the connection's own, which HTTP/2 has none of, a
+/// `date` unless the app sent one, and `length` as its `content-length` when the body's length is known.
+fn http2_head(status: StatusCode, headers: &[u8], length: Option<usize>) -> http::Response<()> {
+    const CONNECTION_FIELDS: [&[u8]; 6] =
+        [b"content-length", b"transfer-encoding", b"connection", b"keep-alive", b"upgrade", b"proxy-connection"];
+    let mut response = http::Response::new(());
+    *response.status_mut() = status;
+    let sent = response.headers_mut();
+    for (name, value) in fields(headers) {
+        if CONNECTION_FIELDS.iter().any(|field| name.eq_ignore_ascii_case(field)) {
+            continue;
+        }
+        if let (Ok(name), Ok(value)) = (http::HeaderName::from_bytes(name), http::HeaderValue::from_bytes(value)) {
+            sent.append(name, value);
+        }
+    }
+    if !sent.contains_key(http::header::DATE) {
+        let mut now = Vec::with_capacity(29);
+        date(&mut now);
+        if let Ok(now) = http::HeaderValue::from_bytes(&now) {
+            sent.insert(http::header::DATE, now);
+        }
+    }
+    if let Some(length) = length {
+        sent.insert(http::header::CONTENT_LENGTH, length.into());
+    }
+    response
+}
+
+/// An HTTP/2 stream's refusal: `status`, no body.
+fn http2_refuse(response: &mut SendResponse<Bytes>, status: StatusCode) {
+    let _ = response.send_response(http2_head(status, b"", Some(0)), true);
+}
+
+/// http_sapi.c's flush on an HTTP/2 stream: the response's head on the first flush, with no length, then what the request
+/// wrote since as one data frame. Gives whether the stream is gone.
+fn http2_flush(writing: &mut Writing, status: StatusCode, headers: &[u8], body: &[u8]) -> bool {
+    let without_body = writing.head_only || bodiless(status);
+    let Output::Http2(stream) = &mut writing.output else { return writing.gone };
+    if !writing.head_sent {
+        writing.head_sent = true;
+        match stream.response.send_response(http2_head(status, headers, None), without_body) {
+            Ok(body_stream) => stream.body = (!without_body).then_some(body_stream),
+            Err(_) => writing.gone = true,
+        }
+    }
+    if let Some(body_stream) = &mut stream.body
+        && !body.is_empty()
+        && body_stream.send_data(Bytes::copy_from_slice(body), false).is_err()
+    {
+        writing.gone = true;
+    }
+    writing.gone
+}
+
+/// The end of a response on an HTTP/2 stream: after a flush, its last data frame with the stream's end, else the whole
+/// response, with its length.
+fn http2_finish(writing: &mut Writing, status: StatusCode, headers: &[u8], rest: &[u8]) {
+    let without_body = writing.head_only || bodiless(status);
+    if let Output::Http2(stream) = &mut writing.output
+        && !writing.gone
+    {
+        if writing.head_sent {
+            if let Some(body_stream) = &mut stream.body {
+                let _ = body_stream.send_data(Bytes::copy_from_slice(rest), true);
+            }
+        } else {
+            let length = (!bodiless(status)).then_some(rest.len());
+            let sent = stream.response.send_response(http2_head(status, headers, length), without_body);
+            if let (Ok(mut body_stream), false) = (sent, without_body) {
+                let _ = body_stream.send_data(Bytes::copy_from_slice(rest), true);
+            }
+        }
+    }
+    writing.output = Output::None;
 }
 
 /// A request's head, as offsets into the connection's buffer, which stays put while its body arrives after it.
@@ -1242,15 +1359,21 @@ fn content_type(file: &Path) -> Option<&'static str> {
     })
 }
 
-/// A file's response: 200 with its type, length and modified time, and its bytes unless `request` is a HEAD. None when
-/// the file can't be read, which the front controller then answers.
-fn file_response(file: &Path, content_type: &str, request: &Head, head_only: bool) -> Option<Vec<u8>> {
+/// A file's header lines, its type and modified time, and its bytes. None when the file can't be read, which the front
+/// controller then answers.
+fn file_parts(file: &Path, content_type: &str) -> Option<(String, Vec<u8>)> {
     let mut handle = std::fs::File::open(file).ok()?;
     let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
     let mut bytes = Vec::new();
     handle.read_to_end(&mut bytes).ok()?;
     let modified = modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let headers = format!("content-type: {content_type}\nlast-modified: {}", http_date(modified));
+    Some((format!("content-type: {content_type}\nlast-modified: {}", http_date(modified)), bytes))
+}
+
+/// A file's HTTP/1.1 response: 200 with its type, length and modified time, and its bytes unless `request` is a HEAD.
+/// None when the file can't be read, which the front controller then answers.
+fn file_response(file: &Path, content_type: &str, request: &Head, head_only: bool) -> Option<Vec<u8>> {
+    let (headers, bytes) = file_parts(file, content_type)?;
     let mut writing = Writing::new(request.old, head_only, request.keep_alive);
     head(&mut writing, StatusCode::OK, headers.as_bytes(), Framing::Length(bytes.len()));
     if !head_only {
@@ -1268,25 +1391,47 @@ async fn refuse(transport: &Transport, status: StatusCode) {
     }
 }
 
-/// One request, run inline on the worker that polls its connection, its response written to `transport` as the app
-/// flushes and as it ends.
-fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) {
+/// A request ready to run, as the connection that read it holds it.
+struct Incoming<'a> {
+    method: &'a [u8],
+    /// The request target, whose path and query the app sees.
+    target: &'a [u8],
+    /// The authority an HTTP/2 request names, which a `host` field overrides as it does the connection's local address.
+    authority: Option<&'a [u8]>,
+    /// The protocol `$_SERVER` names: `HTTP/1.0`, `HTTP/1.1` or `HTTP/2`.
+    protocol: &'static CStr,
+    /// Whether the connection is TLS.
+    secure: bool,
+    /// An HTTP/1.0 request.
+    old: bool,
+    /// Whether the connection serves another request after this one.
+    keep_alive: bool,
+    body: &'a [u8],
+}
+
+/// One request, run inline on the worker that polls its connection, its response written to `output` as the app flushes
+/// and as it ends. `received` is its header fields, each as its name and its value.
+fn respond<'a>(
+    output: Output,
+    incoming: &Incoming<'_>,
+    peer: &Peer,
+    received: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
-        writing.transport = transport;
-        writing.old = head.old;
-        writing.head_only = &buffer[head.method.clone()] == b"HEAD";
-        writing.keep_alive = head.keep_alive;
+        writing.output = output;
+        writing.old = incoming.old;
+        writing.head_only = incoming.method == b"HEAD";
+        writing.keep_alive = incoming.keep_alive;
         writing.head_sent = false;
         writing.gone = false;
     });
     FIELDS.with(|cell| {
         let mut fields = cell.borrow_mut();
         fields.clear();
-        let mut host = peer.authority.as_bytes();
+        let mut host = incoming.authority.unwrap_or(peer.authority.as_bytes());
         let mut content_type: &[u8] = b"";
-        for (name, value) in &head.fields {
-            let (name, value) = (&buffer[name.clone()], &buffer[value.clone()]);
+        for (name, value) in received {
             if name.eq_ignore_ascii_case(b"host") {
                 host = value;
             } else if name.eq_ignore_ascii_case(b"content-type") {
@@ -1294,23 +1439,23 @@ fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body:
             }
             fields.push(Field { name: Slice::of(name), value: Slice::of(value) });
         }
-        let target = origin(&buffer[head.target.clone()]);
+        let target = origin(incoming.target);
         let query = target.iter().position(|byte| *byte == b'?').map_or(&b""[..], |at| &target[at + 1..]);
-        let method = method(&buffer[head.method.clone()]);
+        let method = method(incoming.method);
         let call = HttpRequest {
             method: method.as_ptr(),
-            scheme: if transport.tls.is_some() { c"https".as_ptr() } else { c"http".as_ptr() },
+            scheme: if incoming.secure { c"https".as_ptr() } else { c"http".as_ptr() },
             request_uri: Slice::of(target),
             query_string: Slice::of(query),
             host: Slice::of(host),
-            server_protocol: if head.old { c"HTTP/1.0".as_ptr() } else { c"HTTP/1.1".as_ptr() },
+            server_protocol: incoming.protocol.as_ptr(),
             remote_addr: peer.remote_addr.as_ptr(),
             remote_port: peer.remote_port.as_ptr(),
             server_port: peer.server_port.as_ptr(),
             field_count: fields.len(),
             fields: fields.as_ptr(),
             content_type: Slice::of(content_type),
-            body: Slice::of(body),
+            body: Slice::of(incoming.body),
         };
         let mut result =
             HttpResponse { status: 0, headers: std::ptr::null(), headers_len: 0, body: std::ptr::null(), body_len: 0 };
@@ -1387,8 +1532,9 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
 /// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
 /// `keep-alive-timeout` before a request's first byte, `request-headers-timeout` from that byte to the head's end, and
-/// `min-request-body-data-rate` while the body arrives. With `tls`, the connection is a TLS session, whose handshake
-/// completes within the first read. Its requests run on `generation`. Once the server stops, it ends after the request
+/// `min-request-body-data-rate` while the body arrives. With `tls`, the connection starts with a TLS handshake, which
+/// completes within `keep-alive-timeout`: a client whose ALPN chose `h2` is served HTTP/2 by [`http2`], and any other
+/// gets this loop over the handshake's session. Its requests run on `generation`. Once the server stops, it ends after the request
 /// it answers, and at once when it waits for a request. Once only its generation retires, it ends after the request it
 /// answers, at once when it waits for its next request, and after its first request when it has answered none.
 async fn connection(
@@ -1397,17 +1543,24 @@ async fn connection(
     peer: &Peer,
     generation: &Arc<Generation>,
 ) -> std::io::Result<()> {
-    let tls = match tls {
+    let transport = match tls {
         Some(config) => {
-            let mut session = ServerConnection::new(config).map_err(std::io::Error::other)?;
+            let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
+            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
+                return Ok(());
+            };
+            let accepted = accepted?;
+            if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
+                return http2(accepted, peer, generation).await;
+            }
+            let (stream, mut session) = accepted.into_inner();
             // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
             // connection writes them.
             session.set_buffer_limit(None);
-            Some(Mutex::new(session))
+            Transport { stream, tls: Some(Mutex::new(session)) }
         }
-        None => None,
+        None => Transport { stream, tls: None },
     };
-    let transport = Transport { stream, tls };
     let mut buffer = Vec::with_capacity(16 * 1024);
     let mut head = Head {
         method: 0..0,
@@ -1571,7 +1724,19 @@ async fn connection(
             None => {
                 {
                     let _permit = generation.php.acquire().await;
-                    respond(&transport, peer, &buffer, &head, body);
+                    let incoming = Incoming {
+                        method,
+                        target: &buffer[head.target.clone()],
+                        authority: None,
+                        protocol: if head.old { c"HTTP/1.0" } else { c"HTTP/1.1" },
+                        secure: transport.tls.is_some(),
+                        old: head.old,
+                        keep_alive: head.keep_alive,
+                        body,
+                    };
+                    let received =
+                        head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
+                    respond(Output::Http1(&raw const transport), &incoming, peer, received);
                 }
                 let (queued, keep_alive) = WRITING.with(|writing| {
                     let mut writing = writing.borrow_mut();
@@ -1590,6 +1755,231 @@ async fn connection(
         buffer.drain(..consumed);
         tokio::task::yield_now().await;
     }
+}
+
+/// A TLS stream whose writes keep `min-response-data-rate`, as Kestrel applies `MinResponseDataRate` to its HTTP/2
+/// output: while the socket stays full, the writes since the last flush may take no longer than the rate allows past its
+/// grace, else the write fails with `TimedOut`, which ends the connection.
+struct Paced<S> {
+    inner: S,
+    rate: &'static DataRate,
+    /// When the writes not flushed yet began, and how many bytes the socket took of them.
+    writing: Option<(tokio::time::Instant, usize)>,
+    timer: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl<S> Paced<S> {
+    fn new(inner: S, rate: &'static DataRate) -> Self {
+        Self { inner, rate, writing: None, timer: Box::pin(tokio::time::sleep(Duration::ZERO)) }
+    }
+
+    /// `polled`, a write of `took` bytes or a flush of `inner`: ready as it is, or once it is pending past its
+    /// deadline, a `TimedOut` error.
+    fn paced<T>(
+        &mut self,
+        context: &mut Context<'_>,
+        polled: Poll<std::io::Result<T>>,
+        took: usize,
+        flushed: bool,
+    ) -> Poll<std::io::Result<T>> {
+        let (start, taken) = *self.writing.get_or_insert((tokio::time::Instant::now(), 0));
+        if polled.is_ready() {
+            self.writing = (!flushed).then_some((start, taken + took));
+            return polled;
+        }
+        self.timer.as_mut().reset(self.rate.deadline(start, taken));
+        if self.timer.as_mut().poll(context).is_ready() {
+            return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
+        }
+        Poll::Pending
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Paced<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(context, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<S> {
+    fn poll_write(self: Pin<&mut Self>, context: &mut Context<'_>, bytes: &[u8]) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_write(context, bytes);
+        let took = if let Poll::Ready(Ok(took)) = &polled { *took } else { 0 };
+        this.paced(context, polled, took, false)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_flush(context);
+        this.paced(context, polled, 0, true)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
+    }
+}
+
+/// The streams of one HTTP/2 connection that run, from their accept until they end.
+#[derive(Default)]
+struct Open {
+    count: AtomicUsize,
+    /// Wakes the connection as a stream ends.
+    changed: Notify,
+}
+
+/// One stream of an HTTP/2 connection, counted in `Open` while it lives.
+struct OpenStream(Arc<Open>);
+
+impl OpenStream {
+    fn new(open: &Arc<Open>) -> Self {
+        open.count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(open))
+    }
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.count.fetch_sub(1, Ordering::SeqCst);
+        self.0.changed.notify_waiters();
+    }
+}
+
+/// An HTTP/2 connection's streams, each its own request, run as `connection` runs HTTP/1.1's, on its own task. The
+/// connection takes Kestrel's `Http2Limits` defaults, and ends by a GOAWAY once no stream is open for `keep-alive-timeout`,
+/// once the server stops, and once its generation retires: the streams in flight finish first. Its writes keep
+/// `min-response-data-rate`.
+async fn http2(
+    tls: tokio_rustls::server::TlsStream<TcpStream>,
+    peer: &Peer,
+    generation: &Arc<Generation>,
+) -> std::io::Result<()> {
+    let headers_limit = u32::try_from(settings().max_request_headers_total_size).unwrap_or(u32::MAX);
+    let handshake = h2::server::Builder::new()
+        .max_concurrent_streams(100)
+        .initial_window_size(768 * 1024)
+        .initial_connection_window_size(1024 * 1024)
+        .header_table_size(4096)
+        .max_frame_size(16 * 1024)
+        .max_header_list_size(headers_limit)
+        .handshake::<_, Bytes>(Paced::new(tls, &settings().min_response_data_rate));
+    let Ok(handshaken) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else { return Ok(()) };
+    let mut connection = handshaken.map_err(std::io::Error::other)?;
+    let peer = Arc::new(peer.clone());
+    let open = Arc::new(Open::default());
+    let mut closing = std::pin::pin!(generation.closing.notified());
+    closing.as_mut().enable();
+    let mut changed = std::pin::pin!(open.changed.notified());
+    changed.as_mut().enable();
+    let mut idle = std::pin::pin!(tokio::time::sleep(settings().keep_alive_timeout));
+    let mut idling = true;
+    let mut draining = false;
+    loop {
+        let accepted = std::future::poll_fn(|context| {
+            while changed.as_mut().poll(context).is_ready() {
+                changed.set(open.changed.notified());
+                changed.as_mut().enable();
+            }
+            while closing.as_mut().poll(context).is_ready() {
+                closing.set(generation.closing.notified());
+                closing.as_mut().enable();
+            }
+            if open.count.load(Ordering::SeqCst) > 0 {
+                idling = false;
+            } else if !idling {
+                idling = true;
+                idle.as_mut().reset(tokio::time::Instant::now() + settings().keep_alive_timeout);
+            }
+            if !draining && (generation.closing() || (idling && idle.as_mut().poll(context).is_ready())) {
+                connection.graceful_shutdown();
+                draining = true;
+            }
+            connection.poll_accept(context)
+        })
+        .await;
+        match accepted {
+            Some(Ok((request, response))) => {
+                let stream = OpenStream::new(&open);
+                tokio::spawn(http2_stream(request, response, Arc::clone(&peer), Arc::clone(generation), stream));
+            }
+            Some(Err(_)) | None => break,
+        }
+    }
+    loop {
+        let mut ended = std::pin::pin!(open.changed.notified());
+        ended.as_mut().enable();
+        if open.count.load(Ordering::SeqCst) == 0 {
+            return Ok(());
+        }
+        ended.await;
+    }
+}
+
+/// One HTTP/2 stream's request, as `connection` serves an HTTP/1.1 one: a method the front controller doesn't serve gets
+/// 501, a body past `max-request-body-size` gets 413 and the app never runs, a GET or HEAD for a file under the wwwroot
+/// gets the file, and every other request runs the front controller with its body whole.
+async fn http2_stream(
+    request: http::Request<RecvStream>,
+    mut response: SendResponse<Bytes>,
+    peer: Arc<Peer>,
+    generation: Arc<Generation>,
+    _open: OpenStream,
+) {
+    let (parts, mut received) = request.into_parts();
+    let method = parts.method.as_str().as_bytes();
+    if !METHODS.contains(&method) {
+        http2_refuse(&mut response, StatusCode::NOT_IMPLEMENTED);
+        return;
+    }
+    let limit = settings().max_request_body_size;
+    let declared =
+        parts.headers.get(http::header::CONTENT_LENGTH).and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
+    if declared.is_some_and(|length| length > limit) {
+        http2_refuse(&mut response, StatusCode::PAYLOAD_TOO_LARGE);
+        return;
+    }
+    let mut body = Vec::new();
+    while let Some(data) = received.data().await {
+        let Ok(data) = data else { return };
+        let _ = received.flow_control().release_capacity(data.len());
+        if data.len() > limit - body.len() {
+            http2_refuse(&mut response, StatusCode::PAYLOAD_TOO_LARGE);
+            return;
+        }
+        body.extend_from_slice(&data);
+    }
+    let target = parts.uri.path_and_query().map_or("/", http::uri::PathAndQuery::as_str).as_bytes();
+    let authority = parts.uri.authority().map(|authority| authority.as_str().as_bytes());
+    let head_only = method == b"HEAD";
+    let file = if method == b"GET" || head_only { file_of(origin(target)) } else { None };
+    if let Some((headers, contents)) = file.and_then(|(file, content_type)| file_parts(&file, content_type)) {
+        let head = http2_head(StatusCode::OK, headers.as_bytes(), Some(contents.len()));
+        if let (Ok(mut stream), false) = (response.send_response(head, head_only), head_only) {
+            let _ = stream.send_data(Bytes::from(contents), true);
+        }
+        return;
+    }
+    let incoming = Incoming {
+        method,
+        target,
+        authority,
+        protocol: c"HTTP/2",
+        secure: true,
+        old: false,
+        keep_alive: true,
+        body: &body,
+    };
+    let received = parts
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
+        .chain(authority.map(|authority| (&b"host"[..], authority)));
+    let _permit = generation.php.acquire().await;
+    respond(Output::Http2(Http2Stream { response, body: None }), &incoming, &peer, received);
 }
 
 /// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its refs, and
@@ -2046,6 +2436,28 @@ mod tests {
             assert_eq!((open_before, open_after), (true, false));
         });
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An HTTP/2 connection's writes to a client that reads none of them: the socket takes 1,024 bytes, and 240 bytes a
+    /// second of them take 4.3 s, inside the grace of 5 s.
+    #[test]
+    fn an_http2_reader_slower_than_240_bytes_a_second_times_out_the_connections_writes() {
+        paused(async {
+            SETTINGS.get_or_init(|| serde_json::from_str(DEFAULTS).expect("the default settings"));
+            let (server, _client) = tokio::io::duplex(1024);
+            let mut paced = Paced::new(server, &settings().min_response_data_rate);
+            let writing =
+                tokio::spawn(async move { tokio::io::AsyncWriteExt::write_all(&mut paced, &[0; 1 << 20]).await });
+            advance(0).await;
+
+            advance(4).await;
+            let open_before = !writing.is_finished();
+            advance(2).await;
+            let open_after = !writing.is_finished();
+            let error = writing.await.expect("the writing task").map_err(|error| error.kind());
+
+            assert_eq!((open_before, open_after, error), (true, false, Err(std::io::ErrorKind::TimedOut)));
+        });
     }
 
     /// Writes the ref of build `number`, naming the root tree `root`, as a compile publishes one.
