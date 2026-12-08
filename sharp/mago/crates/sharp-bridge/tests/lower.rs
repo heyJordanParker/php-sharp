@@ -15323,6 +15323,7 @@ fn a_list_a_vendored_call_gives_is_checked_element_by_element_and_a_built_ins_is
 
 /// ```php
 /// $size = \strlen($text);
+/// $starts = \str_starts_with($text, "a");
 /// $decoded = \is_string(${'match#1'} = \Vendor\Pdf\decode($text));
 /// $called = \call_user_func(\strlen(...), $text);
 /// return \is_string(${'match#1'} = @\iconv("UTF-8", "ASCII", $text));
@@ -15330,13 +15331,14 @@ fn a_list_a_vendored_call_gives_is_checked_element_by_element_and_a_built_ins_is
 ///
 /// The standard library reads a built-in's failure from its value, so a call of one whose declared return type holds
 /// `false` or `null`, as `iconv`'s `string|false` does, runs without PHP's warning for the same failure. A call of a
-/// built-in that cannot fail, as `strlen`, of one that runs a function it is given, as `call_user_func`, and of a plain
-/// PHP library's own function keep their warnings.
+/// built-in that cannot fail, as `strlen`, of a pure one that returns a `bool`, as `str_starts_with`, whose `false` is
+/// its answer, of one that runs a function it is given, as `call_user_func`, and of a plain PHP library's own function
+/// keep their warnings.
 #[test]
 fn a_call_of_a_built_in_that_returns_its_failure_runs_without_its_warning() {
     let lowered = Lowered(common::checked(
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp",
-        "namespace Sharp;\n\nimport Vendor.Pdf;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        int size = global.strlen(text);\n        bool decoded = Pdf.decode(text) is string;\n        Any? called = global.call_user_func(global.strlen, text);\n        return global.iconv(\"UTF-8\", \"ASCII\", text) is string;\n    }\n}\n",
+        "namespace Sharp;\n\nimport Vendor.Pdf;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        int size = global.strlen(text);\n        bool starts = global.str_starts_with(text, \"a\");\n        bool decoded = Pdf.decode(text) is string;\n        Any? called = global.call_user_func(global.strlen, text);\n        return global.iconv(\"UTF-8\", \"ASCII\", text) is string;\n    }\n}\n",
         &[(
             "src/Vendor/Pdf/functions.php",
             "<?php namespace Vendor\\Pdf; function decode(string $text): string|false { return $text; }",
@@ -15356,6 +15358,15 @@ fn a_call_of_a_built_in_that_returns_its_failure_runs_without_its_warning() {
                   ARG_LIST
                     VAR
                       ZVAL "text"
+              ASSIGN
+                VAR
+                  ZVAL "starts"
+                CALL
+                  ZVAL "str_starts_with"
+                  ARG_LIST
+                    VAR
+                      ZVAL "text"
+                    ZVAL "a"
               ASSIGN
                 VAR
                   ZVAL "decoded"
