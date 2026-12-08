@@ -27,6 +27,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each step's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/build-mago ]] || exec "$root/sharp/bin/record" sharp/bin/build-mago -- "$0" "$@"
 record="$root/sharp/bin/record"
+# The arguments of this run, which the clean copy publish_packages builds runs again.
+args=("$@")
 mode=tests
 debug=false
 case ${1:-} in
@@ -67,6 +69,99 @@ trap 'rm -rf -- ${temporaries[@]+"${temporaries[@]}"}' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
+# only after a clean copy of this checkout installs them, as brew test-bot pours a bottle into a clean prefix before it
+# uploads it. The run that packs a package builds from its own tree, which holds every file, so a package that misses
+# one passes that run and fails each later build that installs it (#2128). `kind` is libraries, objects or crates, and
+# each package follows as its name, its file and its release notes. The copy is a detached worktree of this checkout's
+# HEAD in a folder of sharp/build, as release.yml makes its own, since the build reads its tracked files through git and
+# git archive leaves out every file sharp/mago/.gitattributes marks export-ignore. It takes the package files into the
+# folders they came from and runs this run's build with MAGO_DEPS_PUBLISH unset, so it publishes and verifies nothing.
+# The packages are published only when that build installs each from its file and builds none of what it holds: no
+# library from its archive, no object of Zend, main, TSRM, sapi or an ext folder but ext/sharp's, and no third-party
+# crate. Otherwise the run fails, naming the package and the first file the build made. The copy goes either way.
+publish_packages() {
+  [[ -n ${MAGO_DEPS_PUBLISH:-} && $# -gt 1 ]] || return 0
+  local kind=$1 clean log package file notes first folder problem=''
+  local -a files=() existing=()
+  shift
+  mkdir -p "$root/sharp/build"
+  clean="$(mktemp -d "$root/sharp/build/clean.XXXXXX")"
+  log="$clean.log"
+  temporaries+=("$log")
+  git -C "$root" worktree add -q --detach "$clean" HEAD
+  while (($#)); do
+    file=$2
+    files+=("$1" "$file" "$3")
+    mkdir -p "$clean/$(dirname "${file#"$root"/}")"
+    cp "$file" "$clean/${file#"$root"/}"
+    shift 3
+  done
+  if ! (cd "$clean" && env -u MAGO_DEPS_PUBLISH GITHUB_REPOSITORY="$repository" sharp/bin/build-mago ${args[@]+"${args[@]}"}) \
+    > "$log" 2>&1; then
+    tail -n 40 "$log" >&2
+    problem="a clean copy of this checkout fails to build with ${files[0]} and the packages built with it"
+  else
+    set -- "${files[@]}"
+    while (($#)) && [[ -z $problem ]]; do
+      package=$1
+      shift 3
+      case $kind in
+        libraries)
+          if ! grep -qF "installed from its package $package" "$log" \
+            || grep -qF "built from its archive into its package $package" "$log"; then
+            grep -F "package" "$log" >&2 || true
+            problem="$package: a clean copy of this checkout built its library from the archive instead of installing the package"
+          fi
+          ;;
+        objects)
+          if ! grep -qF "installed from their package $package" "$log"; then
+            grep -F "package" "$log" >&2 || true
+            problem="$package: a clean copy of this checkout didn't install it"
+          else
+            existing=()
+            for folder in "${upstream_folders[@]}"; do
+              [[ -d "$clean/${engine#"$root"/}/$folder" ]] && existing+=("$folder")
+            done
+            first="$(cd "$clean/${engine#"$root"/}" && find "${existing[@]}" -name '*.lo' -newer upstream-objects -print -quit)"
+            [[ -z $first ]] || problem="$package: a clean copy of this checkout installed it and still compiled $first"
+          fi
+          ;;
+        crates)
+          if ! grep -qF "installed from their package $package" "$log"; then
+            grep -F "package" "$log" >&2 || true
+            problem="$package: a clean copy of this checkout didn't install it"
+          else
+            first="$(awk '/"reason":"compiler-artifact"/ && /"fresh":false/ && !/"package_id":"path\+/ {
+              sub(/.*"package_id":"/, ""); id = $0; sub(/".*/, "", id)
+              sub(/.*"filenames":\["/, ""); sub(/".*/, ""); print id " made " $0; exit }' "$clean/${messages#"$root"/}")"
+            [[ -z $first ]] || problem="$package: a clean copy of this checkout installed it and still compiled $first"
+          fi
+          ;;
+      esac
+    done
+  fi
+  git -C "$root" worktree remove --force "$clean"
+  rm -f "$log"
+  if [[ -n $problem ]]; then
+    echo "$problem, so it isn't published" >&2
+    exit 1
+  fi
+  set -- "${files[@]}"
+  while (($#)); do
+    package=$1 file=$2 notes=$3
+    shift 3
+    if ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
+      --notes "$notes" \
+      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
+        --jq '.assets[].name' | grep -qx "${file##*/}"
+    then
+      echo "$package couldn't be published" >&2
+      exit 1
+    fi
+  done
+}
 
 # The PHP# engine mago links, which runs the extension hosts inside mago, one interpreter per analysis thread. It builds
 # with the options sharp/docker/runtime/configure-options prints, the runtime image's, so a host runs inside mago with
@@ -172,8 +267,11 @@ build_engine() {
   # @@HOMEBREW_PREFIX@@. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes each package it built, a prerelease
   # never marked latest, so mago's self-update never offers it. The Mac job's checkout empties sharp/build, so each run
   # built all seven from source, 86 to 137 s of its 213 to 289 s engine step (#1023), and BUILD_MAGO_ENGINE's three
-  # took 41.7 s of its 204.8 s build step on staging run 47075372745 (#1568).
+  # took 41.7 s of its 204.8 s build step on staging run 47075372745 (#1568). A package is published only after a clean
+  # copy of the checkout installs it, as brew test-bot pours a bottle into a clean prefix before it uploads it, so the
+  # packages this run built are published together once every library is built, below.
   dependencies=()
+  unpublished=()
   repository="${GITHUB_REPOSITORY:-$(git -C "$root" remote get-url origin | sed -E 's#[.]git$##; s#^.*github[.]com[:/]##')}"
   # Writes the files of $deps/install whose status changed after the marker into the package file, each naming the
   # install folder as @@PREFIX@@. perl edits each file in place on both platforms, where BSD sed's -i takes a suffix
@@ -264,15 +362,7 @@ build_engine() {
     rm -rf "$folder"
     pack_library "$deps/building.$$" "$file"
     echo "$name $version built from its archive into its package $package"
-    if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
-      && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
-        --notes "$name $version, built by sharp/bin/build-mago for $built_for." \
-      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
-        --jq '.assets[].name' | grep -qx "$package.tar.gz"
-    then
-      echo "$package couldn't be published" >&2
-      exit 1
-    fi
+    unpublished+=("$package" "$file" "$name $version, built by sharp/bin/build-mago for $built_for.")
     rm -f "$deps/building.$$"
     printf '%s\n' "$key" > "$built"
   }
@@ -342,6 +432,7 @@ build_engine() {
         --with-data-packaging=static --disable-tests --disable-samples --disable-extras \
         && make -j\$jobs && make install"
   fi
+  publish_packages libraries ${unpublished[@]+"${unpublished[@]}"}
 
   if [[ "$(uname -s)" == Darwin ]]; then
     # PHP's configure keeps only the -l and -L flags of a library's pkg-config flags, so the frameworks curl's archive
@@ -373,13 +464,16 @@ build_engine() {
   # tracked file configure reads, such as an extension's Makefile.frag, which configure copies into the Makefile. The
   # content counts, not the time, since a checkout gives every file it rewrites a new time.
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
-  configured="$(
+  configured_settings="$(
     printf '%s\n' "${options[@]}" CONFIG_SHELL=/bin/dash "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
       "PHP_UNAME=$php_uname" "LIBS=${LIBS:-}" "${dependencies[@]}"
+  )"
+  configured_files="$(
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
   )"
+  configured="$configured_settings"$'\n'"$configured_files"
   stamp="$engine/configured-from"
   upstream_marker="$engine/upstream-objects"
   # configure and the libtool it writes run under dash, as Debian's /bin/sh is, where macOS's /bin/sh is bash: libtool's
@@ -430,7 +524,7 @@ build_engine() {
   if [[ ! -f $upstream_marker ]]; then
     local recipe system found='' url
     recipe="$({
-        printf '%s\n' "${configured//"$root"/@@ROOT@@}"
+        printf '%s\n' "${configured_settings//"$root"/@@ROOT@@}" "$configured_files"
         "${CC:-cc}" --version
         cd "$root"
         git hash-object -- sharp/bin/build-mago
@@ -529,15 +623,8 @@ build_engine() {
     rm -rf "$upstream_stage"
     mv "$upstream_file.part.$$" "$upstream_file"
     echo "The engine's upstream objects built and packed into their package $upstream_package"
-    if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
-      && ! gh release create "$upstream_package" "$upstream_file" --repo "$repository" --prerelease --latest=false \
-        --title "$upstream_package" --notes "The objects of PHP 8.5.13's own folders, built by sharp/bin/build-mago for $upstream_built_for." \
-      && ! "$root/sharp/bin/network" gh release view "$upstream_package" --repo "$repository" --json assets \
-        --jq '.assets[].name' | grep -qx "$upstream_package.tar.gz"
-    then
-      echo "$upstream_package couldn't be published" >&2
-      exit 1
-    fi
+    publish_packages objects "$upstream_package" "$upstream_file" \
+      "The objects of PHP 8.5.13's own folders, built by sharp/bin/build-mago for $upstream_built_for."
     printf '%s\n' "$upstream_package" > "$upstream_marker"
   fi
   # The install copies the headers, php-config, phpize and the build files phpize reads, which change only with a
@@ -879,15 +966,8 @@ third_party_crates() {
     (cd "$staging" && tar -cf - "$profile") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
     mv "$file.part.$$" "$file"
     echo "The third-party crates built and packed into their package $package"
-    if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
-      && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
-        --notes "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for." \
-      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
-        --jq '.assets[].name' | grep -qx "$package.tar.zst"
-    then
-      echo "$package couldn't be published" >&2
-      exit 1
-    fi
+    publish_packages crates "$package" "$file" \
+      "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
   fi
   mkdir -p "$target"
   zstd -q -d --long=30 -c "$file" | tar -xf - -C "$target"
