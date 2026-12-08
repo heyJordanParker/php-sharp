@@ -660,6 +660,7 @@ ci_cost_package_builds() {
     echo "$printed" >&2
     return 1
   }
+  head -n 1 <<< "$printed"
 }
 gate_workflows() {
   step unpinned
