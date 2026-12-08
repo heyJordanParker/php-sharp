@@ -568,11 +568,12 @@ build_engine() {
       }
       END { for (output in wanted) walk(root output) }' "$@"
   }
+  local targets words candidate
   generated_candidates=()
   while IFS=$'\t' read -r targets _; do
     read -r -a words <<< "$targets"
-    for target in ${words[@]+"${words[@]}"}; do
-      [[ $target == "$root"/* ]] && generated_candidates+=("${target#"$root"/}")
+    for candidate in ${words[@]+"${words[@]}"}; do
+      [[ $candidate == "$root"/* ]] && generated_candidates+=("${candidate#"$root"/}")
     done
   done < <(make_rules)
   generated_tracked=()
