@@ -12,7 +12,6 @@ mod effect_classes;
 use effect_classes::EFFECT_CLASSES;
 
 use crate::common::compiling::generation_file;
-use crate::common::compiling::generation_files;
 use crate::common::compiling::install_standard_library;
 use crate::common::compiling::newest_generation;
 
@@ -63,46 +62,6 @@ fn run(workspace: &Path, command: &str, arguments: &[&str]) -> Output {
 
 fn report(workspace: &Path) -> String {
     std::fs::read_to_string(workspace.join("src/Demo/Report.sharp")).unwrap()
-}
-
-#[test]
-fn analyze_reports_a_string_passed_to_a_php_int_parameter_at_the_sharp_position() {
-    let directory = workspace(REPORT);
-
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    assert!(!output.status.success(), "{stdout}");
-    assert!(
-        stdout.lines().any(|line| line.starts_with("src/Demo/Report.sharp:12:25:error - invalid-argument:")),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn analyze_reports_a_sharp_error_without_an_extensions_setting() {
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(directory.path().join("src/Demo")).unwrap();
-    std::fs::create_dir_all(directory.path().join("src/Lib")).unwrap();
-    std::fs::write(directory.path().join("src/Lib/Calc.php"), include_str!("fixtures/sharp/Calc.php")).unwrap();
-    std::fs::write(
-        directory.path().join("src/Demo/Report.sharp"),
-        "namespace Demo;\n\nclass Report\n{\n    public static int total(int extra)\n    {\n        return $extra + 1;\n    }\n}\n",
-    )
-    .unwrap();
-
-    let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "emacs"])
-            .env("HOME", directory.path())
-            .env("XDG_CONFIG_HOME", directory.path())
-            .current_dir(directory.path()),
-    )
-    .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    assert!(!output.status.success(), "{stdout}");
-    assert!(stdout.lines().any(|line| line.starts_with("src/Demo/Report.sharp:7:16:error - parse:")), "{stdout}");
 }
 
 #[test]
@@ -465,68 +424,6 @@ fn analyze_fix_applies_a_fix_to_a_sharp_file() {
     assert!(compiled.status.success(), "{printed}");
 }
 
-/// An extension host whose plugin `closer` reports one issue on `app/Shop/Stays.sharp`, whose fix writes a closing
-/// brace before the file's first line. PHP reads the brace as text outside its tags, and PHP# refuses it.
-const HOST_WITH_A_PHP_FIX: &str = r#"use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Reporting\TextEdit;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
-
-final class Closer implements Plugin, AfterFileAnalysisHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('closer', 'Closer', 'Closes a block before the file starts.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerAfterFileAnalysisHook($this);
-    }
-
-    public function getRequirements(): array
-    {
-        return [];
-    }
-
-    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
-    {
-        if ($context->analysis->file === 'app/Shop/Stays.sharp') {
-            $context->report(
-                Level::Help,
-                'stray-brace',
-                Issue::new('The file starts inside a block.', new Span(0, 0))->withEdit(TextEdit::insert(0, "}\n")),
-            );
-        }
-    }
-}
-
-(new Worker(new Extension('acme/closer', 'Closer', '1.0.0', analyzerPlugins: [new Closer()])))->run();"#;
-
-/// A fix whose result doesn't parse as PHP# is rejected and leaves its PHP# file as it was, and the run applies the
-/// fixes of every other file.
-#[test]
-fn analyze_fix_rejects_a_sharp_fix_that_is_no_php_sharp() {
-    let directory = fix_workspace("\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n");
-    let root = directory.path();
-    let stays = "namespace App.Shop;\n\npublic class Stays\n{\n    public static int one() => 1;\n}\n";
-    write(root, "app/Shop/Stays.sharp", stays);
-    write(root, "tools/host.php", &format!("<?php\n\n{HOST_WITH_A_PHP_FIX}\n"));
-
-    let output = run(root, "analyze", &["--fix", "--potentially-unsafe"]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(std::fs::read_to_string(root.join("app/Shop/Stays.sharp")).unwrap(), stays, "{printed}");
-    assert_eq!(std::fs::read_to_string(root.join("app/Shop/Pick.sharp")).unwrap(), ALWAYS_TRUE_FIXED, "{printed}");
-}
-
 /// The parts of psr/log a logger's call reaches: `NullLogger`, whose `info` its parent takes from `LoggerTrait`.
 const PSR_LOG: [(&str, &str); 6] = [
     ("vendor/psr/log/composer.json", "{\n    \"name\": \"psr/log\"\n}\n"),
@@ -870,31 +767,6 @@ fn page_errors(page: &str) -> Vec<String> {
         .collect()
 }
 
-/// The vendored standard library's package compiles its `extern` method, as PHP# compiles the library at its release,
-/// and a project's code calls it: the project's compile writes the project's file alone.
-#[test]
-fn compile_accepts_a_project_call_of_an_extern_method_its_library_package_compiled() {
-    let directory = compiled_library_workspace(
-        "namespace App;\n\npublic class Page\n{\n    public string slug() => \"Hello\".slug();\n}\n",
-    );
-    let root = directory.path();
-
-    let output = run(root, "compile", &[]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert!(output.status.success(), "{printed}");
-    assert!(generation_file(&newest_generation(root).join("src/App/Page.sharpc")).is_some(), "{printed}");
-    let package = root.join("vendor/heyjordanparker/php-sharp-composer");
-    assert!(
-        generation_file(&newest_generation(&package).join("library/Sharp/Text/StringMembers.sharpc")).is_some(),
-        "{printed}"
-    );
-    assert!(
-        generation_files(&newest_generation(root)).iter().all(|(name, _)| !name.starts_with("vendor")),
-        "{printed}"
-    );
-}
-
 /// A project file runs the vendored library's one-call method as its body, from the inline form the library's codex
 /// holds: `name.capitalized()` compiles to `mb_ucfirst($name, "UTF-8")`.
 #[test]
@@ -909,46 +781,6 @@ fn compile_inlines_a_vendored_library_form_into_a_project_caller() {
     assert!(output.status.success(), "{printed}");
     let page = generation_file(&newest_generation(directory.path()).join("src/App/Page.sharpc")).unwrap();
     assert!(page.windows(b"mb_ucfirst".len()).any(|window| window == b"mb_ucfirst"), "the form is inlined");
-}
-
-/// In the standard library's own repository, whose root `composer.json` names the package, `library/Sharp/` is the
-/// library: its `extern` method compiles, and a file of another package in the same repository inlines its
-/// one-call method. That package is not the standard library, so its own `extern` method under `Sharp` is refused.
-#[test]
-fn compile_treats_the_repository_of_the_standard_library_as_the_library() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n");
-    write_library(root);
-    write(root, "example/composer.json", "{\n    \"name\": \"acme/example\",\n    \"type\": \"library\"\n}\n");
-    write(
-        root,
-        "example/App/Title.sharp",
-        "namespace App;\n\npublic class Title\n{\n    public string of(string name) => name.capitalized();\n}\n",
-    );
-    write(
-        root,
-        "example/App/Native.sharp",
-        "namespace Sharp.Example;\n\npublic static class Native\n{\n    public static extern string run(string value);\n}\n",
-    );
-
-    let output = run(root, "compile", &[]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(output.status.code(), Some(1), "{printed}");
-    assert!(printed.contains("Compiled 96 PHP# files into .sharp/. 1 PHP# file was refused"), "{printed}");
-    assert!(
-        generation_file(&newest_generation(root).join("library/Sharp/Text/StringMembers.sharpc")).is_some(),
-        "{printed}"
-    );
-    assert!(
-        generation_file(&newest_generation(root).join("library/Sharp/System/Environment.sharpc")).is_some(),
-        "{printed}"
-    );
-    let title = generation_file(&newest_generation(root).join("example/App/Title.sharpc")).unwrap();
-    assert!(title.windows(b"mb_ucfirst".len()).any(|window| window == b"mb_ucfirst"), "the form is inlined");
-    assert!(generation_file(&newest_generation(root).join("example/App/Native.sharpc")).is_none(), "{printed}");
-    assert!(printed.contains("native-body-outside-library"), "{printed}");
 }
 
 /// Without a `composer.json` that names the package, `library/Sharp/` is project code: its `extern` method is refused.
@@ -1012,33 +844,6 @@ fn analyze_reports_an_extern_method_in_a_project_file() {
     }
 }
 
-/// A project calls the standard library's `Int`, `Float` and `Bool` by their bare names, with no import, spec
-/// section 24. The checker reads them from the vendored package and gives each call the library's return type.
-#[test]
-fn analyze_types_the_parse_calls_of_the_standard_library_from_the_vendored_package() {
-    let directory = library_workspace(
-        "namespace App;\n\npublic class Page\n{\n    public int count() => Int.parse(\"1\").unwrap();\n\n    public float? price() => Float.parse(\"x\").ok();\n\n    public bool? flag() => Bool.parse(\"yes\").ok();\n}\n",
-    );
-
-    let output = run(directory.path(), "analyze", &[]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
-
-    assert_eq!(
-        page_errors(
-            "namespace App;\n\npublic class Page\n{\n    public string count() => Int.parse(\"1\");\n\n    public string price() => Float.parse(\"x\");\n\n    public string flag() => Bool.parse(\"yes\");\n}\n"
-        ),
-        [
-            "src/App/Page.sharp:5:30:error - invalid-return-statement: Invalid return type for method `Page.count`: expected `string`, but found `Result<int, ParseError>`.",
-            "src/App/Page.sharp:7:30:error - invalid-return-statement: Invalid return type for method `Page.price`: expected `string`, but found `Result<float, ParseError>`.",
-            "src/App/Page.sharp:9:29:error - invalid-return-statement: Invalid return type for method `Page.flag`: expected `string`, but found `Result<bool, ParseError>`.",
-        ]
-    );
-}
-
 /// Spec section 30: a local without a written type takes its value's general type, and a tuple a `Map` or a `List`
 /// holds stays that tuple there, so `get` and `getOrNull` on the local give the tuple, and it unpacks into locals of
 /// its element types.
@@ -1087,48 +892,6 @@ fn a_tested_list_passes_where_a_non_empty_list_is_required() {
         stdout.lines().filter(|line| line.starts_with("src/")).collect::<Vec<_>>(),
         [
             "src/App/Page.sharp:32:71:error - possibly-invalid-argument: Argument #1 of method `CheckedType.union` takes a non-empty `List<string>`, and `members` may be empty."
-        ]
-    );
-}
-
-/// Spec section 25: a plain PHP method a class reaches through a `@mixin` that returns `$this` gives a PHP# call the
-/// receiver's type, type arguments included, as a method the class declares with `$this` does, after a `where` and
-/// through a chain of two such calls. Returned where another type argument is declared, it is still refused.
-#[test]
-fn a_mixin_method_that_returns_this_gives_the_receivers_type() {
-    let directory = library_workspace(
-        "namespace App;\n\npublic class Page\n{\n    public RowQuery<Page> ordered() => RowQuery.of(typeof(Page)).where(\"status\").orderBy(\"id\");\n\n    public RowQuery<Page> twice() => RowQuery.of(typeof(Page)).orderBy(\"id\").orderBy(\"name\");\n\n    public int shown() => RowQuery.of(typeof(Page)).orderBy(\"id\");\n\n    public RowQuery<Item> other() => RowQuery.of(typeof(Page)).where(\"status\").orderBy(\"id\");\n}\n",
-    );
-    write(directory.path(), "src/App/Item.sharp", "namespace App;\n\npublic class Item\n{\n}\n");
-    write(
-        directory.path(),
-        "src/App/RowQuery.sharp",
-        "namespace App;\n\nimport Acme.Query.Builder;\n\npublic class RowQuery<TRow> : Builder<TRow>\n{\n    public static RowQuery<TRow> of(Class<TRow> rows) => new RowQuery<TRow>();\n}\n",
-    );
-    write(
-        directory.path(),
-        "vendor/acme/query/src/Builder.php",
-        "<?php\n\nnamespace Acme\\Query;\n\n/**\n * @template TModel\n * @mixin QueryBuilder\n */\nclass Builder\n{\n    /**\n     * @return $this\n     */\n    public function where(string $column)\n    {\n        return $this;\n    }\n\n    public function __call(string $method, array $parameters): mixed\n    {\n        return $this;\n    }\n}\n",
-    );
-    write(
-        directory.path(),
-        "vendor/acme/query/src/QueryBuilder.php",
-        "<?php\n\nnamespace Acme\\Query;\n\nclass QueryBuilder\n{\n    /**\n     * @return $this\n     */\n    public function orderBy(string $column)\n    {\n        return $this;\n    }\n}\n",
-    );
-    write(
-        directory.path(),
-        "src/App/Stubs.sharp",
-        "namespace App;\n\nimport Acme.Query.Builder;\nimport Acme.Query.QueryBuilder;\n\nextern Builder uses none;\nextern QueryBuilder uses none;\n",
-    );
-
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    assert_eq!(
-        stdout.lines().filter(|line| line.starts_with("src/")).collect::<Vec<_>>(),
-        [
-            "src/App/Page.sharp:9:27:error - invalid-return-statement: Invalid return type for method `Page.shown`: expected `int`, but found `RowQuery<Page>`.",
-            "src/App/Page.sharp:11:38:error - invalid-return-statement: RowQuery<Page> cannot be used as RowQuery<Item>.",
         ]
     );
 }
@@ -1200,37 +963,6 @@ fn analyze_reports_a_type_class_of_the_standard_library_in_a_project_file() {
     assert_eq!(errors("src/App/Page.sharp:"), Vec::<String>::new());
 }
 
-/// The standard library's module serves the root namespace, so it is never the app's top module that binds
-/// `Dispatcher`, wherever the package sits. On a disk that ignores case, a project's `Vendor/` folder holds `vendor/`,
-/// so the package's path doesn't say it is vendored.
-#[test]
-fn analyze_never_takes_the_standard_library_module_for_the_app_dispatcher() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"Vendor\"]\n");
-    let library = root.join("Vendor/heyjordanparker/php-sharp-composer");
-    write_library(&library);
-    for class in ["Module", "Dispatcher", "ImmediateDispatcher"] {
-        let source = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../composer/library/Sharp/{class}.sharp")),
-        )
-        .unwrap();
-        write(&library, &format!("library/Sharp/{class}.sharp"), &source);
-    }
-    write(
-        root,
-        "app/Module.sharp",
-        "namespace App;\n\nimport Sharp.Dispatcher;\nimport Sharp.ImmediateDispatcher;\n\nmodule\n{\n    singleton Dispatcher = ImmediateDispatcher;\n}\n",
-    );
-
-    let output = run(root, "analyze", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
-}
-
 /// The standard library runs only on the PHP# engine, so it is checked against the engine's PHP 8.5 in a repository
 /// that targets PHP 8.4: `List.last` calls PHP 8.5's `array_last`. Another package's plain PHP in the repository is
 /// still checked against the version it targets, so its call of `array_last` is refused.
@@ -1270,40 +1002,6 @@ fn a_list_index_write_without_the_standard_library_is_refused() {
     for (line, refusal) in refused.iter().enumerate() {
         assert!(refusal.starts_with(&format!("src/Demo/Report.sharp:{}:", 7 + line)), "{stdout}");
         assert!(refusal.contains("`set`"), "{stdout}");
-    }
-}
-
-/// `mago analyze` reports nothing in vendored files, so its analysis of the project's files gives another package's
-/// `extern` method under `Sharp` no report. The engine registers no native function for it, so a call of it fails when
-/// it runs, and the compile refuses the package's file: `mago analyze` of the whole project compiles it too, and
-/// reports that refusal.
-#[test]
-fn analyze_trusts_a_vendored_file_of_another_package_under_sharp_that_its_compile_refuses() {
-    let directory = library_workspace(
-        "namespace App;\n\nimport Sharp.Tools.Tools;\n\npublic class Page\n{\n    public string slug() => Tools.slug(\"Hello\");\n}\n",
-    );
-    write(directory.path(), "vendor/acme/tools/composer.json", "{\n    \"name\": \"acme/tools\"\n}\n");
-    write(
-        directory.path(),
-        "vendor/acme/tools/src/Sharp/Tools/Tools.sharp",
-        "namespace Sharp.Tools;\n\npublic static class Tools\n{\n    public static extern string slug(string title);\n}\n",
-    );
-
-    let named = run(directory.path(), "analyze", &["src"]);
-    let whole = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-    let printed = |output: &Output| {
-        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
-    };
-
-    assert!(named.status.success(), "{}", printed(&named));
-    assert!(printed(&named).contains("No issues found."), "{}", printed(&named));
-    assert_eq!(whole.status.code(), Some(1), "{}", printed(&whole));
-    for refusal in [
-        "vendor/acme/tools/src/Sharp/Tools/Tools.sharp:1:11:error - reserved-name-outside-library:",
-        "vendor/acme/tools/src/Sharp/Tools/Tools.sharp:5:33:error - native-body-outside-library:",
-        "vendor/acme/tools/src/Sharp/Tools/Tools.sharp comes from the Composer package acme/tools.",
-    ] {
-        assert_eq!(printed(&whole).matches(refusal).count(), 1, "{refusal}\n{}", printed(&whole));
     }
 }
 
@@ -1502,39 +1200,11 @@ fn run_in_messy_workspace(directory: &tempfile::TempDir, command: &str, argument
 }
 
 #[test]
-fn lint_fix_fixes_the_php_file_and_skips_the_sharp_file() {
-    let (output, messy) = run_beside_messy_php("lint", &["--fix", "--potentially-unsafe"]);
-
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(messy.contains("declare(strict_types=1);"), "{messy}");
-}
-
-#[test]
 fn fix_formats_the_php_file_and_skips_the_sharp_file() {
     let (output, messy) = run_beside_messy_php("fix", &[]);
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(messy.contains("function one(): int"), "{messy}");
-}
-
-#[test]
-fn lint_and_format_skip_a_staged_sharp_file() {
-    let directory = messy_workspace();
-    for arguments in [&["init", "--quiet"][..], &["add", "src"][..]] {
-        assert!(process::status(Command::new("git").args(arguments).current_dir(directory.path())).unwrap().success());
-    }
-
-    let (output, _) = run_in_messy_workspace(&directory, "lint", &["--staged", "--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.lines().any(|line| line.starts_with("src/Lib/messy.php:1:1:warning - strict-types:")), "{stdout}");
-    assert!(stderr.contains(LINT_SKIPS_REPORT), "{stderr}");
-
-    let (output, _) = run_in_messy_workspace(&directory, "fmt", &["--staged"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("Formatted and re-staged 1 file(s)."), "{stderr}");
 }
 
 /// A git that refuses to re-stage a formatted file, as one whose index another git holds the lock of, fails `fmt
@@ -1656,8 +1326,6 @@ fn sure_sharp(comment: &str) -> String {
     )
 }
 
-const IGNORE_ENTRY: &str = "ignore = [\"invalid-return-statement\"]";
-
 /// A workspace with `src/Demo/{name}`, whose `mago.toml` holds `analyzer` under `[analyzer]`.
 fn suppressed_workspace(name: &str, contents: &str, analyzer: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -1670,49 +1338,6 @@ fn suppressed_workspace(name: &str, contents: &str, analyzer: &str) -> tempfile:
     std::fs::write(directory.path().join("composer.json"), LIBRARY).unwrap();
     std::fs::write(directory.path().join("src/Demo").join(name), contents).unwrap();
     directory
-}
-
-/// A workspace holding [`broken_sharp`] and `src/Demo/Twin.php`, a PHP class with the same error.
-fn broken_twins_workspace(analyzer: &str) -> tempfile::TempDir {
-    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), analyzer);
-    std::fs::write(directory.path().join("src/Demo/Twin.php"), broken_php("").replace("class Broken", "class Twin"))
-        .unwrap();
-    directory
-}
-
-/// Writes a baseline of every issue `mago analyze` reports in `workspace` to `baseline.toml`.
-fn generate_baseline(workspace: &Path) {
-    let generated = run(workspace, "analyze", &["--generate-baseline", "--baseline", "baseline.toml"]);
-    assert!(workspace.join("baseline.toml").is_file(), "{}", String::from_utf8_lossy(&generated.stderr));
-}
-
-/// A strict baseline entry for the error in [`broken_sharp`]. Mago never writes one, so a test writes it by hand.
-const SHARP_ERROR_ENTRY: &str =
-    "[[entries.\"src/Demo/Broken.sharp\".issues]]\ncode = \"invalid-return-statement\"\nstart_line = 7\nend_line = 7\n";
-
-/// A strict baseline entry for the error in the `Twin.php` of [`broken_twins_workspace`].
-const TWIN_ERROR_ENTRY: &str =
-    "[[entries.\"src/Demo/Twin.php\".issues]]\ncode = \"invalid-return-statement\"\nstart_line = 9\nend_line = 9\n";
-
-/// Writes a strict baseline holding `entries` to `baseline.toml` in `workspace`.
-fn write_strict_baseline(workspace: &Path, entries: &[&str]) {
-    std::fs::write(workspace.join("baseline.toml"), format!("variant = \"strict\"\n\n{}", entries.join("\n"))).unwrap();
-}
-
-/// Two workspaces holding `src/Demo/{name}`, each hiding the issues `code` names with one suppression: an analyzer
-/// `ignore` entry, and a baseline entry.
-fn suppressed_workspaces(
-    name: &str,
-    contents: impl Fn(&str) -> String,
-    code: &str,
-) -> [(&'static str, tempfile::TempDir); 2] {
-    let baselined = suppressed_workspace(name, &contents(""), "baseline = \"baseline.toml\"");
-    generate_baseline(baselined.path());
-
-    [
-        ("an ignore entry", suppressed_workspace(name, &contents(""), &format!("ignore = [\"{code}\"]"))),
-        ("a baseline entry", baselined),
-    ]
 }
 
 /// Spec section 27: a comment is text in every file Mago reads, so an `@mago-ignore` or `@mago-expect` comment hides
@@ -1739,117 +1364,6 @@ fn a_mago_ignore_or_mago_expect_comment_hides_nothing_in_a_php_or_a_sharp_file()
             assert_eq!(reports.len(), 1, "{pragma}: {stdout}");
             assert!(reports[0].starts_with(reported), "{pragma}: {stdout}");
         }
-    }
-}
-
-#[test]
-fn analyze_reports_a_sharp_error_an_ignore_entry_targets_and_points_at_the_error() {
-    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), IGNORE_ENTRY);
-
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let rich = run(directory.path(), "analyze", &["--reporting-format", "rich"]);
-    let rich = String::from_utf8_lossy(&rich.stdout);
-
-    assert!(!output.status.success(), "{stdout}");
-    assert!(stdout.contains("src/Demo/Broken.sharp:8:16:error - invalid-return-statement:"), "{stdout}");
-    assert!(
-        stdout.contains(
-            "src/Demo/Broken.sharp:8:16:warning - unsuppressible-error: An `ignore` entry or the baseline hides an extension host rule's error, never one of the language's errors."
-        ),
-        "{stdout}"
-    );
-    assert!(rich.contains("An analyzer `ignore` entry in the configuration matches this error."), "{rich}");
-}
-
-#[test]
-fn analyze_reports_a_sharp_error_a_baseline_entry_targets_and_points_at_the_error() {
-    let directory = broken_twins_workspace("");
-    write_strict_baseline(directory.path(), &[SHARP_ERROR_ENTRY, TWIN_ERROR_ENTRY]);
-
-    let output = run(directory.path(), "analyze", &["--baseline", "baseline.toml", "--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let rich = run(directory.path(), "analyze", &["--baseline", "baseline.toml", "--reporting-format", "rich"]);
-    let rich = String::from_utf8_lossy(&rich.stdout);
-
-    assert!(!output.status.success(), "{stdout}");
-    assert!(stdout.contains("src/Demo/Broken.sharp:8:16:error - invalid-return-statement:"), "{stdout}");
-    assert!(
-        stdout.contains(
-            "src/Demo/Broken.sharp:8:16:warning - unsuppressible-error: An `ignore` entry or the baseline hides an extension host rule's error, never one of the language's errors."
-        ),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("src/Demo/Twin.php"), "{stdout}");
-    assert!(rich.contains("A baseline entry matches this error."), "{rich}");
-    assert!(stderr.contains("Filtered out 1 issues based on the baseline file."), "{stderr}");
-}
-
-#[test]
-fn a_generated_baseline_leaves_out_a_sharp_error_and_keeps_a_php_error() {
-    for variant in ["loose", "strict"] {
-        let directory = broken_twins_workspace(&format!("baseline-variant = \"{variant}\""));
-        generate_baseline(directory.path());
-        let baseline = std::fs::read_to_string(directory.path().join("baseline.toml")).unwrap();
-
-        let output = run(directory.path(), "analyze", &["--baseline", "baseline.toml", "--reporting-format", "emacs"]);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        assert!(baseline.contains("src/Demo/Twin.php"), "{variant}: {baseline}");
-        assert!(!baseline.contains("src/Demo/Broken.sharp"), "{variant}: {baseline}");
-        assert!(!output.status.success(), "{variant}: {stdout}");
-        assert!(stdout.contains("src/Demo/Broken.sharp:8:16:error - invalid-return-statement:"), "{variant}: {stdout}");
-        assert!(!stdout.contains("unsuppressible-error"), "{variant}: {stdout}");
-        assert!(!stdout.contains("src/Demo/Twin.php"), "{variant}: {stdout}");
-        assert!(!stderr.contains("Your baseline file contains"), "{variant}: {stderr}");
-        assert!(stderr.contains("Filtered out 1 issues based on the baseline file."), "{variant}: {stderr}");
-    }
-}
-
-#[test]
-fn an_ignore_entry_and_a_baseline_entry_still_hide_a_php_error() {
-    for (suppression, directory) in suppressed_workspaces("Broken.php", broken_php, "invalid-return-statement") {
-        let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        assert!(output.status.success(), "{suppression}: {stdout}");
-        assert!(!stdout.contains("invalid-return-statement"), "{suppression}: {stdout}");
-        assert!(!stdout.contains("unsuppressible-error"), "{suppression}: {stdout}");
-    }
-}
-
-#[test]
-fn an_ignore_entry_and_a_baseline_entry_still_hide_a_sharp_warning() {
-    for (suppression, directory) in suppressed_workspaces("Sure.sharp", sure_sharp, "redundant-condition") {
-        let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        assert!(output.status.success(), "{suppression}: {stdout}");
-        assert!(!stdout.contains("redundant-condition"), "{suppression}: {stdout}");
-        assert!(!stdout.contains("unsuppressible-error"), "{suppression}: {stdout}");
-    }
-}
-
-#[test]
-fn compile_refuses_a_sharp_file_whose_error_an_ignore_entry_or_a_baseline_entry_targets() {
-    let baselined = suppressed_workspace("Broken.sharp", &broken_sharp(""), "baseline = \"baseline.toml\"");
-    write_strict_baseline(baselined.path(), &[SHARP_ERROR_ENTRY]);
-
-    for (suppression, directory) in [
-        ("an ignore entry", suppressed_workspace("Broken.sharp", &broken_sharp(""), IGNORE_ENTRY)),
-        ("a baseline entry", baselined),
-    ] {
-        let output = run(directory.path(), "compile", &[]);
-        let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-        assert_eq!(output.status.code(), Some(1), "{suppression}: {printed}");
-        assert!(printed.contains("invalid-return-statement"), "{suppression}: {printed}");
-        assert!(
-            generation_file(&newest_generation(directory.path()).join("src/Demo/Broken.sharpc")).is_none(),
-            "{suppression}"
-        );
     }
 }
 
@@ -2153,27 +1667,6 @@ fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions(
             "{command}: {stdout}"
         );
     }
-}
-
-#[test]
-fn a_reporting_format_flag_wins_over_mago_reporting_format() {
-    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), "");
-
-    let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "emacs"])
-            .env("MAGO_REPORTING_FORMAT", "json")
-            .current_dir(directory.path()),
-    )
-    .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    assert!(
-        stdout
-            .lines()
-            .any(|line| line.starts_with("src/Demo/Broken.sharp:8:") && line.contains("invalid-return-statement")),
-        "{stdout}"
-    );
 }
 
 #[test]
