@@ -862,6 +862,17 @@ def main():
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).
+        # Nor while log.md has no line for 45 minutes: from 10:56Z to 12:21Z on 12-08 four dispatches went out with no log
+        # line, so the retro could not read what changed (retro 12-08 17:3xZ, finding 8).
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), "rb") as fh:
+            fh.seek(max(0, os.path.getsize(fh.name) - 4096))
+            stamps = re.findall(rb"(?m)^- (\d\d)-(\d\d) (\d\d):(\d\d)Z", fh.read())
+        if stamps:
+            month, day, hour, minute = map(int, stamps[-1])
+            logged = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
+            if (now - logged).total_seconds() > 45 * 60:
+                held = (f"LOG STALE: log.md's newest line is from {logged:%H:%M}Z. Log each issue whose state changed, "
+                        "each dispatch included, with its time from `date -u` (SKILL.md section 1 step 8).\n" + held)
         beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
         if not os.path.exists(beat) or time.time() - os.path.getmtime(beat) > 300:
             held = ("MONITOR STOPPED: start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh before this turn "
