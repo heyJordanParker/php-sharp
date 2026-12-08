@@ -494,8 +494,10 @@ build_engine() {
     install_root=(INSTALL_ROOT="$engine/root")
   fi
 
-  # Every folder of the engine's objects but ext/sharp, which holds PHP#'s own: Zend, main, TSRM, sapi and each ext
-  # folder, so the same source compiles to the same objects until a file of these folders, a header, a configure input
+  # Every folder the engine compiles objects from but ext/sharp, which holds PHP#'s own: Zend, main, TSRM, and each ext
+  # and sapi folder the engine's Makefile has an object rule for, read from it once configure wrote it, so a sapi that
+  # builds none, as sapi/http, which is Rust and cargo builds, and an ext folder the engine leaves out never name the
+  # package. The same source compiles to the same objects until a file of these folders, a header, a configure input
   # or the compiler changes. Make compiled 319 sources of them, 230.1 of its 324.9 CPU-s, on a build that installed the
   # 485 objects of 35 folders (#2111), and the recipe already hashes every file they depend on. Each is a package, as
   # static_library's libraries are, named deps-objects-<recipe>-<target>. The recipe hashes what the objects depend
@@ -511,15 +513,18 @@ build_engine() {
   # source tree, where the engine, configured out of it, has re2c and bison write each scanner, parser and header: the
   # sources, headers and tools it generates beside the objects, since a missing one is built again and compiles each
   # object that includes it, as ir_emit_aarch64.h does ext/opcache's, and an object's .dep names the ones it reads. It
-  # keeps the first in engine/ and the second in source/, and its recipe hashes this script, which packs it (#2111). With
+  # keeps the first in engine/ and the second in source/. Its recipe hashes objects_format, which says how this script
+  # packs and installs it, in place of the script, so an edit that changes neither leaves the name as it is: 7 of the 30
+  # merges before #2138 edited the script alone, and each made the next build compile every object. Raise it whenever
+  # what the package holds or how it is installed changes. A raise that is forgotten fails the staging run, since the
+  # clean copy publish_packages builds installs the package and compiles the first object it still lacks (#2138). With
   # no such release it builds every object, and packs these folders' after make. A staging run, whose MAGO_DEPS_PUBLISH
   # is set, publishes the package it built.
-  upstream_folders=(Zend main TSRM sapi)
-  local ext_folder
-  for ext_folder in "$root"/ext/*/; do
-    ext_folder=${ext_folder%/}
-    [[ ${ext_folder##*/} == sharp ]] || upstream_folders+=("ext/${ext_folder##*/}")
-  done
+  objects_format=1
+  upstream_folders=()
+  while IFS= read -r folder; do
+    [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
+  done < <(sed -nE 's#^((Zend|main|TSRM)|(ext|sapi)/[^/ :]+)/[^ :]*[.]lo:.*#\1#p' "$engine/Makefile" | LC_ALL=C sort -u)
   upstream_pack=false
   if [[ ! -f $upstream_marker ]]; then
     local recipe system found='' url
@@ -527,7 +532,7 @@ build_engine() {
         printf '%s\n' "${configured_settings//"$root"/@@ROOT@@}" "$configured_files"
         "${CC:-cc}" --version
         cd "$root"
-        git hash-object -- sharp/bin/build-mago
+        printf 'objects_format=%s\n' "$objects_format"
         git ls-files -z -- "${upstream_folders[@]}" ':(exclude)*/tests/*' | xargs -0 git hash-object --
         git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
       } | shasum -a 256 | cut -c1-12)"
