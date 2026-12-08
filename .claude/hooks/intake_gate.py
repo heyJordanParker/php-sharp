@@ -360,7 +360,11 @@ def main(event: dict) -> None:
     # An idle lane gets its batch before any SOP or hook work (SKILL.md section 1 step 6): the 12-05 10:4xZ retro found
     # about 345 of 976 lane-minutes idle, the longest gaps (engine 21 minutes, CI 18) while the maintainer reworked this
     # gate.
-    if "/.claude/" in path and Path(path).resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+    command = event.get("tool_input", {}).get("command", "")
+    # Filing an issue waits on an idle lane too: on 12-08 the speed lane sat idle 16 minutes while three issues were
+    # filed (retro 10:34Z, finding 2).
+    if ("/.claude/" in path and Path(path).resolve().is_relative_to(Path(__file__).resolve().parents[2])) \
+            or re.search(r"\bgh issue create\b", command):
         listed = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "lanes"],
                                 capture_output=True, text=True, timeout=30).stdout
         # A lane waiting on its own run is working, and one with no batch blocks the loop's own work at 5 minutes: on
@@ -369,9 +373,8 @@ def main(event: dict) -> None:
         idle = [f"{lane} {minutes} min" for lane, minutes in
                 re.findall(r"^\s+(\w+)\s+[0-9a-f]{8} .*idle (\d+) min$", listed, re.M) if int(minutes) >= 5]
         if idle:
-            deny(f"Lanes idle: {', '.join(idle)}. Brief and dispatch each idle lane's batch before changing the loop's "
-                 "own files (SKILL.md section 1 step 6).")
-    command = event.get("tool_input", {}).get("command", "")
+            deny(f"Lanes idle: {', '.join(idle)}. Brief and dispatch each idle lane's batch before filing an issue or "
+                 "changing the loop's own files (SKILL.md section 1 step 6).")
     # An answer to another session's message is triage's outcome, so its message enters intake first (TRIAGE.md): on
     # 11-29 tracer's request to resolve `global.f()` in any namespace was answered with no entry, and the language owner
     # asked that all work go through triage. A release notice, sent with no --reply-to, says only what shipped.
@@ -817,9 +820,12 @@ def require_ran_brief(issue: str, text: str) -> None:
     # A count the brief asks for runs first where the brief names it: on 12-07 five dispatches asked for counts no run had
     # made, callgrind with no Valgrind on the Studio twice, dhat, a noisy speed.php, and speed.php in an image with no
     # rsync, and each builder came back blocked (retro 22:3xZ, finding 1).
-    ran = re.search(r"\bran: `([^`]+)`", newest).group(1)
+    # Every command the ruling ran counts, a search excepted: on 12-08 #1802's and #2162's rulings ran the image after a
+    # `trace grep`, and only the first command was read.
+    ran = " ".join(span for span in re.findall(r"`([^`\n]+)`", newest[newest.index("ran: `"):])
+                   if not span.startswith("trace "))
     for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run"):
-        if tool in text and (tool not in ran or ran.startswith("trace ")):
+        if tool in text and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
     # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
