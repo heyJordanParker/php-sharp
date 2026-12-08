@@ -2382,7 +2382,9 @@ impl<'analysis> Types<'analysis> {
     /// call, whose warnings are no failure of the built-in, so it keeps its warnings, as a plain PHP library's own
     /// function does. A method that returns `mixed`, as `ReflectionMethod::invoke` and
     /// `ReflectionParameter::getDefaultValue` do, runs the class's own code in the call, so it keeps its warnings too.
-    /// The engine's own functions, under `Sharp\Internal`, throw where they fail.
+    /// A pure built-in that returns a `bool`, as `str_starts_with` does, has no effect to fail, so the `bool` it returns
+    /// is its answer and its call keeps its warnings. The engine's own functions, under `Sharp\Internal`, throw where
+    /// they fail.
     pub(crate) fn returns_its_failure(&self, callee: &FunctionLikeIdentifier) -> bool {
         let engine = matches!(
             callee,
@@ -2407,7 +2409,9 @@ impl<'analysis> Types<'analysis> {
                             returned.type_union.types.iter().any(|atomic| match atomic {
                                 TAtomic::Null => true,
                                 TAtomic::Mixed(_) => matches!(callee, FunctionLikeIdentifier::Function(_)),
-                                TAtomic::Scalar(scalar) => scalar.is_false() || scalar.is_general_bool(),
+                                TAtomic::Scalar(scalar) => {
+                                    scalar.is_false() || (scalar.is_general_bool() && !metadata.flags.is_pure())
+                                }
                                 _ => false,
                             })
                         })
