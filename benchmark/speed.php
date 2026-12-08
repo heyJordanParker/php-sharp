@@ -9,7 +9,7 @@ declare(strict_types=1);
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
- * Usage: php benchmark/speed.php <mago> [--project <folder>] [--baseline <file>] [--write <file>]
+ * Usage: php benchmark/speed.php <mago> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]
  *
  * <mago> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <mago> compile the standard library package each one installed, as a
@@ -46,6 +46,12 @@ declare(strict_types=1);
  * and nothing compares it. Then it appends a newline to the same file five times more, and after each runs
  * `mago compile` as a user does, on every thread with every extension host and its laws, on the warm cache: the median
  * of their wall times prints as the edit to feedback, which --write writes as wall_s.
+ *
+ * With --project, --scenarios names, comma-separated, which of `no-change`, `edit` and `feedback` the run measures, so a
+ * round whose criterion names one count never spends its minutes on the others: the reset, the library's compile and
+ * the cold compile always run, since every scenario needs the warm cache they leave, and the cold compile's heartbeats
+ * print as ever. Without it every scenario runs, as the SPEED job's baseline holds every count, so --scenarios with
+ * --write or without --project is refused. --baseline compares only the counts the run measured.
  */
 
 // Each bar is twice the largest move SPEED counted between 70 consecutive master commits that changed no Rust, C,
@@ -65,20 +71,26 @@ const MEMORY_GROWTH = 1.013;
 const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
+/** What --project measures after its cold compile, in the order it measures them, and what --scenarios chooses from. */
+const SCENARIOS = ['no-change', 'edit', 'feedback'];
 
 $arguments = array_slice($argv, 1);
 $mago = array_shift($arguments);
 $options = [];
 while ($arguments !== []) {
     $option = array_shift($arguments);
-    if (!in_array($option, ['--project', '--baseline', '--write'], true) || $arguments === []) {
+    if (!in_array($option, ['--project', '--baseline', '--write', '--scenarios'], true) || $arguments === []) {
         $mago = null;
         break;
     }
     $options[$option] = array_shift($arguments);
 }
-if ($mago === null || !is_executable($mago) || (isset($options['--project']) && !is_dir($options['--project']))) {
-    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder>] [--baseline <file>] [--write <file>]\n");
+$scenarios = isset($options['--scenarios']) ? explode(',', $options['--scenarios']) : SCENARIOS;
+if ($mago === null || !is_executable($mago) || (isset($options['--project']) && !is_dir($options['--project']))
+    || (isset($options['--scenarios'])
+        && (!isset($options['--project']) || isset($options['--write']) || array_diff($scenarios, SCENARIOS) !== []))) {
+    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]\n"
+        . "<list> is a comma-separated choice of " . implode(', ', SCENARIOS) . ", which only --project takes and --write refuses.\n");
     exit(2);
 }
 $mago = realpath($mago);
@@ -86,7 +98,7 @@ $mago = realpath($mago);
 $root = sys_get_temp_dir() . '/mago-speed-' . getmypid();
 register_shutdown_function(static fn () => remove_tree($root));
 $measured = isset($options['--project'])
-    ? measure_project($mago, $options['--project'], $root)
+    ? measure_project($mago, $options['--project'], $root, $scenarios)
     : measure_generated($mago, $root);
 
 if (isset($options['--write'])) {
@@ -133,7 +145,7 @@ if ($before === []) {
         }
     }
     $before = $baseline['peak_rss_bytes'] ?? null;
-    $now = $measured['peak_rss_bytes'];
+    $now = $measured['peak_rss_bytes'] ?? null;
     if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
         $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
             $now / $before, number_format($before));
@@ -193,9 +205,11 @@ function measure_generated(string $mago, string $root): array
 
 /**
  * What --project measures of `$folder`: a copy of it, with an empty cache, each mago run on one thread, as the header
- * explains.
+ * explains, and of the scenarios, only those in `$scenarios`.
+ *
+ * @param list<string> $scenarios
  */
-function measure_project(string $mago, string $folder, string $root): array
+function measure_project(string $mago, string $folder, string $root, array $scenarios): array
 {
     $project = working_copy($folder);
     mkdir($root);
@@ -218,36 +232,40 @@ function measure_project(string $mago, string $folder, string $root): array
     printf("cold compile: %d laws, %s thousand heartbeats, %.1f s\n", count($laws), number_format($heartbeats),
         microtime(true) - $started);
 
-    $started = microtime(true);
-    $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, 'no-change', $environment);
-    printf("no-change compile: %s instructions, %.1f s\n", number_format($unchanged['instructions']), microtime(true) - $started);
-
-    $sharp = first_sharp("{$project}/app");
-    file_put_contents($sharp, "\n", FILE_APPEND);
-    $started = microtime(true);
-    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS + $environment);
-    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %s peak RSS bytes, %.1f s\n",
-        substr($sharp, strlen($project) + 1), number_format($edit['instructions']), $edit['cpu_s'] ?? 'no',
-        $edit['peak_mib'] ?? 'no', number_format($edit['peak_rss_bytes'] ?? 0), microtime(true) - $started);
-
-    /** @var list<float> $rounds */
-    $wall = feedback($mago, $sharp, $project, $environment);
+    $instructions = ['platform' => PHP_OS_FAMILY . '-' . php_uname('m')];
+    $measured = [];
+    $sharp = null;
+    if (in_array('no-change', $scenarios, true)) {
+        $started = microtime(true);
+        $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, 'no-change', $environment);
+        printf("no-change compile: %s instructions, %.1f s\n", number_format($unchanged['instructions']), microtime(true) - $started);
+        $instructions['no_change'] = $unchanged['instructions'];
+    }
+    if (in_array('edit', $scenarios, true)) {
+        $sharp ??= first_sharp("{$project}/app");
+        file_put_contents($sharp, "\n", FILE_APPEND);
+        $started = microtime(true);
+        $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS + $environment);
+        printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %s peak RSS bytes, %.1f s\n",
+            substr($sharp, strlen($project) + 1), number_format($edit['instructions']), $edit['cpu_s'] ?? 'no',
+            $edit['peak_mib'] ?? 'no', number_format($edit['peak_rss_bytes'] ?? 0), microtime(true) - $started);
+        $instructions['edit'] = $edit['instructions'];
+        $measured['cpu_s'] = $edit['cpu_s'];
+        $measured['peak_mib'] = $edit['peak_mib'];
+        $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
+    }
+    if (in_array('feedback', $scenarios, true)) {
+        $sharp ??= first_sharp("{$project}/app");
+        $measured['wall_s'] = feedback($mago, $sharp, $project, $environment);
+    }
 
     return [
         'commit' => commit(),
         'project' => basename(realpath($folder)),
         'laws' => $laws,
         'corpus_heartbeats' => $heartbeats,
-        'instructions' => [
-            'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
-            'no_change' => $unchanged['instructions'],
-            'edit' => $edit['instructions'],
-        ],
-        'cpu_s' => $edit['cpu_s'],
-        'peak_mib' => $edit['peak_mib'],
-        'peak_rss_bytes' => $edit['peak_rss_bytes'],
-        'wall_s' => $wall,
-    ];
+        'instructions' => $instructions,
+    ] + $measured;
 }
 
 /**
