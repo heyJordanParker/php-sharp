@@ -5691,6 +5691,11 @@ const zend_class_entry *sharp_type_scope(const zend_class_entry *scope, const ze
 const sharp_type *sharp_type_list_of_frame(const zval *text, zend_object *object, const sharp_type *method,
 	bool unresolved, const zend_class_entry *scope, void **cache)
 {
+	/* A call with no object has no class and no type arguments of its own, whatever its scope and text say, so the site's
+	 * list is found before either is read. */
+	if (!object && cache[3] && !cache[0] && !cache[1] && cache[2] == method) {
+		return cache[3];
+	}
 	scope = sharp_type_scope(scope, NULL);
 	/* Only a text that names a `$i` reads this's type arguments, so one that names none never runs a lazy proxy's
 	 * initializer. A lambda bound to an object of an unrelated class has no type arguments of the class it is written
@@ -8755,7 +8760,15 @@ static const sharp_type *sharp_type_node_interned(sharp_type_node *node, sharp_t
  * read as the built-in type, spec section 12. NULL with a ValueError for a string that reads as no type. */
 static const sharp_type *sharp_class_value_of(const zend_string *value)
 {
-	const sharp_type *type = sharp_class_value_type(value);
+	/* The request's read table comes first: a string enters it only once sharp_class_values and the built-in types missed
+	 * it, and the first two take only a type with a class name and type arguments, so no string is in two of them. */
+	HashTable **read = &SHARP_G(request_read_class_values);
+	zend_ulong address = (zend_ulong) (uintptr_t) value;
+	const sharp_type *type = ZSTR_IS_INTERNED(value) && *read ? zend_hash_index_find_ptr(*read, address) : NULL;
+	if (type) {
+		return type;
+	}
+	type = sharp_class_value_type(value);
 	if (type) {
 		return type;
 	}
@@ -8766,12 +8779,6 @@ static const sharp_type *sharp_class_value_of(const zend_string *value)
 	type = built_in ? sharp_type_list(built_in, strlen(built_in)) : NULL;
 	if (type) {
 		return type->members[0];
-	}
-	HashTable **read = &SHARP_G(request_read_class_values);
-	zend_ulong address = (zend_ulong) (uintptr_t) value;
-	type = ZSTR_IS_INTERNED(value) && *read ? zend_hash_index_find_ptr(*read, address) : NULL;
-	if (type) {
-		return type;
 	}
 	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, zend_arena_create(1024));
 	sharp_type_node *node = sharp_class_value_read(value, &reader);
