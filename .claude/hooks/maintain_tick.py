@@ -588,40 +588,25 @@ def runtime():
         return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
     goal_row = next(row for row in read["rows"] if row["server"] == read["goal"]["server"])
     goal = goal_row["us"]
-    # Beside CPU, each server's total RAM: each of its processes' own peak RSS (`VmHWM`) summed under the same load,
-    # against the goal server's. The language owner, 12-01: "add to our speed metrics not just CPU time but total RAM -
-    # compared vs the same targets too". The cgroup's `memory.peak` was tried first and left out file pages another
-    # cgroup was charged for, unevenly by server (#1413 part 12). A row with no `ram_bytes` prints that it isn't measured.
+    # The goal's RAM: each of its processes' own peak RSS (`VmHWM`) summed under the same load. The language owner,
+    # 12-01: "add to our speed metrics not just CPU time but total RAM - compared vs the same targets too".
     goal_ram = goal_row.get("ram_bytes")
-
-    def ram(row):
-        if not row.get("ram_bytes"):
-            return f"{'RAM not measured':<28}"
-        mb = row["ram_bytes"] / 1e6
-        against = ("goal" if row is goal_row else f"{row['ram_bytes'] / goal_ram:.1f}x the goal" if goal_ram
-                   else "goal not measured")
-        return f"{mb:>9,.1f} MB  {against:<15}"
-
-    # Each row prints its plain `setup`, never its `source`: the language owner, 12-01, of issue and comment numbers in
-    # this table, "those are useless in a review; I don't know what those mean & can't read those references".
-    def cpu(row):
-        return "goal" if row is goal_row else "part of a request" if not row["rps"] else f"{row['us'] / goal:.1f}x the goal"
-
-    rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  " + (f"{row['rps']:>8,} rps  " if row["rps"] else f"{'':>12}  ")
-            + f"{cpu(row):<17}" + (ram(row) if row["rps"] else "")
-            + f"  ({row['setup']}, {row['measured']})"
-            for row in read["rows"]]
     ram_goal = f"{goal_ram / 1e6:,.1f} MB" if goal_ram else "not measured yet"
-    # Each release's own server request, counted by measure-release.sh with benchmark/runtime.sh (#1515), so a release
-    # that raises it shows here: #1934 raised it from 12 to 30 µs in v0.13.79 while the row above showed v0.11.7's.
+    # Only what users get: the server PHP# ships, php-http, on the newest release measure-release.sh counted with
+    # benchmark/runtime.sh (#1515), so a release that raises it shows here, as #1934 raised it from 12 to 30 µs in
+    # v0.13.79. Every other server, an older release's count and an unshipped prototype are left out: the language owner,
+    # 12-08, "I don't give a shit about made up fucking numbers. I care about what USERS fucking get." No release counts
+    # its RAM yet, so the RAM line says so.
     try:
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/speed.json"), encoding="utf-8") as fh:
             measured = json.load(fh)
     except (OSError, ValueError):
         measured = {}
-    release = (f"  php-http on {measured['release']}, its own image  {measured['request_us']:>8.1f} µs"
-               if measured.get("request_us") else f"  php-http on each release: not counted yet (newest measured {measured.get('release', 'none')})")
-    return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows, release]
+    if not measured.get("request_us"):
+        return ["", f"Runtime  NOT MEASURED: no release's php-http request counted (newest measured {measured.get('release', 'none')})"]
+    return ["", f"Runtime of PHP#'s server on {measured['release']}, goal {read['goal']['server']}'s {goal} µs and {ram_goal}",
+            f"  time per request  {measured['request_us']:.1f} µs  {measured['request_us'] / goal:.1f}x the goal",
+            "  RAM               not measured on a release"]
 
 
 def report(measured=None, lane_rows=None):
