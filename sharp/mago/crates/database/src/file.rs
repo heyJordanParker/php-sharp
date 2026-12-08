@@ -140,6 +140,7 @@ impl Eq for File {}
 #[derive(serde::Serialize)]
 struct Written<'file> {
     id: FileId,
+    #[serde(serialize_with = "serialize_bytes")]
     name: &'file [u8],
     path: Option<&'file Path>,
     file_type: FileType,
@@ -147,10 +148,47 @@ struct Written<'file> {
     folder_namespace: Option<&'file FolderNamespace>,
     is_project: bool,
     dev_packages: &'file [DevPackage],
+    #[serde(serialize_with = "serialize_bytes")]
     contents: &'file [u8],
     modified_ns: Option<i64>,
     size: u32,
     lines: &'file [u32],
+}
+
+/// Writes `bytes` as one byte string, which a deserializer reads as one buffer, never as a sequence of `u8` values.
+#[cfg(feature = "serde")]
+fn serialize_bytes<S>(bytes: &&[u8], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_bytes(bytes)
+}
+
+/// Reads one byte string as a buffer, where `Vec<u8>`'s own deserialize reads each byte through the sequence it is.
+#[cfg(feature = "serde")]
+fn deserialize_byte_buf<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Bytes;
+
+    impl serde::de::Visitor<'_> for Bytes {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a byte string")
+        }
+
+        fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+            Ok(bytes.to_vec())
+        }
+
+        fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+            Ok(bytes)
+        }
+    }
+
+    deserializer.deserialize_byte_buf(Bytes)
 }
 
 /// A [`File`] as serde reads it back.
@@ -158,6 +196,7 @@ struct Written<'file> {
 #[derive(serde::Deserialize)]
 struct Read {
     id: FileId,
+    #[serde(deserialize_with = "deserialize_byte_buf")]
     name: Vec<u8>,
     path: Option<PathBuf>,
     file_type: FileType,
@@ -165,6 +204,7 @@ struct Read {
     folder_namespace: Option<FolderNamespace>,
     is_project: bool,
     dev_packages: Arc<[DevPackage]>,
+    #[serde(deserialize_with = "deserialize_byte_buf")]
     contents: Vec<u8>,
     modified_ns: Option<i64>,
     size: u32,
