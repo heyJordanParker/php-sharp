@@ -14,7 +14,7 @@ set -euo pipefail
 # since a cargo run that selects fewer packages resolves their features apart from it and compiles the crates they
 # share again under new hashes (#908). It builds the PHP# engine mago links first. `--engine` builds the engine alone,
 # which a CI job runs first, and a cargo check or clippy never needs. `--engine --debug` builds it as the PHP# suite
-# runs it, with --enable-debug and zend_test, in sharp/build/<os>-<arch> beside the suite's php and phpdbg, so the Mac
+# runs it, with --enable-debug-assertions and zend_test, in sharp/build/<os>-<arch> beside the suite's php and phpdbg, so the Mac
 # job builds one engine, which mago links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
 # libphp.so php-http links (#955). `--test-run` builds the mago of the test-run
 # profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/mago, for
@@ -108,11 +108,13 @@ build_engine() {
   # zend_test, which builds as a shared extension the phpt runner loads for each test that names it: built in, its
   # exported copy_file_range took glibc's place in every Linux binary that links the engine, where Rust's
   # std::fs::copy reached it on a thread no engine started, and it faulted reading zend_test's globals (#967). It
-  # compiles at -O0 without autoconf's -g, since no job reads its debug info: configure.ac's debug build adds only -O0
-  # to the CFLAGS it finds, which in its options configure records with the rest (#955). The CFLAGS of the environment
-  # stay before it, as ASAN's -fsanitize=address does.
+  # compiles at -O2 without autoconf's -g, since no job reads its debug info: --enable-debug-assertions sets the same
+  # ZEND_DEBUG and PHP_DEBUG as --enable-debug and keeps the CFLAGS it is given, where --enable-debug removes every
+  # optimization flag and adds -O0, so the php that every suite test starts retired 52 M instructions of module
+  # startup and shutdown on an unoptimized build (#1896). The CFLAGS of the environment stay before -O2, as ASAN's
+  # -fsanitize=address does.
   if $debug; then
-    options+=(--enable-debug --enable-zend-test=shared "CFLAGS=${CFLAGS:+$CFLAGS }-O0")
+    options+=(--enable-debug-assertions --enable-zend-test=shared "CFLAGS=${CFLAGS:+$CFLAGS }-O2")
   elif [[ "$(uname -s)" == Linux ]]; then
     # The runtime image's flags, which its extensions build with too: stack protection, position-independent code, -O2
     # and the linker's hash-bucket sort.

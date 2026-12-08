@@ -3599,7 +3599,7 @@ static zend_always_inline void zend_fetch_property_address(zval *result, zval *c
 {
 	zval *ptr;
 	zend_object *zobj;
-	zend_string *name, *tmp_name;
+	zend_string *name, *tmp_name = NULL;
 	void *_cache_slot[3] = {0};
 	if (prop_op_type != IS_CONST) {
 		cache_slot = _cache_slot;
