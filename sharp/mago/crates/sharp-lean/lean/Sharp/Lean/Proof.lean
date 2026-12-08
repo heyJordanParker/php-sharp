@@ -298,8 +298,7 @@ as `Money.total([new Money(1, "EUR")])`, needs each recursion unfolded until it 
 recursive definitions as `simp` rewrites too. A claim over an enum or a sealed interface the law takes, as
 `retry.backoff()[index]` over a `Retry`, reads what each case computes, so the steps run on each case of each enum
 first, as a body's `match` on each case would, since `simp` on the whole claim walks every case of each definition
-that tests the value. When a case stays open, the steps run on the whole claim, and when that fails too, each case
-they left open is reported on its own, with the case it is. -/
+that tests the value. Each case the steps left open is reported on its own, with the case it is. -/
 syntax "sharp_prove " num " [" ident,* "]" : tactic
 
 elab_rules : tactic
@@ -317,17 +316,11 @@ elab_rules : tactic
       let whole ← proven
       unless whole == .closed do report index conditions.getElems whole
       return
-    let start ← saveState
     let mut unproven := #[]
     for (case, split) in ← enumCases enums do
       setGoals [case]
       let outcome ← proven
       unless outcome == .closed do unproven := unproven.push (case, outcome, split)
-    if unproven.isEmpty then return
-    let cases ← saveState
-    start.restore
-    if (← proven) == .closed then return
-    cases.restore
     for (case, outcome, split) in unproven do
       setGoals [case]
       report index conditions.getElems outcome split
