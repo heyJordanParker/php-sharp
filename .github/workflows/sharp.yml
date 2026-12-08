@@ -217,26 +217,6 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      # sharp/build/cargo is the CARGO_HOME of cargo in the sharp/docker image, so every build of the job reads this
-      # config. Without debug info a Mago test binary holds 142 MB where it held 235, so the test binaries MAGO's slices
-      # download are smaller, and a panic still names its file and line. [profile.dev.build-override] mirrors each setting
-      # of [profile.dev], so build scripts' dependencies are the normal build's units, as sharp/mago/Cargo.toml's
-      # [profile.dev.build-override] keeps them locally: with line tables there and none here, cargo compiled 107 crates a
-      # second time for build scripts, 109.1 of the build's 814.9 unit-seconds on run 46230394752 (#1259), and with strip
-      # only in [profile.dev], 144 crates, 151.3 of 638.7 on run 47262266097 (#1638). Each binary drops its symbol table
-      # too, as the release profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names
-      # its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's
-      # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633). mago-engine links the debug engine's libphp.so, so each
-      # binary carries the engine once in place of its 17 MB of code (#1742), and finds it at the install's lib, where
-      # every job that runs one unpacks it: a build script's rpath reaches its own package's binaries alone.
-      - &linux-cargo-config
-        name: Build without debug info or symbols in the sharp/docker image
-        run: |
-          mkdir -p sharp/build/cargo
-          printf '[build]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)" \
-            > sharp/build/cargo/config.toml
-          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n' \
-            >> sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
@@ -360,7 +340,6 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
-      - *linux-cargo-config
       - name: Build the engine and mago, and publish their packages
         env:
           GH_TOKEN: ${{ github.token }}
