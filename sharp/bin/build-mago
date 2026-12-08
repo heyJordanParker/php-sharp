@@ -189,6 +189,7 @@ publish_packages() {
 # needs only what they need from the system.
 # MAGO_ENGINE names an engine built elsewhere, as a CI job builds one with --engine first, which mago links as it is.
 build_engine() {
+  local program module object flag
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   if $debug; then
     engine="$root/sharp/build/$platform"

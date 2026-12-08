@@ -23,6 +23,7 @@ trap 'rm -rf "$classes"' EXIT
 
 # Prints `label` and three instruction counts of the command after it.
 count() {
+    local run
     label=$1
     shift
     "$@" > /dev/null
