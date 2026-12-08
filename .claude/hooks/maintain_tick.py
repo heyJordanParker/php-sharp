@@ -642,7 +642,7 @@ def report(measured=None, lane_rows=None):
     # The box headlines the next release's estimate, the one date the language owner asks for first.
     eta = next((re.match(r"\s*release ETA: (\S+) (\d\d-\d\d \d\d:\d\d)", line) for line in lines
                 if line.strip().startswith("release ETA: ")), None)
-    box = f"{eta.group(1)} ships {eta.group(2)}" if eta else "No release in flight"
+    box = f"{eta.group(1)} ships {eta.group(2)}Z" if eta else "No release in flight"
     # A failed release run leaves its version a draft, and nothing publishes after it: on 12-06 0.13.88 and 0.13.89
     # sat as drafts for 1.5 hours behind BOOT's failure (#1984) while this box said "No release in flight".
     drafts = subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "5", "--json",
@@ -848,6 +848,19 @@ def main():
                     and re.search(r"(?m)^- \[ \] issue:", entry) and not re.search(r"(?m)^- \[x\] outcome:", entry)):
                 held = (f"CONSUMER, ACT FIRST: `{entry.split(chr(10), 1)[0][3:70]}` is a consumer's report with no issue: "
                         "file and triage it before speed work.\n" + held)
+        # Nor while a pull request whose checks all passed waits on its REVIEW: on 12-08 REVIEW took 52 to 74 minutes on
+        # #2173, #2161 and #2175, and sop/ pull request #2164 sat 4 h 46 min, so the retro's fixes reached no builder
+        # (retro 12-08 17:3xZ, findings 1 and 2).
+        prs = json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                         "--json", "number,headRefOid,statusCheckRollup"],
+                                        capture_output=True, text=True, timeout=60).stdout or "[]")
+        unreviewed = [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
+                      if pr["statusCheckRollup"]
+                      and not any((check.get("context") or check.get("name")) == "REVIEW" for check in pr["statusCheckRollup"])
+                      and all((check.get("conclusion") or check.get("state")) in ("SUCCESS", "SKIPPED", "NEUTRAL")
+                              for check in pr["statusCheckRollup"])]
+        if unreviewed:
+            held = (f"REVIEW PENDING: read each diff against its brief, then post REVIEW: {', '.join(unreviewed)}\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
