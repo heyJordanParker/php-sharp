@@ -44,6 +44,11 @@ fn main() {
         return;
     }
     println!("cargo:rustc-link-lib=static=php");
+    // Each shared extension php-http loads resolves the engine's symbols in the executable, which a static link exports
+    // only with `--export-dynamic`, as `sharp/bin/build-mago` links bin/php (#2120).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic");
+    }
     // libphp.a holds every library the engine's extensions need, and system-libs names those the system provides.
     if let Ok(system) = std::fs::read_to_string(library.join("system-libs")) {
         for name in system.lines().filter(|line| !line.is_empty()) {
