@@ -23,6 +23,7 @@ use mago_engine::Answer;
 use mago_engine::Engine;
 use mago_engine::EngineError;
 use mago_engine::Frame;
+pub use mago_engine::Reads;
 use mago_engine::Value;
 use mago_hash::HashMap;
 
@@ -169,6 +170,13 @@ impl Hosts {
             reducing,
             pooled: AtomicBool::new(false),
         }))
+    }
+
+    /// What every host's interpreter, on every thread, read from outside the engine since the hosts started: each path it
+    /// opened, listed or checked, and each environment variable it read from the process's own.
+    #[must_use]
+    pub fn reads(&self) -> Reads {
+        self.engine.reads()
     }
 
     /// Each host, in the order `new` was given them.

@@ -324,7 +324,6 @@
 2	sharp/mago/tests/laws.rs::an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone
 2	sharp/mago/tests/laws.rs::compile_proves_a_law_over_a_sealed_interface_no_class_implements
 2	sharp/mago/tests/laws.rs::compile_proves_a_transition_law_with_a_class_as_its_event
-2	sharp/mago/tests/main.rs::compile::a_compile_with_a_host_enabled_runs_every_time
 2	sharp/mago/tests/main.rs::compile::a_host_sees_each_php_sharp_file_compiled_from_its_current_source
 2	sharp/mago/tests/main.rs::compile::a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree
 2	sharp/mago/tests/main.rs::compile::a_second_compile_leaves_the_compiled_file_byte_identical_and_starts_no_lean_process

@@ -11,12 +11,15 @@
 //! A compile keeps a record of everything it read and wrote, and of what it printed, in the `.sharp` folder, and the
 //! next compile checks it before any analysis: when every input and output is as it was, it prints the same outcome, a
 //! failure's issues and errors included, exits as it did, and does nothing else. A compile whose law checker refused a file keeps none, since what the checker does depends on no input. A
-//! project with an extension host enabled compiles every time, since a host names none of what it reads.
+//! project with an extension host enabled records each file and environment variable its hosts read, and a compile whose
+//! recorded files and variables are all unchanged runs no hook. A host's hooks give the same answer from the same files,
+//! variables and codebase.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -70,6 +73,7 @@ use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_extension::WorkerError;
+use mago_extension::hosts::Reads;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
 use mago_hash::HashSet;
@@ -139,6 +143,7 @@ use crate::config::extension::ExtensionHostConfiguration;
 use crate::consts::BUILD_ID;
 use crate::consts::VERSION;
 use crate::error::Error;
+use crate::extensions::host_reads;
 use crate::extensions::start_external_analyzer;
 use crate::utils::create_orchestrator;
 use crate::utils::rename_into;
@@ -2536,12 +2541,19 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     }
 
     let hosts = HostsCompile::new(configuration)?;
-    let keeping = Keeping::Hosts(hosts_key(configuration));
-    let (outcome, _, loaded, started, kept) =
+    let key = hosts_key(configuration);
+    let keeping = Keeping::Hosts(key);
+    let (outcome, compiled_database, loaded, started, kept) =
         compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
     if let Some(refused) = outcome.report_library_refusal() {
         return Ok(refused);
     }
+    if let Some(errors) = kept.as_ref().and_then(|kept| kept.hosts_errors.clone()) {
+        return outcome.with_hosts_errors(errors).print(compiled_database, configuration, color_choice);
+    }
+    let marker = kept.as_ref().map(|kept| kept.marker);
+    // The hosts run while this holds them, so their reads are there once the analysis is done.
+    let running = started.clone();
     let (server, issues) = hosted(configuration, color_choice, started, loaded, kept, &folders)?;
     let database = server.database().read_only();
     let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
@@ -2549,6 +2561,10 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
         issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
     });
     let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
+    if let (Some(marker), Some(reads)) = (marker, host_reads(hosts.extension_hosts())) {
+        keep_hosts_run(configuration, marker, key, &reads, &errors, &database)?;
+    }
+    drop(running);
     let printed = outcome.with_hosts_errors(errors).print(database, configuration, color_choice);
     server.leak();
 
@@ -2642,7 +2658,7 @@ fn hosted(
         Loaded::Analysis(server, _) => *server,
         _ => {
             let mut server = project_server(configuration, &orchestrator)?;
-            if let Some(Kept { marker, analysis: Some(tree) }) = &kept {
+            if let Some(Kept { marker, analysis: Some(tree), .. }) = &kept {
                 let key = analysis_key(configuration, *marker);
                 server.restore(&objects(&hosts_folder), *tree, &key, Some(&hosts), folders)?;
             }
@@ -2652,12 +2668,69 @@ fn hosted(
     orchestrator.add_external_initialization_files(server.database_mut())?;
     let issues =
         server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec(), folders)?.issues;
-    if let Some(Kept { marker, analysis }) = kept {
+    if let Some(Kept { marker, analysis, .. }) = kept {
         let key = analysis_key(configuration, marker);
+        let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
         store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, marker, analysis)?;
     }
 
     Ok((server, issues))
+}
+
+/// Keeps the extension hosts' run in the `.sharp` folder's [`HOSTED`] file, for the compile whose record's marker is
+/// `marker`: the hosts' `key`, the stamp of each path of `reads` that the record's inputs and files don't hold, each
+/// variable of `reads`, their `errors`, and the files `errors` point into, so a compile that finds every one unchanged
+/// runs no hook. A record another run's compile replaced since, and a path whose stamp can't be taken, keep nothing,
+/// and the next compile runs the hooks.
+///
+/// # Errors
+///
+/// Returns the error of locking, serializing or writing the file.
+fn keep_hosts_run(
+    configuration: &Configuration,
+    marker: i64,
+    key: [u8; 16],
+    reads: &Reads,
+    errors: &IssueCollection,
+    database: &impl DatabaseReader,
+) -> Result<(), Error> {
+    let workspace = configuration.source.workspace.as_path();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+    let compiled_folder = root.join(unit::COMPILED_FOLDER);
+    let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
+    let Some(record) = Record::read(&compiled_folder.join(INPUTS))
+        .filter(|record| record.marker == marker && record.build == BUILD_ID)
+    else {
+        return Ok(());
+    };
+    let stamps = unit::Stamps::new(&root);
+    let mut paths = Vec::new();
+    for path in &reads.paths {
+        let name = source_name(&root, path);
+        if record.files.contains_key(&name) || record.inputs.iter().any(|(held, ..)| *held == name) {
+            continue;
+        }
+        let Ok(input) = stamps.stamp(name.as_bytes()) else {
+            return Ok(());
+        };
+        paths.push(recorded(name.as_bytes(), input.as_ref()));
+    }
+    let files: BTreeSet<(FileId, String)> = errors
+        .iter()
+        .flat_map(|issue| &issue.annotations)
+        .filter_map(|annotation| database.get_ref(&annotation.span.file_id).ok())
+        .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()))
+        .collect();
+    let hosted = Hosted {
+        marker,
+        key,
+        paths,
+        variables: reads.variables.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
+        errors: errors.clone(),
+        files: files.into_iter().collect(),
+    };
+
+    Ok(write_by_rename(&compiled_folder.join(HOSTED), &serde_json::to_vec(&hosted)?)?)
 }
 
 /// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
@@ -2718,6 +2791,10 @@ pub(crate) enum Loaded {
 struct Kept {
     marker: i64,
     analysis: Option<ObjectId>,
+    /// The errors the extension hosts reported the last time they ran, when that run stands for this one: the record
+    /// holds them, and every file and variable the hosts read is as they read it. The run prints them and starts no
+    /// hook.
+    hosts_errors: Option<IssueCollection>,
 }
 
 /// What [`compiled`] keeps for a whole `mago analyze`, as [`Loaded`] gives it.
@@ -2911,13 +2988,34 @@ fn compiled(
         }
         // The analysis the hosts' analysis after this compile restores, which a run that keeps no hosts never reads.
         let analysis = matches!(keeping, Keeping::Hosts(_)).then(|| stored_analysis(&compiled_folder)).flatten();
+        // The hosts' last run stands for this one when every file it read is among the inputs that held above, and the
+        // variables it read are as it read them: the run starts no host.
+        let hosts_run = match keeping {
+            Keeping::Hosts(key) if !refused_library => {
+                Hosted::read(&compiled_folder, record.marker).filter(|hosted| hosted.is_current(key, &root, &stamps))
+            }
+            _ => None,
+        };
+        let (hosts_errors, database) = match hosts_run {
+            Some(hosted) => {
+                record.outcome.issue_files.extend(hosted.files);
+                record.outcome.issue_files.sort_unstable();
+                record.outcome.issue_files.dedup();
+
+                match record.outcome.report_database(&root)? {
+                    Some(reported) => (Some(hosted.errors), reported),
+                    None => (None, database),
+                }
+            }
+            None => (None, database),
+        };
 
         return Ok((
             std::mem::take(&mut record.outcome),
             database,
             Loaded::Nothing,
-            (!refused_library).then(start).flatten(),
-            Some(Kept { marker: record.marker, analysis }),
+            (!refused_library && hosts_errors.is_none()).then(start).flatten(),
+            Some(Kept { marker: record.marker, analysis, hosts_errors }),
         ));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
@@ -3027,7 +3125,7 @@ fn compiled(
                     database,
                     loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
                     started,
-                    kept.map(|marker| Kept { marker, analysis: None }),
+                    kept.map(|marker| Kept { marker, analysis: None, hosts_errors: None }),
                 ));
             }
         };
@@ -3452,7 +3550,7 @@ fn compiled(
     if let Some(error) = unloaded {
         return Err(error.into());
     }
-    let kept = kept.map(|marker| Kept { marker, analysis: stored_tree });
+    let kept = kept.map(|marker| Kept { marker, analysis: stored_tree, hosts_errors: None });
 
     Ok((outcome, database, loaded, started, kept))
 }
@@ -3678,6 +3776,48 @@ fn every_compiled_file_is_current(
 
 /// The status and hash of each file a compile wrote or kept, by name, as [`Record`] keeps them.
 type Outputs = BTreeMap<String, (Status, [u8; 16])>;
+
+/// The file in the `.sharp` folder that [`Hosted`] is kept in, beside the record, so a run that reads the record alone
+/// never parses it.
+const HOSTED: &str = "hosted.json";
+
+/// What the extension hosts' analysis that followed a compile left in the `.sharp` folder's [`HOSTED`] file: the marker
+/// of the record it followed, the [`hosts_key`] the hosts ran under, the stamp of each path they read that the record's
+/// inputs and source files don't hold, each environment variable they read from the process's own with its value, or
+/// none when it was unset, the errors they reported in the project's PHP# files, and the id and name of each file those
+/// errors point into. A compile that finds the same record, and every one of these unchanged, prints those errors and
+/// runs no hook.
+#[derive(Serialize, Deserialize)]
+struct Hosted {
+    marker: i64,
+    key: [u8; 16],
+    paths: Vec<Stamp>,
+    variables: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    errors: IssueCollection,
+    files: Vec<(FileId, String)>,
+}
+
+impl Hosted {
+    /// The hosts' run the `.sharp` folder `compiled_folder` holds, when it followed the record whose marker is `marker`.
+    fn read(compiled_folder: &Path, marker: i64) -> Option<Self> {
+        let bytes = std::fs::read(compiled_folder.join(HOSTED)).ok()?;
+
+        serde_json::from_slice::<Self>(&bytes).ok().filter(|hosted| hosted.marker == marker)
+    }
+
+    /// Whether the hosts that left this ran under `key`, each path they read of the project at `root` has the stamp in
+    /// the run's `stamps` that it holds, and the process holds each variable they read as they read it.
+    fn is_current(&self, key: [u8; 16], root: &Path, stamps: &unit::Stamps) -> bool {
+        self.key == key
+            && self.variables.iter().all(|(name, value)| {
+                let held =
+                    std::str::from_utf8(name).ok().map(|name| std::env::var_os(name).map(OsString::into_encoded_bytes));
+
+                held.as_ref() == Some(value)
+            })
+            && self.paths.par_iter().all(|input| input_is_current(root, stamps, input))
+    }
+}
 
 /// What a compile read and wrote, as [`INPUTS`] holds it: the header the compile ran under, each source file as the
 /// compile found it before it read it, with the hash of the bytes it read, the stamp of each other input, and the

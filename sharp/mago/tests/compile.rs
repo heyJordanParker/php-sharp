@@ -1789,9 +1789,42 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
     assert_eq!(reads, ["first first", "second second"]);
 }
 
-/// A host names none of what it reads, so a compile with a host enabled runs every time.
-#[test]
-fn a_compile_with_a_host_enabled_runs_every_time() {
+/// An extension host whose hook appends what `EXPRESSION` gives to `host.log`, one line for each time it runs.
+const HOST_LOGGING_AN_EXPRESSION: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class LogsAnExpression implements Plugin, BeforeAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('logs-an-expression', 'Logs an expression', 'Logs what it reads.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        file_put_contents('host.log', EXPRESSION . "\n", FILE_APPEND);
+    }
+}
+
+(new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new LogsAnExpression()])))->run();
+"#;
+
+/// A project with a host whose hook logs `expression`, and a source for the compile to write.
+fn project_with_a_host_logging(expression: &str) -> tempfile::TempDir {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
@@ -1801,16 +1834,94 @@ fn a_compile_with_a_host_enabled_runs_every_time() {
         "app/Word.sharp",
         "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
     );
-    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
+    write(root, "tools/host.php", &HOST_LOGGING_AN_EXPRESSION.replace("EXPRESSION", expression));
     write(
         root,
         "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.logger]\nfile = \"tools/host.php\"\n",
     );
+    directory
+}
+
+/// The lines the host's hook logged, one for each time it ran.
+fn hook_runs(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("host.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// A compile of a project with a host in which no file changed prints what the last compile printed and runs no hook.
+#[test]
+fn a_compile_with_a_host_and_nothing_changed_runs_no_hook() {
+    let directory = project_with_a_host_logging("'ran'");
+    let root = directory.path();
+    let first = compile(root);
+    assert!(first.status.success(), "{}", printed(&first));
+    let second = compile(root);
+
+    assert!(second.status.success(), "{}", printed(&second));
+    assert_eq!(printed(&second), printed(&first));
+    assert_eq!(hook_runs(root), ["ran"], "the second compile ran no hook");
+}
+
+/// A host's hook reads a file outside the project's sources, and an edit of that file runs the hook again.
+#[test]
+fn a_compile_runs_the_hooks_again_once_a_file_a_host_read_changes() {
+    let directory = project_with_a_host_logging("file_get_contents('data/rules.txt')");
+    let root = directory.path();
+    write(root, "data/rules.txt", "one");
     compile_succeeds(root);
+    compile_succeeds(root);
+    assert_eq!(hook_runs(root), ["one"]);
+    write(root, "data/rules.txt", "two");
     compile_succeeds(root);
 
-    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nfirst\n", "each compile ran its host");
+    assert_eq!(hook_runs(root), ["one", "two"]);
+}
+
+/// A host's hook reads an environment variable, and a compile that runs with another value runs the hook again.
+#[test]
+fn a_compile_runs_the_hooks_again_once_an_environment_variable_a_host_read_changes() {
+    let directory = project_with_a_host_logging("getenv('HOST_PROBE')");
+    let root = directory.path();
+    let with = |value: &str| {
+        let output = process::output(command(root, "never").env("HOST_PROBE", value)).unwrap();
+        assert!(output.status.success(), "{}", printed(&output));
+    };
+    with("one");
+    with("one");
+    assert_eq!(hook_runs(root), ["one"]);
+    with("two");
+
+    assert_eq!(hook_runs(root), ["one", "two"]);
+}
+
+/// A host's hook asks whether a file exists, which `file_exists` answers without a stat of the file, and creating the file
+/// runs the hook again.
+#[test]
+fn a_compile_runs_the_hooks_again_once_a_file_a_host_checked_for_and_missed_exists() {
+    let directory = project_with_a_host_logging("file_exists('data/flag.txt') ? 'there' : 'missing'");
+    let root = directory.path();
+    compile_succeeds(root);
+    compile_succeeds(root);
+    assert_eq!(hook_runs(root), ["missing"]);
+    write(root, "data/flag.txt", "x");
+    compile_succeeds(root);
+
+    assert_eq!(hook_runs(root), ["missing", "there"]);
+}
+
+/// A host's hook lists a folder, and a file added to the folder runs the hook again.
+#[test]
+fn a_compile_runs_the_hooks_again_once_a_folder_a_host_listed_gains_a_file() {
+    let directory = project_with_a_host_logging("implode(',', array_diff(scandir('data'), ['.', '..']))");
+    let root = directory.path();
+    write(root, "data/a.txt", "x");
+    compile_succeeds(root);
+    compile_succeeds(root);
+    assert_eq!(hook_runs(root), ["a.txt"]);
+    write(root, "data/b.txt", "x");
+    compile_succeeds(root);
+
+    assert_eq!(hook_runs(root), ["a.txt", "a.txt,b.txt"]);
 }
 
 /// An extension host that deletes `app/Gone.sharp` as its analysis starts, once the compile has read the file, as an

@@ -4,6 +4,9 @@
 #include <main/php_main.h>
 #include <main/php_ini.h>
 #include <main/php_variables.h>
+#include <main/fopen_wrappers.h>
+#include <main/php_streams.h>
+#include <main/streams/php_stream_plain_wrapper.h>
 #include <Zend/zend_API.h>
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_interfaces.h>
@@ -63,6 +66,12 @@ const void *SCDynamicStoreCopyProxies(const void *store)
 }
 #endif
 
+/* What mago_engine_read reports: a path, or an environment variable with its value, which is NULL when it is unset. */
+enum engine_read {
+	ENGINE_READ_PATH = 0,
+	ENGINE_READ_VARIABLE = 1,
+};
+
 enum engine_status {
 	ENGINE_DONE = 0,
 	ENGINE_THREW = 1,
@@ -71,6 +80,7 @@ enum engine_status {
 
 extern int mago_engine_answer(zval *arguments, uint32_t count, zval *result);
 extern void mago_engine_output(const char *bytes, size_t length);
+extern void mago_engine_read(uint8_t kind, const char *name, size_t length, const char *value);
 extern const char *mago_engine_variable(const char *name, size_t length);
 extern bool mago_engine_variable_at(size_t index, const char **name, const char **value);
 
@@ -154,10 +164,85 @@ static void engine_ini_defaults(HashTable *configuration)
 	engine_ini_default(configuration, ZEND_STRL("memory_limit"), "-1");
 }
 
-/* getenv() reads the engine's variables before the process's own. */
+/* getenv() reads the engine's variables before the process's own, and reports each variable it reads from the process's. */
 static char *engine_getenv(const char *name, size_t length)
 {
-	return (char *) mago_engine_variable(name, length);
+	char *variable = (char *) mago_engine_variable(name, length);
+	if (variable == NULL) {
+		mago_engine_read(ENGINE_READ_VARIABLE, name, length, getenv(name));
+	}
+
+	return variable;
+}
+
+/* Reports the path a script opened, listed or checked, as an absolute path. */
+static void engine_read_path(const char *path)
+{
+	if (path == NULL || path[0] == '\0') {
+		return;
+	}
+
+	char absolute[MAXPATHLEN];
+	const char *read = path[0] != '/' && expand_filepath(path, absolute) != NULL ? absolute : path;
+	mago_engine_read(ENGINE_READ_PATH, read, strlen(read), NULL);
+}
+
+static const php_stream_wrapper_ops *engine_plain_files;
+static php_stream_wrapper_ops engine_reading_files;
+
+static php_stream *engine_files_open(php_stream_wrapper *wrapper, const char *filename, const char *mode, int options,
+	zend_string **opened_path, php_stream_context *context STREAMS_DC)
+{
+	engine_read_path(filename);
+	php_stream *stream = engine_plain_files->stream_opener(wrapper, filename, mode, options, opened_path, context STREAMS_REL_CC);
+	if (stream != NULL && opened_path != NULL && *opened_path != NULL) {
+		engine_read_path(ZSTR_VAL(*opened_path));
+	}
+
+	return stream;
+}
+
+static php_stream *engine_files_list(php_stream_wrapper *wrapper, const char *filename, const char *mode, int options,
+	zend_string **opened_path, php_stream_context *context STREAMS_DC)
+{
+	engine_read_path(filename);
+
+	return engine_plain_files->dir_opener(wrapper, filename, mode, options, opened_path, context STREAMS_REL_CC);
+}
+
+static int engine_files_stat(php_stream_wrapper *wrapper, const char *url, int flags, php_stream_statbuf *ssb,
+	php_stream_context *context)
+{
+	engine_read_path(url);
+
+	return engine_plain_files->url_stat(wrapper, url, flags, ssb, context);
+}
+
+extern void (*php_stat_observer)(zend_string *filename);
+
+/* file_exists(), is_readable(), is_writable() and is_executable() answer a plain path from the file system without the
+ * wrapper's url_stat, so php_stat reports each path it checks before it answers. */
+static void engine_observe_stat(zend_string *filename)
+{
+	const char *local = NULL;
+	if (ZSTR_LEN(filename) == 0 || zend_str_has_nul_byte(filename)
+		|| php_stream_locate_url_wrapper(ZSTR_VAL(filename), &local, 0) != &php_plain_files_wrapper) {
+		return;
+	}
+
+	engine_read_path(local);
+}
+
+/* Every path the plain-files wrapper opens, lists or checks is a read of the script that asks for it. */
+static void engine_observe_files(void)
+{
+	engine_plain_files = php_plain_files_wrapper.wops;
+	engine_reading_files = *engine_plain_files;
+	engine_reading_files.stream_opener = engine_files_open;
+	engine_reading_files.dir_opener = engine_files_list;
+	engine_reading_files.url_stat = engine_files_stat;
+	php_plain_files_wrapper.wops = &engine_reading_files;
+	php_stat_observer = engine_observe_stat;
 }
 
 static void (*engine_process_variables)(zval *array);
@@ -219,6 +304,7 @@ int engine_start(void)
 	php_embed_module.ini_defaults = engine_ini_defaults;
 	php_embed_module.php_ini_ignore = 1;
 	php_embed_module.getenv = engine_getenv;
+	engine_observe_files();
 	engine_process_variables = php_import_environment_variables;
 	php_import_environment_variables = engine_import_variables;
 	if (php_embed_init(0, NULL) == FAILURE) {
