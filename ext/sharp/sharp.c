@@ -5689,14 +5689,14 @@ const zend_class_entry *sharp_type_scope(const zend_class_entry *scope, const ze
 }
 
 const sharp_type *sharp_type_list_of_frame(const zval *text, zend_object *object, const sharp_type *method,
-	bool unresolved, const zend_class_entry *scope, void **cache)
+	bool unresolved, const zend_class_entry *scope, const zend_function *func, void **cache)
 {
 	/* A call with no object has no class and no type arguments of its own, whatever its scope and text say, so the site's
 	 * list is found before either is read. */
 	if (!object && cache[3] && !cache[0] && !cache[1] && cache[2] == method) {
 		return cache[3];
 	}
-	scope = sharp_type_scope(scope, NULL);
+	scope = sharp_type_scope(scope, func);
 	/* Only a text that names a `$i` reads this's type arguments, so one that names none never runs a lazy proxy's
 	 * initializer. A lambda bound to an object of an unrelated class has no type arguments of the class it is written
 	 * in to read. */
@@ -11035,7 +11035,7 @@ static const sharp_type *sharp_caller_type_list(
 	ZVAL_STR(&spelled, text);
 	void *cache[4] = {NULL};
 	const sharp_type *list = sharp_type_list_of_frame(
-		&spelled, object, method, false, is_user_code ? caller->func->common.scope : NULL, cache);
+		&spelled, object, method, false, is_user_code ? caller->func->common.scope : NULL, NULL, cache);
 	if (!list && !EG(exception)) {
 		zend_argument_value_error(argument, "must name only type parameters the calling code has type arguments for");
 	}
@@ -11884,7 +11884,7 @@ bool sharp_returned(zend_execute_data *caller, zval *result, zval *value, zval *
 		return false;
 	}
 	const sharp_type *expected = sharp_type_list_of_frame(types, object, NULL, true,
-		is_user_code ? sharp_type_scope(caller->func->common.scope, caller->func) : NULL, cache + 2);
+		is_user_code ? caller->func->common.scope : NULL, is_user_code ? caller->func : NULL, cache + 2);
 	if (!expected) {
 		if (EG(exception)) {
 			ZVAL_UNDEF(result);
@@ -12308,7 +12308,7 @@ void sharp_type_check_arguments(zend_execute_data *execute_data, const zval *tex
 {
 	/* Only a call from plain PHP is checked, and it gives the method no type arguments. */
 	const sharp_type *expected = sharp_type_list_of_frame(text,
-		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, sharp_type_scope(EX(func)->common.scope, EX(func)), cache);
+		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, EX(func)->common.scope, EX(func), cache);
 	if (!expected) {
 		return;
 	}
@@ -12450,7 +12450,7 @@ static bool sharp_type_verified(const sharp_type *type, const sharp_type *shown,
 bool sharp_type_verify(zend_execute_data *execute_data, zval *value, const zval *text, void **cache)
 {
 	const sharp_type *expected = sharp_type_list_of_frame(text,
-		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, sharp_type_scope(EX(func)->common.scope, EX(func)), cache);
+		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, EX(func)->common.scope, EX(func), cache);
 	if (!expected) {
 		return !EG(exception);
 	}
@@ -12474,7 +12474,7 @@ static const sharp_type *sharp_property_type(const zend_property_info *info, zen
 	zval text;
 	ZVAL_STR(&text, info->sharp_type);
 	void *cache[4] = {NULL};
-	const sharp_type *list = sharp_type_list_of_frame(&text, object, NULL, true, info->ce, cache);
+	const sharp_type *list = sharp_type_list_of_frame(&text, object, NULL, true, info->ce, NULL, cache);
 
 	return list ? list->members[0] : NULL;
 }
@@ -12810,7 +12810,7 @@ static const sharp_type *sharp_function_carried(const zend_function *func, zend_
 	 * function's kept slots give it back. Any other is spelled for this call's object and type arguments. */
 	void *spelled[4] = {NULL};
 	void **cache = names_this || method ? spelled : sharp_carried_cache(func->op_array.opcodes);
-	const sharp_type *own = sharp_type_list_of_frame(&text, object, method, false, func->common.scope, cache);
+	const sharp_type *own = sharp_type_list_of_frame(&text, object, method, false, func->common.scope, NULL, cache);
 
 	return own ? own->members[0] : NULL;
 }
