@@ -183,7 +183,7 @@ static void engine_read_path(const char *path)
 	}
 
 	char absolute[MAXPATHLEN];
-	const char *read = expand_filepath(path, absolute) != NULL ? absolute : path;
+	const char *read = path[0] != '/' && expand_filepath(path, absolute) != NULL ? absolute : path;
 	mago_engine_read(ENGINE_READ_PATH, read, strlen(read), NULL);
 }
 

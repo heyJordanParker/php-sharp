@@ -62,7 +62,47 @@ pub struct Engine {
     variables: Arc<[(CString, CString)]>,
     settings: Vec<(CString, CString)>,
     reset: Mutex<Vec<u64>>,
-    reads: Arc<Mutex<Reads>>,
+    reads: Arc<Mutex<Recording>>,
+}
+
+/// What the interpreters reported reading, as they reported it: each path as many times as it was read, until the list
+/// grows past `limit`, when each path is kept once, so the thousands of reads of a run cost an append each.
+#[derive(Debug)]
+struct Recording {
+    paths: Vec<Vec<u8>>,
+    limit: usize,
+    variables: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self { paths: Vec::new(), limit: Self::FIRST_LIMIT, variables: BTreeMap::new() }
+    }
+}
+
+impl Recording {
+    const FIRST_LIMIT: usize = 1 << 14;
+
+    fn path(&mut self, path: &[u8]) {
+        self.paths.push(path.to_vec());
+        if self.paths.len() >= self.limit {
+            self.paths.sort_unstable();
+            self.paths.dedup();
+            self.limit = Self::FIRST_LIMIT.max(self.paths.len() * 2);
+        }
+    }
+
+    fn reads(&self) -> Reads {
+        Reads {
+            // SAFETY: each path is the bytes of a path the engine took from the operating system's own strings.
+            paths: self
+                .paths
+                .iter()
+                .map(|path| PathBuf::from(unsafe { OsString::from_encoded_bytes_unchecked(path.clone()) }))
+                .collect(),
+            variables: self.variables.clone(),
+        }
+    }
 }
 
 /// Why a call into the engine failed.
@@ -238,7 +278,7 @@ struct Interpreter {
     )]
     variables: Arc<[(CString, CString)]>,
     #[allow(dead_code, reason = "holding it keeps the reads `READS` points to until the interpreter has stopped")]
-    reads: Arc<Mutex<Reads>>,
+    reads: Arc<Mutex<Recording>>,
 }
 
 impl Drop for Interpreter {
@@ -281,7 +321,7 @@ thread_local! {
     /// A pointer with no destructor, so the engine reads it while the thread ends too, as its interpreter stops then.
     static VARIABLES: Cell<Variables> = const { Cell::new(NO_VARIABLES) };
     /// The reads the calling thread's interpreter reports, as a pointer with no destructor for the same reason.
-    static READS: Cell<*const Mutex<Reads>> = const { Cell::new(std::ptr::null()) };
+    static READS: Cell<*const Mutex<Recording>> = const { Cell::new(std::ptr::null()) };
     static SLOT: Arc<Slot> = Deadlines::get().register();
 }
 
@@ -317,7 +357,7 @@ impl Engine {
     /// What the scripts of this engine read from outside it, on every thread, since the engine started.
     #[must_use]
     pub fn reads(&self) -> Reads {
-        self.reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner).reads()
     }
 
     /// The id of the calling thread's interpreter, while it runs this engine's scripts.
@@ -617,8 +657,7 @@ unsafe extern "C" fn mago_engine_read(kind: u8, name: *const c_char, length: usi
     // SAFETY: the engine asks while the calling thread's interpreter runs, which holds the reads until it stops.
     let mut reads = unsafe { &*reads }.lock().unwrap_or_else(PoisonError::into_inner);
     if kind == 0 {
-        // SAFETY: the bytes are a path the engine took from the operating system's own strings.
-        reads.paths.insert(PathBuf::from(unsafe { OsString::from_encoded_bytes_unchecked(name.to_vec()) }));
+        reads.path(name);
     } else {
         // SAFETY: the engine gives a C string for a set variable.
         let value = (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) }.to_bytes().to_vec());

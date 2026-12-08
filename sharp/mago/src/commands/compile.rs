@@ -2676,15 +2676,15 @@ fn hosted(
     Ok((server, issues))
 }
 
-/// Keeps the extension hosts' run in the `.sharp` record of the compile it followed, whose marker is `marker`: the
-/// hosts' `key`, each path of `reads` that the record's inputs and files don't hold, with the stamp its other inputs get,
-/// each variable of `reads`, and their `errors`, so a compile that finds every one unchanged runs no hook. The files
-/// `errors` point into join the outcome's, which the report of that compile reads. A record another run's compile
-/// replaced since, and a path whose stamp can't be taken, keep nothing, and the next compile runs the hooks.
+/// Keeps the extension hosts' run in the `.sharp` folder's [`HOSTED`] file, for the compile whose record's marker is
+/// `marker`: the hosts' `key`, the stamp of each path of `reads` that the record's inputs and files don't hold, each
+/// variable of `reads`, their `errors`, and the files `errors` point into, so a compile that finds every one unchanged
+/// runs no hook. A record another run's compile replaced since, and a path whose stamp can't be taken, keep nothing,
+/// and the next compile runs the hooks.
 ///
 /// # Errors
 ///
-/// Returns the error of locking, serializing or writing the record.
+/// Returns the error of locking, serializing or writing the file.
 fn keep_hosts_run(
     configuration: &Configuration,
     marker: i64,
@@ -2696,10 +2696,9 @@ fn keep_hosts_run(
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
-    let record_path = compiled_folder.join(INPUTS);
     let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
-    let Some(mut record) =
-        Record::read(&record_path).filter(|record| record.marker == marker && record.build == BUILD_ID)
+    let Some(record) = Record::read(&compiled_folder.join(INPUTS))
+        .filter(|record| record.marker == marker && record.build == BUILD_ID)
     else {
         return Ok(());
     };
@@ -2715,21 +2714,22 @@ fn keep_hosts_run(
         };
         paths.push(recorded(name.as_bytes(), input.as_ref()));
     }
-    let pointed_at = errors
+    let files: BTreeSet<(FileId, String)> = errors
         .iter()
         .flat_map(|issue| &issue.annotations)
         .filter_map(|annotation| database.get_ref(&annotation.span.file_id).ok())
-        .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()));
-    let files: BTreeSet<(FileId, String)> = record.outcome.issue_files.drain(..).chain(pointed_at).collect();
-    record.outcome.issue_files = files.into_iter().collect();
-    record.hosted = Some(Hosted {
+        .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()))
+        .collect();
+    let hosted = Hosted {
+        marker,
         key,
         paths,
         variables: reads.variables.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
         errors: errors.clone(),
-    });
+        files: files.into_iter().collect(),
+    };
 
-    Ok(write_by_rename(&record_path, &serde_json::to_vec(&record)?)?)
+    Ok(write_by_rename(&compiled_folder.join(HOSTED), &serde_json::to_vec(&hosted)?)?)
 }
 
 /// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
@@ -2989,11 +2989,24 @@ fn compiled(
         let analysis = matches!(keeping, Keeping::Hosts(_)).then(|| stored_analysis(&compiled_folder)).flatten();
         // The hosts' last run stands for this one when every file it read is among the inputs that held above, and the
         // variables it read are as it read them: the run starts no host.
-        let hosts_errors = match keeping {
+        let hosts_run = match keeping {
             Keeping::Hosts(key) if !refused_library => {
-                record.hosted.take().filter(|hosted| hosted.is_current(key, &root, &stamps)).map(|hosted| hosted.errors)
+                Hosted::read(&compiled_folder, record.marker).filter(|hosted| hosted.is_current(key, &root, &stamps))
             }
             _ => None,
+        };
+        let (hosts_errors, database) = match hosts_run {
+            Some(hosted) => {
+                record.outcome.issue_files.extend(hosted.files);
+                record.outcome.issue_files.sort_unstable();
+                record.outcome.issue_files.dedup();
+
+                match record.outcome.report_database(&root)? {
+                    Some(reported) => (Some(hosted.errors), reported),
+                    None => (None, database),
+                }
+            }
+            None => (None, database),
         };
 
         return Ok((
@@ -3763,21 +3776,34 @@ fn every_compiled_file_is_current(
 /// The status and hash of each file a compile wrote or kept, by name, as [`Record`] keeps them.
 type Outputs = BTreeMap<String, (Status, [u8; 16])>;
 
-/// What the extension hosts' analysis that followed a compile left in its [`Record`]: the [`hosts_key`] the hosts ran
-/// under, the stamp of each path they read that the record's inputs and source files don't hold, each environment
-/// variable they read from the process's own with its value, or none when it was unset, and the errors they reported in
-/// the project's PHP# files. A compile that finds the record and every one of these unchanged prints those errors and
-/// runs no hook. The paths stay apart from the record's inputs, which an edit's compile restores its analysis by: a
-/// hosts' file an edit rewrites changes the paths, never those inputs.
+/// The file in the `.sharp` folder that [`Hosted`] is kept in, beside the record, so a run that reads the record alone
+/// never parses it.
+const HOSTED: &str = "hosted.json";
+
+/// What the extension hosts' analysis that followed a compile left in the `.sharp` folder's [`HOSTED`] file: the marker
+/// of the record it followed, the [`hosts_key`] the hosts ran under, the stamp of each path they read that the record's
+/// inputs and source files don't hold, each environment variable they read from the process's own with its value, or
+/// none when it was unset, the errors they reported in the project's PHP# files, and the id and name of each file those
+/// errors point into. A compile that finds the same record, and every one of these unchanged, prints those errors and
+/// runs no hook.
 #[derive(Serialize, Deserialize)]
 struct Hosted {
+    marker: i64,
     key: [u8; 16],
     paths: Vec<Stamp>,
     variables: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     errors: IssueCollection,
+    files: Vec<(FileId, String)>,
 }
 
 impl Hosted {
+    /// The hosts' run the `.sharp` folder `compiled_folder` holds, when it followed the record whose marker is `marker`.
+    fn read(compiled_folder: &Path, marker: i64) -> Option<Self> {
+        let bytes = std::fs::read(compiled_folder.join(HOSTED)).ok()?;
+
+        serde_json::from_slice::<Self>(&bytes).ok().filter(|hosted| hosted.marker == marker)
+    }
+
     /// Whether the hosts that left this ran under `key`, each path they read of the project at `root` has the stamp in
     /// the run's `stamps` that it holds, and the process holds each variable they read as they read it.
     fn is_current(&self, key: [u8; 16], root: &Path, stamps: &unit::Stamps) -> bool {
@@ -3818,8 +3844,6 @@ struct Record {
     inputs: Vec<Stamp>,
     /// Each file the compile wrote or kept, by name.
     outputs: Outputs,
-    /// What the extension hosts' analysis that followed the compile read and reported, when the run kept it.
-    hosted: Option<Hosted>,
     /// The record's own temp file, whose modification time is the marker, which the compile keeps until it is done.
     #[serde(skip)]
     marker_file: Option<tempfile::NamedTempFile>,
@@ -3919,7 +3943,6 @@ impl Record {
             folders: listed,
             inputs,
             outputs: BTreeMap::new(),
-            hosted: None,
             marker_file: Some(marker_file),
             lost: false,
             filesystems,
