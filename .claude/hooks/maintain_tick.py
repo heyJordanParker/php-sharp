@@ -865,14 +865,30 @@ def main():
         # Agent Brief, my design owed" from 15:55 to 17:27 and passed as briefed, and the lane sat 154 minutes idle on
         # the maintainer (retro 12-08 17:3xZ, finding 2).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
-            nexts = re.findall(r"^- (\w+): [^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
+            nexts = re.findall(r"^- (\w+): [^\n]*?\| now: ([^|\n]*)\|[^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
+
+        def comments_of(issue: str) -> list:
+            return json.loads(subprocess.run(
+                ["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
+                capture_output=True, text=True, timeout=60).stdout or "{}").get("comments", [])
+
         unposted = []
-        # A lane's first next item is a brief still waiting for it: the issue's newest comment, posted at its stamp.
-        for lane, upcoming in nexts:
+        # A lane's first next item is a brief still waiting for it: the issue's newest comment, posted at its stamp. A lane
+        # whose current item is research needs none, since its results decide the next brief, which goes out the turn they
+        # arrive, and the idle hold covers the wait: on 12-08 three lanes ran research parts whose next steps no brief
+        # could name before they returned (#1935 part 6, #2093 part 15, #2095 part 11).
+        today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT")
+        for lane, current, upcoming in nexts:
+            researching = False
+            for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", current)[:1]:
+                briefs = [comment["body"] for comment in comments_of(issue)
+                          if comment["createdAt"][:16] <= today + stamp
+                          and any(mark in comment["body"] for mark in ("## Agent Brief", "## Research brief"))]
+                researching = bool(briefs) and "## Research brief" in briefs[-1]
+            if researching:
+                continue
             for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", upcoming)[:1]:
-                comments = json.loads(subprocess.run(
-                    ["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
-                    capture_output=True, text=True, timeout=60).stdout or "{}").get("comments", [])
+                comments = comments_of(issue)
                 newest = comments[-1] if comments else {"createdAt": "", "body": ""}
                 if not (newest["createdAt"][11:16] == stamp
                         and any(mark in newest["body"] for mark in ("## Agent Brief", "## Research brief", "Brief update:"))):
