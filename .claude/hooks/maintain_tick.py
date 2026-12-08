@@ -323,7 +323,8 @@ def lanes():
         # A `next:` that names an issue with no brief stamp passed this check while the brief was unwritten: the engine
         # lane waited 25 minutes for one at 18:50Z on 12-03 (retro 22:2xZ, finding 1), so each issue carries the stamp of
         # its posted brief, as a dispatch does.
-        if not done and not re.search(r"next: #\d+@\d\d:\d\d", line):
+        # A lane on research writes `next: from #<issue>'s results`, which the Stop hook checks against the issue.
+        if not done and not re.search(r"next: (#\d+@\d\d:\d\d|from #\d+'s results)", line):
             stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>@<HH:MM>, …` on its state.md line")
         # Every lane works toward a target the report names: on 12-07 22:0xZ all three lanes read "moves no target" while
         # each worked a speed target, since their state.md lines had lost the `target:` field.
@@ -887,6 +888,8 @@ def main():
                 researching = bool(briefs) and "## Research brief" in briefs[-1]
             if researching:
                 continue
+            if not re.search(r"#\d+@\d\d:\d\d", upcoming):
+                unposted.append(f"{lane}: builds an Agent Brief, so its next must be a posted brief, not `{upcoming.strip()[:60]}`")
             for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", upcoming)[:1]:
                 comments = comments_of(issue)
                 newest = comments[-1] if comments else {"createdAt": "", "body": ""}
