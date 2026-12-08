@@ -23,12 +23,11 @@ trap 'rm -rf "$classes"' EXIT
 
 # Prints `label` and three instruction counts of the command after it.
 count() {
-    local run
     label=$1
     shift
     "$@" > /dev/null
     printf '  %-20s' "$label"
-    for run in 1 2 3; do
+    for _ in 1 2 3; do
         /usr/bin/time -l "$@" 2>&1 >/dev/null | awk '/instructions retired/ { printf " %.3fe9", $1 / 1e9 }'
     done
     echo
