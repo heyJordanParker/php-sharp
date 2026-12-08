@@ -1879,12 +1879,19 @@ mod tests {
     /// A walk given the last listing's folders keeps the entries of each folder whose status is the one recorded, so it
     /// reads none of them, and reads each folder whose status changed again, so a file added there is listed. Here the
     /// recorded status of `src/kept` is set to its status after a file was added to it, so the walk keeps its entries
-    /// from before the file was added and lists no `hidden.php`.
+    /// from before the file was added and lists no `hidden.php`. `src/changed` is dated one second after the epoch before
+    /// the first walk, so the file added to it afterwards always moves its status, which it would not when the add
+    /// landed in the clock's tick of the folder's creation.
     #[test]
     fn a_listing_keeps_the_entries_of_each_unchanged_folder_and_reads_a_changed_one_again() {
         let temp_dir = TempDir::new().unwrap();
         create_test_file(&temp_dir, "src/kept/a.php", "<?php");
         create_test_file(&temp_dir, "src/changed/b.php", "<?php");
+        let changed = temp_dir.path().canonicalize().unwrap().join("src/changed");
+        std::fs::File::open(&changed)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
         let loader = DatabaseLoader::new(create_test_config(&temp_dir, vec!["src"], vec![]));
         let mut last = loader.list(&ListedFolders::default()).unwrap().folders().clone();
 

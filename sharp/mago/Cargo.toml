@@ -454,6 +454,15 @@ incremental = false
 [profile.dev.build-override]
 debug = 'line-tables-only'
 
+# Every third-party crate builds at level 1, which the named overrides below beat. sharp/bin/build-mago builds them once
+# per recipe into the deps-crates package and installs it on every later build, so their level costs a run nothing after
+# the package's first build, while the tests run faster code. On the Mac Studio's Linux image at 6 jobs, the build and
+# the three MAGO shards ran in 413.6 and 1,061.8 CPU-seconds at level 0, and 383.2 and 937.0 with this section (#1935).
+# Workspace crates stay at 0: all of them at 1 raised the build from 368.9 to 1,047.3 CPU-seconds, and a workspace crate
+# at 1 fails loader::tests::a_listing_keeps_the_entries_of_each_unchanged_folder_and_reads_a_changed_one_again.
+[profile.dev.package."*"]
+opt-level = 1
+
 # The crates the prelude's decode runs in build optimized in every profile. A test process decodes the 7.6 MB prelude
 # build.rs writes, which at opt-level 0 took 96% of one fast analyzer test process's 0.43 CPU-seconds, and 0.089 with
 # these four. Serde's generic decoding of the prelude's types compiles into mago-prelude, which instantiates it.
