@@ -67,7 +67,7 @@ What it does after the change, with its edge cases and error messages.
 - [ ] `<test name>` fails before the fix and passes after it
 - [ ] <command> prints <output>
 - [ ] `CARGO_BUILD_WARNINGS=deny cargo clippy --keep-going` and `cargo fmt --check` pass on the crates it touches, and CI runs every suite
-- [ ] (a change users run) the pull request's `## Changelog` section says what works now and quotes what the last release did instead; a change no user runs, as CI, tests, benchmark counts or docs, has no such section, so it cuts no release
+- [ ] (a change users run) the pull request's `## Changelog` section says what works now and quotes what the last release did instead, a speed as seconds a user waits; a change no user runs, as CI, tests, benchmark counts or docs, has no such section, so it cuts no release
 
 **Out of scope:**
 - what this issue does not change

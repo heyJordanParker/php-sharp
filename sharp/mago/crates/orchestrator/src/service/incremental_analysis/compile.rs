@@ -1927,10 +1927,10 @@ impl IncrementalAnalysisService {
                     let stamps = stamps_hash(declarations_hash, &inputs);
                     let (unchanged, key) = (stamps == record.stamps, record.key);
                     let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
+                    if unchanged {
+                        return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
+                    }
                     let bytes = match bytes {
-                        None if unchanged => {
-                            return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
-                        }
                         Some(bytes) => bytes,
                         None => compiled(file)?.filter(|bytes| !unit::is_stale(bytes, key)).ok_or_else(|| {
                             OrchestratorError::General(format!(
@@ -5520,7 +5520,25 @@ mod tests {
             check,
         );
         assert!(matches!(first.get("app/Shelf.sharp"), Some(Compilation::Refused(_))), "{first:?}");
-        assert_eq!(whole(&second), whole(&clean));
+        assert_eq!(standing(&second, &first), whole(&clean));
+    }
+
+    /// [`whole`] of `compiled`, where a kept file is the bytes of `previous` it stands as.
+    fn standing<'compiled>(
+        compiled: &'compiled BTreeMap<String, Compilation>,
+        previous: &'compiled BTreeMap<String, Compilation>,
+    ) -> BTreeMap<&'compiled str, Result<&'compiled [u8], Vec<String>>> {
+        compiled
+            .iter()
+            .map(|(name, compilation)| {
+                let outcome = match compilation {
+                    Compilation::Accepted(bytes) => Ok(bytes.as_slice()),
+                    Compilation::Refused(issues) => Err(messages(issues)),
+                    Compilation::Kept => Ok(accepted(previous, name)),
+                };
+                (name.as_str(), outcome)
+            })
+            .collect()
     }
 
     /// Each compiled file's bytes, and each refused file's messages.
@@ -5558,7 +5576,7 @@ mod tests {
             let (kept_compiled, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
             let clean = compile(&mut analyzed(&edited), empty_stamp);
 
-            assert_eq!(whole(&kept_compiled), whole(&clean), "{}", edit.name);
+            assert_eq!(standing(&kept_compiled, &before), whole(&clean), "{}", edit.name);
             let unchanged: BTreeSet<String> = before
                 .iter()
                 .filter(|(name, compilation)| match (compilation, clean.get(*name)) {
@@ -5592,7 +5610,7 @@ mod tests {
         let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
         let keys = CURRENT_KEYS.with(|keys| keys.borrow().len());
 
-        assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+        assert_eq!(standing(&kept_compiled, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
         assert_eq!(keys, 1, "the compile computes the key of the edited file alone");
     }
 
@@ -5710,7 +5728,11 @@ mod tests {
             let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
             let keys = CURRENT_KEYS.with(|keys| keys.borrow().clone());
 
-            assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)), "{edit}");
+            assert_eq!(
+                standing(&kept_compiled, &before),
+                whole(&compile(&mut analyzed(&edited), empty_stamp)),
+                "{edit}"
+            );
             assert_eq!(keys.contains(&"app/Desk.sharp".to_string()), computed, "{edit}: {keys:?}");
         }
     }
@@ -5754,7 +5776,7 @@ mod tests {
 
         assert!(!kept.contains("app/Order.sharp"), "{kept:?}");
         assert!(kept.contains("app/Unrelated.sharp"), "{kept:?}");
-        assert_eq!(whole(&after), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+        assert_eq!(standing(&after, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
     }
 
     /// An edit of a plain PHP file a PHP# file never reads, as a test of another part of the app, is no input of its
@@ -5780,7 +5802,7 @@ mod tests {
         let (after, _, kept) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| false);
 
         assert_eq!(kept, BTreeSet::from(["app/Order.sharp".to_owned()]));
-        assert_eq!(accepted(&after, "app/Order.sharp"), accepted(&before, "app/Order.sharp"));
+        assert!(matches!(after.get("app/Order.sharp"), Some(Compilation::Kept)), "{after:?}");
     }
 
     /// A compile whose caller vouches that each compiled file is the one the last compile wrote keeps a file whose key
@@ -5813,6 +5835,26 @@ mod tests {
             })
             .collect();
         assert_eq!(whole(&engine_view(&resolved)), whole(&engine_view(&clean)));
+    }
+
+    /// A body edit to a file keeps each compiled file that reads its declarations, even when the compile read that file
+    /// to check its key, so the newest generation's file stands and nothing writes it again.
+    #[test]
+    fn a_body_edit_to_a_file_others_read_by_declarations_keeps_their_compiled_files() {
+        let base = shop_project(&shop(MONEY, RATE));
+        let mut warm = analyzed(&base);
+        let (before, last, _) =
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+
+        let edited = shop_project(&shop(&MONEY.replace("return 1;", "return 2;"), RATE));
+        warm.update_database(edited.read_only());
+        warm.analyze_incremental(None).expect("the warm path runs");
+        let (after, _, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| false);
+
+        for name in ["app/Order.sharp", "app/Rates.sharp", "app/Cash.sharp"] {
+            assert!(read.contains(name), "{name} is read to check its key: {read:?}");
+            assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
+        }
     }
 
     /// Spec section 27: a body edit to a file leaves unread and unwritten each compiled file that reads its declarations
