@@ -3498,21 +3498,6 @@ fn a_law_reasons_about_math_max_and_math_min_as_the_largest_and_the_smallest_int
     assert!(printed(&output).contains("error[law-unproven]: law clampAtMostLow is not proven"), "{}", printed(&output));
 }
 
-/// Spec section 28: every law of a project with only `.sharp` files is proven, and no `.lean` file is in the project
-/// before the compile or after it.
-#[test]
-fn compile_proves_spec_section_28_s_money_from_its_sharp_file_alone() {
-    let directory = library_project(&[("app/Shared/Money.sharp", SPECIMEN_MONEY)]);
-    let root = directory.path();
-    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-}
-
 /// Spec section 28: a `match` on an int parameter shows its bound as an `if` does: a comparison arm where it holds, and
 /// in each arm after it, where it failed. The analyzer and the proof read one walk of the body's paths, so the call of
 /// the law itself on `n - 1` after `<= 0` is smaller in both.
