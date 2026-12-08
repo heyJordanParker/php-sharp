@@ -194,7 +194,7 @@ static php_stream *engine_files_open(php_stream_wrapper *wrapper, const char *fi
 	zend_string **opened_path, php_stream_context *context STREAMS_DC)
 {
 	engine_read_path(filename);
-	php_stream *stream = engine_plain_files->stream_opener(wrapper, filename, mode, options, opened_path, context STREAMS_CC);
+	php_stream *stream = engine_plain_files->stream_opener(wrapper, filename, mode, options, opened_path, context STREAMS_REL_CC);
 	if (stream != NULL && opened_path != NULL && *opened_path != NULL) {
 		engine_read_path(ZSTR_VAL(*opened_path));
 	}
@@ -207,7 +207,7 @@ static php_stream *engine_files_list(php_stream_wrapper *wrapper, const char *fi
 {
 	engine_read_path(filename);
 
-	return engine_plain_files->dir_opener(wrapper, filename, mode, options, opened_path, context STREAMS_CC);
+	return engine_plain_files->dir_opener(wrapper, filename, mode, options, opened_path, context STREAMS_REL_CC);
 }
 
 static int engine_files_stat(php_stream_wrapper *wrapper, const char *url, int flags, php_stream_statbuf *ssb,
