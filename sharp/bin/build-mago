@@ -1032,15 +1032,24 @@ third_party_crates() {
     errors="$staging/errors"
     target=$staging RUSTC_WORKSPACE_WRAPPER=$wrapper cargo_in_target "${command[@]}" --keep-going \
       > /dev/null 2> "$errors" || true
-    # Only workspace members, which the wrapper refused, may fail. Cargo names each failed package between backticks.
+    # Only workspace members, which the wrapper refused, may fail. Cargo names each failed package between backticks,
+    # and any other error line, as a lock file that needs an update, is a build that failed with no package named.
     # shellcheck disable=SC2016 # The backticks are cargo's, matched as they are.
-    while IFS= read -r name; do
+    local failure='^error: (could not compile|failed to run custom build command for) `([^` ]+)'
+    local line
+    while IFS= read -r line; do
+      if [[ ! $line =~ $failure ]]; then
+        cat "$errors" >&2
+        echo "the third-party crates failed to build, so they have no package" >&2
+        exit 1
+      fi
+      name=${BASH_REMATCH[2]}
       if [[ " ${members[*]} " != *" $name "* ]]; then
         cat "$errors" >&2
         echo "$name failed to build, so the third-party crates have no package" >&2
         exit 1
       fi
-    done < <(sed -nE 's/^error: (could not compile|failed to run custom build command for) `([^` ]+).*/\2/p' "$errors")
+    done < <(grep '^error' "$errors" || true)
     # On every core, with sharp.yml's zstd options for BUILD_LINUX's test binaries. tar pipes through zstd, since GNU
     # tar splits -I's argument into words and macOS's bsdtar opens it as one program name (#2041).
     temporaries+=("$file.part.$$")
