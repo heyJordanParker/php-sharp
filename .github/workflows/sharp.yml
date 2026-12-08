@@ -496,6 +496,10 @@ jobs:
     permissions:
       actions: write
       contents: write
+    # The job builds from an empty folder, so an incremental session the test-run build writes is never read by a later
+    # run, as Cargo's guidance for CI builds says. [profile.test-run] keeps incremental = true for a worktree's rebuild.
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
