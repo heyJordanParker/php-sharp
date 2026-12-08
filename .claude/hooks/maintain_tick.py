@@ -333,6 +333,20 @@ def lanes():
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
+    # state.md holds three lane lines, each `open:` naming only open pull requests: on 12-07 four slips fired SPLIT and
+    # the laws line's `open:` still named PR #2088 after it merged (retro 18:4xZ, finding 9).
+    builders = [line for line in lines if re.search(r"\bagent \w+ php-sharp-builder\b", line)]
+    if len(builders) < 3:
+        stalled.append(f"state.md holds {len(builders)} lane lines, not 3: write each lane's line back")
+    named = {number for line in builders for field in re.findall(r"\| open: ([^|]*)", line)
+             for number in re.findall(r"PR #(\d+)", field)}
+    if named:
+        still = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit",
+                                "100", "--json", "number", "--jq", ".[].number"],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+        if still:
+            stalled += [f"state.md's open: names PR #{number}, which is no longer open: move it to log.md"
+                        for number in sorted(named - set(still))]
     # Each tick updates state.md (SKILL.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
     # 15:41Z to 18:4xZ through six ticks while four issues were filed and briefed (retro, 18:3xZ).
     unchanged = int((time.time() - os.path.getmtime(STATE)) // 60)
@@ -511,14 +525,25 @@ def retro():
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
         stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
     now = datetime.datetime.now(datetime.timezone.utc)
-    if stamps:
-        month, day, hour, minute = map(int, stamps[-1])
-        age = (now - now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)).total_seconds() / 3600
+    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
+    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
+    # report reached intake (retro 12-07 10:3xZ, finding 1). The newest retro is the newest of those starts and the
+    # log's lines: on 12-08 00:5xZ the 22:27Z start, never logged by hand, showed as a retro 6.3 h old.
+    with open(STATE, encoding="utf-8") as fh:
+        maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+    tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
+                           capture_output=True, text=True, timeout=30, check=True).stdout
+    starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
+              if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
+    logged = [now.replace(month=int(month), day=int(day), hour=int(hour), minute=int(minute), second=0, microsecond=0)
+              for month, day, hour, minute in stamps]
+    if starts or logged:
+        age = (now - max(starts + logged)).total_seconds() / 3600
         if age > 4.5:
-            lines.append(f"RETRO, ACT FIRST: log.md's last retro line is {age:.1f} h old, past the 4-hour cadence. Check "
+            lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
                          "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
     else:
-        lines.append("RETRO, ACT FIRST: log.md records no retro. Run one now.")
+        lines.append("RETRO, ACT FIRST: no retro has run. Run one now.")
     # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
     # the 12-01 10:2xZ retro found it restarted only after it had died, at 08:07Z and 09:08Z.
     beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
@@ -539,18 +564,12 @@ def retro():
     # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next. Every retro of the last
     # day is checked, since the 12-05 22:2xZ retro's 10 findings stayed out of intake for 3.8 h while only the newest
     # start was checked, and the 02:3xZ start hid it (retro 12-06 02:3xZ, finding 6).
-    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
-    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
-    # report reached intake (retro 12-07 10:3xZ, finding 1).
-    with open(STATE, encoding="utf-8") as fh:
-        maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
-    tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
-                           capture_output=True, text=True, timeout=30, check=True).stdout
-    starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
-              if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
+    # A worked entry moves to intake-archive.md, so both files hold the entries: on 12-08 00:5xZ seven retros whose
+    # entries were archived showed as never entered.
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), encoding="utf-8") as fh:
+        headings = re.findall(r"(?m)^## Retro .*$", intake + fh.read())
     for at in starts:
         hours = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
-        headings = re.findall(r"(?m)^## Retro .*$", intake)
         if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in hours):
             lines.append(f"RETRO, ACT FIRST: the retro started {at:%m-%d %H:%M}Z has no `## Retro` entry in intake. "
                          "Read its report with `cmod sessions read messages <its session>` and enter every finding now.")
@@ -802,10 +821,33 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
+        # Nor while the maintainer's process files differ from master's with no sop/ pull request carrying them: each lane
+        # works from origin/master, and from 12-06 01:23Z to 12-08 the SOP commits stayed on this checkout, so the 12-07
+        # rule to count speed in sharp/docker's image never reached a builder (retros 12-07 02:3xZ finding 3, 15:2xZ
+        # finding 2).
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", "master"], capture_output=True, timeout=60)
+        drift = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", "--", ".claude",
+                                "rulebook.config.ts"], capture_output=True, text=True, timeout=30).stdout.split()
+        carried = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
+                                  "head:sop/", "--json", "number", "--jq", "length"],
+                                 capture_output=True, text=True, timeout=60).stdout.strip()
+        if drift and carried == "0":
+            held = (f"SOP NOT LANDED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}) and no "
+                    "sop/ pull request carries them. Open one from worktrees/maintainer-1683, branched from origin/master, "
+                    "with auto-merge on, so every builder reads them.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
             entries = re.split(r"(?m)^(?=## )", fh.read())
+        # Nor while a consumer's report sits unfiled: the migrator's request of 07:24Z on 12-07 sat with every box open for
+        # 3.2 h while two lanes built speed work (retro 10:3xZ, finding 9).
+        for entry in entries:
+            source = re.search(r"(?m)^source: (.*)$", entry)
+            if (source and re.search(r"\bmigrator|\bconsumer", source.group(1), re.I)
+                    and re.search(r"(?m)^- \[ \] issue:", entry) and not re.search(r"(?m)^- \[x\] outcome:", entry)):
+                held = (f"CONSUMER, ACT FIRST: `{entry.split(chr(10), 1)[0][3:70]}` is a consumer's report with no issue: "
+                        "file and triage it before speed work.\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
@@ -910,7 +952,7 @@ def main():
 
 
 # Every file of the maintain Skill, in the order a tick follows them.
-SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
+SOP_FILES = ("SKILL.md", "BUILDERS.md", "TRIAGE.md", "PROPOSE.md", "SYNTAX-PROPOSAL.md", "AGENT-BRIEF.md", "SHIP.md")
 # Claude Code swaps a hook string over 10,000 characters for a file path and a 2,000-character preview, so the SOP goes
 # in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
 PART_LIMIT = 9_000

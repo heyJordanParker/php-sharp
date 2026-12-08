@@ -212,8 +212,12 @@ def require_ran_reads(event: dict, added: str, kept: str) -> None:
     if not new:
         return
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
-    calls = "\n".join((result.get("input") or {}).get("command", "") for result in session_results(event)
-                      if result.get("name") == "Bash" and result.get("at", "") >= since)
+    # A command whose output goes to /dev/null was run to pass this check, never read: the retro of 12-02 02:3xZ found
+    # `| head >/dev/null` reads, and on 12-07 23:0x the maintainer ran `gh api … | tail -3 >/dev/null` before a post.
+    calls = "\n".join(command for result in session_results(event)
+                      if result.get("name") == "Bash" and result.get("at", "") >= since
+                      for command in [(result.get("input") or {}).get("command", "")]
+                      if not re.search(r"(?<![2&])>\s*/dev/null", command))
     for command in new:
         tokens = [word.strip("'\"") for word in command.split()[1:] if len(word.strip("'\"")) >= 8]
         if tokens and not any(token in calls for token in tokens):
@@ -295,10 +299,12 @@ def main(event: dict) -> None:
     # Builders are addressed by name, "PHP# <lane> lane builder": on 12-04 every dispatch went to a name, which the agent
     # ids this check matched never equal, so no dispatch was checked and lanes got one-issue batches and rulings over an
     # hour old (retro 06:2xZ).
+    # A builder is also addressed by its socket, `uds:/tmp/cc-socks/<pid>.sock`, which no name check matches: on 12-08 every
+    # dispatch went that way and none was checked (retro 02:3xZ, finding 5). So every `/implement` message is a dispatch.
     if event.get("tool_name") == "SendMessage":
         given = event.get("tool_input", {})
-        if re.search(r"\blane builder$", given.get("to", "")):
-            message = given.get("message", "").strip()
+        message = given.get("message", "").strip()
+        if re.search(r"\blane builder$", given.get("to", "")) or message.startswith("/implement"):
             # A lane closes as a worker hands over its card (precedents.md, the loop's lanes): 12-07 the language owner
             # cut four lanes to three, "be graceful, get them to hand off".
             if message == "/implement handoff":
@@ -404,6 +410,23 @@ def main(event: dict) -> None:
     # entry, its ruling or its research count (retro 06:2xZ, findings 1, 3 and 5 recurring).
     for match in re.finditer(r"\bgh api\b[^\n]*?\brepos/[^/\s]+/[^/\s]+/issues/(\d+)/comments\b", command):
         check(event, "comment", match.group(1), api_body(command[match.start():]))
+    # An edited comment is a post too, checked as its issue's: on 12-07 22:43Z #2034's Brief update was rewritten through
+    # `gh api -X PATCH …/issues/comments/<id>`, which no check above read.
+    for match in re.finditer(r"\bgh api\b[^\n]*?\brepos/[^/\s]+/[^/\s]+/issues/comments/(\d+)\b", command):
+        url = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/issues/comments/{match.group(1)}", "--jq",
+                              ".issue_url"], capture_output=True, text=True, timeout=30).stdout.strip()
+        check(event, "comment", url.rsplit("/", 1)[-1] or None, api_body(command[match.start():]))
+    # An issue closes as shipped only on the release that shipped it, its repro rerun there (SHIP.md section 2): #2025
+    # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
+    # (retro 12-07 06:24Z, finding 10).
+    for match in re.finditer(r"\bgh issue close\b[^\n]*", command):
+        invocation = match.group(0)
+        if re.search(r"not.planned|duplicate", invocation):
+            continue
+        if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
+            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, and the "
+                 "repro or count you reran on it, in backticks, with what it printed (SHIP.md section 2). Close one that "
+                 "never shipped with `--reason \"not planned\"` and why.")
 
 
 def require_nothing_unowned(issue: str) -> None:
@@ -438,10 +461,10 @@ def require_dispatch(batch: str) -> None:
     if re.search(r"#\d+@(?!\d\d:\d\d\b)", batch):
         deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
              "one: post a brief in a command of its own, then dispatch.")
-    for issue in re.findall(r"#(\d+)@", batch):
+    for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", batch):
         require_fresh_ruling(issue)
         require_research_ends(issue)
-        require_work(issue)
+        require_work(issue, stamp)
 
 
 def api_body(command: str) -> str:
@@ -529,18 +552,25 @@ def require_research_ends(issue: str) -> None:
              "the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
 
 
-def require_work(issue: str) -> None:
+def require_work(issue: str, stamp: str) -> None:
   """Refuses a dispatch of an issue whose newest comment is no brief of mine, as a builder's report or a watch: such an
   issue counts toward a batch's two issues while the lane has nothing to build. From 22:25Z to 02:27Z on 12-03 the lanes
   sat idle 253 of 960 lane-minutes, each batch one buildable issue beside an unbriefed one (#938, #1038, #1469), the
-  same failure retro 12-02 10:2xZ found (retro 12-03 02:2xZ)."""
+  same failure retro 12-02 10:2xZ found (retro 12-03 02:2xZ). The dispatch's time is that newest comment's: on 12-07
+  #2034 went to the laws lane three times in 2 minutes, two of them before the Brief update it needed (retro 12-08
+  02:3xZ, finding 5)."""
   out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments",
-                        "--jq", ".comments[-1].body"], capture_output=True, text=True, timeout=30)
-  body = out.stdout.strip()
-  if not (body.startswith("> *This was generated by AI during triage.*")
+                        "--jq", ".comments[-1] | .createdAt + \"\\n\" + .body"], capture_output=True, text=True,
+                       timeout=30)
+  created, _, body = out.stdout.strip().partition("\n")
+  # A brief opens with its heading, as AGENT-BRIEF.md's template does, and the triage line follows it.
+  if not ("> *This was generated by AI during triage.*" in body[:400]
           and re.search(r"## Agent Brief|## Research brief|Brief update:", body)):
     deny(f"#{issue}'s newest comment is no Agent Brief, Research brief or Brief update of mine, so the lane has nothing "
          "of it to build. Brief it, or put a buildable issue in its place (SKILL.md section 4).")
+  if created[11:16] != stamp:
+    deny(f"#{issue}@{stamp} is not its newest comment's time, {created[11:16]}Z. Dispatch the brief the lane will read: "
+         f"`#{issue}@{created[11:16]}`.")
 
 
 def require_few_updates(issue: str) -> list:
@@ -685,7 +715,13 @@ def require_listed_precedent(issue: str, lines: list) -> None:
     """The precedent box and the newest ruling, which the brief rests on, name the system's own precedent. Every clause
     written since 12-03 is checked as it is written, in require_one_in_progress."""
     box = next(line for line in lines if line.startswith("- [x] precedent:"))
-    newest = [line for line in lines if line.startswith("- [x] ruling ")][-1:]
+    # The newest ruling by its stamp, as require_ran_brief reads it: an entry lists its rulings newest first or last, and
+    # on 12-08 #2095's list-order last was its 18:3x ruling, older than the whole-line rule, so its 23:0x brief was refused.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamped = [(line, re.match(r"- \[x\] ruling (\d\d):(\d)x\b", line)) for line in lines if line.startswith("- [x] ruling ")]
+    newest = [min(((line, found) for line, found in stamped if found),
+                  key=lambda pair: (now.hour * 60 + now.minute - int(pair[1][1]) * 60 - int(pair[1][2]) * 10) % 1440,
+                  default=("", None))[0]]
     for clause in misnamed_precedents("\n".join([box] + newest)):
         deny(f"#{issue}: " + precedent_refusal(clause))
 
@@ -771,6 +807,32 @@ def require_ran_brief(issue: str, text: str) -> None:
         if tool in text and (tool not in ran or ran.startswith("trace ")):
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
+    # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
+    # between rounds of one build: on 12-08 #2093 cut 3's brief asked for macOS counts and went out again 27 minutes
+    # later (retro 12-08 02:3xZ, finding 2).
+    if any(tool in text for tool in ("speed.php", "cachegrind", "callgrind", "dhat")) and not any(
+            image in text for image in ("sharp/docker/run", "php-sharp-linux")):
+        deny(f"#{issue}'s post asks for a count and names neither `sharp/docker/run` nor the `php-sharp-linux` image. "
+             "Name the Linux image the count runs in, as bench.md's counts do.")
+
+
+def require_searched_symbols(event: dict, issue: str, text: str) -> None:
+    """Refuses a brief naming a code symbol no command of this session searched or ran: on 12-07 #2084, #2087 part 1,
+    #1809 cut 2 and #2093 part 2 were redone on symbols, crates or binaries the maintainer never searched that turn, and
+    #2057's design took the builders' code facts as its own (retros 18:4xZ findings 5 and 6, 10:3xZ finding 3). A research
+    brief also names what intake and its archive already hold on it: #2076 spent four parts on a fact the record held
+    (retro 15:2xZ, finding 5)."""
+    spans = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)(?:\(\))?`", text)
+    symbols = {span for span in spans if "_" in span.strip("_") or "::" in span or re.search(r"[a-z][A-Z]", span)}
+    ran = "\n".join((result.get("input") or {}).get("command", "") for result in session_results(event)
+                    if result.get("name") == "Bash")
+    missing = sorted(symbol for symbol in symbols if symbol.split("::")[-1] not in ran)
+    if missing:
+        deny(f"#{issue}'s post names {', '.join(missing[:8])}, which no command of this session searched or ran. Run "
+             "`trace grep --revision origin/master` for each and check the brief against what it prints.")
+    if "## Research brief" in text and not re.search(r"trace grep[^\n]*intake-archive\.md", ran):
+        deny(f"#{issue}'s research brief goes out before a search of the record: run `trace grep` of its key terms over "
+             "~/.claude/orchestrate/php-sharp/intake.md and intake-archive.md, so no part measures a fact already held.")
 
 
 def check(event: dict, verb: str, issue: str | None, text: str) -> None:
@@ -781,7 +843,10 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     if verb == "comment" and issue and "This was generated by AI during triage." in text and re.search(
             r"## Agent Brief|## Research brief|Brief update:", text):
         require_ran_brief(issue, text)
-    if verb == "comment" and issue and "Brief update:" in text and "## Agent Brief" not in text:
+        require_searched_symbols(event, issue, text)
+    # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
+    # `Brief update:` from the comments it tabled, and were refused for a ruling box only an update needs.
+    if verb == "comment" and issue and is_update({"body": text}):
         comments = require_few_updates(issue)
         require_ruling(issue, comments)
         require_ruling_after_last_post(issue)
