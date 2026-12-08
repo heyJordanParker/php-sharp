@@ -24,9 +24,10 @@ fi
 # 'Get "https://ghcr.io/token?…": EOF'. It is matched at a line's end, so a line that only holds the word doesn't match.
 # curl names its network failures by exit code (#2063): 6 a name not resolved, 7 a failed connect, 18 a partial file,
 # 28 a timeout or a transfer under --speed-limit, 35 a TLS handshake, 52 an empty reply, 55 a send error and 56 a
-# receive error, and --fail prints "returned error: 502" for a server's error. Any other curl error, as (22) for a 404,
+# receive error, and --fail prints "returned error: 502" for a server's error, and "returned error: 403" or 429 for a
+# request over GitHub's rate limit, which it answers with either (#2149). Any other curl error, as (22) for a 404,
 # fails at once.
-failures='i/o timeout|connection reset by peer|connection refused|TLS handshake timeout|unexpected EOF|: EOF$|Temporary failure in name resolution|no such host|net/http: request canceled|context deadline exceeded|stream error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|HTTP 5[0-9][0-9]|curl: \((6|7|18|28|35|52|55|56)\)|returned error: 5[0-9][0-9]'
+failures='i/o timeout|connection reset by peer|connection refused|TLS handshake timeout|unexpected EOF|: EOF$|Temporary failure in name resolution|no such host|net/http: request canceled|context deadline exceeded|stream error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|HTTP 5[0-9][0-9]|curl: \((6|7|18|28|35|52|55|56)\)|returned error: (403|429|5[0-9][0-9])'
 log="$(mktemp)"
 output="$(mktemp)"
 trap 'rm -f "$log" "$output"' EXIT

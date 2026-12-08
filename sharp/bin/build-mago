@@ -70,6 +70,17 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# The HTTP status of a prebuilt package's URL, 200 when its release holds it and 404 when it doesn't, as a build reads it
+# to install the package or compile what it holds. A 403 or a 429 is GitHub's answer to a request over its rate limit,
+# and a 5xx its server's error: each fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2149,
+# #2063). Any other status is the caller's to refuse.
+package_status() {
+  # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
+  "$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+    if [[ $status == 403 || $status == 429 || $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
+    echo "$status"' _ "$1"
+}
+
 # Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
 # only after a clean copy of this checkout installs them, as brew test-bot pours a bottle into a clean prefix before it
 # uploads it. The run that packs a package builds from its own tree, which holds every file, so a package that misses
@@ -328,11 +339,7 @@ build_engine() {
     local file="$deps/packages/$package.tar.gz"
     local url="https://github.com/$repository/releases/download/$package/$package.tar.gz"
     if [[ ! -f "$file" ]]; then
-      # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
-      # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
-      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
-        if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
-        echo "$status"' _ "$url")"
+      found="$(package_status "$url")"
       if [[ $found == 200 ]]; then
         mkdir -p "$deps/packages"
         temporaries+=("$file.part.$$")
@@ -549,11 +556,7 @@ build_engine() {
     upstream_file="$deps/packages/$upstream_package.tar.gz"
     url="https://github.com/$repository/releases/download/$upstream_package/$upstream_package.tar.gz"
     if [[ ! -f $upstream_file ]]; then
-      # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
-      # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
-      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
-        if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
-        echo "$status"' _ "$url")"
+      found="$(package_status "$url")"
       if [[ $found == 200 ]]; then
         mkdir -p "$deps/packages"
         temporaries+=("$upstream_file.part.$$")
@@ -933,11 +936,7 @@ third_party_crates() {
   local url="https://github.com/$repository/releases/download/$package/$package.tar.zst"
   local found=''
   if [[ ! -f $file ]]; then
-    # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
-    # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
-    found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
-      if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
-      echo "$status"' _ "$url")"
+    found="$(package_status "$url")"
     if [[ $found == 200 ]]; then
       mkdir -p "$target/packages"
       temporaries+=("$file.part.$$")
