@@ -521,18 +521,75 @@ build_engine() {
   # source tree, where the engine, configured out of it, has re2c and bison write each scanner, parser and header: the
   # sources, headers and tools it generates beside the objects, since a missing one is built again and compiles each
   # object that includes it, as ir_emit_aarch64.h does ext/opcache's, and an object's .dep names the ones it reads. It
-  # keeps the first in engine/ and the second in source/. Its recipe hashes objects_format, which says how this script
-  # packs and installs it, in place of the script, so an edit that changes neither leaves the name as it is: 7 of the 30
-  # merges before #2138 edited the script alone, and each made the next build compile every object. Raise it whenever
-  # what the package holds or how it is installed changes. A raise that is forgotten fails the staging run, since the
-  # clean copy publish_packages builds installs the package and compiles the first object it still lacks (#2138). With
-  # no such release it builds every object, and packs these folders' after make. A staging run, whose MAGO_DEPS_PUBLISH
-  # is set, publishes the package it built.
-  objects_format=1
+  # keeps the first in engine/ and the second in source/. The second also holds each tracked file a rule of the engine's
+  # Makefile writes, read from it as the folders are: Zend/zend_vm_execute.h, Zend/zend_vm_opcodes.c and
+  # main/debug_gdb_scripts.c today. Git writes each before its generator in a fresh checkout, so make writes it again in
+  # a clean copy and compiles the objects that read it again, where the package's install sets its time after the
+  # generator's. The recipe also hashes the inputs of those rules outside these folders, as scripts/gdb/*.py and
+  # .gdbinit are today, which no folder names. Its recipe hashes objects_format, which says how this script packs and
+  # installs it, in place of the script, so an edit that changes neither leaves the name as it is: 7 of the 30 merges
+  # before #2138 edited the script alone, and each made the next build compile every object. Raise it whenever what the
+  # package holds or how it is installed changes. A raise that is forgotten fails the staging run, since the clean copy
+  # publish_packages builds installs the package and compiles the first object it still lacks (#2138). With no such
+  # release it builds every object, and packs these folders' after make. A staging run, whose MAGO_DEPS_PUBLISH is set,
+  # publishes the package it built.
+  objects_format=2
   upstream_folders=()
   while IFS= read -r folder; do
     [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
   done < <(sed -nE 's#^((Zend|main|TSRM)|(ext|sapi)/[^/ :]+)/[^ :]*[.]lo:.*#\1#p' "$engine/Makefile" | LC_ALL=C sort -u)
+  # Each rule of the engine's Makefile, as its targets, a tab and its prerequisites, a rule's continued lines joined and
+  # its recipe left out.
+  make_rules() {
+    awk '
+      { while ($0 ~ /\\$/ && (getline next_line) > 0) { sub(/\\$/, ""); $0 = $0 next_line } }
+      /^[^[:space:]#.]/ {
+        colon = index($0, ":"); equals = index($0, "=")
+        if (colon == 0 || (equals != 0 && equals < colon) || substr($0, colon + 1, 1) == "=") next
+        prerequisites = substr($0, colon + 1)
+        sub(/;.*/, "", prerequisites)
+        print substr($0, 1, colon - 1) "\t" prerequisites
+      }' "$engine/Makefile"
+  }
+  # The inputs of the rules that write the files named as arguments, each as a path below the checkout, followed through
+  # any prerequisite that is a name and not a path, as a rule's own `vm.gen.intermediate` is.
+  make_inputs() {
+    awk -F'\t' -v root="$root/" '
+      BEGIN { for (i = 1; i < ARGC; i++) { wanted[ARGV[i]] = 1; delete ARGV[i] } }
+      { n = split($1, outputs, " "); for (i = 1; i <= n; i++) needs[outputs[i]] = needs[outputs[i]] " " $2 }
+      function walk(name,   n, words, i) {
+        if (seen[name]++) return
+        n = split(needs[name], words, " ")
+        for (i = 1; i <= n; i++) {
+          if (index(words[i], root) == 1) print substr(words[i], length(root) + 1)
+          else walk(words[i])
+        }
+      }
+      END { for (output in wanted) walk(root output) }' "$@"
+  }
+  generated_candidates=()
+  while IFS=$'\t' read -r targets _; do
+    read -r -a words <<< "$targets"
+    for target in ${words[@]+"${words[@]}"}; do
+      [[ $target == "$root"/* ]] && generated_candidates+=("${target#"$root"/}")
+    done
+  done < <(make_rules)
+  generated_tracked=()
+  generated_inputs=()
+  if ((${#generated_candidates[@]})); then
+    while IFS= read -r -d '' file; do
+      generated_tracked+=("$file")
+    done < <(git -C "$root" ls-files -z -- "${generated_candidates[@]}")
+  fi
+  if ((${#generated_tracked[@]})); then
+    while IFS= read -r input; do
+      inside=false
+      for folder in "${upstream_folders[@]}"; do
+        [[ $input == "$folder"/* ]] && inside=true
+      done
+      $inside || generated_inputs+=("$input")
+    done < <(make_rules | make_inputs "${generated_tracked[@]}" | LC_ALL=C sort -u)
+  fi
   upstream_pack=false
   if [[ ! -f $upstream_marker ]]; then
     local recipe system found='' url
@@ -543,6 +600,9 @@ build_engine() {
         printf 'objects_format=%s\n' "$objects_format"
         git ls-files -z -- "${upstream_folders[@]}" ':(exclude)*/tests/*' | xargs -0 git hash-object --
         git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
+        if ((${#generated_inputs[@]})); then
+          git ls-files -z -- "${generated_inputs[@]}" | xargs -0 git hash-object --
+        fi
       } | shasum -a 256 | cut -c1-12)"
     if [[ "$(uname -s)" == Darwin ]]; then
       upstream_target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
@@ -635,8 +695,10 @@ build_engine() {
     mkdir -p "$upstream_stage/engine" "$upstream_stage/source"
     (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0 | tar --null -T - -cf -) \
       | tar -xf - -C "$upstream_stage/engine"
-    (cd "$root" && find "${source_existing[@]}" \( -type f -o -type l \) -newer "$stamp" -print0 | tar --null -T - -cf -) \
-      | tar -xf - -C "$upstream_stage/source"
+    (cd "$root" && {
+      find "${source_existing[@]}" \( -type f -o -type l \) -newer "$stamp" -print0
+      for file in ${generated_tracked[@]+"${generated_tracked[@]}"}; do printf '%s\0' "$file"; done
+    } | LC_ALL=C sort -z -u | tar --null -T - -cf -) | tar -xf - -C "$upstream_stage/source"
     tar -czf "$upstream_file.part.$$" -C "$upstream_stage" .
     rm -rf "$upstream_stage"
     mv "$upstream_file.part.$$" "$upstream_file"
