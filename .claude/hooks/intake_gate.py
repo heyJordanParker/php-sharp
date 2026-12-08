@@ -828,7 +828,9 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             r"## Agent Brief|## Research brief|Brief update:", text):
         require_ran_brief(issue, text)
         require_searched_symbols(event, issue, text)
-    if verb == "comment" and issue and "Brief update:" in text and "## Agent Brief" not in text:
+    # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
+    # `Brief update:` from the comments it tabled, and were refused for a ruling box only an update needs.
+    if verb == "comment" and issue and is_update({"body": text}):
         comments = require_few_updates(issue)
         require_ruling(issue, comments)
         require_ruling_after_last_post(issue)
