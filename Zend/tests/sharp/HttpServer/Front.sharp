@@ -45,6 +45,9 @@ public class Front
             response.header("X-One", "1");
             response.cookie("flavor", "mint");
             response.write("made");
+        } else if (action == "json") {
+            response.header("Content-Type", "application/json");
+            response.write("{\"id\":7}");
         } else if (action == "code") {
             response.status(1000);
             response.write("coded");
