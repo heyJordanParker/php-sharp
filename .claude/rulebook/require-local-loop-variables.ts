@@ -1,6 +1,7 @@
 import { defineRule, type SgNode } from '@cmodjs/rulebook'
 
 const DECLARES = new Set(['local', 'declare', 'typeset'])
+const SCOPES = new Set(['function_definition', 'subshell', 'command_substitution', 'process_substitution'])
 
 // A shell function's variables are the script's globals unless declared `local`, so a loop variable named as a global
 // overwrites it: on 12-08 build-mago's `for target in` inside `build_engine` replaced the script's mago build folder,
@@ -21,12 +22,17 @@ export default defineRule({
   description: "Declare a shell function's loop variable `local`.",
   message:
     "Declare this loop variable `local` in its function: a function's variables are the script's globals, so the loop overwrites any global of that name (#2138).",
-  files: ['sharp/bin/*', 'sharp/docker/**', '**/*.sh', '**/*.bash'],
+  // PHP#'s own scripts only: build/ and scripts/ hold PHP's, libtool's ltmain.sh among them, vendored as they are.
+  files: ['sharp/bin/*', 'sharp/docker/**', '{sharp,benchmark,.claude,docs}/**/*.{sh,bash}'],
   create(context) {
     return {
       for_statement(loop: SgNode) {
         const name = loop.field('variable')?.text()
-        if (name === undefined) return
+        // `_` is bash's own discard variable, which no script reads.
+        if (name === undefined || name === '_') return
+        // A loop inside `( … )`, `$( … )` or `<( … )` runs in a subshell, whose variables never reach the function's.
+        const scope = loop.ancestors().find((node) => SCOPES.has(node.kind()))
+        if (scope === undefined || scope.kind() !== 'function_definition') return
         const functions = loop.ancestors().filter((node) => node.kind() === 'function_definition')
         if (functions.length === 0) return
         if (functions.some((each) => declared(each).has(name))) return
