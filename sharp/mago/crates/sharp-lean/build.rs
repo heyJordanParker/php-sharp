@@ -2,8 +2,8 @@
 
 //! Builds the law checker Mago embeds, as a `-sys` crate's build script builds its native library: it writes the Lean
 //! package in `lean/` to `sharp-lean-checker/` in the profile's `build` folder, which holds `OUT_DIR`, runs `lake build`
-//! there with the `lake` of elan's toolchain of the version `lean-toolchain` pins, strips the runner of the symbols it
-//! never reads, and writes the build's `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in `OUT_DIR`, which `library.rs` embeds and unpacks on
+//! there with the `lake` of elan's toolchain of the version `lean-toolchain` pins, and writes the build's
+//! `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in `OUT_DIR`, which `library.rs` embeds and unpacks on
 //! the first compile that proves a law. It hands the archive's SHA-256 to the crate as `SHARP_CHECKER_SHA256`, which
 //! names the checker's build, so no compile hashes the archive. Only a change to a file of `lean/` builds it again, and
 //! `lake` builds again only the modules that change touches. Every run in one profile builds in that one folder, as
@@ -51,7 +51,6 @@ fn main() {
         String::from_utf8_lossy(&built.stdout),
         String::from_utf8_lossy(&built.stderr)
     );
-    strip(&package.join(".lake/build/bin").join(format!("sharp-lean{}", std::env::consts::EXE_SUFFIX)));
 
     let archive = out.join("checker.tar.zst");
     let file = fs::File::create(&archive).expect("cargo's OUT_DIR is writable");
@@ -67,26 +66,6 @@ fn main() {
         hex
     });
     println!("cargo::rustc-env=SHARP_CHECKER_SHA256={sha256}");
-}
-
-/// Strips the symbols `runner` never reads, in place, as Cargo's `strip = "symbols"` strips an executable: `strip -x` on
-/// macOS keeps the global symbols and `strip --strip-unneeded` elsewhere keeps the dynamic symbol table, where Lean's
-/// interpreter finds the compiled code of each external declaration by its name. A full `strip` drops them, and the
-/// runner fails on its first law with `Could not find native implementation of external declaration`.
-fn strip(runner: &Path) {
-    let option = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") { "-x" } else { "--strip-unneeded" };
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "cargo runs this build script as a process of its own with one thread, so no process starts beside it"
-    )]
-    let stripped = Command::new("strip").arg(option).arg(runner).output().expect("strip starts");
-    assert!(
-        stripped.status.success(),
-        "strip {option} {} failed:\n{}{}",
-        runner.display(),
-        String::from_utf8_lossy(&stripped.stdout),
-        String::from_utf8_lossy(&stripped.stderr)
-    );
 }
 
 /// Each file under `folder`, as a path under it, the Lean package `library.rs`'s `PACKAGE` lists, without a `.lake`

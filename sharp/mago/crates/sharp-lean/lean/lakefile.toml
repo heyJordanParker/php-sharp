@@ -10,3 +10,4 @@ roots = ["Sharp.Lean.Int", "Sharp.Lean.Steps", "Sharp.Lean.Law", "Sharp.Lean.Pro
 name = "sharp-lean"
 root = "Sharp.Lean.Runner"
 supportInterpreter = true
+moreLinkArgs = ["-Wl,-s", "-Wl,-x"]
