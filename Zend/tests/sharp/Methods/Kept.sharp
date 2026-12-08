@@ -1,7 +1,0 @@
-namespace App.Shop;
-
-// Reads `Class<T>.methods()` of one class twice, for two_methods_calls_on_one_class_give_the_same_method_objects.
-public static class Kept
-{
-    public static bool sameFirstMethod() => typeof(Report).methods()[0] === typeof(Report).methods()[0];
-}

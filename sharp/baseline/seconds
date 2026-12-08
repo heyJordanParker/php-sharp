@@ -2,14 +2,9 @@
 108	sharp/mago/crates/converter/tests/project.sh
 93	Zend/tests/sharp/laws.phpt
 83	Zend/tests/sharp/events_fresh.phpt
-61	Zend/tests/sharp/type_arguments_requests.phpt
-41	Zend/tests/sharp/library_autoload_plain_php.phpt
-40	Zend/tests/sharp/compile_command_once.phpt
 30	Zend/tests/sharp/native_fingerprint_opcache.phpt
 27	Zend/tests/sharp/library_autoload_composer_container.phpt
 26	Zend/tests/sharp/events_opcache.phpt
-26	Zend/tests/sharp/library_autoload_composer.phpt
-24	Zend/tests/sharp/opcache_revision.phpt
 24	Zend/tests/sharp/operators_refusal.phpt
 24	Zend/tests/sharp/refusal_constant_input.phpt
 19	Zend/tests/sharp/extension_inputs.phpt
@@ -23,7 +18,6 @@
 16	Zend/tests/sharp/compile_command.phpt
 16	Zend/tests/sharp/container_binding_function_type.phpt
 16	Zend/tests/sharp/container_fixed_clock.phpt
-16	Zend/tests/sharp/container_lifetimes.phpt
 16	Zend/tests/sharp/container_refusals.phpt
 16	Zend/tests/sharp/container_test_environment.phpt
 16	Zend/tests/sharp/events_listener_throws.phpt
@@ -35,15 +29,12 @@
 15	Zend/tests/sharp/extern_attributes.phpt
 15	Zend/tests/sharp/refusal_declaration_input.phpt
 15	Zend/tests/sharp/scope_fibers_building.phpt
-14	Zend/tests/sharp/program_vendor_dir.phpt
-13	Zend/tests/sharp/container_environment.phpt
 13	Zend/tests/sharp/container_exact_class_names.phpt
 13	Zend/tests/sharp/container_framework_object.phpt
 13	Zend/tests/sharp/container_phpunit.phpt
 13	Zend/tests/sharp/container_resolution.phpt
 13	Zend/tests/sharp/events_dispatcher.phpt
 13	Zend/tests/sharp/events_scoped.phpt
-13	Zend/tests/sharp/program_prepend.phpt
 13	Zend/tests/sharp/scope_run.phpt
 12	Zend/tests/sharp/container_test_module_refused.phpt
 12	Zend/tests/sharp/effect_report_fibers.phpt
@@ -51,8 +42,6 @@
 11	Zend/tests/sharp/container_psr.phpt
 11	Zend/tests/sharp/library_autoload_uncompiled.phpt
 10	Zend/tests/sharp/closed_methods_open_to_generated_subclasses.phpt
-10	Zend/tests/sharp/enum_case_fields.phpt
-9	Zend/tests/sharp/container_test_module.phpt
 9	Zend/tests/sharp/library_autoload_classmap_authoritative.phpt
 8	Zend/tests/sharp/interop_matrix.phpt
 7	Zend/tests/sharp/module_imports.phpt
@@ -60,9 +49,6 @@
 7	Zend/tests/sharp/type_parameter_statics.phpt
 6	Zend/tests/sharp/nesting.phpt
 4	Zend/tests/sharp/refusal_damaged.phpt
-4	Zend/tests/sharp/refusal_not_compiled.phpt
-4	Zend/tests/sharp/refusal_out_of_date_source.phpt
-2	Zend/tests/sharp/refusal_different_engine.phpt
 204	sharp/mago/tests/laws.rs::compile_proves_by_recursion_that_the_sum_of_a_joined_list_is_the_sum_of_its_parts
 163	sharp/mago/tests/laws.rs::a_law_no_small_value_breaks_is_refused_as_needing_a_proof_body
 96	sharp/mago/tests/laws.rs::an_entry_point_keeps_a_machine_s_invariant_from_the_value_it_takes
@@ -180,7 +166,6 @@
 6	sharp/mago/tests/laws.rs::analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors
 6	sharp/mago/tests/laws.rs::analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_does
 6	sharp/mago/tests/laws.rs::compile_proves_a_law_over_a_value_whose_class_extends_php_sharp_and_plain_php
-6	sharp/mago/tests/laws.rs::compile_proves_spec_section_28_s_money_from_its_sharp_file_alone
 6	sharp/mago/tests/laws.rs::compile_refuses_a_law_a_changed_method_breaks_on_the_law_line_and_writes_no_compiled_file
 6	sharp/mago/tests/laws.rs::compile_refuses_a_law_an_edit_of_an_operator_it_applies_breaks
 6	sharp/mago/tests/main.rs::compile::a_call_of_a_method_that_gives_string_int_float_or_bool_keeps_the_four_types
