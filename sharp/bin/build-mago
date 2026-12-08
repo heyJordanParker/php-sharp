@@ -89,8 +89,10 @@ package_status() {
 # HEAD in a temporary folder outside every checkout, as release.yml's sits in RUNNER_TEMP, since Cargo reads each
 # config above its folder, so a copy inside this checkout would read this checkout's own, and the build reads its
 # tracked files through git and git archive leaves out every file sharp/mago/.gitattributes marks export-ignore. It
-# takes the package files into the folders they came from and runs this run's build with MAGO_DEPS_PUBLISH unset, so it
-# publishes and verifies nothing.
+# takes the package files into the folders they came from and runs this run's build, from the folder this run runs in,
+# with MAGO_DEPS_PUBLISH unset, so it publishes and verifies nothing. That folder decides which cargo configurations
+# the crates' package name hashes, so a copy run from its root named another package than sharp/bin/check's run from
+# sharp/mago, and the clean copy didn't install the package the run built.
 # The packages are published only when that build installs each from its file and builds none of what it holds: no
 # library from its archive, no object of Zend, main, TSRM, sapi or an ext folder but ext/sharp's, and no third-party
 # crate. Otherwise the run fails, naming the package and the first file the build made. The copy goes either way.
@@ -110,8 +112,8 @@ publish_packages() {
     cp "$file" "$clean/${file#"$root"/}"
     shift 3
   done
-  if ! (cd "$clean" && env -u MAGO_DEPS_PUBLISH GITHUB_REPOSITORY="$repository" sharp/bin/build-mago ${args[@]+"${args[@]}"}) \
-    > "$log" 2>&1; then
+  if ! (cd "$clean${PWD#"$root"}" && env -u MAGO_DEPS_PUBLISH GITHUB_REPOSITORY="$repository" \
+    "$clean/sharp/bin/build-mago" ${args[@]+"${args[@]}"}) > "$log" 2>&1; then
     tail -n 40 "$log" >&2
     problem="a clean copy of this checkout fails to build with ${files[0]} and the packages built with it"
   else
