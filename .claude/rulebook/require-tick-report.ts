@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { defineRule } from '@cmodjs/rulebook'
 
 // The text of the last prompt a person or a cron typed in the transcript, skipping tool results.
@@ -22,15 +23,34 @@ function lastPrompt(transcript: string): string {
   return ''
 }
 
+// The decisions waiting on the language owner: each `- waiting:` line of state.md.
+function waiting(): number {
+  try {
+    const state = readFileSync(`${homedir()}/.claude/orchestrate/php-sharp/state.md`, 'utf8')
+    return (state.match(/^- waiting: /gm) ?? []).length
+  } catch {
+    return 0
+  }
+}
+
 // SKILL.md section 7: a tick's reply gives what `maintain_tick.py report` printed, every line, so the language owner
 // sees the bars and targets each tick. The maintainer left it out of every tick reply from 16:50Z to 18:50Z on 11-30,
-// and the language owner hadn't seen the bars "in a long time".
+// and the language owner hadn't seen the bars "in a long time". Every reply, a tick's or not, opens with each decision
+// waiting on him: on 12-08 three waited while replies named none ("why the FUCK if you have fucking shit that you're
+// WAITING FOR, this isn't FUKCING MENTIONED CONSTANTLY IN EVERY FUCKING MESSAGE??"), and the bars sat in a code block
+// as text.
 export default defineRule({
-  description: 'Give the tick report in every Maintainer tick reply.',
+  description: 'Open every reply with each decision waiting on the language owner, and give the tick report in every Maintainer tick reply.',
   message:
-    'A `Maintainer tick` reply opens with what `python3 .claude/hooks/maintain_tick.py report` prints, every line, with Now and Next filled in (SKILL.md section 7).',
+    'Open the reply with one `Waiting on you:` line per `- waiting:` line of state.md, and in a `Maintainer tick` reply give what `python3 .claude/hooks/maintain_tick.py report` prints, every line, its bars as `<progress>` lines (SKILL.md section 7).',
   files: ['@reply'],
   create(context) {
+    const text = context.sourceCode.text
+    const asked = (text.match(/Waiting on you:/g) ?? []).length
+    if (asked < waiting()) {
+      context.report({ node: context.sourceCode.ast })
+      return {}
+    }
     const transcript = context.call?.transcriptPath
     if (!transcript) return {}
     let prompt = ''
@@ -40,8 +60,7 @@ export default defineRule({
       return {}
     }
     if (prompt !== 'Maintainer tick') return {}
-    const text = context.sourceCode.text
-    if (!text.includes('Targets, worst first') || !text.includes('Progress')) context.report({ node: context.sourceCode.ast })
+    if (!text.includes('Targets, worst first') || !text.includes('<progress')) context.report({ node: context.sourceCode.ast })
     return {}
   },
 })
