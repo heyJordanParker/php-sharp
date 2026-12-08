@@ -218,10 +218,10 @@ build_engine() {
   # compiles at -O2 without autoconf's -g, since no job reads its debug info: --enable-debug-assertions sets the same
   # ZEND_DEBUG and PHP_DEBUG as --enable-debug and keeps the CFLAGS it is given, where --enable-debug removes every
   # optimization flag and adds -O0, so the php that every suite test starts retired 52 M instructions of module
-  # startup and shutdown on an unoptimized build (#1896). The CFLAGS of the environment stay before -O2, as ASAN's
-  # -fsanitize=address does.
+  # startup and shutdown on an unoptimized build (#1896). The CFLAGS of the environment follow -O2, so a job's own
+  # level wins in gcc, as ASAN's -O0 does.
   if $debug; then
-    options+=(--enable-debug-assertions --enable-zend-test=shared "CFLAGS=${CFLAGS:+$CFLAGS }-O2")
+    options+=(--enable-debug-assertions --enable-zend-test=shared "CFLAGS=-O2${CFLAGS:+ $CFLAGS}")
   elif [[ "$(uname -s)" == Linux ]]; then
     # The runtime image's flags, which its extensions build with too: stack protection, position-independent code, -O2
     # and the linker's hash-bucket sort.
