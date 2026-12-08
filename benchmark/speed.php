@@ -28,12 +28,11 @@ declare(strict_types=1);
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
  * the folder, `<folder>-speed-<n>`, the first whose lock no other run holds, cloned once as `cp -cR` on APFS and
  * `cp --reflink=auto` on Linux do, since making and deleting a clone of the frozen project's 105,079 files took 61 s
- * and about 100 s (#1909). Each run resets its copy with `rsync -a --delete`, which rewrites or deletes only what the
- * last run changed, makes the copy writable before it, since rsync can't delete a file from a folder the last run's
- * reset left read-only, and again after it, since rsync gives the copy's folders the folder's own read-only mode
- * (#2119), deletes its .sharp folder, since a
- * copy keeps each file's modification time and so the stamps an earlier compile recorded, and gives mago an empty
- * cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
+ * and about 100 s (#1909). Each run resets its copy with `rsync -a --chmod=u+w --delete`, which rewrites or deletes
+ * only what the last run changed and gives each folder and file it copies the owner's write bit as it sets its mode, so
+ * no folder is read-only when rsync writes into it and no file is when the run or a compile writes it (#2139), deletes
+ * its .sharp folder, since a copy keeps each file's modification time and so the stamps an earlier compile recorded,
+ * and gives mago an empty cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
  * installed, as a path repository installs it, so mago and its library come from one commit, compiles that package, as
  * a release compiles the one it ships. A cold `compile` on every thread, as the generated projects' cold compiles run,
  * gives each law's heartbeats and their sum: on the frozen project, eight threads against one moved 22 of 792 laws by
@@ -201,9 +200,7 @@ function measure_project(string $mago, string $folder, string $root): array
     $project = working_copy($folder);
     mkdir($root);
     $started = microtime(true);
-    run(['chmod', '-R', 'u+w', $project], getcwd());
-    run(['rsync', '-a', '--delete', "{$folder}/", "{$project}/"], getcwd());
-    run(['chmod', '-R', 'u+w', $project], getcwd());
+    run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
     printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
     install_this_library($project);
