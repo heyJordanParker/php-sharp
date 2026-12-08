@@ -6007,6 +6007,18 @@ const sharp_type *sharp_class_value_type(const zend_string *value)
 	return type;
 }
 
+/* The class name the class value `value` gives, which the caller releases: the value itself, counted again, when it holds
+ * no `.`, as the value of a plain class does, so its kept hash serves the class table, and a copy with each `.` turned
+ * into `\` when it does, as `App.Order` is. */
+static zend_string *sharp_class_value_name(const zend_string *value)
+{
+	if (!memchr(ZSTR_VAL(value), '.', ZSTR_LEN(value))) {
+		return zend_string_copy((zend_string *) value);
+	}
+
+	return sharp_type_class_name(ZSTR_VAL(value), ZSTR_LEN(value), false);
+}
+
 /* The class the string `value` names, as PHP writes its name, `App\Order`, or as PHP# does, `App.Order`, loaded as
  * sharp_type_class loads it. NULL for a string that names no class. `carried` is the type sharp_class_value_type gives
  * `value`, so a caller that holds it looks it up once. */
@@ -6018,7 +6030,7 @@ static zend_class_entry *sharp_class_value_carried_class(const zend_string *valu
 		return sharp_type_node_class(tree);
 	}
 
-	zend_string *name = sharp_type_class_name(ZSTR_VAL(value), ZSTR_LEN(value), false);
+	zend_string *name = sharp_class_value_name(value);
 	zend_class_entry *ce = ZSTR_LEN(name) ? sharp_type_class(name) : NULL;
 	zend_string_release_ex(name, false);
 
@@ -6798,7 +6810,7 @@ static zend_class_entry *sharp_class_value_declaring(const zend_string *value, c
 		return zend_fetch_class_by_name(carried->class_name, NULL, ZEND_FETCH_CLASS_DEFAULT | ZEND_FETCH_CLASS_EXCEPTION);
 	}
 
-	zend_string *name = sharp_type_class_name(ZSTR_VAL(value), ZSTR_LEN(value), false);
+	zend_string *name = sharp_class_value_name(value);
 	zend_class_entry *ce = zend_fetch_class(name, ZEND_FETCH_CLASS_DEFAULT | ZEND_FETCH_CLASS_EXCEPTION);
 	zend_string_release_ex(name, false);
 
@@ -12010,7 +12022,7 @@ zend_class_entry *sharp_new_class(const zval *created, const sharp_type **argume
 		if (!type) {
 			*arguments = NULL;
 			/* A class value is the class's name as PHP writes it, `App\Order`, or as PHP# does, `App.Order`. */
-			zend_string *name = sharp_type_class_name(Z_STRVAL_P(created), Z_STRLEN_P(created), false);
+			zend_string *name = sharp_class_value_name(Z_STR_P(created));
 			zend_class_entry *ce = zend_fetch_class(name, ZEND_FETCH_CLASS_DEFAULT | ZEND_FETCH_CLASS_EXCEPTION);
 			zend_string_release_ex(name, false);
 

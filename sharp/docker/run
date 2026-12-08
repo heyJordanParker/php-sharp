@@ -53,7 +53,32 @@ volumes+=(--volume "$state/php-sharp:$state/php-sharp")
 # the CPU microseconds and the peak bytes its cgroup counted to the file SHARP_RECORD_USAGE names, which that record adds
 # to its line. GH_TOKEN, MAGO_DEPS_PUBLISH and GITHUB_REPOSITORY reach sharp/bin/build-mago, which publishes each library
 # package a staging run builds, as BUILD_LINUX's do (#1568).
+# sharp/build/cargo is the CARGO_HOME of cargo in this image, so every build and test of a CI job and of a lane's machine
+# reads the one config.toml the command below writes first, through a temporary file and a rename, so a command running
+# at the same time never reads half of it. sharp/bin/build-mago hashes it into the third-party crates' recipe, so a
+# build here pours the package CI published for the same recipe and builds no crate (#2147). Without debug info a Mago
+# test binary holds 142 MB where it held 235, so the test binaries MAGO's slices download are smaller, and a panic
+# still names its file and line. [profile.dev.build-override] mirrors each setting of [profile.dev], so build scripts'
+# dependencies are the normal build's units, as sharp/mago/Cargo.toml's [profile.dev.build-override] keeps them
+# locally: with line tables there and none here, cargo compiled 107 crates a second time for build scripts, 109.1 of
+# the build's 814.9 unit-seconds on run 46230394752 (#1259), and with strip only in [profile.dev], 144 crates, 151.3 of
+# 638.7 on run 47262266097 (#1638). Each binary drops its symbol table too, as the release profile's strip = 'symbols'
+# does, since no suite reads it: without line tables a panic names its file and line from its location in .rodata, and
+# no step sets RUST_BACKTRACE. The table was 94.5 of mago's 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
+# mago-engine links the debug engine's libphp.so, so each binary carries the engine once in place of its 17 MB of code
+# (#1742), and finds it at the install's lib, where every job that runs one unpacks it: a build script's rpath reaches
+# its own package's binaries alone.
 read -r -d '' usage << 'SH' || true
+set -e
+mkdir -p sharp/build/cargo
+config="$(mktemp sharp/build/cargo/config.XXXXXX)"
+{
+  printf '[build]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)"
+  printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n'
+} > "$config"
+chmod 644 "$config"
+mv "$config" sharp/build/cargo/config.toml
+set +e
 status=0
 "$@" || status=$?
 if [ -n "${SHARP_RECORD_USAGE:-}" ]; then
