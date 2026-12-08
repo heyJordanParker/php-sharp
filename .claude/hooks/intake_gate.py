@@ -157,6 +157,18 @@ def require_one_in_progress(event: dict) -> None:
     for clause in misnamed_precedents(given.get("new_string", "") if tool == "Edit" else after):
         if clause not in (given.get("old_string", "") if tool == "Edit" else before):
             deny(precedent_refusal(clause))
+    # An issue's rulings copy its one system's precedent: on 12-08 #2095 part 9 and #2136 cited the speed measurement's
+    # line for test suites and the release pipeline (retro 06:2xZ, finding 5).
+    ruling_line = r"^- \[x\] ruling .*$"
+    for ruling in set(re.findall(ruling_line, given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE)) - set(
+            re.findall(ruling_line, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
+        section = next((part for part in after.split("\n## ") if ruling in part), "")
+        earlier = [system for line in re.findall(ruling_line, section, re.MULTILINE) if line != ruling
+                   for system in re.findall(r"\bprecedent: ([^:;]+):", line)]
+        mine = re.findall(r"\bprecedent: ([^:;]+):", ruling)
+        if mine and earlier and mine[0] != earlier[0] and "system changed:" not in ruling:
+            deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Cite "
+                 "the issue's system's line, or write `system changed: <why the issue's system is now another>`.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -351,8 +363,11 @@ def main(event: dict) -> None:
     if "/.claude/" in path and Path(path).resolve().is_relative_to(Path(__file__).resolve().parents[2]):
         listed = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "lanes"],
                                 capture_output=True, text=True, timeout=30).stdout
-        idle = [f"{lane} {minutes} min" for lane, minutes in re.findall(r"^\s+(\w+)\s+[0-9a-f]{8} .*idle (\d+) min", listed, re.M)
-                if int(minutes) >= 10]
+        # A lane waiting on its own run is working, and one with no batch blocks the loop's own work at 5 minutes: on
+        # 12-08 the engine's speed rounds read as idle at 10, while lanes between batches sat 4 to 17 minutes (retro
+        # 06:2xZ, finding 4).
+        idle = [f"{lane} {minutes} min" for lane, minutes in
+                re.findall(r"^\s+(\w+)\s+[0-9a-f]{8} .*idle (\d+) min$", listed, re.M) if int(minutes) >= 5]
         if idle:
             deny(f"Lanes idle: {', '.join(idle)}. Brief and dispatch each idle lane's batch before changing the loop's "
                  "own files (SKILL.md section 1 step 6).")
@@ -810,6 +825,18 @@ def require_ran_brief(issue: str, text: str) -> None:
     # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
     # between rounds of one build: on 12-08 #2093 cut 3's brief asked for macOS counts and went out again 27 minutes
     # later (retro 12-08 02:3xZ, finding 2).
+    # An Agent Brief's own criteria run before it goes out, and a count runs on the project it counts: on 12-08 #2139's
+    # briefed `--chmod=Du+w` failed its first criterion, a speed.php round the ruling had started only for its usage
+    # line, and five more briefs came back from a builder in 4 hours (retro 06:2xZ, finding 1). A test or a build is the
+    # builder's to run, since the maintainer never runs cargo.
+    for command in re.findall(r"(?m)^- \[ \] `([^`\n]+)` (?:prints|gives|exits|finds|shows)\b", text):
+        if not re.search(r"\bcargo\b|CARGO_|sharp/bin/(?:test|build-mago)", command) and \
+                " ".join(command.split()[:2]) not in ran:
+            deny(f"#{issue}'s brief has the criterion `{command}`, and its newest ruling's `ran:` never ran it. Run it "
+                 "on origin/master as the criterion names it, then write that run and what it printed as `ran:`.")
+    if "speed.php" in text and "speed.php" in ran and "--project" not in ran:
+        deny(f"#{issue}'s post asks for a speed.php count, and its ruling ran speed.php on no project, which prints only "
+             "its usage. Run it with `--project /Volumes/PHPSharpScratch/frozen` as the brief names it.")
     if any(tool in text for tool in ("speed.php", "cachegrind", "callgrind", "dhat")) and not any(
             image in text for image in ("sharp/docker/run", "php-sharp-linux")):
         deny(f"#{issue}'s post asks for a count and names neither `sharp/docker/run` nor the `php-sharp-linux` image. "
