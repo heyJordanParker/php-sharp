@@ -6034,6 +6034,13 @@ static zend_class_entry *sharp_class_value_carried_class(const zend_string *valu
 	if (tree && tree->kind == SHARP_TYPE_NAMED && tree->name) {
 		return sharp_type_node_class(tree);
 	}
+	/* A value whose class-entry cache holds a class is found as zend_lookup_class_ex finds it first, without a name. */
+	if (ZSTR_HAS_CE_CACHE(value)) {
+		zend_class_entry *cached = ZSTR_GET_CE_CACHE(value);
+		if (cached) {
+			return cached;
+		}
+	}
 
 	zend_string *name = sharp_class_value_name(value);
 	zend_class_entry *ce = ZSTR_LEN(name) ? sharp_type_class(name) : NULL;
