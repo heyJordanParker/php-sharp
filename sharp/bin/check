@@ -523,6 +523,17 @@ network_retries() {
     echo "sharp/bin/network exited $status after $(< "$tries") tries of a download a 503 failed 3 times, not 0 after 4." >&2
     return 1
   fi
+  # GitHub answers a request over its rate limit with 403 or 429, as PR 2148's BUILD_MAGO_ENGINE lookup of a prebuilt
+  # package got on run 48018503662.
+  for error in 'curl: (22) The requested URL returned error: 403' 'curl: (22) The requested URL returned error: 429'; do
+    echo 0 > "$tries"
+    status=0
+    "$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 "$error" 22 > /dev/null 2>&1 || status=$?
+    if ((status != 0)) || [[ $(< "$tries") != 2 ]]; then
+      echo "sharp/bin/network exited $status after $(< "$tries") tries of a download '$error' failed once, not 0 after 2." >&2
+      return 1
+    fi
+  done
 }
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
