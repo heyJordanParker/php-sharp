@@ -171,6 +171,7 @@ publish_packages() {
       echo "$package couldn't be published" >&2
       exit 1
     fi
+    echo "$package" >> "$root/sharp/build/published-packages"
   done
 }
 

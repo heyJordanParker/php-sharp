@@ -142,6 +142,9 @@ jobs:
     needs: CHANGES
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Whether this staging run published a package, which BUILD_LINUX_PACKAGES builds again on arm64.
+    outputs:
+      published: ${{ steps.published.outputs.published }}
     # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
@@ -159,7 +162,8 @@ jobs:
       # Dockerfiles. No step reads PHP's test folders, the suites' own checkouts hold them: leaving out ext/*/tests and
       # Zend/tests leaves 24,408 of ext's and Zend's 26,914 files, 46.5 of their 136.8 MB, unfetched (#1638). sapi's
       # tests stay, as php-http's test binary builds from them.
-      - name: git checkout
+      - &linux-checkout
+        name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           filter: blob:none
@@ -225,7 +229,8 @@ jobs:
       # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633). mago-engine links the debug engine's libphp.so, so each
       # binary carries the engine once in place of its 17 MB of code (#1742), and finds it at the install's lib, where
       # every job that runs one unpacks it: a build script's rpath reaches its own package's binaries alone.
-      - name: Build without debug info or symbols in the sharp/docker image
+      - &linux-cargo-config
+        name: Build without debug info or symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
           printf '[build]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)" \
@@ -248,6 +253,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/build-mago --timings
+      # sharp/bin/build-mago lists each package it published in sharp/build/published-packages, which BUILD_LINUX_PACKAGES
+      # builds again on arm64 (#2147).
+      - id: published
+        name: Name whether the run published a package
+        run: |
+          if [[ -s sharp/build/published-packages ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload the timing report of the mago build
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -318,11 +333,43 @@ jobs:
         name: Cancel the run, which can no longer pass
         if: failure() && github.event_name != 'pull_request'
         uses: ./.github/actions/cancel-failed-run
-      - name: Write the job's CPU-seconds and peak memory
+      - &write-usage
+        name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
         with:
           end: true
+
+  # The packages of the engine's upstream objects and the third-party crates for linux-aarch64-debian13, which a build
+  # in the sharp/docker image on an arm64 machine pours in place of compiling them. BUILD_LINUX publishes them for
+  # linux-x86_64-debian13 on a staging run, and this job builds the same two builds again on arm64 when it published
+  # any, so the other runs build nothing more (#2147). It uploads nothing.
+  BUILD_LINUX_PACKAGES:
+    needs: BUILD_LINUX
+    if: ${{ needs.BUILD_LINUX.outputs.published == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: write
+      packages: read
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+    steps:
+      - *linux-checkout
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - *log-in-to-ghcr
+      - *linux-cargo-config
+      - name: Build the engine and mago, and publish their packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: '1'
+        run: |
+          sharp/docker/run sharp/bin/build-mago --engine --debug
+          sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-aarch64/install sharp/bin/build-mago --timings
+      - *cancel-failed-run
+      - *write-usage
 
   # The image of the .deb files .github/actions/engine-packages installs, made on each runner the engine builds on:
   # BUILD_MAGO_ENGINE's and release.yml's x86_64 ubuntu-24.04, and release.yml's ubuntu-24.04-arm. BUILD_MAGO_ENGINE
@@ -1186,6 +1233,7 @@ jobs:
       - PACKAGES
       - BUILD_MAGO_ENGINE
       - BUILD_LINUX
+      - BUILD_LINUX_PACKAGES
       - MAGO_CHECKS
       - PLAIN_PHP
       - SPEED
