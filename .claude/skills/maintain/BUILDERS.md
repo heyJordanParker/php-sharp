@@ -36,7 +36,7 @@ A return that says a report or research was posted on an issue is read that turn
 4. Check that each new test guards a behavior a user hit or the change adds, and delete any other.
 5. Check that a spec change's examples are lines of the approved program in the rulings record.
 
-A miss becomes a `Brief update:` naming the root cause, first in that builder's next batch. A miss in code or commands that static analysis can catch becomes a rule through `/rulebook:write-rule` the same tick. A rule never classifies speech or messages, and an agentic rule needs the language owner's approval.
+A miss becomes a `Brief update:` naming the root cause, first in that builder's next batch. A miss in code or commands that static analysis can catch becomes a rule through `/rulebook:write-rule` the same tick, run first over every file it covers on `origin/master`, each finding fixed in the rule or briefed: on 12-08 `require-local-loop-variables` landed with 19 findings there, 9 of them its own false positives. A rule never classifies speech or messages, and an agentic rule needs the language owner's approval.
 
 ### Builders take their own commits to green
 A builder commits only its lane's files, pushes, reports, and fixes each red check its `Monitor` wakes it for. The maintainer verifies the outcome: the commit green, landed and released.
