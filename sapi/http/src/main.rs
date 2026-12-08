@@ -91,7 +91,8 @@ struct Settings {
     /// 408.
     #[serde(deserialize_with = "seconds")]
     request_headers_timeout: Duration,
-    /// The slowest a request's body may arrive, Kestrel's `MinRequestBodyDataRate`: slower, 408.
+    /// The slowest a request's body may arrive, Kestrel's `MinRequestBodyDataRate`: slower, 408 on HTTP/1.1, and on
+    /// HTTP/2 the connection ends.
     #[serde(deserialize_with = "data_rate")]
     min_request_body_data_rate: DataRate,
     /// The slowest a client may read a response, Kestrel's `MinResponseDataRate`: slower, its connection closes.
@@ -1824,16 +1825,72 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<S> {
     }
 }
 
-/// The streams of one HTTP/2 connection that run, from their accept until they end.
+/// The streams of one HTTP/2 connection that run, from their accept until they end, and the clock of the request bodies
+/// they wait for.
 #[derive(Default)]
 struct Open {
     count: AtomicUsize,
-    /// Wakes the connection as a stream ends.
+    /// Wakes the connection as a stream ends, a stream starts to wait for its body, and a body frame arrives.
     changed: Notify,
+    reading: Mutex<BodyReads>,
+}
+
+/// The streams of one HTTP/2 connection that wait for their request body, as Kestrel counts them for
+/// `MinRequestBodyDataRate`: how many, since when the count rose from 0, and the body bytes that arrived since.
+#[derive(Default)]
+struct BodyReads {
+    count: usize,
+    started: Option<tokio::time::Instant>,
+    bytes: usize,
+}
+
+impl Open {
+    /// When the connection's request bodies fall below `rate`, or none while no stream waits for its body.
+    fn body_deadline(&self, rate: &DataRate) -> Option<tokio::time::Instant> {
+        let reads = lock(&self.reading);
+        reads.started.map(|started| rate.deadline(started, reads.bytes))
+    }
 }
 
 /// One stream of an HTTP/2 connection, counted in `Open` while it lives.
 struct OpenStream(Arc<Open>);
+
+/// One stream that waits for its request body, counted in the connection's `BodyReads` while it does.
+struct BodyRead(Arc<Open>);
+
+impl BodyRead {
+    fn new(open: &Arc<Open>) -> Self {
+        {
+            let mut reads = lock(&open.reading);
+            if reads.count == 0 {
+                reads.started = Some(tokio::time::Instant::now());
+                reads.bytes = 0;
+            }
+            reads.count += 1;
+        }
+        open.changed.notify_waiters();
+        Self(Arc::clone(open))
+    }
+
+    /// Takes in a body frame of `length` bytes.
+    fn received(&self, length: usize) {
+        lock(&self.0.reading).bytes += length;
+        self.0.changed.notify_waiters();
+    }
+}
+
+impl Drop for BodyRead {
+    fn drop(&mut self) {
+        {
+            let mut reads = lock(&self.0.reading);
+            reads.count -= 1;
+            if reads.count == 0 {
+                reads.started = None;
+            }
+        }
+        self.0.changed.notify_waiters();
+    }
+}
 
 impl OpenStream {
     fn new(open: &Arc<Open>) -> Self {
@@ -1878,6 +1935,8 @@ async fn http2(
     let mut idle = std::pin::pin!(tokio::time::sleep(settings().keep_alive_timeout));
     let mut idling = true;
     let mut draining = false;
+    let mut slow = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
+    let mut aborted = false;
     loop {
         let accepted = std::future::poll_fn(|context| {
             while changed.as_mut().poll(context).is_ready() {
@@ -1897,6 +1956,13 @@ async fn http2(
             if !draining && (generation.closing() || (idling && idle.as_mut().poll(context).is_ready())) {
                 connection.graceful_shutdown();
                 draining = true;
+            }
+            if !aborted && let Some(deadline) = open.body_deadline(&settings().min_request_body_data_rate) {
+                slow.as_mut().reset(deadline);
+                if slow.as_mut().poll(context).is_ready() {
+                    connection.abrupt_shutdown(h2::Reason::INTERNAL_ERROR);
+                    aborted = true;
+                }
             }
             connection.poll_accept(context)
         })
@@ -1927,7 +1993,7 @@ async fn http2_stream(
     mut response: SendResponse<Bytes>,
     peer: Arc<Peer>,
     generation: Arc<Generation>,
-    _open: OpenStream,
+    open: OpenStream,
 ) {
     let (parts, mut received) = request.into_parts();
     let method = parts.method.as_str().as_bytes();
@@ -1943,14 +2009,20 @@ async fn http2_stream(
         return;
     }
     let mut body = Vec::new();
-    while let Some(data) = received.data().await {
-        let Ok(data) = data else { return };
-        let _ = received.flow_control().release_capacity(data.len());
-        if data.len() > limit - body.len() {
-            http2_refuse(&mut response, StatusCode::PAYLOAD_TOO_LARGE);
-            return;
+    {
+        let timed = (!received.is_end_stream()).then(|| BodyRead::new(&open.0));
+        while let Some(data) = received.data().await {
+            let Ok(data) = data else { return };
+            let _ = received.flow_control().release_capacity(data.len());
+            if let Some(timed) = &timed {
+                timed.received(data.len());
+            }
+            if data.len() > limit - body.len() {
+                http2_refuse(&mut response, StatusCode::PAYLOAD_TOO_LARGE);
+                return;
+            }
+            body.extend_from_slice(&data);
         }
-        body.extend_from_slice(&data);
     }
     let target = parts.uri.path_and_query().map_or("/", http::uri::PathAndQuery::as_str).as_bytes();
     let authority = parts.uri.authority().map(|authority| authority.as_str().as_bytes());

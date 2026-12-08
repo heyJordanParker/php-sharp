@@ -802,15 +802,23 @@ fn http2_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime")
 }
 
-/// An HTTP/2 client over TLS to `server`, which offers ALPN `h2` then `http/1.1` and trusts the test certificate alone,
-/// once php-http has chosen `h2`.
-async fn http2_client(server: &Server) -> h2::client::SendRequest<Bytes> {
+/// An HTTP/2 connection over TLS to `server`, which offers ALPN `h2` then `http/1.1` and trusts the test certificate
+/// alone, once php-http has chosen `h2`: the client that sends requests, and the connection, which runs its frames and
+/// ends with the server's GOAWAY.
+async fn http2_connect(
+    server: &Server,
+) -> (h2::client::SendRequest<Bytes>, h2::client::Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>) {
     let stream = tokio::net::TcpStream::connect(&server.address).await.expect("php-http accepts the connection");
     let name = ServerName::try_from("127.0.0.1").expect("an IP address");
     let connector = tokio_rustls::TlsConnector::from(tls_client_config(&[b"h2", b"http/1.1"]));
     let tls = connector.connect(name, stream).await.expect("the TLS handshake completes");
     assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]), "php-http chose h2 by ALPN");
-    let (client, connection) = h2::client::handshake(tls).await.expect("the HTTP/2 handshake completes");
+    h2::client::handshake(tls).await.expect("the HTTP/2 handshake completes")
+}
+
+/// An HTTP/2 client over TLS to `server`, whose connection runs on its own task.
+async fn http2_client(server: &Server) -> h2::client::SendRequest<Bytes> {
+    let (client, connection) = http2_connect(server).await;
     tokio::spawn(connection);
     client
 }
@@ -1052,6 +1060,44 @@ fn a_flushed_response_streams_on_http2() {
     });
 
     assert_eq!((&first[..], first_ended, rest.as_slice()), (&b"first\n"[..], false, &b"second\n"[..]));
+}
+
+/// Kestrel's `MinRequestBodyDataRate` on HTTP/2: a stream whose body arrives at 1 byte a second, below 240 bytes a
+/// second once the 5 s grace is past, ends the connection by a GOAWAY with `INTERNAL_ERROR`, where it would stay open.
+/// Each second the client waits for the connection to end, and sends its next byte when it hasn't.
+#[test]
+fn an_http2_body_slower_than_the_minimum_rate_ends_the_connection() {
+    let project = https_project("h2-slow-body", "context.response.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let ended = http2_runtime().block_on(async {
+        let (client, connection) = http2_connect(&server).await;
+        let mut connection = tokio::spawn(connection);
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("https://localhost/")
+            .header("content-length", 1000)
+            .body(())
+            .expect("a request");
+        let mut ready = client.ready().await.expect("the connection takes a stream");
+        let (_response, mut stream) = ready.send_request(request, false).expect("the request is sent");
+        let limit = Instant::now() + Duration::from_secs(5 + 2);
+        loop {
+            stream.reserve_capacity(1);
+            let granted = std::future::poll_fn(|context| stream.poll_capacity(context)).await;
+            let sent = matches!(granted, Some(Ok(_))) && stream.send_data(Bytes::from_static(b"a"), false).is_ok();
+            if let Ok(joined) = tokio::time::timeout(Duration::from_secs(1), &mut connection).await {
+                break Some(joined.expect("the connection's task"));
+            }
+            if !sent || Instant::now() >= limit {
+                break None;
+            }
+        }
+    });
+
+    let ended = ended.expect("the connection ends within the grace and 2 s, with a byte a second sent");
+    let error = ended.expect_err("the connection ends with the server's GOAWAY");
+    assert!(error.is_go_away() && error.reason() == Some(h2::Reason::INTERNAL_ERROR), "{error}");
 }
 
 #[test]
