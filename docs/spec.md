@@ -8945,6 +8945,31 @@ public class StoreCheckout : Checkout
 
 **Such a parameter runs only inside the call,** because the call's effects cover it only while the call runs. Storing it in a field, a collection or a new object, returning it, and capturing it in a lambda that escapes are compile errors that name the type to take instead: the type of the field or parameter that receives it when that type states effects, its own type with `uses none` when that type is pure, and otherwise its own type with `uses none` or with the effects it may have. Calling it, and passing it on to another method's function parameter, are allowed. A local may hold it, and the local is held to the same rules.
 
+**A function type's own function parameter does the same.** In `Function<void(HttpContext, Function<void(HttpContext)>)>`, the inner `Function<void(HttpContext)>` states no effects, so a call of the value takes on the effects of the function it passes there, and the function the value holds runs that parameter only inside the call, under the rules above.
+
+<!-- example function-type-parameters: members in Routes
+import Sharp.Net.HttpContext;
+private HttpContext context;
+private bool answered = false;
+public Routes(HttpContext context) { this.context = context; }
+-->
+```csharp
+public void check(HttpContext context, Function<void(HttpContext)> next)
+{
+    if (context.request.url != "/denied") {
+        next(context);
+    }
+}
+
+public Routes group(string prefix, Function<void(HttpContext, Function<void(HttpContext)>)> filter, Function<void(Routes)> map)
+{
+    if (!this.answered && this.context.request.url.startsWith(prefix)) {
+        filter(this.context, (HttpContext c) => map(this));          // compiles: next takes on the effects of the lambda, which are map's
+    }
+    return this;
+}
+```
+
 <!-- example function-effects: statements in Carts<T>
 List<Cart> carts = [new Cart()];
 private PaymentGateway gateway = new StripeGateway();
@@ -8970,7 +8995,7 @@ Take a `Function<string() uses Environment>`, whose type states the effects it m
 
 **A parameter whose function type states its effects keeps them as a cap.** `Function<Charge(Cart) uses Http>` accepts a function with `Http` or no effects, and the method has `Http` from calling it. Such a parameter may be stored, returned and captured, as any function value may.
 
-**`uses none` states that a function type is pure.** It is the empty effect list, and goes wherever a function type's `uses` goes. A parameter of `Function<int(int) uses none>` takes only a pure function, so passing it a function with an effect is a compile error at the call, and the method may store, return and capture it, as one whose type states effects. A function type without `uses` anywhere but a method's parameter is pure already, so `uses none` there says nothing new. `uses none` beside another effect, as in `uses none, Http`, is a compile error. `uses none` on a method, which is pure without `uses`, changes nothing, so it warns and compiles. An override's function parameter takes on each caller's effects wherever the parameter it overrides does, a plain PHP `callable` or `Closure` parameter included, because a call through the overridden method may pass a function with any effect.
+**`uses none` states that a function type is pure.** It is the empty effect list, and goes wherever a function type's `uses` goes. A parameter of `Function<int(int) uses none>` takes only a pure function, so passing it a function with an effect is a compile error at the call, and the method may store, return and capture it, as one whose type states effects. A function type without `uses` anywhere but a method's parameter or a function type's parameter is pure already, so `uses none` there says nothing new. `uses none` beside another effect, as in `uses none, Http`, is a compile error. `uses none` on a method, which is pure without `uses`, changes nothing, so it warns and compiles. An override's function parameter takes on each caller's effects wherever the parameter it overrides does, a plain PHP `callable` or `Closure` parameter included, because a call through the overridden method may pass a function with any effect.
 
 <!-- example pure-function-parameters: statements
 namespace App.Shop;

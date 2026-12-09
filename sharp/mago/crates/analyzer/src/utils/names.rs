@@ -620,8 +620,8 @@ pub(crate) fn display_sharp_type(context: &Context<'_, '_>, union: &TUnion) -> S
 }
 
 /// Returns `union` as a PHP# parameter writes it: as [`display_sharp_type`] does, with a pure function type written
-/// `Function<int(int) uses none>`, since a parameter's function type without `uses` takes on each caller's effects,
-/// spec section 29.
+/// `Function<int(int) uses none>`, since the function type of a parameter, a method's or a lambda's or a function
+/// type's, takes on each caller's effects without `uses`, spec section 29.
 #[must_use]
 pub(crate) fn display_sharp_parameter_type(context: &Context<'_, '_>, union: &TUnion) -> String {
     display_sharp_union(context, union, true)
