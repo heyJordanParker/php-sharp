@@ -903,9 +903,12 @@ def main():
             nexts = re.findall(r"^- (\w+): [^\n]*?\| now: ([^|\n]*)\|[^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
 
         def comments_of(issue: str) -> list:
-            return json.loads(subprocess.run(
-                ["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
-                capture_output=True, text=True, timeout=60).stdout or "{}").get("comments", [])
+            # REST, whose limit no Monitor spends: on 12-09 at 14:19Z the builders' watches spent the GraphQL limit.
+            pages = subprocess.run(["gh", "api", "--paginate", "--slurp",
+                                    f"repos/heyJordanParker/php-sharp/issues/{issue}/comments?per_page=100"],
+                                   capture_output=True, text=True, timeout=60)
+            return [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
+                    for page in json.loads(pages.stdout or "[]") for comment in page]
 
         unposted = []
         # A lane's first next item is a brief still waiting for it: the issue's newest comment, posted at its stamp. A lane

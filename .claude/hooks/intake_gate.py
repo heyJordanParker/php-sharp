@@ -57,6 +57,23 @@ def deny(reason: str) -> None:
     raise Refused
 
 
+def issue_of(issue: str) -> dict:
+    """An issue's title, body, labels and every comment, read over GitHub's REST API, whose own hourly limit no Monitor
+    spends: on 12-09 at 14:19Z the builders' pull request watches spent the GraphQL limit, `gh issue view` printed
+    nothing, and this gate refused #2172's research part 8 as no brief of the maintainer's. A failed read refuses with
+    GitHub's own error, never as a fact about the issue."""
+    path = f"repos/heyJordanParker/php-sharp/issues/{issue}"
+    found = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=30)
+    pages = subprocess.run(["gh", "api", "--paginate", "--slurp", f"{path}/comments?per_page=100"], capture_output=True,
+                           text=True, timeout=60)
+    if found.returncode or pages.returncode:
+        deny(f"Reading #{issue} from GitHub failed: {(found.stderr or pages.stderr).strip()[:200]}")
+    viewed = json.loads(found.stdout)
+    return {"title": viewed["title"], "body": viewed.get("body") or "", "labels": viewed["labels"],
+            "comments": [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
+                         for page in json.loads(pages.stdout) for comment in page]}
+
+
 def each(*checks) -> None:
     """Runs every check and keeps each refusal, as a compiler reports every error of a file in one pass: on 12-08 the
     gate refused 130 calls in 4.75 h, each for its first failing check alone (retro 23:0xZ, finding 4)."""
@@ -129,9 +146,7 @@ def require_ruling_after_last_post(issue: str) -> None:
     now = datetime.datetime.now(datetime.timezone.utc)
     minutes = now.hour * 60 + now.minute
     ages = [(minutes - (int(hour) * 60 + int(tens) * 10)) % 1440 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
-    out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
-                         capture_output=True, text=True, timeout=30)
-    posts = [comment["createdAt"] for comment in json.loads(out.stdout or "{}").get("comments", [])]
+    posts = [comment["createdAt"] for comment in issue_of(issue)["comments"]]
     if not posts or not ages:
         return
     at = datetime.datetime.fromisoformat(posts[-1].replace("Z", "+00:00"))
@@ -490,10 +505,9 @@ def require_nothing_unowned(issue: str) -> None:
     being delayed by stupid shit is absurd")."""
     # A `Speed:` issue labelled `server`, `bug` or `blocking` is itself work the check protects, as the server's own
     # request cost (#1515), so it goes through.
-    found = json.loads(subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json",
-                                       "title,labels"], capture_output=True, text=True, timeout=30).stdout or "{}")
-    labels = {label["name"] for label in found.get("labels", [])}
-    if not found.get("title", "").startswith("Speed:") or labels & {"server", "bug", "blocking"}:
+    found = issue_of(issue)
+    labels = {label["name"] for label in found["labels"]}
+    if not found["title"].startswith("Speed:") or labels & {"server", "bug", "blocking"}:
         return
     held = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "unowned"],
                           capture_output=True, text=True, timeout=60).stdout.strip()
@@ -583,10 +597,8 @@ def research_parts(issue: str, seen: frozenset) -> int:
     with `Refs #N`, the one it continues: on 12-04 the maintainer closed issues at the limit and filed each next cost as a
     new number, which reset the count, so #1675's cost ran through #1715, #1718, #1723 and #1734 with no change built
     (retro 15:3xZ)."""
-    out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments,body"],
-                         capture_output=True, text=True, timeout=30)
-    viewed = json.loads(out.stdout or "{}")
-    comments = viewed.get("comments", [])
+    viewed = issue_of(issue)
+    comments = viewed["comments"]
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     parts = sum("## Research brief" in comment["body"] for comment in comments[last + 1:])
     if last == -1:
@@ -613,10 +625,8 @@ def require_work(issue: str, stamp: str) -> None:
   same failure retro 12-02 10:2xZ found (retro 12-03 02:2xZ). The dispatch's time is that newest comment's: on 12-07
   #2034 went to the laws lane three times in 2 minutes, two of them before the Brief update it needed (retro 12-08
   02:3xZ, finding 5)."""
-  out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments",
-                        "--jq", ".comments[-1] | .createdAt + \"\\n\" + .body"], capture_output=True, text=True,
-                       timeout=30)
-  created, _, body = out.stdout.strip().partition("\n")
+  newest = issue_of(issue)["comments"][-1:] or [{"createdAt": "", "body": ""}]
+  created, body = newest[0]["createdAt"], newest[0]["body"]
   # Briefs posted before 12-08 03:1xZ opened with their heading and the triage line after it; `check` now refuses that.
   if not ("> *This was generated by AI during triage.*" in body[:400]
           and re.search(r"## Agent Brief|## Research brief|Brief update:", body)):
@@ -637,9 +647,7 @@ def require_work(issue: str, stamp: str) -> None:
 def require_few_updates(issue: str) -> list:
     """Refuses a Brief update once the issue holds UPDATES of them since its last Agent Brief (AGENT-BRIEF.md: a changed
     goal gets a whole new brief)."""
-    out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
-                         capture_output=True, text=True, timeout=30)
-    comments = json.loads(out.stdout or "{}").get("comments", [])
+    comments = issue_of(issue)["comments"]
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     updates = sum(is_update(comment) for comment in comments[last + 1:])
     if updates >= UPDATES:
