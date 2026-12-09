@@ -718,7 +718,7 @@ add_op1_def:
 			break;
 		/* PHP#: a type test that binds a local gives it the value as the type holds it, see zend_compile_sharp_is_type. */
 		case ZEND_SHARP_IS_TYPE:
-			if (opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS && opline->op1_type == IS_CV) {
+			if ((opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS) && opline->op1_type == IS_CV) {
 				goto add_op1_def;
 			}
 			break;

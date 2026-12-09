@@ -16,6 +16,8 @@ public class Sites
 
     public bool isClass(Any? value) => value is Sites;
 
+    public bool isClosedType(Any? value) => value is List<int>;
+
     public Class<T> typeOfParameter<T>() => typeof(T);
 
     public Class<Sites> typeOfClass() => typeof(Sites);

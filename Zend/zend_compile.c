@@ -5766,10 +5766,11 @@ static void zend_compile_sharp_verify_type_args(znode *result, zend_ast *ast)
 	}
 }
 
-/* Emits the ZEND_SHARP_IS_TYPE that tests the value a ZEND_AST_SHARP_IS_TYPE holds against the type its text spells,
- * which a ZEND_SHARP_TYPE_ARGS spells for the frame first, as it spells a `new`'s type arguments. A test that binds a
- * name, `($value = x) instanceof T`, tests the local itself with ZEND_SHARP_IS_TYPE_BINDS, so the local takes the value
- * as the type holds it, and the value it tests keeps its own. */
+/* Emits the ZEND_SHARP_IS_TYPE that tests the value a ZEND_AST_SHARP_IS_TYPE holds against the type its text spells. A
+ * text that names no type parameter is the CONST op2, and any other is spelled for the frame by a ZEND_SHARP_TYPE_ARGS
+ * first, as it spells a `new`'s type arguments. A test that binds a name, `($value = x) instanceof T`, tests the local
+ * itself with ZEND_SHARP_IS_TYPE_BINDS, so the local takes the value as the type holds it, and the value it tests keeps
+ * its own. */
 static void zend_compile_sharp_is_type(znode *result, zend_ast *ast)
 {
 	znode value_node, type_node;
@@ -5792,6 +5793,14 @@ static void zend_compile_sharp_is_type(znode *result, zend_ast *ast)
 		zend_do_free(&assigned);
 	} else {
 		zend_compile_expr(&value_node, value_ast);
+	}
+	zend_string *text = zend_ast_get_str(ast->child[1]);
+	if (!sharp_type_list_names(ZSTR_VAL(text), ZSTR_LEN(text))) {
+		zend_op *opline = zend_emit_op_tmp(result, ZEND_SHARP_IS_TYPE, &value_node, NULL);
+		opline->op2_type = IS_CONST;
+		opline->op2.constant = zend_add_sharp_open_type_text(ast->child[1]);
+		opline->extended_value = zend_alloc_cache_slot() | (binds ? ZEND_SHARP_IS_TYPE_BINDS : 0);
+		return;
 	}
 	zend_compile_sharp_type_args(&type_node, ast->child[1], NULL);
 	zend_emit_op_tmp(result, ZEND_SHARP_IS_TYPE, &value_node, &type_node)->extended_value =
