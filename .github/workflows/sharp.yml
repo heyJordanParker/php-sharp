@@ -496,6 +496,10 @@ jobs:
     permissions:
       actions: write
       contents: write
+    # The job builds from an empty folder, so an incremental session the test-run build writes is never read by a later
+    # run, as Cargo's guidance for CI builds says. [profile.test-run] keeps incremental = true for a worktree's rebuild.
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
@@ -733,13 +737,13 @@ jobs:
   # 1.9 times slower than another on the same slice: LINUX (2/2) on an AMD EPYC 7763 ran its 246 s of modes in 474 s on
   # run 45038360121. The test jobs after BUILD_LINUX run in 8 slots, where 14 asked for a slot at once and waited up to
   # 13 minutes for one on staging run 46050402034, and the MAGO_CHECKS chain or the Mac ends after them (#957).
-  # LINUX, SPEC and UPSTREAM_AND_HOSTS run only in a staging run, on the tree that lands, as MAC_TESTS does, so a change
-  # runs the full Linux suite once: from 11-29 08:00Z to 11-30 10:30Z, the jobs a pull request still runs caught 11 of
-  # its 12 failed runs, LINUX the twelfth, and SPEC and UPSTREAM_AND_HOSTS none (#1345).
+  # LINUX runs in every run, a pull request's too, so a change that breaks a PHP# test fails its own pull request and
+  # never reaches staging, which lands nothing and holds every queued pull request until a fix lands: from 12-05 to
+  # 12-09, 19 of the 47 failed or cancelled staging runs failed on "Test PHP#" or "Test PHP# and mago's workspace"
+  # (#2241). SPEC, UPSTREAM_AND_HOSTS and MAC_TESTS run only in a staging run, on the tree that lands.
   LINUX:
     name: LINUX (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1322,7 +1326,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, LINUX, SPEC, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, SPEC, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue

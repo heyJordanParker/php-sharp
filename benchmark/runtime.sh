@@ -77,6 +77,7 @@ all_200() {
 }
 # The instructions php-http retires under cachegrind on one CPU, answering $1 requests on one connection.
 instructions() {
+    local try
     docker create --name "$server-valgrind" --cpuset-cpus "${server_cpus%%-*}" -w /app "$server-valgrind" \
         valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/tmp/cachegrind.out \
         php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null

@@ -8,6 +8,7 @@
 
 use std::borrow::Borrow;
 use std::ffi::OsString;
+use std::fs::Metadata;
 use std::io;
 use std::mem::offset_of;
 use std::mem::size_of;
@@ -755,6 +756,11 @@ fn stamp_in(
     if metadata.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::NotFound) || !folder_holds_name(&full)? {
         return Ok(None);
     }
+    if metadata.as_ref().is_ok_and(Metadata::is_dir) {
+        let listing = folder_listing(&full)?;
+
+        return Ok(Some(file_stamp(path, listing.len() as u64, source_hash(&listing), 0)));
+    }
     let read =
         metadata.and_then(|metadata| metadata.modified()).and_then(|modified| Ok((std::fs::read(&full)?, modified)));
     let (contents, modified) = match read {
@@ -801,6 +807,34 @@ fn folder_names(folder: &Path) -> Result<Option<HashSet<OsString>>, DatabaseErro
     }
 
     Ok(Some(names))
+}
+
+/// Every entry of `folder`, sorted by name, each with its kind, which a folder an input names is stamped by: a folder, any
+/// other entry, or a link to a path that is gone. A missing folder lists nothing.
+fn folder_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, folder, error)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
+        let kind = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => Some(kind),
+            _ => std::fs::metadata(entry.path()).ok().map(|metadata| metadata.file_type()),
+        };
+        let mut name = entry.file_name().into_encoded_bytes();
+        name.push(match kind {
+            Some(kind) if kind.is_dir() => b'/',
+            Some(_) => b' ',
+            None => b'?',
+        });
+        names.push(name);
+    }
+    names.sort_unstable();
+
+    Ok(names.into_iter().flat_map(|name| name.into_iter().chain(std::iter::once(b'\n'))).collect())
 }
 
 /// The listing of `folder` that [`SOURCE_LISTING`] stamps.

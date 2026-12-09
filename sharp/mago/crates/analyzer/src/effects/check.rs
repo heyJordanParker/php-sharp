@@ -1770,20 +1770,48 @@ impl<'ctx, 'arena> Escapes<'_, 'ctx, 'arena> {
 
     /// Checks each argument of the call at `span` against the parameter it is given to in each function or method the
     /// analysis resolved the call to. A call resolved to none runs a function value, which may keep it.
-    fn check_arguments(&mut self, span: Span, arguments: &ArgumentList<'arena>) {
+    fn check_arguments(&mut self, span: Span, callee: Option<&Expression<'arena>>, arguments: &ArgumentList<'arena>) {
         let targets = self.artifacts.call_targets.get(&(span.start.offset, span.end.offset));
         for (position, argument) in arguments.arguments.iter().enumerate() {
             if self.holds(argument.value()).is_none() {
                 continue;
             }
 
-            let kept = targets.map_or(Some((None, None)), |targets| {
-                targets.iter().find_map(|target| self.keeper(target, argument, position))
-            });
+            let by_value = || self.value_takes_on_effects(callee, position);
+            let kept = targets.map_or_else(
+                || (!by_value()).then_some((None, None)),
+                |targets| targets.iter().find_map(|target| self.keeper(target, argument, position, &by_value)),
+            );
             if let Some((callee, stated)) = kept {
                 self.check_stated(argument.value(), Place::Kept(callee), stated);
             }
         }
+    }
+
+    /// Whether the function value `callee` takes the argument at `position` as a function parameter whose type states no
+    /// effects, so a call of the value takes on the effects of the function it passes there and runs it only inside the
+    /// call, as a method's such parameter does. Every function type the value may hold must state it.
+    fn value_takes_on_effects(&self, callee: Option<&Expression<'arena>>, position: usize) -> bool {
+        let Some(value) = callee.and_then(|callee| self.artifacts.get_expression_type(callee)) else {
+            return false;
+        };
+        let signatures: Vec<&TCallableSignature> = value
+            .types
+            .iter()
+            .filter_map(|atomic| match atomic {
+                TAtomic::Callable(TCallable::Signature(signature)) => Some(signature),
+                _ => None,
+            })
+            .collect();
+
+        !signatures.is_empty()
+            && signatures.iter().all(|signature| {
+                signature
+                    .parameters
+                    .get(position)
+                    .and_then(|parameter| parameter.get_type_signature())
+                    .is_some_and(|parameter| lists_effects(parameter) == Some(false))
+            })
     }
 
     /// Who may keep `argument`, given at `position` to `target`, with the type the parameter states: none when the
@@ -1795,6 +1823,7 @@ impl<'ctx, 'arena> Escapes<'_, 'ctx, 'arena> {
         target: &CallTarget,
         argument: &Argument<'arena>,
         position: usize,
+        by_value: &dyn Fn() -> bool,
     ) -> Option<(Option<String>, Option<&'ctx TUnion>)> {
         let codebase: &'ctx CodebaseMetadata = self.context.codebase;
         let (metadata, sharp, callee) = match target {
@@ -1817,8 +1846,10 @@ impl<'ctx, 'arena> Escapes<'_, 'ctx, 'arena> {
             CallTarget::Property { class, property } | CallTarget::MagicMethod { class, method: property, .. } => {
                 return Some((Some(display_member(self.context, *class, property)), None));
             }
-            CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Closure(_), .. }
-            | CallTarget::Element { .. } => {
+            CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Closure(_), .. } => {
+                return (!by_value()).then_some((None, None));
+            }
+            CallTarget::Element { .. } => {
                 return Some((None, None));
             }
         };
@@ -1929,7 +1960,11 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Escapes<'_, '_, 'arena>> for EscapeWalke
     }
 
     fn walk_in_call(&self, call: &'ast Call<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
-        escapes.check_arguments(call.span(), call.get_argument_list());
+        let callee = match call {
+            Call::Function(call) => Some(call.function),
+            _ => None,
+        };
+        escapes.check_arguments(call.span(), callee, call.get_argument_list());
     }
 
     fn walk_in_closure(&self, _: &'ast Closure<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {

@@ -24,7 +24,7 @@ At most 3 builders run at once, subagents included, and the retro agent beside t
 ### Run a process retro every 4 hours, and triage what it finds
 Each `Maintainer retro` starts one `Agent` (`model: "opus"`) the turn its cron fires, whose prompt is `/process-retro` and the window. Each finding enters intake and is fixed that turn; one whose SOP sentence exists closes only when why it was ignored is fixed, as a program check where one can catch it.
 ### Dispatch `/implement #<issue>@<its newest comment's HH:MM> …` once per batch, and nothing else
-The batch is every ready issue in the lane in rank order, a red check its own commit caused first; a `blocking` issue goes alone when briefed. A lane's next batch is briefed before its current one returns, so its report gets a dispatch that turn. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:`, then the same dispatch. Check a builder's question with your own command; the answer is your design.
+The batch is every ready issue in the lane in rank order, a red check its own commit caused first; a `blocking` issue goes alone when briefed. A lane building an Agent Brief has its next batch briefed before it returns, so its report gets a dispatch that turn; a lane on research gets its next brief from its results, the turn they arrive. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:`, then the same dispatch. Check a builder's question with your own command; the answer is your design.
 Never: a message that carries instructions, rulings or context. A change to how builders work goes into `.claude/skills/implement/SKILL.md`, then the dispatch.
 
 ## 2. Verify what a builder returns
@@ -36,7 +36,7 @@ A return that says a report or research was posted on an issue is read that turn
 4. Check that each new test guards a behavior a user hit or the change adds, and delete any other.
 5. Check that a spec change's examples are lines of the approved program in the rulings record.
 
-A miss becomes a `Brief update:` naming the root cause, first in that builder's next batch. A miss in code or commands that static analysis can catch becomes a rule through `/rulebook:write-rule` the same tick. A rule never classifies speech or messages, and an agentic rule needs the language owner's approval.
+A miss becomes a `Brief update:` naming the root cause, first in that builder's next batch. A miss in code or commands that static analysis can catch becomes a rule through `/rulebook:write-rule` the same tick, run first over every file it covers on `origin/master`, each finding fixed in the rule or briefed: on 12-08 `require-local-loop-variables` landed with 19 findings there, 9 of them its own false positives. A rule never classifies speech or messages, and an agentic rule needs the language owner's approval.
 
 ### Builders take their own commits to green
 A builder commits only its lane's files, pushes, reports, and fixes each red check its `Monitor` wakes it for. The maintainer verifies the outcome: the commit green, landed and released.

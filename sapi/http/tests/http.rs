@@ -1382,6 +1382,22 @@ fn the_response_has_the_status_headers_and_body_the_request_set() {
     assert_eq!(coded.body, "coded");
 }
 
+#[test]
+fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=json", &[]);
+
+    let types: Vec<&str> = reply
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(types, ["application/json"]);
+    assert_eq!(reply.body, "{\"id\":7}");
+}
+
 /// Each way a request ends early ends only that request: the next request on the same connection, which the same
 /// worker serves, gets its own response.
 fn ends_only_its_request(action: &str, status: u16, body: &str) {

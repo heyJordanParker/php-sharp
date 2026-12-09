@@ -21090,18 +21090,6 @@ fn a_function_parameter_whose_type_states_no_effects_never_escapes() {
                 "Passed",
                 either.to_owned(),
             ),
-            (
-                "52:85 invalid-argument",
-                "`f` can't be passed to a function value, which may keep it",
-                "Passed",
-                either.to_owned(),
-            ),
-            (
-                "63:18 invalid-argument",
-                "`f` can't be passed to a function value, which may keep it",
-                "Passed",
-                either.to_owned(),
-            ),
         ]
         .map(|(at, message, verb, help)| {
             let message =
@@ -21110,6 +21098,50 @@ fn a_function_parameter_whose_type_states_no_effects_never_escapes() {
                 "{at} {message} | {verb} here. | A method takes on the effects of each function it is given, so that function runs only inside the method's call. | {help}"
             )
         })
+    );
+}
+
+/// Spec section 29: a function type's own function parameter whose type states no effects takes on each call's, as a
+/// method's does. A `group` that calls its `filter` with a lambda that calls `map` compiles, and has the effects of the
+/// `map` it is given.
+#[test]
+fn a_function_type_s_own_function_parameter_takes_on_each_call_s_effects() {
+    let routes = (
+        "app/Web/Routes.sharp",
+        "namespace App.Web;\n\npublic class Routes\n{\n    public Routes group(string prefix, Function<void(int, Function<void(int)>)> filter, Function<void(Routes)> map)\n    {\n        filter(1, (int c) => map(this));\n\n        return this;\n    }\n}\n",
+    );
+    let gate = (
+        "app/Web/Gate.sharp",
+        "namespace App.Web;\n\npublic class Gate\n{\n    public static void check(int id, Function<void(int)> next)\n    {\n        if (id > 0) {\n            next(id);\n        }\n    }\n}\n",
+    );
+    let site = (
+        "app/Web/Site.sharp",
+        "namespace App.Web;\n\nimport Acme.Remote;\n\npublic class Site\n{\n    public Routes pure() => new Routes().group(\"/a\", Gate.check, (Routes routes) => { });\n\n    public Routes fetched() => new Routes().group(\"/a\", Gate.check, (Routes routes) => { Remote.fetch(1); });\n\n    law pureHolds(Site site) => site.pure() != null;\n\n    law fetchedRefused(Site site) => site.fetched() != null;\n}\n",
+    );
+
+    assert_eq!(issues(routes, &[]), Vec::<String>::new());
+    assert_eq!(
+        effect_issues(&[routes, gate, site, FETCH, FETCH_STUB]),
+        [
+            "app/Web/Site.sharp:13:38 impure-law: Law `fetchedRefused` reaches `Site.fetched`, which calls `Remote.fetch` with the effect `Http`. Laws hold only over pure code."
+        ]
+    );
+}
+
+/// Spec section 29: a function type's own function parameter that states no effects runs only inside the call, so a
+/// lambda written against the type that stores it in a field is refused, as a method's parameter is.
+#[test]
+fn a_function_type_s_own_function_parameter_never_escapes() {
+    let keeper = (
+        "app/Web/Keeper.sharp",
+        "namespace App.Web;\n\npublic class Keeper\n{\n    private Function<void(int)> kept = (int c) => { };\n\n    public Function<void(int, Function<void(int)>)> store() => (int c, Function<void(int)> next) => this.kept = next;\n\n    public void run() { this.kept(1); }\n}\n",
+    );
+
+    assert_eq!(
+        worded(keeper, &[]),
+        [
+            "7:113 invalid-property-assignment-value `next` can't be stored in a field: it takes on each caller's effects. | Stored here. | A method takes on the effects of each function it is given, so that function runs only inside the method's call. | Take a `Function<void(int) uses none>`, whose type states that it is pure.".to_owned()
+        ]
     );
 }
 

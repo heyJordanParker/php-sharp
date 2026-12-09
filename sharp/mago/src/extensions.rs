@@ -11,6 +11,7 @@ use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_extension::Host;
 use mago_extension::Hosts;
 use mago_extension::WorkerError;
+use mago_extension::hosts::Reads;
 use mago_linter::external::ExternalLintError;
 use mago_linter::external::ExternalLinter;
 use mago_php_version::PHPVersion;
@@ -21,6 +22,20 @@ use crate::config::extension::ExtensionHostConfiguration;
 /// The hosts this process runs for one configuration, while a linter or an analyzer holds them.
 type Running = Option<(BTreeMap<String, ExtensionHostConfiguration>, Weak<Hosts>)>;
 
+static RUNNING: Mutex<Running> = Mutex::new(None);
+
+/// What the hosts running for `extension_hosts` read from outside the engine since they started, or none when no hosts
+/// run for that configuration.
+pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>) -> Option<Reads> {
+    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (configuration, hosts) = running.as_ref()?;
+    if configuration != extension_hosts {
+        return None;
+    }
+
+    Some(hosts.upgrade()?.reads())
+}
+
 /// Each enabled host of `extension_hosts`, or none when no host is enabled, with mago's SDK in the cache folder
 /// `environment` names. A linter and an analyzer of one configuration share its hosts, since each thread runs one
 /// interpreter, so the hosts start once while either holds them, and stop, running their worker reducers, once neither
@@ -29,8 +44,6 @@ fn hosts(
     extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>,
     environment: &Environment,
 ) -> Result<Option<Vec<Host>>, WorkerError> {
-    static RUNNING: Mutex<Running> = Mutex::new(None);
-
     let enabled: Vec<_> = extension_hosts.iter().filter(|(_, host)| host.enabled).collect();
     let Some((_, first)) = enabled.first() else {
         return Ok(None);

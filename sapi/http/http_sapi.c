@@ -940,6 +940,13 @@ static void keep_classes(void) {
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
 }
 
+/* Drops the headers a PHP request's shutdown sent through http_send_headers, which no HTTP response carries. */
+static void drop_response_headers(void) {
+  if (response_headers.s) {
+    ZSTR_LEN(response_headers.s) = 0;
+  }
+}
+
 /* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
  * built, spec section 27, so no request pays for them. The build's request state then ends as each HTTP request's
  * does, through worker_request_shutdown, as frankenphp_handle_request ends a worker's first request before it handles
@@ -947,7 +954,8 @@ static void keep_classes(void) {
  * A start whose load or build fails ends the PHP request it started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
  * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
  * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
- * startup, so the error that ends such a request names them. */
+ * startup, so the error that ends such a request names them. The headers its shutdown sends, PHP's default
+ * Content-type among them, are dropped, so the first HTTP request on the worker starts with none, as end_request's do. */
 static bool open_request(void) {
   memset(&kept, 0, sizeof(kept));
   EG(timeout_seconds) = 0;
@@ -964,6 +972,7 @@ static bool open_request(void) {
     keep_classes();
     worker_request_shutdown();
   }
+  drop_response_headers();
   return opened;
 }
 
@@ -976,9 +985,7 @@ static void end_request(const http_request *request) {
   free_request_context();
   php_request_shutdown(NULL);
   request_open = false;
-  if (response_headers.s) {
-    ZSTR_LEN(response_headers.s) = 0;
-  }
+  drop_response_headers();
 }
 
 /* The project's .sharp folder, whose generations folder holds each build a compile published, the newest the highest

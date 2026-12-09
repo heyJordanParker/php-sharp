@@ -1208,7 +1208,11 @@ impl IncrementalAnalysisService {
         folder: Folder<'folder, Written>,
         hosts: Option<Folder<'folder, Written>>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), OrchestratorError>
@@ -1344,14 +1348,18 @@ impl IncrementalAnalysisService {
             }),
             "lowering read the codebase where the analysis it follows did not"
         );
-        let mut translations: Vec<Translation> = library
+        let mut translations: Vec<Arc<Translation>> = library
             .iter()
             .chain(&rest)
             .filter_map(|file| first.lowered.get(&file.id))
             .filter_map(|lowering| lowerings[*lowering].1.take())
+            .map(Arc::new)
             .collect();
-        translations.extend(translated.into_iter().filter_map(Result::ok));
-        translations.extend(self.codex_translations());
+        translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
+        // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
+        if !rechecked.is_empty() {
+            translations.extend(self.codex_translations()?);
+        }
         let refused = check(translations, &reach, &errored)
             .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
         // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
@@ -1927,10 +1935,10 @@ impl IncrementalAnalysisService {
                     let stamps = stamps_hash(declarations_hash, &inputs);
                     let (unchanged, key) = (stamps == record.stamps, record.key);
                     let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
+                    if unchanged {
+                        return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
+                    }
                     let bytes = match bytes {
-                        None if unchanged => {
-                            return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
-                        }
                         Some(bytes) => bytes,
                         None => compiled(file)?.filter(|bytes| !unit::is_stale(bytes, key)).ok_or_else(|| {
                             OrchestratorError::General(format!(
@@ -2551,7 +2559,9 @@ impl IncrementalAnalysisService {
             library.into_iter().flat_map(|(_, summaries)| summaries.iter().cloned()).collect()
         };
 
-        Ok(LibraryCodex { metadata, effect_summaries, forms, translations: self.library_translations()? })
+        let translations = self.library_translations()?.into_iter().map(Arc::new).collect();
+
+        Ok(LibraryCodex::new(metadata, effect_summaries, forms, translations))
     }
 
     /// The Lean translation of each standard library file, in name order, with every declaration a project's law may
@@ -2576,9 +2586,20 @@ impl IncrementalAnalysisService {
         Ok(translations.into_iter().filter_map(Result::ok).collect())
     }
 
-    /// The translations of the standard library's codex, which a project's laws take the library's declarations from.
-    fn codex_translations(&self) -> impl Iterator<Item = Translation> + '_ {
-        self.library.iter().flat_map(|library| library.translations.iter().cloned())
+    /// The translations of the standard library's codex, which a project's laws take the library's declarations from,
+    /// decoded when a law check first asks for them.
+    fn codex_translations(&self) -> Result<Vec<Arc<Translation>>, OrchestratorError> {
+        let Some(library) = &self.library else {
+            return Ok(Vec::new());
+        };
+
+        library.translations().map(<[Arc<Translation>]>::to_vec).map_err(|_| {
+            OrchestratorError::General(
+                "The PHP# standard library's codex is damaged: its law translations don't decode. Reinstall the PHP# \
+                 standard library."
+                    .to_owned(),
+            )
+        })
     }
 
     /// `forms`, with the inline forms of the standard library's codex after them.
@@ -2669,8 +2690,12 @@ impl IncrementalAnalysisService {
                 |checked, _, _| translate(checked, &reach, &self.codebase),
             )?;
             let errored: HashSet<FileId> = errors.keys().copied().collect();
-            let translations: Vec<Translation> =
-                translations.into_iter().filter_map(Result::ok).chain(self.codex_translations()).collect();
+            let translations: Vec<Arc<Translation>> = translations
+                .into_iter()
+                .filter_map(Result::ok)
+                .map(Arc::new)
+                .chain(self.codex_translations()?)
+                .collect();
             let mut refused = refusals(&translations, &errored);
             for law_file in unchecked {
                 let refusals = refused.remove(&law_file).unwrap_or_default();
@@ -3747,7 +3772,7 @@ mod tests {
 
     /// Proves every law, as a Lean step that refuses nothing.
     fn proved(
-        _: Vec<Translation>,
+        _: Vec<Arc<Translation>>,
         _: &Reach,
         _: &HashSet<FileId>,
     ) -> std::io::Result<HashMap<FileId, IssueCollection>> {
@@ -3768,7 +3793,11 @@ mod tests {
     fn fresh(
         service: &mut IncrementalAnalysisService,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<Vec<(FileId, Compilation)>, OrchestratorError> {
@@ -5394,7 +5423,11 @@ mod tests {
         previous: &BTreeMap<String, Compilation>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         mut intact: impl FnMut(&File) -> bool,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
     ) -> (BTreeMap<String, Compilation>, CompiledFiles, BTreeSet<String>) {
         let asked = std::sync::Mutex::new(BTreeSet::new());
         let compiled = |file: &File| {
@@ -5437,7 +5470,7 @@ mod tests {
             ("app/Order.sharp", ORDER),
         ]);
         let checked = std::cell::RefCell::new(Vec::new());
-        let check = |translations: Vec<Translation>, _: &Reach, errored: &HashSet<FileId>| {
+        let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
             checked.borrow_mut().push(translations.len());
             Ok(refusals(&translations, errored))
         };
@@ -5463,6 +5496,83 @@ mod tests {
         };
         assert_eq!(refused(&second), refused(&first));
         assert_eq!(checked.into_inner()[1], 0, "the second compile checks a law again");
+    }
+
+    /// A compile after an edit of a file no law reaches reads none of the standard library codex's translations, which
+    /// only a law checked again takes, so it compiles and keeps each refusal from a codex whose translations are damaged,
+    /// and a compile after an edit of a file a law reaches returns the damaged-codex error.
+    #[test]
+    fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
+        let files = |count: &str, extra: &str| {
+            project(&[
+                (
+                    "app/Bag.sharp",
+                    &format!("namespace App;\n\npublic class Bag\n{{\n    public int count() => {count};\n}}\n"),
+                ),
+                (
+                    "app/Shelf.sharp",
+                    "namespace App;\n\npublic class Shelf\n{\n    law holdsOne(Bag bag) => bag.count() == 1;\n}\n",
+                ),
+                ("app/Order.sharp", &ORDER.replace("extra + 1", extra)),
+            ])
+        };
+        let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
+            Ok(refusals(&translations, errored))
+        };
+        let library = project(&[(
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part0.sharp",
+            "namespace Sharp;\n\npublic class Part0\n{\n    public static int value() => 0;\n}\n",
+        )]);
+        let bytes = analyzed(&library)
+            .library_codex(|issues| issues)
+            .expect("the library compiles")
+            .encode("1.2.3", [0; 16])
+            .expect("the codex encodes");
+        let codex = |bytes: &[u8]| Arc::new(LibraryCodex::decode(bytes, "1.2.3").expect("the codex decodes").0);
+        let mut service = IncrementalAnalysisService::new(
+            files("\"one\"", "extra + 1").read_only(),
+            prelude,
+            Settings::default(),
+            ParserSettings::default(),
+            Arc::clone(&PLUGIN_REGISTRY),
+        )
+        .with_library(Some(codex(&bytes)));
+        service.analyze().expect("the analysis runs");
+        let (first, last, _) = compile_keeping_checked(
+            &mut service,
+            CompiledFiles::default(),
+            &BTreeMap::new(),
+            empty_stamp,
+            |_| false,
+            check,
+        );
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        let mut service = service.with_library(Some(codex(&bytes[..bytes.len() - 3])));
+        service.update_database(files("\"one\"", "extra + 2").read_only());
+        service.analyze_incremental(None).expect("the warm path runs");
+
+        let (second, last, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
+
+        let refused = |compiled: &BTreeMap<String, Compilation>| {
+            ["app/Bag.sharp", "app/Shelf.sharp"].map(|name| match compiled.get(name) {
+                Some(Compilation::Refused(issues)) => messages(issues),
+                other => panic!("{name} is not refused: {other:?}"),
+            })
+        };
+        assert_eq!(refused(&second), refused(&first));
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        service.update_database(files("1", "extra + 2").read_only());
+        service.analyze_incremental(None).expect("the warm path runs");
+        let compiled = |_: &File| Ok::<Option<Vec<u8>>, DatabaseError>(None);
+        let mut intact = |_: &File| false;
+        let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
+
+        let Err(OrchestratorError::General(message)) =
+            service.compile(folder, None, empty_stamp, check, &Library::default(), |issues| issues)
+        else {
+            panic!("a compile after an edit a law reaches reads no translation of the damaged codex");
+        };
+        assert!(message.contains("codex is damaged"), "{message}");
     }
 
     /// A file's errors are the same refusal in any order, and not when one is missing or appears twice.
@@ -5493,8 +5603,9 @@ mod tests {
                 ("app/Order.sharp", ORDER),
             ])
         };
-        let check =
-            |translations: Vec<Translation>, _: &Reach, errored: &HashSet<FileId>| Ok(refusals(&translations, errored));
+        let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
+            Ok(refusals(&translations, errored))
+        };
         let edited = files("1");
         let mut service = analyzed(&files("\"one\""));
         let (first, last, _) = compile_keeping_checked(
@@ -5520,7 +5631,25 @@ mod tests {
             check,
         );
         assert!(matches!(first.get("app/Shelf.sharp"), Some(Compilation::Refused(_))), "{first:?}");
-        assert_eq!(whole(&second), whole(&clean));
+        assert_eq!(standing(&second, &first), whole(&clean));
+    }
+
+    /// [`whole`] of `compiled`, where a kept file is the bytes of `previous` it stands as.
+    fn standing<'compiled>(
+        compiled: &'compiled BTreeMap<String, Compilation>,
+        previous: &'compiled BTreeMap<String, Compilation>,
+    ) -> BTreeMap<&'compiled str, Result<&'compiled [u8], Vec<String>>> {
+        compiled
+            .iter()
+            .map(|(name, compilation)| {
+                let outcome = match compilation {
+                    Compilation::Accepted(bytes) => Ok(bytes.as_slice()),
+                    Compilation::Refused(issues) => Err(messages(issues)),
+                    Compilation::Kept => Ok(accepted(previous, name)),
+                };
+                (name.as_str(), outcome)
+            })
+            .collect()
     }
 
     /// Each compiled file's bytes, and each refused file's messages.
@@ -5558,7 +5687,7 @@ mod tests {
             let (kept_compiled, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
             let clean = compile(&mut analyzed(&edited), empty_stamp);
 
-            assert_eq!(whole(&kept_compiled), whole(&clean), "{}", edit.name);
+            assert_eq!(standing(&kept_compiled, &before), whole(&clean), "{}", edit.name);
             let unchanged: BTreeSet<String> = before
                 .iter()
                 .filter(|(name, compilation)| match (compilation, clean.get(*name)) {
@@ -5592,7 +5721,7 @@ mod tests {
         let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
         let keys = CURRENT_KEYS.with(|keys| keys.borrow().len());
 
-        assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+        assert_eq!(standing(&kept_compiled, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
         assert_eq!(keys, 1, "the compile computes the key of the edited file alone");
     }
 
@@ -5710,7 +5839,11 @@ mod tests {
             let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
             let keys = CURRENT_KEYS.with(|keys| keys.borrow().clone());
 
-            assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)), "{edit}");
+            assert_eq!(
+                standing(&kept_compiled, &before),
+                whole(&compile(&mut analyzed(&edited), empty_stamp)),
+                "{edit}"
+            );
             assert_eq!(keys.contains(&"app/Desk.sharp".to_string()), computed, "{edit}: {keys:?}");
         }
     }
@@ -5754,7 +5887,7 @@ mod tests {
 
         assert!(!kept.contains("app/Order.sharp"), "{kept:?}");
         assert!(kept.contains("app/Unrelated.sharp"), "{kept:?}");
-        assert_eq!(whole(&after), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+        assert_eq!(standing(&after, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
     }
 
     /// An edit of a plain PHP file a PHP# file never reads, as a test of another part of the app, is no input of its
@@ -5780,7 +5913,7 @@ mod tests {
         let (after, _, kept) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| false);
 
         assert_eq!(kept, BTreeSet::from(["app/Order.sharp".to_owned()]));
-        assert_eq!(accepted(&after, "app/Order.sharp"), accepted(&before, "app/Order.sharp"));
+        assert!(matches!(after.get("app/Order.sharp"), Some(Compilation::Kept)), "{after:?}");
     }
 
     /// A compile whose caller vouches that each compiled file is the one the last compile wrote keeps a file whose key
@@ -5813,6 +5946,26 @@ mod tests {
             })
             .collect();
         assert_eq!(whole(&engine_view(&resolved)), whole(&engine_view(&clean)));
+    }
+
+    /// A body edit to a file keeps each compiled file that reads its declarations, even when the compile read that file
+    /// to check its key, so the newest generation's file stands and nothing writes it again.
+    #[test]
+    fn a_body_edit_to_a_file_others_read_by_declarations_keeps_their_compiled_files() {
+        let base = shop_project(&shop(MONEY, RATE));
+        let mut warm = analyzed(&base);
+        let (before, last, _) =
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+
+        let edited = shop_project(&shop(&MONEY.replace("return 1;", "return 2;"), RATE));
+        warm.update_database(edited.read_only());
+        warm.analyze_incremental(None).expect("the warm path runs");
+        let (after, _, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| false);
+
+        for name in ["app/Order.sharp", "app/Rates.sharp", "app/Cash.sharp"] {
+            assert!(read.contains(name), "{name} is read to check its key: {read:?}");
+            assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
+        }
     }
 
     /// Spec section 27: a body edit to a file leaves unread and unwritten each compiled file that reads its declarations

@@ -740,6 +740,9 @@ PHP_FUNCTION(clearstatcache)
 #define IS_ACCESS_CHECK(__t) (IS_ABLE_CHECK(type) || (__t) == FS_EXISTS)
 
 /* {{{ php_stat */
+/* The embedding that watches which paths a script checks sets this, and php_stat reports each path to it before it answers. */
+PHPAPI void (*php_stat_observer)(zend_string *filename) = NULL;
+
 PHPAPI void php_stat(zend_string *filename, int type, zval *return_value)
 {
 	php_stream_statbuf ssb = {0};
@@ -747,6 +750,10 @@ PHPAPI void php_stat(zend_string *filename, int type, zval *return_value)
 	int flags = 0, rmask=S_IROTH, wmask=S_IWOTH, xmask=S_IXOTH; /* access rights defaults to other */
 	const char *local = NULL;
 	php_stream_wrapper *wrapper = NULL;
+
+	if (php_stat_observer != NULL) {
+		php_stat_observer(filename);
+	}
 
 	if (IS_ACCESS_CHECK(type)) {
 		if (!ZSTR_LEN(filename) || zend_str_has_nul_byte(filename)) {

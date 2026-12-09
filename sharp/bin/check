@@ -54,7 +54,9 @@ CI_COST_WALL_BAR=1.38
 # seconds of the `image build` notice sharp/docker/publish prints in CHANGES, which every job waits on: that build is
 # paid once per version of sharp/docker's pinned tools and image inputs, and no later run pays it, so it measures no cost
 # of the run's own work. Run 47533034915 built the image once there in 411 s, and its wall came to 1.441 times the
-# history's with it (#1880).
+# history's with it (#1880). A prebuilt package is built once per key, as a bottle is, so its build and its pour test are
+# no cost of the run: the CPU and the end of each job leave out the seconds of its `package build` notices, in the run and
+# in every history run, so a change that gives a package a new key passes on its steady cost (#2199).
 ci_cost() {
   local run wanted fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
@@ -100,20 +102,37 @@ ci_cost() {
     wait "$pid"
   done
   jq -s 'map(.data.nodes) | add' "$fetched"/nodes-* > "$fetched/nodes"
-  jq -n -r --slurpfile runs "$fetched/runs" --slurpfile nodes "$fetched/nodes" --argjson cpu_bar "$CI_COST_CPU_BAR" \
-    --argjson wall_bar "$CI_COST_WALL_BAR" -f /dev/stdin <<'JQ' || status=$?
+  ci_cost_report "$fetched" || status=$?
+  rm -r "$fetched"
+  return "$status"
+}
+# Prints the comparison of the `runs` and `nodes` files of a folder, as ci_cost fetches them, and exits 1 when a ratio
+# passes its bar.
+ci_cost_report() {
+  jq -n -r --slurpfile runs "$1/runs" --slurpfile nodes "$1/nodes" --argjson cpu_bar "$CI_COST_CPU_BAR" \
+    --argjson wall_bar "$CI_COST_WALL_BAR" -f /dev/stdin <<'JQ'
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
-# A run's wall leaves out each job's wait for a runner: the latest of its jobs' completedAt less the wait_seconds of
-# its usage notice, less the run's start. A notice with no wait_seconds, from before #1911, records no wait, so that
-# job ends at its completedAt.
-def wall($started): [.[] | {completedAt, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
+# The sum of one field of a job's `package build` notices, which sharp/bin/build-mago prints for each package it builds and
+# each publish of one.
+def built($field): [.annotations.nodes[] | select(.title == "package build") | .message
+  | capture("(^| )\($field)=(?<n>[0-9]+)").n | tonumber] | add // 0;
+# A check run carries no `needs`, and a job waits only on a job that completed before it started, so a job's package
+# chain is its own package build seconds plus the largest chain of any job completed at or before its start, the jobs
+# taken in the order they started.
+def chains: sort_by(.startedAt) | reduce .[] as $job ([]; . as $done
+  | . + [$job + {chain: ($job.built + ([$done[] | select(.completedAt <= $job.startedAt) | .chain] | max // 0))}]);
+# A run's wall leaves out each job's wait for a runner and its package chain: the latest of its jobs' completedAt less
+# the wait_seconds of its usage notice and its package chain, less the run's start. A notice with no wait_seconds, from
+# before #1911, records no wait, so that job ends at its completedAt.
+def ends: map(. + {built: built("seconds"), notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])})
+  | chains
+  | [.[] | select(.notice != null)
+    | {chain, end: ((.completedAt | fromdate) - ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s // 0 | tonumber) - .chain)}];
+def wall($started): ends | if length == 0 then null else (map(.end) | max) - ($started | fromdate) end;
+def usages: [.[] | {name, built: built("cpu_seconds"), notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
   | select(.notice != null)
-  | (.completedAt | fromdate) - ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s // 0 | tonumber)]
-  | if length == 0 then null else max - ($started | fromdate) end;
-def usages: [.[] | {name, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
-  | select(.notice != null)
-  | {name, cpu: (.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
+  | {name, built, cpu: ((.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber) - .built), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
 $runs[0] as $runs
 | [$nodes[0][] | jobs] as $all
 | ($all[0] | usages) as $now
@@ -127,21 +146,21 @@ $runs[0] as $runs
     | . + {baseline: (if ($model | length) >= 5 then $model | median
         else $every[$job.name] * ($speed[$job.model] // 1) end | . * 10 | round / 10)}] as $compared
 | (($compared | map(.cpu) | add) / ([$compared[].baseline] | add)) as $cpu_ratio
+| ($now | map(.built) | add // 0) as $package_builds
 | ([$all[0][] | select(.name == "CHANGES") | .annotations.nodes[] | select(.title == "image build")
     | .message | capture("seconds=(?<s>[0-9]+)").s | tonumber] | add // 0) as $image_build
 | (($all[0] | wall($runs[0].started)) - $image_build) as $wall
+| ($all[0] | ends | if length == 0 then 0 else max_by(.end).chain end) as $package_chain
 | [range(1; $runs | length) as $i | $all[$i] | wall($runs[$i].started) | select(. != null)] as $walls
 | (if $walls == [] then null else $walls | median end) as $baseline_wall
 | (if $baseline_wall == null then 0 else $wall / $baseline_wall end) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs, bar \($wall_bar)" end).",
+| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s\(if $package_builds > 0 then " after \($package_builds) CPU-s of package builds" else "" end), \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\([(if $image_build > 0 then "\($image_build) s of image build" else empty end), (if $package_chain > 0 then "\($package_chain) s of package builds" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs, bar \($wall_bar)" end).",
   "The 5 jobs that rose most against their baselines:",
   ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
     | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
   (if $cpu_ratio > $cpu_bar or $wall_ratio > $wall_bar then
      "The run costs more than master's history allows.\n" | halt_error(1) else empty end)
 JQ
-  rm -r "$fetched"
-  return "$status"
 }
 if [[ ${1:-} == ci-cost ]]; then
   if [[ $# -ne 2 ]]; then
@@ -630,6 +649,41 @@ declared_test_parts() {
   done
   [[ -z $refused ]]
 }
+# Staging run 48176318793 built three crates packages, which cost it 13,427 CPU-s against the history's 10,620 and
+# failed CI_PASSED, though every later run installs them. sharp/bin/fixtures/ci-cost/48176318793 holds its `runs` and
+# `nodes` as ci_cost fetches them, with the `package build` notices of those builds, and the comparison passes it once
+# the notices' seconds are left out.
+ci_cost_package_builds() {
+  local printed
+  printed="$(ci_cost_report "$root/sharp/bin/fixtures/ci-cost/48176318793" 2>&1)" || {
+    echo "sharp/bin/check ci-cost, on the saved run 48176318793 whose package builds a later run installs, printed:" >&2
+    echo "$printed" >&2
+    return 1
+  }
+}
+# sharp/bin/relocate writes a placeholder for a folder only where a path begins with it, so a package that names the
+# packing checkout's folder installs in another: sharp/bin/fixtures/relocate/source holds a .dep file with the folder
+# /src at the start of a path, after `-I` and a quote, at the end of one, inside the path ext/bcmath/libbcmath/src,
+# where it stays, and in /srcfoo/x, where it stays. `packed` holds what `relocate out @@ROOT@@ /src` writes for it, and
+# `installed` what `relocate in @@ROOT@@ /work` writes for `packed`. Run c6878c0b24f's clean copy found
+# `@@ROOT@@/ext/bcmath/libbcmath@@ROOT@@/bcmath.h` in a package, which no pull request check had caught.
+relocation() {
+  local fixtures="$root/sharp/bin/fixtures/relocate" tree="$TMPDIR/relocate" differences
+  mkdir -p "$tree"
+  cp -R "$fixtures/source/." "$tree"
+  "$root/sharp/bin/relocate" out @@ROOT@@ /src "$tree"
+  if ! differences="$(diff -r "$fixtures/packed" "$tree")"; then
+    echo "sharp/bin/relocate out @@ROOT@@ /src wrote the files of sharp/bin/fixtures/relocate/source differently from sharp/bin/fixtures/relocate/packed:" >&2
+    echo "$differences" >&2
+    return 1
+  fi
+  "$root/sharp/bin/relocate" in @@ROOT@@ /work "$tree"
+  if ! differences="$(diff -r "$fixtures/installed" "$tree")"; then
+    echo "sharp/bin/relocate in @@ROOT@@ /work wrote the files of sharp/bin/fixtures/relocate/packed differently from sharp/bin/fixtures/relocate/installed:" >&2
+    echo "$differences" >&2
+    return 1
+  fi
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -639,6 +693,8 @@ gate_workflows() {
   step network_reads
   step release_notes
   step declared_test_parts
+  step ci_cost_package_builds
+  step relocation
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices

@@ -2,7 +2,9 @@ import { defineConfig } from '@cmodjs/rulebook'
 
 export default defineConfig({
   plugins: { sharp: './.claude/rulebook' },
+  tests: ['.claude/rulebook/probes/*'],
   rules: {
+    'sharp/require-local-loop-variables': 'error',
     'sharp/require-rustfmt': 'error',
     'sharp/block-ci-avoidance': 'error',
     'sharp/block-consumer-names': 'error',
@@ -29,5 +31,6 @@ export default defineConfig({
     'sharp/block-maintainer-lane-tree-git': 'error',
     'sharp/block-edit-last-comments': 'error',
     'sharp/block-release-titles-on-ci': 'error',
+    'sharp/require-whole-proposals': 'error',
   },
 })
