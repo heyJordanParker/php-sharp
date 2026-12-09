@@ -1356,7 +1356,10 @@ impl IncrementalAnalysisService {
             .map(Arc::new)
             .collect();
         translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
-        translations.extend(self.codex_translations());
+        // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
+        if !rechecked.is_empty() {
+            translations.extend(self.codex_translations()?);
+        }
         let refused = check(translations, &reach, &errored)
             .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
         // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
@@ -2558,7 +2561,7 @@ impl IncrementalAnalysisService {
 
         let translations = self.library_translations()?.into_iter().map(Arc::new).collect();
 
-        Ok(LibraryCodex { metadata, effect_summaries, forms, translations })
+        Ok(LibraryCodex::new(metadata, effect_summaries, forms, translations))
     }
 
     /// The Lean translation of each standard library file, in name order, with every declaration a project's law may
@@ -2583,9 +2586,20 @@ impl IncrementalAnalysisService {
         Ok(translations.into_iter().filter_map(Result::ok).collect())
     }
 
-    /// The translations of the standard library's codex, which a project's laws take the library's declarations from.
-    fn codex_translations(&self) -> impl Iterator<Item = Arc<Translation>> + '_ {
-        self.library.iter().flat_map(|library| library.translations.iter().map(Arc::clone))
+    /// The translations of the standard library's codex, which a project's laws take the library's declarations from,
+    /// decoded when a law check first asks for them.
+    fn codex_translations(&self) -> Result<Vec<Arc<Translation>>, OrchestratorError> {
+        let Some(library) = &self.library else {
+            return Ok(Vec::new());
+        };
+
+        library.translations().map(<[Arc<Translation>]>::to_vec).map_err(|_| {
+            OrchestratorError::General(
+                "The PHP# standard library's codex is damaged: its law translations don't decode. Reinstall the PHP# \
+                 standard library."
+                    .to_owned(),
+            )
+        })
     }
 
     /// `forms`, with the inline forms of the standard library's codex after them.
@@ -2680,7 +2694,7 @@ impl IncrementalAnalysisService {
                 .into_iter()
                 .filter_map(Result::ok)
                 .map(Arc::new)
-                .chain(self.codex_translations())
+                .chain(self.codex_translations()?)
                 .collect();
             let mut refused = refusals(&translations, &errored);
             for law_file in unchecked {
@@ -5482,6 +5496,83 @@ mod tests {
         };
         assert_eq!(refused(&second), refused(&first));
         assert_eq!(checked.into_inner()[1], 0, "the second compile checks a law again");
+    }
+
+    /// A compile after an edit of a file no law reaches reads none of the standard library codex's translations, which
+    /// only a law checked again takes, so it compiles and keeps each refusal from a codex whose translations are damaged,
+    /// and a compile after an edit of a file a law reaches returns the damaged-codex error.
+    #[test]
+    fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
+        let files = |count: &str, extra: &str| {
+            project(&[
+                (
+                    "app/Bag.sharp",
+                    &format!("namespace App;\n\npublic class Bag\n{{\n    public int count() => {count};\n}}\n"),
+                ),
+                (
+                    "app/Shelf.sharp",
+                    "namespace App;\n\npublic class Shelf\n{\n    law holdsOne(Bag bag) => bag.count() == 1;\n}\n",
+                ),
+                ("app/Order.sharp", &ORDER.replace("extra + 1", extra)),
+            ])
+        };
+        let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
+            Ok(refusals(&translations, errored))
+        };
+        let library = project(&[(
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part0.sharp",
+            "namespace Sharp;\n\npublic class Part0\n{\n    public static int value() => 0;\n}\n",
+        )]);
+        let bytes = analyzed(&library)
+            .library_codex(|issues| issues)
+            .expect("the library compiles")
+            .encode("1.2.3", [0; 16])
+            .expect("the codex encodes");
+        let codex = |bytes: &[u8]| Arc::new(LibraryCodex::decode(bytes, "1.2.3").expect("the codex decodes").0);
+        let mut service = IncrementalAnalysisService::new(
+            files("\"one\"", "extra + 1").read_only(),
+            prelude,
+            Settings::default(),
+            ParserSettings::default(),
+            Arc::clone(&PLUGIN_REGISTRY),
+        )
+        .with_library(Some(codex(&bytes)));
+        service.analyze().expect("the analysis runs");
+        let (first, last, _) = compile_keeping_checked(
+            &mut service,
+            CompiledFiles::default(),
+            &BTreeMap::new(),
+            empty_stamp,
+            |_| false,
+            check,
+        );
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        let mut service = service.with_library(Some(codex(&bytes[..bytes.len() - 3])));
+        service.update_database(files("\"one\"", "extra + 2").read_only());
+        service.analyze_incremental(None).expect("the warm path runs");
+
+        let (second, last, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
+
+        let refused = |compiled: &BTreeMap<String, Compilation>| {
+            ["app/Bag.sharp", "app/Shelf.sharp"].map(|name| match compiled.get(name) {
+                Some(Compilation::Refused(issues)) => messages(issues),
+                other => panic!("{name} is not refused: {other:?}"),
+            })
+        };
+        assert_eq!(refused(&second), refused(&first));
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        service.update_database(files("1", "extra + 2").read_only());
+        service.analyze_incremental(None).expect("the warm path runs");
+        let compiled = |_: &File| Ok::<Option<Vec<u8>>, DatabaseError>(None);
+        let mut intact = |_: &File| false;
+        let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
+
+        let Err(OrchestratorError::General(message)) =
+            service.compile(folder, None, empty_stamp, check, &Library::default(), |issues| issues)
+        else {
+            panic!("a compile after an edit a law reaches reads no translation of the damaged codex");
+        };
+        assert!(message.contains("codex is damaged"), "{message}");
     }
 
     /// A file's errors are the same refusal in any order, and not when one is missing or appears twice.
