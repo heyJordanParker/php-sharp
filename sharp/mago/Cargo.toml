@@ -201,7 +201,7 @@ sharp = { path = "../../ext/sharp" }
 tracing = { version = "0.1.40" }
 foldhash = "0.2"
 serde_json = { version = "1.0.138" }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 strum = { version = "0.28", features = ["derive"] }
 ordered-float = { version = "5.0", default-features = false }
 pretty_assertions = { version = "1.4.1" }
@@ -460,11 +460,21 @@ debug = 'line-tables-only'
 # the three MAGO shards ran in 413.6 and 1,061.8 CPU-seconds at level 0, and 383.2 and 937.0 with this section (#1935).
 # mago-codex alone of the workspace crates builds at 1, where every analyzer, checker and compile test calls its type and
 # codebase code: the build went from 383.2 to 428.7 CPU-seconds and the three shards from 937.0 to 777.2, while all of
-# the workspace crates at 1 raised the build from 368.9 to 1,047.3 CPU-seconds.
+# the workspace crates at 1 raised the build from 368.9 to 1,047.3 CPU-seconds. mago-analyzer, the largest workspace crate,
+# builds at 1 too: with it the build went from 536.1 to 571.4 CPU-seconds without the third-party crates' build, and the
+# three shards from 836.8 to 763.5 (#1935). mago-word, the interner every decode calls, builds at 1 too: the build went from
+# 571.4 to 590.4 and the shards from 763.5 to 743.1, while mago-sharp-bridge at 1 raised the build by 115.5 and lowered
+# the shards by 53.5, so it stays at 0.
 [profile.dev.package."*"]
 opt-level = 1
 
 [profile.dev.package.mago-codex]
+opt-level = 1
+
+[profile.dev.package.mago-analyzer]
+opt-level = 1
+
+[profile.dev.package.mago-word]
 opt-level = 1
 
 # The crates the prelude's decode runs in build optimized in every profile. A test process decodes the 7.6 MB prelude
