@@ -541,11 +541,13 @@ pub fn scan_closure<'arena>(
 
     let mut metadata =
         FunctionLikeMetadata::new(FunctionLikeKind::Closure, synthetic_name, synthetic_name, span, flags)
-            .with_parameters(
-                closure.parameter_list.parameters.iter().filter_map(|p| {
-                    scan_function_like_parameter(p, classname, &type_resolution_context, context, scope)
-                }),
-            );
+            .with_parameters(closure.parameter_list.parameters.iter().filter_map(|p| {
+                let mut parameter =
+                    scan_function_like_parameter(p, classname, &type_resolution_context, context, scope)?;
+                parameter.flags.set(MetadataFlags::TAKES_ON_EFFECTS, takes_on_effects(p));
+
+                Some(parameter)
+            }));
     collect_globals_into(&closure.body, &mut metadata.globals_accessed);
 
     metadata.attributes = scan_attribute_lists(&closure.attribute_lists, context, scope, classname);
@@ -599,11 +601,13 @@ pub fn scan_arrow_function<'arena>(
 
     let mut metadata =
         FunctionLikeMetadata::new(FunctionLikeKind::ArrowFunction, synthetic_name, synthetic_name, span, flags)
-            .with_parameters(
-                arrow_function.parameter_list.parameters.iter().filter_map(|p| {
-                    scan_function_like_parameter(p, classname, &type_resolution_context, context, scope)
-                }),
-            );
+            .with_parameters(arrow_function.parameter_list.parameters.iter().filter_map(|p| {
+                let mut parameter =
+                    scan_function_like_parameter(p, classname, &type_resolution_context, context, scope)?;
+                parameter.flags.set(MetadataFlags::TAKES_ON_EFFECTS, takes_on_effects(p));
+
+                Some(parameter)
+            }));
 
     metadata.attributes = scan_attribute_lists(&arrow_function.attribute_lists, context, scope, classname);
 
