@@ -124,6 +124,23 @@ def entry_for(issue: str) -> str | None:
     return "\n## ".join(found) or None
 
 
+RULING = r"ruling (?:(\d\d)-(\d\d) )?(\d\d):(\d)x\b"
+
+
+def ruling_age(stamp: tuple, now: datetime.datetime) -> int:
+    """Minutes since a ruling's stamp, `ruling MM-DD HH:Mx`. A stamp carries its date, since a time of day alone read a
+    ruling from the day before as the newest: on 12-09 #2172's 12-08 `ruling 16:0x` outranked its 15:5x ruling at 16:01Z,
+    and three posts were refused (retro 17:1xZ, finding 3). An undated stamp, written before 12-09 17:xxZ, counts as a day
+    old or more."""
+    month, day, hour, tens = stamp
+    if not month:
+        return 1440 + (now.hour * 60 + now.minute - (int(hour) * 60 + int(tens) * 10)) % 1440
+    at = now.replace(month=int(month), day=int(day), hour=int(hour), minute=int(tens) * 10, second=0, microsecond=0)
+    if at > now + datetime.timedelta(minutes=10):
+        at = at.replace(year=at.year - 1)
+    return int((now - at).total_seconds() // 60)
+
+
 def require_fresh_ruling(issue: str, within: int = 70) -> None:
     """A dispatch follows its issue's ruling in intake (SKILL.md section 5): twice on 12-02 the ruling's Edit and the
     dispatch went out in one batch of calls, the gate refused the Edit, and the lane got the dispatch with no ruling.
@@ -131,8 +148,7 @@ def require_fresh_ruling(issue: str, within: int = 70) -> None:
     held its ruling failed, so the brief went out on no record."""
     entry = entry_for(issue) or ""
     now = datetime.datetime.now(datetime.timezone.utc)
-    minutes = now.hour * 60 + now.minute
-    ages = [(minutes - (int(hour) * 60 + int(tens) * 10)) % 1440 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
+    ages = [ruling_age(stamp, now) for stamp in re.findall(rf"\b{RULING}", entry)]
     if not any(age < within for age in ages):
         deny(f"#{issue} has no ruling box stamped in the last {within - 10} minutes in its intake entry. Write the "
              "ruling first, in a call of its own, then post or dispatch.")
@@ -141,17 +157,16 @@ def require_fresh_ruling(issue: str, within: int = 70) -> None:
 def require_ruling_after_last_post(issue: str) -> None:
     """Each post rests on a ruling written after the post before it, a builder's question or report included: on 12-05
     #1859's 12:26 Brief update went out on the 12:1x ruling of its research brief, and #1841's 13:52 answer to the
-    builder's 13:25 question on the 13:1x ruling of its brief. A stamp holds only the time of day, so each is compared by
-    its age from now: on 12-07 #2011's 00:5x ruling read as older than its 23:04 post of the day before."""
+    builder's 13:25 question on the 13:1x ruling of its brief. Each is compared by its age from now: on 12-07 #2011's 00:5x
+    ruling read as older than its 23:04 post of the day before."""
     entry = entry_for(issue) or ""
     now = datetime.datetime.now(datetime.timezone.utc)
-    minutes = now.hour * 60 + now.minute
-    ages = [(minutes - (int(hour) * 60 + int(tens) * 10)) % 1440 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
+    ages = [ruling_age(stamp, now) for stamp in re.findall(rf"\b{RULING}", entry)]
     posts = [comment["createdAt"] for comment in issue_of(issue)["comments"]]
     if not posts or not ages:
         return
     at = datetime.datetime.fromisoformat(posts[-1].replace("Z", "+00:00"))
-    if min(ages) > (minutes - (at.hour * 60 + at.minute // 10 * 10)) % 1440:
+    if min(ages) > (now - at.replace(minute=at.minute // 10 * 10, second=0)).total_seconds() // 60:
         deny(f"#{issue}'s newest ruling is older than its last post at {at:%H:%M}Z. Write this post's own ruling first, "
              "in a call of its own (TRIAGE.md).")
 
@@ -189,20 +204,20 @@ def require_one_in_progress(event: dict) -> None:
     # A ruling box's `HH:Mx` is the same clock, and names the ten minutes it was written in or the ten before: on 11-29
     # four boxes carried 00:1x and 00:2x at 23:2xZ (local time), and on 12-02 boxes ran up to 50 minutes ahead of
     # `date -u`, written `ruling HH:Mx (part N):`, which a pattern ending in `x:` never read.
-    ruling_pattern = r"^- \[x\] ruling (\d\d):(\d)x\b"
+    ruling_pattern = rf"^- \[x\] {RULING}"
     kept = set(re.findall(ruling_pattern, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE))
-    for hour, tens in set(re.findall(ruling_pattern, given.get("new_string", "") if tool == "Edit" else after,
-                                     re.MULTILINE)) - kept:
-        behind = (now.hour * 60 + now.minute - (int(hour) * 60 + int(tens) * 10)) % 1440
-        if behind >= 20:
-            deny(f"The ruling stamp {hour}:{tens}x is not now: `date -u` is {now:%H:%M}Z. Read the time from `date -u` "
-                 "before you write it.")
+    for stamp in set(re.findall(ruling_pattern, given.get("new_string", "") if tool == "Edit" else after,
+                                re.MULTILINE)) - kept:
+        if ruling_age(stamp, now) >= 20:
+            deny(f"The ruling stamp is not now: `date -u` is {now:%m-%d %H:%M}Z. Read the time from `date -u` before "
+                 "you write it.")
     # A ruling stamped with its exact minutes passed the check above unread, and the dispatch gate, which reads only
-    # `HH:Mx`, then found no ruling: 12-07 10:1xZ, #2057's and #2074's.
-    unread = r"^- \[x\] ruling (?!\d\d:\dx\b).*$"
+    # `HH:Mx`, then found no ruling: 12-07 10:1xZ, #2057's and #2074's. A new one carries its date (ruling_age).
+    unread = r"^- \[x\] ruling (?!\d\d-\d\d \d\d:\dx\b).*$"
     if set(re.findall(unread, given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE)) - set(
             re.findall(unread, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
-        deny("Stamp a ruling box `ruling HH:Mx`, the ten minutes it was written in, as `ruling 10:1x`.")
+        deny("Stamp a ruling box `ruling MM-DD HH:Mx`, the day and the ten minutes it was written in, as "
+             "`ruling 12-09 10:1x`.")
     for clause in misnamed_precedents(given.get("new_string", "") if tool == "Edit" else after):
         if clause not in (given.get("old_string", "") if tool == "Edit" else before):
             deny(precedent_refusal(clause))
@@ -690,11 +705,10 @@ def require_ruling(issue: str, comments: list) -> None:
     # The newest ruling is the one its stamp places last, wherever the entry holds it: on 12-05 #1809's 05:1x ruling sat
     # at the top of its entry, as every entry orders its boxes, and the line at the bottom, from 04:1x, was read instead.
     now = datetime.datetime.now(datetime.timezone.utc)
-    minutes = now.hour * 60 + now.minute
 
     def age(line: str) -> int:
-        stamp = re.search(r"^- \[x\] ruling (\d\d):(\d)x\b", line)
-        return (minutes - (int(stamp[1]) * 60 + int(stamp[2]) * 10)) % 1440 if stamp else 1440
+        stamp = re.search(rf"^- \[x\] {RULING}", line)
+        return ruling_age(stamp.groups(), now) if stamp else 1 << 30
 
     newest = min(whole, key=age) if whole else ""
     reads_code = newest and re.search(
@@ -788,10 +802,9 @@ def require_listed_precedent(issue: str, lines: list) -> None:
     # The newest ruling by its stamp, as require_ran_brief reads it: an entry lists its rulings newest first or last, and
     # on 12-08 #2095's list-order last was its 18:3x ruling, older than the whole-line rule, so its 23:0x brief was refused.
     now = datetime.datetime.now(datetime.timezone.utc)
-    stamped = [(line, re.match(r"- \[x\] ruling (\d\d):(\d)x\b", line)) for line in lines if line.startswith("- [x] ruling ")]
+    stamped = [(line, re.match(rf"- \[x\] {RULING}", line)) for line in lines if line.startswith("- [x] ruling ")]
     newest = [min(((line, found) for line, found in stamped if found),
-                  key=lambda pair: (now.hour * 60 + now.minute - int(pair[1][1]) * 60 - int(pair[1][2]) * 10) % 1440,
-                  default=("", None))[0]]
+                  key=lambda pair: ruling_age(pair[1].groups(), now), default=("", None))[0]]
     for clause in misnamed_precedents("\n".join([box] + newest)):
         deny(f"#{issue}: " + precedent_refusal(clause))
 
@@ -860,11 +873,9 @@ def require_ran_brief(issue: str, text: str) -> None:
     # command: on 12-07 #2005's update of plain paths was refused for "as its library, as part 1 did".
     if not any(re.search(r"[ (;]", span) for span in re.findall(r"`([^`\n]*)`", text)):
         return
-    rulings = re.findall(r"^- \[x\] (ruling (\d\d):(\d)x\b.*)$", entry_for(issue) or "", re.MULTILINE)
+    rulings = re.findall(rf"^- \[x\] ({RULING}.*)$", entry_for(issue) or "", re.MULTILINE)
     now = datetime.datetime.now(datetime.timezone.utc)
-    minutes = now.hour * 60 + now.minute
-    newest = min(rulings, key=lambda ruling: (minutes - (int(ruling[1]) * 60 + int(ruling[2]) * 10)) % 1440,
-                 default=("", "", ""))[0]
+    newest = min(rulings, key=lambda ruling: ruling_age(ruling[1:], now), default=("",))[0]
     if "ran: `" not in newest:
         deny(f"#{issue}'s post holds code or commands, and its newest ruling holds no `ran: \\`<command>\\` <what it "
              "printed>`. Compile its PHP# lines with the released mago in a scratch project, stubbing each member the "
