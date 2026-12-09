@@ -9,7 +9,6 @@ import subprocess
 import sys
 import time
 
-TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
 # What only the Studio runs: the frozen project's counts and the profiler in its image.
@@ -59,7 +58,7 @@ def waits_on_its_run(log):
         if found:
             outputs.add(re.search(r"[^\s\"'\\]*$", text[max(0, found.start() - 400):found.start()]).group(0) + found.group(0))
     # A Monitor is never the builder's run: a builder watches its pull request's checks with one, and a lane whose next
-    # issue never waits on a pull request (SKILL.md section 4) is idle while it only watches. From 02:21Z to 04:26Z on
+    # issue never waits on a pull request (loop.md section 6) is idle while it only watches. From 02:21Z to 04:26Z on
     # 12-03 the speed lane read "working, its run is going" through four 30-minute watches of #1511 and #1520, with no
     # issue to build, and got its batch only at 04:25Z (retro 12-03 06:2xZ, finding 1).
     return bool(outputs) and bool(subprocess.run(["lsof", "-t", *outputs], capture_output=True, text=True).stdout.strip())
@@ -99,7 +98,7 @@ def studio_gb():
 
 
 def unrunnable_steps():
-    """Each `sharp/bin/` script a maintain or implement SOP names that does not exist: SHIP.md named sharp/bin/ship
+    """Each `sharp/bin/` script a maintain or implement SOP names that does not exist: loop.md section 8 named sharp/bin/ship
     from 11-24 10:53 while no such script existed, so its blocking-fix and red-stack steps could not run."""
     project = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     missing = []
@@ -290,7 +289,7 @@ def stray():
 
 def unworked(measured):
     """Each target `measured`, targets.py's output, shows ROSE with no `target <name>:` line in log.md in the last 60
-    minutes. The 11-30 retro found four ROSE targets with no change in 4 h, against SKILL.md §1 step 7."""
+    minutes. The 11-30 retro found four ROSE targets with no change in 4 h, against loop.md §1 step 7."""
     rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
     try:
         log = open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8").read().splitlines()
@@ -390,7 +389,7 @@ def lanes():
         # each worked a speed target, since their state.md lines had lost the `target:` field.
         if not re.search(r"\| target: [^|]+\|", line):
             stalled.append(f"{lane} has no next batch briefed for a target: write `target: <a TARGETS name>` on its state.md line")
-        # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (SKILL.md section 4).
+        # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (loop.md section 6).
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
@@ -408,26 +407,26 @@ def lanes():
         if still:
             stalled += [f"state.md's open: names PR #{number}, which is no longer open: move it to log.md"
                         for number in sorted(named - set(still))]
-    # Each tick updates state.md (SKILL.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
+    # Each tick updates state.md (loop.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
     # 15:41Z to 18:4xZ through six ticks while four issues were filed and briefed (retro, 18:3xZ).
     unchanged = int((time.time() - os.path.getmtime(STATE)) // 60)
     if unchanged > 45:
         stalled.append(f"state.md unchanged {unchanged} min: write each lane's batch and the backlog plan")
-    # The disk check lives here as well as in SKILL.md step 3: that step was deleted on 11-23 00:48, and on 11-24 the
+    # The disk check lives here as well as in loop.md section 1 step 3: that step was deleted on 11-23 00:48, and on 11-24 the
     # disk sat at 0.5 to 4 GB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
     # Studio, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
     # 11-30 OrbStack filled it to 0 GB and stopped every session for 48 minutes, so both machines share the language
     # owner's 60 GB line, in the GB Finder shows him.
     free = free_gb()
     if free < 60:
-        stalled.append(f"disk {free} GB free on this MacBook: SKILL.md step 3")
+        stalled.append(f"disk {free} GB free on this MacBook: loop.md section 1 step 3")
     studio = studio_gb()
     if studio is not None and studio < 60:
-        stalled.append(f"disk {studio} GB free on the Studio, no build starts: SKILL.md step 3")
+        stalled.append(f"disk {studio} GB free on the Studio, no build starts: loop.md section 1 step 3")
     stalled += unrunnable_steps()
     if os.path.exists(STUDIO_DOWN):
         with open(STUDIO_DOWN, encoding="utf-8") as fh:
-            stalled.append(f"the Studio refuses ssh since {fh.read().strip()}, so no lane can build: restore it (SKILL.md "
+            stalled.append(f"the Studio refuses ssh since {fh.read().strip()}, so no lane can build: restore it (loop.md "
                            "section 3: a machine that is down is the maintainer's to clear)")
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
@@ -450,7 +449,7 @@ def targets():
 
 
 # The speed targets, by the name targets.py prints. The language owner set speed as a standing priority on 11-24,
-# triaged like any other problem: each one off its goal is an intake entry headed `## Speed: <name>` (TRIAGE.md).
+# triaged like any other problem: each one off its goal is an intake entry headed `## Speed: <name>` (loop.md section 2).
 SPEED_TARGETS = ("edit to feedback", "edit peak memory", "CI run, pull request", "CI run, staging",
                  "longest local loop, last 24 h", "build folders on the Studio")
 
@@ -461,7 +460,7 @@ def speed_entries(measured):
         entries = fh.read().split("\n## ")
     speed = [entry for entry in entries if entry.startswith("Speed: ")]
     headings = ["## " + entry.split("\n", 1)[0] for entry in speed]
-    # A speed design is checked against the ledger of experiments first, so none is tried twice (TRIAGE.md).
+    # A speed design is checked against the ledger of experiments first, so none is tried twice (loop.md section 2).
     unsearched = [entry.split("\n", 1)[0] for entry in speed
                   if "- [x] design:" in entry and "benchmark/experiments" not in entry]
     missing = [
@@ -475,10 +474,10 @@ def speed_entries(measured):
     lines = [f"SPEED, ACT FIRST: {name} is not measured: measure it this tick." for name in unmeasured]
     if missing:
         lines.append("SPEED, ACT FIRST: " + "; ".join(missing) + " off its goal with no intake entry. Enter each as "
-                     "`## Speed: <target>` at a consumer defect's rank (TRIAGE.md).")
+                     "`## Speed: <target>` at a consumer defect's rank (loop.md section 2).")
     if unsearched:
         lines.append("SPEED, ACT FIRST: " + "; ".join(unsearched) + " checks its design box without searching "
-                     "benchmark/experiments/: name the lines it searched there (TRIAGE.md).")
+                     "benchmark/experiments/: name the lines it searched there (loop.md section 2).")
     return "\n".join(lines) or "SPEED: every speed target off its goal has its intake entry."
 
 
@@ -509,7 +508,7 @@ def upstream_engine():
 
 def archive_finished():
     """Moves each intake entry that left intake to intake-archive.md, so intake holds only the queue: on 11-24 it held
-    150 entries, 89 of them finished (TRIAGE.md: an entry leaves intake when every box that applies is checked). An
+    150 entries, 89 of them finished (loop.md section 2: an entry leaves intake when every box that applies is checked). An
     entry has left when its heading says `(left intake`, or every box it carries is checked and its heading marks no
     entry still being worked. Only finished entries move, so the queue's order and its one entry in progress stay."""
     intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
@@ -593,7 +592,7 @@ def retro():
     # neither report reached intake (retro 12-07 10:3xZ, finding 1). A log.md line never counts: on 12-08 a line about
     # a retro's findings read as a start, and the retro ran 5 h 32 min after the last (retro 23:0xZ, finding 5).
     with open(STATE, encoding="utf-8") as fh:
-        maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+        maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
     tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
                            capture_output=True, text=True, timeout=30, check=True).stdout
     starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
@@ -602,7 +601,7 @@ def retro():
         age = (now - max(starts)).total_seconds() / 3600
         if age > 4.5:
             lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
-                         "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
+                         "CronList for `Loop retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
     else:
         lines.append("RETRO, ACT FIRST: no retro has run. Run one now.")
     # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
@@ -611,7 +610,7 @@ def retro():
     stale = time.time() - os.path.getmtime(beat) if os.path.exists(beat) else None
     if stale is None or stale > 300:
         lines.append("MONITOR, ACT FIRST: monitor.sh's beat is " + ("missing" if stale is None else f"{stale / 60:.0f} min old")
-                     + ". Start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh now (SKILL.md section 1 step 4).")
+                     + ". Start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh now (loop.md section 1 step 4).")
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
         intake = fh.read()
     for entry in re.split(r"(?m)^(?=## )", intake):
@@ -619,7 +618,7 @@ def retro():
         open_boxes = len(re.findall(r"(?m)^\s*- \[ \]", entry))
         if heading.startswith("## Retro") and open_boxes:
             lines.append(f"RETRO, ACT FIRST: {heading[3:60]} has {open_boxes} unworked box(es): verify and fix each "
-                         "finding at its SOP step this tick (SKILL.md section 4).")
+                         "finding at its SOP step this tick (loop.md section 6).")
     # A retro runs as a background session, and its final report can miss this session: the 12-05 02:2xZ retro's 7
     # findings reached no intake entry, and 6 recurred in the next window (retro 06:3xZ, finding 2). So a retro started
     # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next. Every retro of the last
@@ -799,8 +798,9 @@ def report(measured=None, lane_rows=None):
                         *progress, "\n".join(["```text", *block, "", "Now   ", "Next  ", "```"])])
 
 
-def status(event, hook, prompt):
-    """The tick's status: the lanes, the targets and every ACT FIRST line, as the hook's context, and the report."""
+def state(session):
+    """The tick's state, which .claude/loop/tick.py prints and .claude/loop/hook.py puts into each tick: the report, then
+    the lanes, the targets and every ACT FIRST line."""
     try:
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
             bench = fh.read().strip()
@@ -816,27 +816,19 @@ def status(event, hook, prompt):
         unowned_f = pool.submit(unowned)
         failures_f = pool.submit(unlogged_failures)
         shipped_f = pool.submit(shipped_open)
-        mods_f = pool.submit(mods_off, event.get("session_id", ""))
+        mods_f = pool.submit(mods_off, session)
         archive_finished()
         kept = backlog()
         upstream_f = pool.submit(upstream_engine)
         measured, lane_rows = measured_f.result(), lanes_f.result()
-        stale = ("" if prompt == TICK else
-                 "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
-                 "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
-                 "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
-        # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
-        # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         shown = report(measured, lane_rows)
         # While an issue sits unowned, the tick says nothing that asks for speed work, so no speed line outranks it
         # (retro 10:3xZ, finding 3: two lanes spent 6.7 lane-hours on speed while ready bugs sat).
         held = unowned_f.result()
         speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
-        context = f"{stale}{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
-    json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
-              sys.stdout)
-    return 0
+        context = f"{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+    return context
 
 
 def main():
@@ -856,14 +848,14 @@ def main():
     if sys.argv[1:] == ["stop"]:
         event = json.load(sys.stdin)
         with open(STATE, encoding="utf-8") as fh:
-            maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+            maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
         if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
             return 0
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
         _, _, stalled = lanes().partition("ACT FIRST:")
         # A lane only watching its own run past RUN_LIMIT holds the turn too, since its next issue never waits on its run
-        # (SKILL.md section 4): excused here, the CI lane watched from 20:25Z to 23:23Z on 12-06 with no batch while every
+        # (loop.md section 6): excused here, the CI lane watched from 20:25Z to 23:23Z on 12-06 with no batch while every
         # turn ended (retro 12-06 23:5xZ, finding 1).
         idle = re.findall(r"(\w+) idle (\d+) min", stalled)
         # A lane with no builder or no work holds the turn as an idle one does (retro 12-06 13:5xZ, findings 1 and 8), and so
@@ -981,11 +973,11 @@ def main():
             logged = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
             if (now - logged).total_seconds() > 45 * 60:
                 held = (f"LOG STALE: log.md's newest line is from {logged:%H:%M}Z. Log each issue whose state changed, "
-                        "each dispatch included, with its time from `date -u` (SKILL.md section 1 step 8).\n" + held)
+                        "each dispatch included, with its time from `date -u` (loop.md section 1 step 8).\n" + held)
         beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
         if not os.path.exists(beat) or time.time() - os.path.getmtime(beat) > 300:
             held = ("MONITOR STOPPED: start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh before this turn "
-                    "ends (SKILL.md section 1 step 4).\n" + held)
+                    "ends (loop.md section 1 step 4).\n" + held)
         drafts = subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "5", "--json",
                                  "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],
                                 capture_output=True, text=True, timeout=60).stdout.split()
@@ -1002,15 +994,7 @@ def main():
         elif idle:
             print(json.dumps({"decision": "block", "reason": ", ".join(idle)
                               + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
-                              "dispatch it before this turn ends (SKILL.md section 4)."}))
-        return 0
-    # The tick's cron prompt is the whole SOP, since a prompt reaches the session whole on every tick and a hook's
-    # context needn't: this session ran an 11-28 snapshot of its hooks, which /hooks didn't reload (11-29).
-    # The prompt is the tick's name alone: the `sop <n>` hooks below put the whole SOP, read from its files at that
-    # moment, into every tick, so a copy in the prompt only went stale with each SOP commit and cost a 50 KB recreate
-    # (11-29, three in one evening).
-    if sys.argv[1:] == ["cron-prompt"]:
-        print(TICK)
+                              "dispatch it before this turn ends (loop.md section 6)."}))
         return 0
     if sys.argv[1:] == ["report"]:
         print(report())
@@ -1032,86 +1016,7 @@ def main():
             print(json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext":
                   f"This dispatch is new work, whatever the Skill call answered. Run /implement step 1 now: {reads}."}}))
         return 0
-    prompt = event.get("prompt", "").strip()
-    tick = prompt == TICK or prompt.startswith(f"{TICK}\n")
-    # A compaction drops the SOP from the context, so it goes in again whole right after one.
-    if not tick and hook != "SessionStart":
-        return 0
-    if sys.argv[1:] == ["status"]:
-        if not tick:
-            return 0
-        # Each tick's status run leaves its start, end and any error in status-hook.log: on 12-03 the 16:37 and 19:37
-        # ticks reached the session with no LANES or TARGETS while the hook passed when run by hand in 24 to 27 s.
-        log = os.path.expanduser("~/.local/state/php-sharp/status-hook.log")
-        began = time.time()
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(f"{datetime.datetime.now(datetime.timezone.utc):%m-%d %H:%M:%SZ} start pid {os.getpid()}\n")
-        try:
-            return status(event, hook, prompt)
-        except BaseException as error:
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(f"  pid {os.getpid()} failed after {time.time() - began:.1f} s: {error!r}\n")
-            raise
-        finally:
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(f"  pid {os.getpid()} ended after {time.time() - began:.1f} s\n")
-    else:
-        # `sop <n>` injects part n of the whole maintain SOP, so a tick never runs from memory of it.
-        project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
-        if len(sys.argv) < 3 or not sys.argv[2].isdigit():
-            return 0
-        parts = sop_parts(project)
-        number = int(sys.argv[2])
-        if number > len(parts):
-            return 0
-        # Claude Code runs an event's hooks in parallel, so the parts arrive in any order and each one names its place.
-        label = f"=== The maintain SOP, part {number} of {len(parts)}, read in part order ===\n\n"
-        context = parts[number - 1]
-        if number == 1:
-            missing = (f"TICK INPUT MISSING: the SOP is {len(parts)} parts and settings.json runs {SOP_PARTS}. Add hook "
-                       f"commands before any other step.\n\n" if len(parts) > SOP_PARTS else "")
-            # The language owner, 11-25: every tick is told to triage everything, since work another agent sent went
-            # into a brief without its own design.
-            context = (f"{missing}TRIAGE EVERYTHING: every arrival, a builder's report, a review, another agent's request "
-                       f"or proposed change and the language owner's feedback, enters intake and gets the maintainer's own "
-                       f"design, its precedent and its consistency check before it reaches a brief, an update or a reply. A precedent is "
-                       f"one whole system from precedents.md, copied, never a language that happens to have one feature, and every "
-                       f"design leaves the language one consistent whole with its principles and rules.\n\n"
-                       f"{context}")
-        context = f"{label}{context}"
-    json.dump({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}}, sys.stdout)
     return 0
-
-
-# Every file of the maintain Skill, in the order a tick follows them.
-SOP_FILES = ("SKILL.md", "BUILDERS.md", "TRIAGE.md", "PROPOSE.md", "SYNTAX-PROPOSAL.md", "AGENT-BRIEF.md", "SHIP.md")
-# Claude Code swaps a hook string over 10,000 characters for a file path and a 2,000-character preview, so the SOP goes
-# in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
-PART_LIMIT = 9_000
-SOP_PARTS = 7
-
-
-def sop_parts(project: str) -> list:
-    """The maintain SOP's files, whole and in order, cut at paragraph breaks into parts of at most PART_LIMIT."""
-    paragraphs = []
-    for name in SOP_FILES:
-        path = os.path.join(project, ".claude", "skills", "maintain", name)
-        try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
-        except OSError as error:
-            text = f"TICK INPUT MISSING: {path} could not be read: {error}."
-        if text.startswith("---\n"):
-            text = text.split("\n---\n", 1)[-1]
-        paragraphs += [f"=== .claude/skills/maintain/{name} ==="] + text.strip().split("\n\n")
-    parts, current = [], ""
-    for paragraph in paragraphs:
-        if current and len(current) + len(paragraph) + 2 > PART_LIMIT:
-            parts.append(current)
-            current = paragraph
-        else:
-            current = f"{current}\n\n{paragraph}" if current else paragraph
-    return parts + [current]
 
 
 if __name__ == "__main__":

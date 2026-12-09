@@ -3,7 +3,7 @@ import { defineRule } from '@cmodjs/rulebook'
 export default defineRule({
   description: "Don't turn off a pull request's auto-merge.",
   message:
-    'Every stack pull request keeps auto-merge, so the stack lands the moment its top run passes. A commit that fails a check or needs a measurement is reverted on top of the stack by its lane (SHIP.md).',
+    'Every stack pull request keeps auto-merge, so the stack lands the moment its top run passes. A commit that fails a check or needs a measurement is reverted on top of the stack by its lane (loop.md section 8).',
   files: ['@command'],
   create(context) {
     return {
