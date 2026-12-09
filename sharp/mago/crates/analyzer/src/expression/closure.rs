@@ -15,6 +15,7 @@ use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
+use crate::effects::check::report_escaping_functions;
 use crate::error::AnalysisError;
 use crate::statement::function_like::FunctionLikeBody;
 use crate::statement::function_like::analyze_function_like;
@@ -201,6 +202,15 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
             FunctionLikeBody::Statements(self.body.statements.as_slice(), self.body.span()),
             inferred_parameter_types.clone(),
         )?;
+        if context.dialect.is_sharp() {
+            report_escaping_functions(
+                context,
+                artifacts,
+                function_metadata,
+                &self.parameter_list,
+                FunctionLikeBody::Statements(self.body.statements.as_slice(), self.body.span()),
+            );
+        }
 
         let has_returned = inner_block_context.flags.has_returned();
         merge_captured_references(context, block_context, inner_block_context);
