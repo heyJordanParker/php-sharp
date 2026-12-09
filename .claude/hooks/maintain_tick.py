@@ -12,11 +12,30 @@ import time
 TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
+# What only the Studio runs: the frozen project's counts and the profiler in its image.
+STUDIO_ONLY = r"benchmark/speed\.php|PHPSharpScratch/frozen|valgrind|callgrind|mac-studio"
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
 # process: on 12-01 a heap run and an fs_usage trace each held a lane about an hour under the old 30 (retro, 06:2xZ).
 RUN_LIMIT = 15
+
+
+def comments_of(issue: str) -> list:
+    # REST, whose limit no Monitor spends: on 12-09 at 14:19Z the builders' watches spent the GraphQL limit.
+    pages = subprocess.run(["gh", "api", "--paginate", "--slurp",
+                            f"repos/heyJordanParker/php-sharp/issues/{issue}/comments?per_page=100"],
+                           capture_output=True, text=True, timeout=60)
+    return [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
+            for page in json.loads(pages.stdout or "[]") for comment in page]
+
+
+def needs_studio(line: str) -> bool:
+    """Whether a lane's next brief, its issue's newest comment, holds work only the Studio runs, which the gate's
+    `require_work` refuses to dispatch while studio.down stands."""
+    issue = re.search(r"next: #(\d+)@", line)
+    newest = comments_of(issue.group(1))[-1:] if issue else []
+    return bool(newest and re.search(STUDIO_ONLY, newest[0]["body"]))
 
 
 def waits_on_its_run(log):
@@ -345,7 +364,11 @@ def lanes():
         # Every build runs on the Studio, so while it refuses ssh no batch moves a lane, and an idle lane is the
         # outage's, which STUDIO in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
         # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes studio.down when ssh first fails.
-        waits = os.path.exists(STUDIO_DOWN)
+        # Only a lane whose next brief needs the Studio waits on it: excusing every lane let three idle about 700
+        # lane-minutes from 06:30Z to 13:30Z on 12-09 while CI could build #2154's approved design (retro 13:2xZ, finding
+        # 1), and the gate refuses exactly those dispatches, so the two hooks never demand and refuse one dispatch
+        # (finding 2).
+        waits = os.path.exists(STUDIO_DOWN) and not done and not running and needs_studio(line)
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running
                                                                          else ", waits on the Studio" if waits else ""))
         if idle >= IDLE and not done and not running and not waits:
@@ -901,14 +924,6 @@ def main():
         # the maintainer (retro 12-08 17:3xZ, finding 2).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
             nexts = re.findall(r"^- (\w+): [^\n]*?\| now: ([^|\n]*)\|[^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
-
-        def comments_of(issue: str) -> list:
-            # REST, whose limit no Monitor spends: on 12-09 at 14:19Z the builders' watches spent the GraphQL limit.
-            pages = subprocess.run(["gh", "api", "--paginate", "--slurp",
-                                    f"repos/heyJordanParker/php-sharp/issues/{issue}/comments?per_page=100"],
-                                   capture_output=True, text=True, timeout=60)
-            return [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
-                    for page in json.loads(pages.stdout or "[]") for comment in page]
 
         unposted = []
         # A lane's first next item is a brief still waiting for it: the issue's newest comment, posted at its stamp. A lane

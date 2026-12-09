@@ -41,8 +41,9 @@ UPDATES = 2
 RESEARCH = 3
 # monitor.sh writes it when `ssh mac-studio` first fails and deletes it once ssh answers.
 STUDIO_DOWN = INTAKE.parent / "studio.down"
-# What only the Studio runs: the frozen project's counts and the profiler in its image.
-STUDIO_ONLY = r"benchmark/speed\.php|PHPSharpScratch/frozen|valgrind|callgrind|mac-studio"
+# The Stop hook excuses a lane waiting on the Studio for the same briefs this gate holds, from one pattern.
+sys.path.insert(0, str(Path(__file__).parent))
+STUDIO_ONLY = __import__("maintain_tick").STUDIO_ONLY
 
 
 class Refused(Exception):
