@@ -68,6 +68,31 @@ class BriefCriteria(unittest.TestCase):
         self.assertIn("which no command of this session searched or ran", refused)
 
 
+class StudioOutage(unittest.TestCase):
+    def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):
+        # 12-09: every idle lane was excused through the outage while CI could build #2154, and when none was, the Stop
+        # hook held lanes whose dispatch the gate refused, for 4 h (retro 13:2xZ, findings 1 and 2).
+        sys.path.insert(0, str(GATE.parent))
+        import maintain_tick
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        with tempfile.NamedTemporaryFile() as down:
+            gate["STUDIO_DOWN"] = Path(down.name)
+            for body, waits in ((f"{LINE}\n\n## Agent Brief\n\n- [ ] `benchmark/speed.php` prints every count", True),
+                                (f"{LINE}\n\n## Agent Brief\n\n- [ ] the phpt test passes", False)):
+                newest = [{"createdAt": "2026-12-09T15:12:00Z", "body": body}]
+                maintain_tick.comments_of = lambda issue: newest
+                gate["issue_of"] = lambda issue: {"comments": newest}
+                self.assertEqual(maintain_tick.needs_studio("- laws: agent a php-sharp-builder | next: #1@15:12"), waits)
+                refused = False
+                try:
+                    gate["require_work"]("1", "15:12")
+                except gate["Refused"]:
+                    refused = True
+                self.assertEqual(refused, waits)
+
+
 class Dispatches(unittest.TestCase):
     def context(self, skill: str, args: str) -> str:
         event = {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": skill, "args": args},
