@@ -306,19 +306,18 @@ def require_ran_reads(event: dict, added: str, kept: str) -> None:
 
 
 def session_results(event: dict, last: int = 600) -> list:
-    """This session's last tool results, oldest first, from cmod's index: `cmod sessions read messages` gives each with
-    its time, tool name, input and error flag in about 0.3 s, where a raw read of a 767,429-line transcript took 20 s
-    and found no times on its tool calls (12-05). The rules forbid reading ~/.claude/projects transcripts directly."""
+    """This session's last Bash, Edit and Write calls, oldest first, each with its time, tool name, input and error flag,
+    from the record tool_record.py appends after each call. cmod's index of the transcript hung past 30 s on 12-09, and
+    the rules forbid reading ~/.claude/projects transcripts directly."""
     session = event.get("session_id", "")
     if not session:
         return []
-    read = subprocess.run(["cmod", "sessions", "read", "messages", session, "--last", str(last), "--json"],
-                          capture_output=True, text=True, timeout=30)
     try:
-        messages = json.loads(read.stdout or "[]")
-    except ValueError:
+        with open(Path.home() / ".local/state/php-sharp/tool-calls" / f"{session}.jsonl", encoding="utf-8") as fh:
+            lines = fh.readlines()[-last:]
+    except OSError:
         return []
-    return [message for message in messages if message.get("type") == "toolResult"]
+    return [json.loads(line) for line in lines if line.strip()]
 
 
 def commands_since_intake_edit(event: dict) -> list:
