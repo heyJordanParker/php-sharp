@@ -6049,8 +6049,18 @@ static zend_class_entry *sharp_class_value_carried_class(const zend_string *valu
 	return ce;
 }
 
+/* The class the string `value` names, as sharp_class_value_carried_class gives it. A class value the tables know holds
+ * type arguments, so its text names no class and its class-entry cache holds none: a string whose cache holds a class is
+ * a plain class's value, found before either table is searched, since it is in neither. */
 static zend_class_entry *sharp_class_value_class(const zend_string *value)
 {
+	if (ZSTR_HAS_CE_CACHE(value)) {
+		zend_class_entry *cached = ZSTR_GET_CE_CACHE(value);
+		if (cached) {
+			return cached;
+		}
+	}
+
 	return sharp_class_value_carried_class(value, sharp_class_value_type(value));
 }
 
