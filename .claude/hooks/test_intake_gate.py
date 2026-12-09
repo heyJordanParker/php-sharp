@@ -68,5 +68,24 @@ class BriefCriteria(unittest.TestCase):
         self.assertIn("which no command of this session searched or ran", refused)
 
 
+class Dispatches(unittest.TestCase):
+    def context(self, skill: str, args: str) -> str:
+        event = {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": skill, "args": args},
+                 "tool_response": "already loaded"}
+        out = subprocess.run([sys.executable, str(GATE.with_name("maintain_tick.py")), "dispatched"],
+                             input=json.dumps(event), capture_output=True, text=True, timeout=60).stdout
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+
+    def test_an_implement_call_that_answers_already_loaded_gets_each_issues_read(self):
+        # 12-09 11:18Z: the laws builder read "already loaded" as the whole answer and never read #2126's brief (retro
+        # 13:2xZ, finding 5).
+        told = self.context("implement", "#2126@15:12 #1935@15:16")
+        self.assertIn("`gh issue view 2126 --repo heyJordanParker/php-sharp --comments`, whose newest comment is from 15:12", told)
+        self.assertIn("`gh issue view 1935 --repo heyJordanParker/php-sharp --comments`, whose newest comment is from 15:16", told)
+
+    def test_another_skill_call_gets_nothing(self):
+        self.assertEqual(self.context("tdd", "#2126@15:12"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
