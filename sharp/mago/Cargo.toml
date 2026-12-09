@@ -252,7 +252,7 @@ walkdir = "2"
 globset = "0.4"
 rayon = "1.10.0"
 dhat = "0.3"
-rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "include-exclude"] }
+rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "include-exclude", "debug-embed"] }
 bincode = { version = "2.0.1", features = ["serde"] }
 libc = "0.2.175"
 ryu = "1.0"
@@ -467,6 +467,7 @@ debug = 'line-tables-only'
 # the shards by 53.5, so it stays at 0.
 [profile.dev.package."*"]
 opt-level = 1
+debug-assertions = false
 
 [profile.dev.package.mago-codex]
 opt-level = 1
