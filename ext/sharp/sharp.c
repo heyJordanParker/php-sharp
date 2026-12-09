@@ -11994,6 +11994,14 @@ bool sharp_type_list_holds(const sharp_type *list, zval *value, bool binds)
 	const sharp_type *holding = sharp_type_holding(type, value);
 	/* A string a `Class<T>` test binds is the class value typeof gives the type it names, spec section 25. */
 	if (Z_TYPE_P(value) == IS_STRING && holding->kind == SHARP_TYPE_NAMED && holding->built_in == SHARP_BUILT_IN_CLASS) {
+		/* A string whose class-entry cache holds a class is a plain class's value, as sharp_class_value_class reads it, and
+		 * its class value is the class's name, so one that is the name byte for byte is already what the bind writes. */
+		if (ZSTR_HAS_CE_CACHE(Z_STR_P(value))) {
+			zend_class_entry *cached = ZSTR_GET_CE_CACHE(Z_STR_P(value));
+			if (cached && zend_string_equals(cached->name, Z_STR_P(value))) {
+				return true;
+			}
+		}
 		const sharp_type *named = sharp_class_value_of(Z_STR_P(value));
 		if (!named) {
 			return false;
