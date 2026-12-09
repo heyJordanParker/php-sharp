@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -9,6 +10,10 @@ import sys
 import traceback
 from pathlib import Path
 
+# The checkout a session works in. The hooks run from `worktrees/live`, a worktree the tick keeps at origin/master, so
+# a hook fix runs the moment it merges, while the main checkout's master lags origin by thousands of commits and no
+# agent may reset it (retro 12-08 22:30Z finding 2). Claude Code sets CLAUDE_PROJECT_DIR to that main checkout.
+PROJECT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2]).resolve()
 INTAKE = Path.home() / ".claude/orchestrate/php-sharp/intake.md"
 STATE = INTAKE.parent / "state.md"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
@@ -360,7 +365,7 @@ def main(event: dict) -> None:
     # A file goes in the repository, its ignored `docs/agents/<YYYYMMDD>-<slug>/` holding a task's probes and
     # downloads, or the loop's own folder: the language owner, 12-07, "please stop using random garbage folders on my
     # machine", after 2.5 GB of briefs, probes and downloads piled up in ~/maint-scratch.
-    places = (Path(__file__).resolve().parents[2], INTAKE.parent)
+    places = (PROJECT, INTAKE.parent)
     if path and not any(Path(path).resolve().is_relative_to(place) for place in places):
         deny(f"{path} is outside the repository and ~/.claude/orchestrate/php-sharp. Post a brief or comment from "
              "stdin (`gh issue comment <n> --body-file -`), write a design in proposals/, and put a probe or download "
@@ -387,7 +392,7 @@ def main(event: dict) -> None:
     command = event.get("tool_input", {}).get("command", "")
     # Filing an issue waits on an idle lane too: on 12-08 the speed lane sat idle 16 minutes while three issues were
     # filed (retro 10:34Z, finding 2).
-    if ("/.claude/" in path and Path(path).resolve().is_relative_to(Path(__file__).resolve().parents[2])) \
+    if ("/.claude/" in path and Path(path).resolve().is_relative_to(PROJECT)) \
             or re.search(r"\bgh issue create\b", command):
         listed = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "lanes"],
                                 capture_output=True, text=True, timeout=30).stdout
