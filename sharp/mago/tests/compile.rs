@@ -3244,9 +3244,10 @@ fn compile_keeps_the_generation_a_process_holds_and_deletes_it_once_let_go() {
 }
 
 /// A file a write that never finished left in the `.sharp` folder's store, as a compile killed while it writes leaves
-/// its temporary file, is no object: the next compile deletes it and compiles.
+/// its temporary file, is no object, so the next compile reads past it and compiles, and the file stays until the store
+/// passes Git's `gc.auto`, as `git gc --auto` leaves it.
 #[test]
-fn compile_deletes_a_file_an_unfinished_write_left_in_the_store() {
+fn compile_succeeds_beside_a_file_an_unfinished_write_left_in_the_store() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
@@ -3256,7 +3257,7 @@ fn compile_deletes_a_file_an_unfinished_write_left_in_the_store() {
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
 
-    assert!(!leftover.exists(), "the compile deletes the file");
+    assert!(leftover.exists(), "the file stays until the store passes Git's gc.auto");
 }
 
 /// A compile publishes its generation under a new number and replaces no name a reader may be reading, so a process on

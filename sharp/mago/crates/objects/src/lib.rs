@@ -213,6 +213,10 @@ impl Tree {
 /// How many loose objects a store holds before [`Objects::collect`] packs them, as Git's `gc.auto` sets it.
 const GC_AUTO: usize = 6700;
 
+/// The fan-out folder whose entries estimate how many loose objects a store holds, as `git gc --auto` counts the
+/// objects of `objects/17` and multiplies them by the 256 folders.
+const GC_AUTO_SAMPLE: &str = "17";
+
 /// How many packs a store holds before [`Objects::collect`] packs them into one, as Git's `gc.autoPackLimit` sets it.
 const GC_AUTO_PACK_LIMIT: usize = 50;
 
@@ -499,15 +503,20 @@ impl Objects {
         self.folder.join(&hex[..2]).join(&hex[2..])
     }
 
-    /// Deletes each loose object no tree of `roots` reaches, and each file a write left behind, as `git prune` does,
-    /// and once more loose objects than Git's `gc.auto` remain, or more packs than its `gc.autoPackLimit`, packs every
-    /// object the roots reach into one pack and deletes the loose objects and the other packs, as `git gc --auto`
-    /// repacks, while nothing else writes to the store. Gives how many files it deleted.
+    /// Does nothing while the store holds no more loose objects than Git's `gc.auto`, estimated from the one fan-out
+    /// folder [`GC_AUTO_SAMPLE`] as `git gc --auto` estimates them, and no more packs than its `gc.autoPackLimit`, so an
+    /// object no root reaches stays until then. Over them, deletes each loose object no tree of `roots` reaches, and each
+    /// file a write left behind, and once more loose objects than `gc.auto` remain, or more packs than
+    /// `gc.autoPackLimit`, packs every object the roots reach into one pack and deletes the loose objects and the other
+    /// packs, as `git gc --auto` repacks, while nothing else writes to the store. Gives how many files it deleted.
     ///
     /// # Errors
     ///
     /// Returns the error of reading an object, or of listing, writing or deleting a file.
     pub fn collect(&self, roots: &[ObjectId]) -> io::Result<usize> {
+        if !self.over_gc_auto()? {
+            return Ok(0);
+        }
         let reached = self.reached(roots)?;
         let (mut deleted, loose) = self.sweep(&reached)?;
         if loose > GC_AUTO || self.packs()?.len() > GC_AUTO_PACK_LIMIT {
@@ -515,6 +524,24 @@ impl Objects {
         }
 
         Ok(deleted)
+    }
+
+    /// Whether the store holds more loose objects than Git's `gc.auto`, as the entries of the fan-out folder
+    /// [`GC_AUTO_SAMPLE`] estimate them, or more packs than its `gc.autoPackLimit`.
+    fn over_gc_auto(&self) -> io::Result<bool> {
+        let mut sampled = 0;
+        match fs::read_dir(self.folder.join(GC_AUTO_SAMPLE)) {
+            Ok(entries) => {
+                for entry in entries {
+                    entry?;
+                    sampled += 1;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        Ok(sampled > GC_AUTO.div_ceil(256) || self.packs()?.len() > GC_AUTO_PACK_LIMIT)
     }
 
     /// Each object the trees `roots` reach, themselves included.
@@ -906,31 +933,25 @@ mod tests {
     }
 
     #[test]
-    fn a_collection_deletes_each_object_no_root_reaches() {
+    fn a_collection_under_git_s_gc_auto_reads_no_tree_and_deletes_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
         let kept = objects.write_blob(b"kept").unwrap();
-        let nested = objects.write_blob(b"nested").unwrap();
         let gone = objects.write_blob(b"gone").unwrap();
-        let mut inner = Tree::new();
-        inner.insert("nested", Kind::Blob, nested);
-        let inner_id = objects.write_tree(&inner).unwrap();
         let mut root = Tree::new();
         root.insert("kept", Kind::Blob, kept);
-        root.insert("inner", Kind::Tree, inner_id);
         let root_id = objects.write_tree(&root).unwrap();
-        fs::write(objects.folder().join(format!("{TEMPORARY_PREFIX}1_1")), b"left").unwrap();
+        fs::remove_file(objects.path(root_id)).unwrap();
+        let temporary = objects.folder().join(format!("{TEMPORARY_PREFIX}1_1"));
+        fs::write(&temporary, b"left").unwrap();
 
         let deleted = objects.collect(&[root_id]).unwrap();
 
-        assert_eq!(deleted, 2);
-        objects.read_blob(gone).unwrap_err();
-        for id in [kept, nested] {
+        assert_eq!(deleted, 0);
+        for id in [kept, gone] {
             objects.read_blob(id).unwrap();
         }
-        for id in [inner_id, root_id] {
-            objects.read_tree(id).unwrap();
-        }
+        assert!(temporary.exists());
     }
 
     #[test]
@@ -938,11 +959,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
         let mut tree = Tree::new();
-        for number in 0..=GC_AUTO {
+        let mut number = 0;
+        let sampled = || fs::read_dir(objects.folder().join(GC_AUTO_SAMPLE)).map_or(0, Iterator::count);
+        while number <= GC_AUTO || sampled() <= GC_AUTO.div_ceil(256) {
             tree.insert(number.to_string(), Kind::Blob, objects.write_blob(number.to_string().as_bytes()).unwrap());
+            number += 1;
         }
         let root = objects.write_tree(&tree).unwrap();
         let gone = objects.write_blob(b"gone").unwrap();
+        fs::write(objects.folder().join(format!("{TEMPORARY_PREFIX}1_1")), b"left").unwrap();
 
         objects.collect(&[root]).unwrap();
 
