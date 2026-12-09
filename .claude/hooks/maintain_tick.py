@@ -11,6 +11,7 @@ import time
 
 TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
+STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
@@ -310,8 +311,13 @@ def lanes():
         if tail and '"isApiErrorMessage":true' in tail[-1]:
             running = False
             stalled.append(f"{lane} stopped on an API error {idle} min ago")
-        rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
-        if idle >= IDLE and not done and not running:
+        # Every build runs on the Studio, so while it refuses ssh no batch moves a lane, and an idle lane is the
+        # outage's, which STUDIO in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
+        # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes studio.down when ssh first fails.
+        waits = os.path.exists(STUDIO_DOWN)
+        rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running
+                                                                         else ", waits on the Studio" if waits else ""))
+        if idle >= IDLE and not done and not running and not waits:
             stalled.append(f"{lane} idle {idle} min")
         # Every loop ends within 5 minutes and a full build within 15, so a lane whose run is "going" past RUN_LIMIT
         # waits on a hung process: a trace that ignored SIGINT held the CI lane 128 minutes and the speed lane 49,
@@ -365,6 +371,10 @@ def lanes():
     if studio is not None and studio < 60:
         stalled.append(f"disk {studio} GB free on the Studio, no build starts: SKILL.md step 3")
     stalled += unrunnable_steps()
+    if os.path.exists(STUDIO_DOWN):
+        with open(STUDIO_DOWN, encoding="utf-8") as fh:
+            stalled.append(f"the Studio refuses ssh since {fh.read().strip()}, so no lane can build: restore it (SKILL.md "
+                           "section 3: a machine that is down is the maintainer's to clear)")
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
     return "\n".join([head, *rows, act])
