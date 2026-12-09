@@ -660,7 +660,8 @@ function build_files(array $block, int $index, array $read, array $blank): array
     // keeps what it writes there, as the first part, with the type the file's name names, and only its setup's other
     // types move.
     $parts = $language === 'sharp' ? split_types($file, $path === null ? null : basename($path, '.sharp')) : [$file];
-    $last = $path === null ? array_key_last($parts) : 0;
+    $declaring = array_keys(array_filter($parts, static fn (array $part): bool => declared_names(implode("\n", array_column($part, 0)) . "\n", $language) !== []));
+    $last = $path === null ? ($declaring === [] ? array_key_last($parts) : array_key_last($declaring)) : 0;
     $files = [];
     foreach ($parts as $k => $part) {
         $contents = implode("\n", array_column($part, 0)) . "\n";
@@ -683,7 +684,10 @@ function build_files(array $block, int $index, array $read, array $blank): array
 
 /**
  * Splits a PHP# file's lines into one file per type it declares, each led by the file's `namespace` and `import` lines.
- * What is no type, such as an `extern` line or a `module` block, stays with the first type. A line with no code goes
+ * What is no type, such as an `extern` line, stays with the first type. A `module` block of a block that names no file
+ * goes into a part of its own, led by the file's `namespace` and `import` lines, as the language requires a module in
+ * its folder's `Module.sharp`. A block that names a file keeps its module as written, since the language declares a module
+ * in `Module.<Environment>.sharp` and in a test file too. A line with no code goes
  * with the construct after it, as a type's doc comment does. With `$named`, the name of a block's named file, the file
  * keeps every type the block writes a line of, as written, so `one-type-per-file` still shows its error, and the type
  * its name names, as `CheckoutTest` in `CheckoutTest.sharp`, and only each other type the setup alone declares gets a
@@ -712,6 +716,7 @@ function split_types(array $file, ?string $named): array
     $head = [];
     $kept = 0;
     $moved = [];
+    $modules = [];
     $first = [];
     foreach ($constructs as $start => $indexes) {
         $lines = array_map(static fn (int $i): array => $file[$i], $indexes);
@@ -734,15 +739,18 @@ function split_types(array $file, ?string $named): array
             } else {
                 $moved[] = $lines;
             }
+        } elseif ($named === null && preg_match('~^module\b~', $declaration)) {
+            $modules[] = $lines;
         } else {
             array_push($first, ...$lines);
         }
     }
-    if ($moved === []) {
+    if ($moved === [] && $modules === []) {
         return [$file];
     }
+    $parts = array_map(static fn (array $lines): array => [...$head, ...$lines], [...$moved, ...$modules]);
 
-    return [[...$head, ...$first], ...array_map(static fn (array $lines): array => [...$head, ...$lines], $moved)];
+    return $first === [] ? $parts : [[...$head, ...$first], ...$parts];
 }
 
 /** The number a run records for line $line of block $block. */
@@ -1000,7 +1008,7 @@ function variant_files(array $example, array $reads, array $variant): array
                 $file['path'] = 'entry' . ($entry++ ?: '') . '.php';
             } elseif ($file['path'] === null) {
                 $namespace = preg_match('~^namespace ([\w.\\\\]+)~m', $file['contents'], $m) ? preg_split('~[.\\\\]~', $m[1]) : [];
-                $name = $file['names'] === [] ? 'Example' : substr(strrchr('\\' . $file['names'][0], '\\'), 1);
+                $name = $file['names'] === [] ? (preg_match('~^module\b~m', $file['contents']) ? 'Module' : 'Example') : substr(strrchr('\\' . $file['names'][0], '\\'), 1);
                 if (($namespace[0] ?? '') === 'App') {
                     $namespace[0] = 'app';
                 }
