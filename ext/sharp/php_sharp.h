@@ -275,14 +275,15 @@ const sharp_type *sharp_type_list(const char *text, size_t length);
 uint32_t sharp_type_list_names(const char *text, size_t length);
 
 /* The interned type argument list `text` spells once each `$i` in it is `object`'s type argument i, for code written in
- * class `scope`, and each `#i` is member i of `method`, the type arguments of the method the code runs in, or
+ * class `scope`, of function `func` when the code is a function's, as sharp_type_scope reads them, and each `#i` is
+ * member i of `method`, the type arguments of the method the code runs in, or
  * SHARP_TYPE_UNRESOLVED when `unresolved` holds. The four pointers at `cache` keep the last list it spelled for
  * `object`'s class and type arguments and for `method`, and the request keeps every list it spelled. `object` is NULL for code that runs without this, which never
  * names a `$i`, and only a text that names one reads `object`'s type arguments, which initializes a lazy proxy. NULL
  * when `object` is not of class `scope`, `text` names a `#i` while `method` is NULL and `unresolved` does not hold, or
  * `text` names an index the arguments have no member at. */
 const sharp_type *sharp_type_list_of_frame(const zval *text, zend_object *object, const sharp_type *method,
-	bool unresolved, const zend_class_entry *scope, void **cache);
+	bool unresolved, const zend_class_entry *scope, const zend_function *func, void **cache);
 
 /* The class whose type parameters the `$i` of code `scope` holds count, of `func` when the code is a function's. A
  * method a class took from a trait is the trait's code, whose op array it shares. The trait of a PHP# interface's
