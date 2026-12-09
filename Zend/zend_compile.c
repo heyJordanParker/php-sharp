@@ -5778,7 +5778,15 @@ static void zend_compile_sharp_is_type(znode *result, zend_ast *ast)
 		&& !is_this_fetch(value_ast->child[0])
 		&& zend_try_compile_cv(&value_node, value_ast->child[0], BP_VAR_W) == SUCCESS;
 
-	if (binds) {
+	zend_ast *source_ast = binds ? value_ast->child[1] : NULL;
+	bool binds_itself = source_ast && source_ast->kind == ZEND_AST_VAR
+		&& source_ast->child[0]->kind == ZEND_AST_ZVAL && Z_TYPE_P(zend_ast_get_zval(source_ast->child[0])) == IS_STRING
+		&& value_ast->child[0]->child[0]->kind == ZEND_AST_ZVAL
+		&& zend_string_equals(zend_ast_get_str(source_ast->child[0]), zend_ast_get_str(value_ast->child[0]->child[0]));
+
+	if (binds_itself) {
+		/* A test that binds a variable to itself has no assignment to run: the local already holds the value. */
+	} else if (binds) {
 		znode assigned;
 		zend_compile_expr(&assigned, value_ast);
 		zend_do_free(&assigned);
