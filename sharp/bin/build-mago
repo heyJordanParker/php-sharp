@@ -65,7 +65,13 @@ target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/m
 # them when the run ends, whatever its result: a success, an error or a signal. A shell that a signal ends runs no EXIT
 # trap, so each signal that ends a run, `timeout`'s TERM among them, exits it instead.
 temporaries=()
-trap 'rm -rf -- ${temporaries[@]+"${temporaries[@]}"}' EXIT
+package_seconds=0 package_cpu=0 package_count=0
+package_notice() {
+  if ((package_count > 0)); then
+    printf '::notice title=package build::seconds=%d cpu_seconds=%d packages=%d\n' "$package_seconds" "$package_cpu" "$package_count"
+  fi
+}
+trap 'rm -rf -- ${temporaries[@]+"${temporaries[@]}"}; package_notice' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -82,10 +88,12 @@ package_status() {
 }
 
 # A prebuilt package is built once per key, as a bottle is, so its build and its pour test are no cost of the run that
-# makes them: sharp/bin/check ci-cost leaves out the seconds of each notice below (#2199). package_clock reads the wall
+# makes them: sharp/bin/check ci-cost leaves out the seconds of the notice below (#2199). package_clock reads the wall
 # seconds of this run and the CPU seconds of its finished children, as bash's `times` prints them, in this shell, since a
-# command substitution's subshell has no children yet. package_build_notice prints the wall and CPU seconds since a
-# clock it was given, for the package it names.
+# command substitution's subshell has no children yet. package_build_notice adds the wall and CPU seconds since a clock
+# it was given to the run's totals and prints them with the package's name as plain text, and the EXIT trap prints the
+# totals as the one notice of the run, since GitHub keeps 10 notice annotations a step and a run that builds 64 packages
+# printed 66, so ci-cost read only the first 10 (run 48294689676).
 package_times="${TMPDIR:-/tmp}/package-clock.$$"
 temporaries+=("$package_times")
 package_clock() {
@@ -95,10 +103,14 @@ package_clock() {
     "$package_times")"
 }
 package_build_notice() {
-  local name=$1 wall=$2 cpu=$3
+  local name=$1 wall=$2 cpu=$3 seconds cpu_seconds
   package_clock
-  awk -v name="$name" -v seconds=$((clock_wall - wall)) -v cpu="$cpu" -v now="$clock_cpu" \
-    'BEGIN { printf "::notice title=package build::seconds=%d cpu_seconds=%.0f package=%s\n", seconds, now - cpu, name }'
+  seconds=$((clock_wall - wall))
+  cpu_seconds="$(awk -v cpu="$cpu" -v now="$clock_cpu" 'BEGIN { printf "%.0f", now - cpu }')"
+  package_seconds=$((package_seconds + seconds))
+  package_cpu=$((package_cpu + cpu_seconds))
+  package_count=$((package_count + 1))
+  echo "package build: seconds=$seconds cpu_seconds=$cpu_seconds package=$name"
 }
 
 # Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
@@ -562,15 +574,18 @@ build_engine() {
   # the engine's Makefile writes, read from it as the folders are: Zend/zend_vm_execute.h, Zend/zend_vm_opcodes.c and
   # main/debug_gdb_scripts.c today. Git writes each before its generator in a fresh checkout, so make writes it again in a
   # clean copy and compiles the objects that read it again, where the package's install sets its time after the
-  # generator's. Its recipe hashes the folder, the inputs of the rules that write its files, as scripts/gdb/*.py and
-  # .gdbinit are for main's, and the versions of bison and re2c the engine's build finds, and every objects recipe hashes
-  # every generated recipe, so a change to a generator's input names every folder's objects anew. It hashes
+  # generator's. Every file a package holds names this checkout's folder as @@ROOT@@, which its install writes back as
+  # the folder it installs into, as a library package does its install folder, since make reads the absolute paths a .dep
+  # file names, and a checkout at another path found no such prerequisite. Its recipe hashes the folder, the inputs of the
+  # rules that write its files, as scripts/gdb/*.py and .gdbinit are for main's, and the versions of bison and re2c the
+  # engine's build finds, and every objects recipe hashes every generated recipe, so a change to a generator's input
+  # names every folder's objects anew. It hashes
   # objects_format, which says how this script packs and installs them, in place of the script, so an edit that changes
   # neither leaves the names as they are: 7 of the 30 merges before #2138 edited the script alone, and each made the next
   # build compile every object. Raise it whenever what a package holds or how it is installed changes. A raise that is
   # forgotten fails the staging run, since the clean copy publish_packages builds installs each package and compiles the
   # first object it still lacks (#2138). A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built.
-  objects_format=4
+  objects_format=5
   upstream_folders=()
   while IFS= read -r folder; do
     [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
@@ -640,6 +655,16 @@ build_engine() {
       exit 1
     fi
   done
+  # Writes @@ROOT@@ for this checkout's folder in each text file of the folder $1, the way pack_library writes @@PREFIX@@,
+  # and writes it back as this checkout's folder. perl edits each file in place on both platforms.
+  relocate_out() {
+    # shellcheck disable=SC2016 # The program is perl's own, whose $ENV the shell must not expand.
+    (grep -rlIF --null -- "$root" "$1" || true) | ROOT="$root" xargs -0 -r perl -pi -e 's#\Q$ENV{ROOT}\E#\@\@ROOT\@\@#g'
+  }
+  relocate_in() {
+    # shellcheck disable=SC2016 # The program is perl's own, whose $ENV the shell must not expand.
+    (grep -rlIF --null -- @@ROOT@@ "$1" || true) | ROOT="$root" xargs -0 -r perl -pi -e 's#\@\@ROOT\@\@#$ENV{ROOT}#g'
+  }
   if [[ ! -f $upstream_marker ]]; then
     local recipe system found='' generator_versions folder_targets folder_inputs input kind noun
     if [[ "$(uname -s)" == Darwin ]]; then
@@ -740,6 +765,7 @@ build_engine() {
         rm -rf "$stage"
         mkdir -p "$stage"
         tar -xzf "$file" -C "$stage"
+        relocate_in "$stage"
         if [[ $kind == g* ]]; then
           (cd "$stage/source" && tar -cf - .) | tar -xf - -C "$root"
           (cd "$stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
@@ -852,6 +878,7 @@ build_engine() {
         done
       } | LC_ALL=C sort -z -u) > "$list"
       [[ ! -s $list ]] || (cd "$root" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/source"
+      relocate_out "$stage"
       tar -czf "${generated_files[index]}.part.$$" -C "$stage" .
       rm -rf "$stage"
       mv "${generated_files[index]}.part.$$" "${generated_files[index]}"
@@ -871,6 +898,7 @@ build_engine() {
         (cd "$engine" && find "$folder" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0) > "$list"
         [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/engine"
       fi
+      relocate_out "$stage"
       tar -czf "${upstream_files[index]}.part.$$" -C "$stage" .
       rm -rf "$stage"
       mv "${upstream_files[index]}.part.$$" "${upstream_files[index]}"
