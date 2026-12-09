@@ -754,10 +754,17 @@ build_engine() {
   local started_wall started_cpu
   if ((${#missing[@]})); then
     # The objects of every folder with no package build first, inside the clock of the package build notice, since a
-    # package is built once per key and its compile is no cost of the run that makes it. The make below compiles what no
-    # package holds, ext/sharp and the links among it, outside every clock.
+    # package is built once per key and its compile is no cost of the run that makes it. A debug engine's CLI, phpdbg
+    # and shared extension objects join the list, which the make below compiles otherwise. The make below compiles what
+    # no package holds, ext/sharp and the links among it, outside every clock.
+    candidates=("${linked[@]}" "${cli_objects[@]}")
+    if $debug; then
+      # shellcheck disable=SC2016 # The variables are make's, which make expands.
+      read -r -a debug_objects <<< "$(make -s -C "$engine" -f Makefile -f - print-debug-objects <<< 'print-debug-objects: ; @echo $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS) $(PHP_PHPDBG_OBJS) $(foreach variable,$(filter shared_objects_%,$(.VARIABLES)),$($(variable)))')"
+      candidates+=("${debug_objects[@]}")
+    fi
     local -a first=()
-    for object in "${linked[@]}" "${cli_objects[@]}"; do
+    for object in "${candidates[@]}"; do
       for index in "${missing[@]}"; do
         if [[ $object == "${upstream_folders[index]}"/* ]]; then
           first+=("$object")
@@ -765,10 +772,12 @@ build_engine() {
         fi
       done
     done
-    package_clock
-    started_wall=$clock_wall started_cpu=$clock_cpu
-    "$record" "make upstream objects" -- make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${first[@]}" >/dev/null
-    package_build_notice objects "$started_wall" "$started_cpu"
+    if ((${#first[@]})); then
+      package_clock
+      started_wall=$clock_wall started_cpu=$clock_cpu
+      "$record" "make upstream objects" -- make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${first[@]}" >/dev/null
+      package_build_notice objects "$started_wall" "$started_cpu"
+    fi
   fi
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" \
