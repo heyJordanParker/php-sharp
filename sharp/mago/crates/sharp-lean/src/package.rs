@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use mago_codex::graph::strongly_connected_parts;
 use mago_database::error::DatabaseError;
@@ -37,7 +38,7 @@ const OPTIONS: &str = "set_option match.ignoreUnusedAlts true\n";
 
 /// Every declaration of every translation, indexed by its Lean name.
 pub(crate) struct Program<'program> {
-    translations: &'program [Translation],
+    translations: &'program [Arc<Translation>],
     declarations: HashMap<&'program str, (usize, &'program Declaration)>,
     /// The declarations in a cycle of uses that Lean cannot see end: a recursion that does not get smaller, of methods,
     /// or of types other than one type that holds itself, whose own translation refuses it unless it holds itself only
@@ -71,7 +72,7 @@ impl Problems {
 }
 
 impl<'program> Program<'program> {
-    pub(crate) fn new(translations: &'program [Translation]) -> Self {
+    pub(crate) fn new(translations: &'program [Arc<Translation>]) -> Self {
         let mut declarations = HashMap::default();
         for (index, translation) in translations.iter().enumerate() {
             for declaration in &translation.declarations {

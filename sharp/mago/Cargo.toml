@@ -201,7 +201,7 @@ sharp = { path = "../../ext/sharp" }
 tracing = { version = "0.1.40" }
 foldhash = "0.2"
 serde_json = { version = "1.0.138" }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 strum = { version = "0.28", features = ["derive"] }
 ordered-float = { version = "5.0", default-features = false }
 pretty_assertions = { version = "1.4.1" }
