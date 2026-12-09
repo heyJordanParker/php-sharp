@@ -8970,6 +8970,45 @@ public Routes group(string prefix, Function<void(HttpContext, Function<void(Http
 }
 ```
 
+The standard library's `Routes` maps a web app's routes this way, in its front's `main`:
+
+<!-- example routes-in-main: members in Front
+import Sharp.Net.HttpContext;
+import Sharp.Net.Routes;
+module
+{
+    singleton Authorize = Authorize;
+    singleton Orders = Orders;
+}
+public class Authorize
+{
+    public void check(HttpContext context, Function<void(HttpContext)> next) { next(context); }
+}
+public class Orders
+{
+    public void show(HttpContext context, OrderRoute route) { context.response.write("order"); }
+}
+public struct HealthRoute
+{
+    public HealthRoute() { }
+}
+public Front(private Authorize authorize, private Orders orders) { }
+-->
+```csharp
+public void main(HttpContext context)
+{
+    new Routes(context)
+        .group("/orders", this.authorize.check, (Routes orders) => orders
+            .get("/{id}", this.orders.show))
+        .get("/health", (HttpContext c, HealthRoute route) => c.response.write("ok"));
+}
+
+public struct OrderRoute
+{
+    public OrderRoute(public int id { get; }) { }
+}
+```
+
 <!-- example function-effects: statements in Carts<T>
 List<Cart> carts = [new Cart()];
 private PaymentGateway gateway = new StripeGateway();

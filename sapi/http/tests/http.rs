@@ -1382,6 +1382,51 @@ fn the_response_has_the_status_headers_and_body_the_request_set() {
     assert_eq!(coded.body, "coded");
 }
 
+/// php-http on the front controller that maps its routes with `Routes`.
+fn routed() -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Routed.sharp"));
+    Server::serving(front, &[])
+}
+
+#[test]
+fn a_route_s_value_reaches_its_handler_as_the_type_its_struct_names() {
+    let reply = routed().get("/orders/7", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "order 7"));
+}
+
+#[test]
+fn a_route_value_its_struct_can_not_read_answers_400() {
+    let reply = routed().get("/orders/x", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (400, ""));
+}
+
+#[test]
+fn a_path_no_route_matches_answers_404() {
+    let reply = routed().get("/nothing", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (404, ""));
+}
+
+#[test]
+fn a_path_matched_under_another_method_answers_405() {
+    let reply = routed().post("/health", "text/plain", b"");
+
+    assert_eq!((reply.status, reply.body.as_str()), (405, ""));
+}
+
+#[test]
+fn a_group_s_filter_runs_before_its_routes_and_can_stop_them() {
+    let server = routed();
+
+    let denied = server.get("/orders/denied", &[]);
+    let allowed = server.get("/orders/8", &[]);
+
+    assert_eq!((denied.status, denied.body.as_str()), (403, "denied"));
+    assert_eq!((allowed.status, allowed.body.as_str()), (200, "order 8"));
+}
+
 #[test]
 fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
     let server = Server::start();

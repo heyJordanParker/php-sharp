@@ -1,0 +1,18 @@
+namespace Served;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.Routes;
+
+// php-http's front controller that maps its routes with `Routes`, in sapi/http/tests.
+public class Routed
+{
+    public Routed(private Authorize authorize, private Orders orders) { }
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .group("/orders", this.authorize.check, (Routes orders) => orders
+                .get("/{id}", this.orders.show))
+            .get("/health", (HttpContext c, HealthRoute route) => c.response.write("ok"));
+    }
+}
