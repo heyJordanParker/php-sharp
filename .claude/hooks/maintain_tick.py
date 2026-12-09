@@ -1005,6 +1005,18 @@ def main():
     except ValueError:
         return 0
     hook = event.get("hook_event_name", "UserPromptSubmit")
+    if sys.argv[1:] == ["dispatched"]:
+        # A builder's Skill call answers "already loaded" when the skill is in its context, and on 12-09 11:18Z the laws
+        # builder took that as the whole answer and never read #2126's brief (retro 13:2xZ, finding 5). So each call of
+        # `implement` is followed by the reads its step 1 asks for, one per issue the dispatch names.
+        given = event.get("tool_input", {})
+        dispatched = re.findall(r"#(\d+)@(\d\d:\d\d)", given.get("args", "")) if given.get("skill") == "implement" else []
+        if dispatched:
+            reads = "; ".join(f"`gh issue view {issue} --repo heyJordanParker/php-sharp --comments`, whose newest "
+                              f"comment is from {at}" for issue, at in dispatched)
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext":
+                  f"This dispatch is new work, whatever the Skill call answered. Run /implement step 1 now: {reads}."}}))
+        return 0
     prompt = event.get("prompt", "").strip()
     tick = prompt == TICK or prompt.startswith(f"{TICK}\n")
     # A compaction drops the SOP from the context, so it goes in again whole right after one.
