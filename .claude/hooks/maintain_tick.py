@@ -108,6 +108,37 @@ def reviews():
     return f"REVIEW, ACT FIRST: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n\n" if waiting else ""
 
 
+def shipped_open():
+    """Each open issue whose pull request merged and that no lane line names: one titled build, test, ci or docs closes
+    at its merge, since no user runs it, and any other once a published release carries it. On 12-08 #2093 sat open
+    1.6 h after v0.13.200 shipped it (retro 23:0xZ, finding 8, the 17:3xZ retro's finding 7 again)."""
+    try:
+        merged = json.loads(subprocess.run(
+            ["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "merged", "--limit", "60", "--json",
+             "number,title,headRefName,mergedAt"], capture_output=True, text=True, timeout=20).stdout or "[]")
+        published = subprocess.run(["gh", "release", "view", "--repo", "heyJordanParker/php-sharp", "--json",
+                                    "publishedAt,tagName", "--jq", ".publishedAt + \" \" + .tagName"],
+                                   capture_output=True, text=True, timeout=20).stdout.split()
+        still = set(subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                    "--limit", "400", "--json", "number", "--jq", ".[].number"],
+                                   capture_output=True, text=True, timeout=20).stdout.split())
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"SHIPPED, ACT FIRST: the merged pull requests couldn't be read: {error}.\n\n"
+    lanes_text = "\n".join(line for line in open(STATE, encoding="utf-8") if line.startswith("- ")) if os.path.exists(STATE) else ""
+    ready = []
+    for pr in merged:
+        found = re.fullmatch(r"(?:issue|blocking)/(\d+)", pr["headRefName"])
+        if not found or found[1] not in still or re.search(rf"#{found[1]}\b", lanes_text):
+            continue
+        if re.match(r"(build|test|ci|docs)\b", pr["title"]):
+            ready.append(f"#{found[1]} (PR #{pr['number']}, {pr['title'].split(':')[0]}, merged {pr['mergedAt'][5:16]}Z)")
+        elif published and pr["mergedAt"] < published[0]:
+            ready.append(f"#{found[1]} (PR #{pr['number']}, shipped in {published[1]})")
+    return (f"SHIPPED, ACT FIRST: rerun each one's repro or count and close it naming the version, or put its next cut "
+            f"on a lane line: {', '.join(ready)}\n\n"
+            if ready else "")
+
+
 def unlogged_failures():
     """Each run of the last 6 hours, of any workflow but a pull request's, that failed and that no log.md line names by
     its run id. A pull request's run is its builder's. The 12-04 10:5xZ retro found queue run 47290794291 in no log
@@ -761,6 +792,7 @@ def status(event, hook, prompt):
         reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
         unowned_f = pool.submit(unowned)
         failures_f = pool.submit(unlogged_failures)
+        shipped_f = pool.submit(shipped_open)
         mods_f = pool.submit(mods_off, event.get("session_id", ""))
         archive_finished()
         kept = backlog()
@@ -778,7 +810,7 @@ def status(event, hook, prompt):
         held = unowned_f.result()
         speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
-        context = f"{stale}{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        context = f"{stale}{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
     json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
               sys.stdout)
     return 0
