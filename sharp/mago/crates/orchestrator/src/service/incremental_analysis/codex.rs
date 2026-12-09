@@ -1,6 +1,8 @@
 //! The standard library's codex: what a project's analysis and lowering read of the library, made when PHP# releases
 //! it, so no project scans, analyzes or lowers the library's files again.
 
+use std::sync::Arc;
+
 use mago_analyzer::effects::EffectSummary;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
@@ -28,7 +30,7 @@ pub struct LibraryCodex {
     pub(crate) metadata: CodebaseMetadata,
     pub(crate) effect_summaries: Vec<EffectSummary>,
     pub(crate) forms: Vec<(Vec<u8>, InlineForm)>,
-    pub(crate) translations: Vec<Translation>,
+    pub(crate) translations: Vec<Arc<Translation>>,
 }
 
 /// Why a codex can't be read.
@@ -50,7 +52,7 @@ impl LibraryCodex {
     /// wrote them where the library's package is the workspace, and a project installs the package in its own folder.
     pub fn relocate(&mut self, moved: impl Fn(FileId) -> Option<(FileId, Vec<u8>)>) {
         for translation in &mut self.translations {
-            translation.relocate(&moved);
+            Arc::make_mut(translation).relocate(&moved);
         }
     }
 

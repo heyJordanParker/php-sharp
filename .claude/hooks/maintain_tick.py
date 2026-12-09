@@ -947,6 +947,12 @@ def main():
                 held = (f"RETRO UNWORKED: `{entry.split(chr(10), 1)[0][3:70]}` has open boxes past two ticks. Fix each "
                         "finding at its root, as a program check where one can catch it, and check its box with the "
                         "commit and the run that shows it.\n" + held)
+        # Nor while the last retro started over 4.5 h ago: on 12-09 the 10:3xZ retro never ran, 6 h 50 min between starts,
+        # while retro() printed it as a line of the status only (retro 12-09 13:2xZ, finding 3).
+        late = [line for line in retro().splitlines()
+                if line.startswith(("RETRO, ACT FIRST: the last retro started", "RETRO, ACT FIRST: no retro has run"))]
+        if late:
+            held = late[0].replace("RETRO, ACT FIRST", "RETRO LATE", 1) + "\n" + held
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).

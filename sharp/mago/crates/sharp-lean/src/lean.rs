@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -155,10 +156,10 @@ struct Laws<'laws> {
 }
 
 impl<'laws> Laws<'laws> {
-    fn new(translations: &'laws [Translation]) -> Self {
+    fn new(translations: &'laws [Arc<Translation>]) -> Self {
         let all: Vec<(&Translation, &Law)> = translations
             .iter()
-            .flat_map(|translation| translation.laws.iter().map(move |law| (translation, law)))
+            .flat_map(|translation| translation.laws.iter().map(move |law| (translation.as_ref(), law)))
             .collect();
         let index: HashMap<&str, usize> =
             all.iter().enumerate().map(|(index, (_, law))| (law.statement.as_str(), index)).collect();
@@ -287,7 +288,7 @@ impl Lean {
     /// runner fails.
     pub fn check(
         &self,
-        translations: Vec<Translation>,
+        translations: Vec<Arc<Translation>>,
         reach: &Reach,
         errored: &HashSet<FileId>,
     ) -> io::Result<Checked> {
@@ -420,7 +421,7 @@ impl Lean {
             library: &library,
             threads: self.threads,
             program: &program,
-            files: translations.iter().map(|translation| (translation.file, translation)).collect(),
+            files: translations.iter().map(|translation| (translation.file, translation.as_ref())).collect(),
             laws: &laws,
             modules: modules.iter().map(|module| (module.name.as_str(), module)).collect(),
             scripts: &scripts,
@@ -983,7 +984,7 @@ fn report(issues: &mut HashMap<FileId, IssueCollection>, translation: &Translati
 /// are checked and each file those laws reach but the files of `errored`, those whose analysis reported an error.
 #[must_use]
 #[allow(clippy::implicit_hasher)]
-pub fn refusals(translations: &[Translation], errored: &HashSet<FileId>) -> HashMap<FileId, IssueCollection> {
+pub fn refusals(translations: &[Arc<Translation>], errored: &HashSet<FileId>) -> HashMap<FileId, IssueCollection> {
     let program = Program::new(translations);
     let laws = Laws::new(translations);
     let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
@@ -1090,7 +1091,7 @@ mod tests {
             receivers: Vec::new(),
         };
 
-        let refused = refusals(&[translation], &HashSet::from_iter([broken]));
+        let refused = refusals(&[Arc::new(translation)], &HashSet::from_iter([broken]));
 
         assert_eq!(
             refused.values().flat_map(|issues| issues.iter()).map(|issue| issue.message.as_str()).collect::<Vec<_>>(),
@@ -1212,14 +1213,14 @@ mod tests {
     /// changes only Mago's version, keeps its outcome.
     #[test]
     fn a_law_s_key_changes_with_the_library_the_heartbeats_and_the_fixed_steps_alone() {
-        let translations = [Translation {
+        let translations = [Arc::new(Translation {
             file: FileId::new(b"app/Shared/Money.sharp"),
             name: b"app/Shared/Money.sharp".to_vec(),
             class: None,
             laws: vec![law()],
             declarations: Vec::new(),
             receivers: Vec::new(),
-        }];
+        })];
         let (program, laws) = (Program::new(&translations), Laws::new(&translations));
         let key = |sources: &str, heartbeats: u32, steps: &str| {
             let scripts = HashMap::from_iter([("App.Shared.Money.addKeepsCurrency", steps.to_owned())]);
