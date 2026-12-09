@@ -61,6 +61,12 @@ class BriefCriteria(unittest.TestCase):
     def test_a_brief_whose_criterion_ran_passes_the_criterion_check(self):
         self.assertNotIn("never ran it", refusal(self.BRIEF, ran="sharp/bin/check speed --project x"))
 
+    def test_a_brief_that_fails_two_checks_gets_both_refusals_at_once(self):
+        # 12-08: 130 refusals in 4.75 h, each for its first failing check alone (retro 23:0xZ, finding 4).
+        refused = refusal(self.BRIEF + "- [ ] `ci_cost_report` prints the line\n", ran="trace grep chmod sharp/bin")
+        self.assertIn("never ran it", refused)
+        self.assertIn("which no command of this session searched or ran", refused)
+
 
 if __name__ == "__main__":
     unittest.main()

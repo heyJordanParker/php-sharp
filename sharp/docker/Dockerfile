@@ -30,6 +30,7 @@ FROM ${BASE_IMAGE} AS base
 # sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568). sharp/bin/build-mago packs and
 # extracts the third-party crates' package with zstd, in the image as on MAGO_CHECKS' runner (#2041). rsync resets
 # benchmark/speed.php's copy of the frozen project, which each lane counts in this image (#2114).
+# jq reads the saved run sharp/bin/check workflows compares in its step ci_cost_package_builds (#2199).
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       autoconf \
@@ -42,6 +43,7 @@ RUN apt-get update \
       elan \
       gh \
       git \
+      jq \
       php-bcmath \
       php-cli \
       php-xml \

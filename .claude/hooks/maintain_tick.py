@@ -11,6 +11,7 @@ import time
 
 TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
+STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
@@ -310,8 +311,13 @@ def lanes():
         if tail and '"isApiErrorMessage":true' in tail[-1]:
             running = False
             stalled.append(f"{lane} stopped on an API error {idle} min ago")
-        rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
-        if idle >= IDLE and not done and not running:
+        # Every build runs on the Studio, so while it refuses ssh no batch moves a lane, and an idle lane is the
+        # outage's, which STUDIO in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
+        # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes studio.down when ssh first fails.
+        waits = os.path.exists(STUDIO_DOWN)
+        rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running
+                                                                         else ", waits on the Studio" if waits else ""))
+        if idle >= IDLE and not done and not running and not waits:
             stalled.append(f"{lane} idle {idle} min")
         # Every loop ends within 5 minutes and a full build within 15, so a lane whose run is "going" past RUN_LIMIT
         # waits on a hung process: a trace that ignored SIGINT held the CI lane 128 minutes and the speed lane 49,
@@ -365,6 +371,10 @@ def lanes():
     if studio is not None and studio < 60:
         stalled.append(f"disk {studio} GB free on the Studio, no build starts: SKILL.md step 3")
     stalled += unrunnable_steps()
+    if os.path.exists(STUDIO_DOWN):
+        with open(STUDIO_DOWN, encoding="utf-8") as fh:
+            stalled.append(f"the Studio refuses ssh since {fh.read().strip()}, so no lane can build: restore it (SKILL.md "
+                           "section 3: a machine that is down is the maintainer's to clear)")
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
     return "\n".join([head, *rows, act])
@@ -523,23 +533,19 @@ def retro():
     unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
     automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
     lines = []
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
-        stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
     now = datetime.datetime.now(datetime.timezone.utc)
-    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
-    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
-    # report reached intake (retro 12-07 10:3xZ, finding 1). The newest retro is the newest of those starts and the
-    # log's lines: on 12-08 00:5xZ the 22:27Z start, never logged by hand, showed as a retro 6.3 h old.
+    # The starts come from the maintainer session's own Agent calls alone, since a start the maintainer had to log by
+    # hand went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and
+    # neither report reached intake (retro 12-07 10:3xZ, finding 1). A log.md line never counts: on 12-08 a line about
+    # a retro's findings read as a start, and the retro ran 5 h 32 min after the last (retro 23:0xZ, finding 5).
     with open(STATE, encoding="utf-8") as fh:
         maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
     tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
                            capture_output=True, text=True, timeout=30, check=True).stdout
     starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
               if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
-    logged = [now.replace(month=int(month), day=int(day), hour=int(hour), minute=int(minute), second=0, microsecond=0)
-              for month, day, hour, minute in stamps]
-    if starts or logged:
-        age = (now - max(starts + logged)).total_seconds() / 3600
+    if starts:
+        age = (now - max(starts)).total_seconds() / 3600
         if age > 4.5:
             lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
                          "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
@@ -588,40 +594,25 @@ def runtime():
         return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
     goal_row = next(row for row in read["rows"] if row["server"] == read["goal"]["server"])
     goal = goal_row["us"]
-    # Beside CPU, each server's total RAM: each of its processes' own peak RSS (`VmHWM`) summed under the same load,
-    # against the goal server's. The language owner, 12-01: "add to our speed metrics not just CPU time but total RAM -
-    # compared vs the same targets too". The cgroup's `memory.peak` was tried first and left out file pages another
-    # cgroup was charged for, unevenly by server (#1413 part 12). A row with no `ram_bytes` prints that it isn't measured.
+    # The goal's RAM: each of its processes' own peak RSS (`VmHWM`) summed under the same load. The language owner,
+    # 12-01: "add to our speed metrics not just CPU time but total RAM - compared vs the same targets too".
     goal_ram = goal_row.get("ram_bytes")
-
-    def ram(row):
-        if not row.get("ram_bytes"):
-            return f"{'RAM not measured':<28}"
-        mb = row["ram_bytes"] / 1e6
-        against = ("goal" if row is goal_row else f"{row['ram_bytes'] / goal_ram:.1f}x the goal" if goal_ram
-                   else "goal not measured")
-        return f"{mb:>9,.1f} MB  {against:<15}"
-
-    # Each row prints its plain `setup`, never its `source`: the language owner, 12-01, of issue and comment numbers in
-    # this table, "those are useless in a review; I don't know what those mean & can't read those references".
-    def cpu(row):
-        return "goal" if row is goal_row else "part of a request" if not row["rps"] else f"{row['us'] / goal:.1f}x the goal"
-
-    rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  " + (f"{row['rps']:>8,} rps  " if row["rps"] else f"{'':>12}  ")
-            + f"{cpu(row):<17}" + (ram(row) if row["rps"] else "")
-            + f"  ({row['setup']}, {row['measured']})"
-            for row in read["rows"]]
     ram_goal = f"{goal_ram / 1e6:,.1f} MB" if goal_ram else "not measured yet"
-    # Each release's own server request, counted by measure-release.sh with benchmark/runtime.sh (#1515), so a release
-    # that raises it shows here: #1934 raised it from 12 to 30 µs in v0.13.79 while the row above showed v0.11.7's.
+    # Only what users get: the server PHP# ships, php-http, on the newest release measure-release.sh counted with
+    # benchmark/runtime.sh (#1515), so a release that raises it shows here, as #1934 raised it from 12 to 30 µs in
+    # v0.13.79. Every other server, an older release's count and an unshipped prototype are left out: the language owner,
+    # 12-08, "I don't give a shit about made up fucking numbers. I care about what USERS fucking get." No release counts
+    # its RAM yet, so the RAM line says so.
     try:
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/speed.json"), encoding="utf-8") as fh:
             measured = json.load(fh)
     except (OSError, ValueError):
         measured = {}
-    release = (f"  php-http on {measured['release']}, its own image  {measured['request_us']:>8.1f} µs"
-               if measured.get("request_us") else f"  php-http on each release: not counted yet (newest measured {measured.get('release', 'none')})")
-    return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows, release]
+    if not measured.get("request_us"):
+        return ["", f"Runtime  NOT MEASURED: no release's php-http request counted (newest measured {measured.get('release', 'none')})"]
+    return ["", f"Runtime of PHP#'s server on {measured['release']}, goal {read['goal']['server']}'s {goal} µs and {ram_goal}",
+            f"  time per request  {measured['request_us']:.1f} µs  {measured['request_us'] / goal:.1f}x the goal",
+            "  RAM               not measured on a release"]
 
 
 def report(measured=None, lane_rows=None):
@@ -656,14 +647,19 @@ def report(measured=None, lane_rows=None):
     if drafts and failed:
         box = f"RELEASE BLOCKED: {', '.join(drafts)} drafts, release run {failed[0]} failed"
     studio = studio_gb()
-    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio", "", "Progress"]
+    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio"]
+    # The bars print as the reply's own lines, each a `<progress>` the reply draws, never inside the code block, where
+    # they showed as text (the language owner, 12-08: "why the fuck is are the bars aren't printed normally in a
+    # MESSAGE?").
+    progress = []
     for line in lines:
-        found = re.match(r"\s+(ALL|\S+) (\[[^\]]+\])\s+(.*)", line)
+        found = re.match(r"\s+(ALL|\S+) \[([█░]+)\]\s+(.*)", line)
         if found and not line.strip().startswith("#"):
             label = "All issues" if found.group(1) == "ALL" else found.group(1)
-            note = re.sub(r"(\d+) of (\d+) issues closed, ETA", r"\1 of \2 closed, done by", found.group(3))
-            note = re.sub(r"\b1 issues", "1 issue", note)
-            block.append(f"  {label:<11} {found.group(2)}  {note}")
+            note = re.sub(r"(\d+) of (\d+) issues closed", r"\1 of \2 closed", found.group(3))
+            note = re.sub(r"\b1 issues", "1 issue", note.replace(", ETA ", ", done by "))
+            share = found.group(2).count("█") * 2
+            progress.append(f"**{label}** <progress value=\"{share}\" max=\"100\"></progress> {share}%: {note}")
     start = next(i for i, line in enumerate(lines) if line.startswith("TARGETS"))
     # Each target's value 24 hours ago, from the TREND lines, so a target that rose shows beside its number.
     trend = {m.group(1): (m.group(2), m.group(3)) for m in
@@ -741,11 +737,12 @@ def report(measured=None, lane_rows=None):
     block = [f"REPORT PRINTS A REFERENCE, FIX maintain_tick.py: {line}" for line in references] + block
     # A discussion the language owner asked to be reminded of heads every report until he replies (12-05): each
     # `- waiting: <what>` line of state.md, which the maintainer deletes once he has answered.
+    # Each waiting item is the reply's own first lines, outside every code block, so it reads first in every reply.
     waiting = re.findall(r"^- waiting: (.+)$", open(STATE, encoding="utf-8").read(), re.M)
-    block = [f"Waiting on you: {item}" for item in waiting] + ([""] if waiting else []) + block
+    asks = [f"**Waiting on you:** {item}" for item in waiting]
     width = len(box) + 2
-    return "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```", "",
-                      "```text", *block, "", "Now   ", "Next  ", "```"])
+    return "\n\n".join([*asks, "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```"]),
+                        *progress, "\n".join(["```text", *block, "", "Now   ", "Next  ", "```"])])
 
 
 def status(event, hook, prompt):
