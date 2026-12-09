@@ -134,6 +134,74 @@ class StudioOutage(unittest.TestCase):
                 self.assertEqual(refused, waits)
 
 
+class PrecedentLock(unittest.TestCase):
+    def test_another_systems_line_needs_a_reason_after_system_changed(self):
+        # 12-09 18:2xZ: #2153's ruling cited the speed measurement's line for routing under `system changed: none` (retro
+        # 18:4xZ, finding 3).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        gate["misnamed_precedents"] = lambda text: []
+        now = datetime.datetime.now(datetime.timezone.utc)
+        stamp = f"{now:%m-%d %H}:{now.minute // 10}x"
+        old = f"- [x] ruling {stamp} (old): precedent: routing: a router; copied: x; departure: none\n"
+        with tempfile.TemporaryDirectory() as home:
+            intake = Path(home, "intake.md")
+            intake.write_text(f"# Intake\n\n## Routing (#1)\n{old}")
+            gate["INTAKE"] = intake
+            for changed, refused in (("none", True), ("the issue is now the measurement's", False)):
+                new = (f"- [x] ruling {stamp} (new): system changed: {changed}; precedent: speed measurement: counts; "
+                       "copied: x; departure: none\n")
+                try:
+                    gate["require_one_in_progress"]({"tool_name": "Edit",
+                                                     "tool_input": {"old_string": old, "new_string": new + old}})
+                    self.assertFalse(refused, changed)
+                except gate["Refused"]:
+                    self.assertTrue(refused, changed)
+
+
+class StackedReviews(unittest.TestCase):
+    def test_a_head_that_holds_another_open_pull_requests_head_is_not_reviewed(self):
+        # 12-09: PR #2236 was REVIEWed while PR #2231, the fix it builds on, was open (retro 18:4xZ, finding 1).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        gate["entries"] = lambda: ""
+        for base, refused in (("bbb", True), ("ccc", False)):
+            replies = {"api": "2", "view": json.dumps({"title": "fix: x", "body": "## Changelog\nx", "files": [],
+                                                       "commits": [{"oid": "bbb"}, {"oid": "aaa"}]}),
+                       "list": json.dumps([{"number": 2, "headRefOid": "aaa"}, {"number": 1, "headRefOid": base}])}
+
+            class Done:
+                def __init__(self, stdout):
+                    self.stdout = stdout
+
+            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done(
+                replies["api" if argv[1] == "api" else argv[2]]))})
+            try:
+                gate["require_shippable"]("aaa")
+                self.assertFalse(refused, base)
+            except gate["Refused"]:
+                self.assertTrue(refused, base)
+
+
+class ResearchLimit(unittest.TestCase):
+    def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
+        # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        gate["entry_for"] = lambda issue: "- [x] design: `proposals/x.md`"
+        for parts, unmeasured, refused in ((4, True, False), (4, False, True), (5, True, True), (3, False, False)):
+            gate["research_parts"] = lambda issue, seen: parts
+            gate["failing_facts"] = lambda entry: unmeasured
+            try:
+                gate["require_research_ends"]("1")
+                self.assertFalse(refused, (parts, unmeasured))
+            except gate["Refused"]:
+                self.assertTrue(refused, (parts, unmeasured))
+
+
 class Dispatches(unittest.TestCase):
     def context(self, skill: str, args: str) -> str:
         event = {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": skill, "args": args},

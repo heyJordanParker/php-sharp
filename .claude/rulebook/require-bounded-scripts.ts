@@ -38,11 +38,14 @@ export default defineRule({
         // A command ssh runs on the Studio is one string the parser never splits, so a `timeout` over the limit inside
         // it passed: the CI lane's four release builds ran as `timeout 1500 bash -c "… build.sh …"` (12-03 22:3xZ).
         // A script it starts with no timeout passed the same way: the engine lane's `zsh rounds.sh` ran past 5 minutes on
-        // the Studio (12-03 23:4xZ).
+        // the Studio (12-03 23:4xZ). A python script did too: the speed lane's `p16-callers2.py` ran at full CPU for 34
+        // and 66 minutes (retro 12-09 18:4xZ, finding 2).
         if (name(command.program) === 'ssh') {
           const remote = command.argv.join(' ')
           const limits = [...remote.matchAll(/\btimeout\s+(?:-[sk]\s+\S+\s+)*(\d+(?:\.\d+)?[smh]?)\b/g)]
           const runsScript = /(?:^|[;&|'"]\s*|\b(?:ba|z)?sh\s+)[^\s;&|'"]*\.sh\b/.test(remote)
+            || /\b(?:python3?|perl|php)\s+(?:-\S+\s+)*[^\s;&|'"]*\.(?:py|pl|php)\b/.test(remote)
+            || /\bvalgrind\b/.test(remote)
           const unbounded = runsScript && limits.length === 0
           if (unbounded || limits.some(([, value]) => (seconds(value!) ?? 0) > LIMIT)) context.report({ node: command })
         }
