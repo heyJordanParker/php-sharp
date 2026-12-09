@@ -230,9 +230,12 @@ def require_one_in_progress(event: dict) -> None:
         earlier = [system for line in re.findall(ruling_line, section, re.MULTILINE) if line != ruling
                    for system in re.findall(r"\bprecedent: ([^:;]+):", line)]
         mine = re.findall(r"\bprecedent: ([^:;]+):", ruling)
-        if mine and earlier and mine[0] != earlier[0] and "system changed:" not in ruling:
+        # `system changed: none` beside another system's line let #2153's 12-09 18:2x ruling cite the speed measurement's
+        # line for routing (retro 18:4xZ, finding 3), so only a reason passes.
+        if mine and earlier and mine[0] != earlier[0] and not re.search(r"system changed: (?!none\b)", ruling):
             deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Write "
-                 "`system changed: <why the issue's system is now another>` in it, or cite the issue's system's line.")
+                 "`system changed: <why the issue's system is now another>` in it, never `none`, or cite the issue's "
+                 "system's line.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -597,6 +600,15 @@ def require_shippable(head: str) -> None:
                                     "title,body,commits,files"], capture_output=True, text=True, timeout=30).stdout or "{}")
     # A dropped experiment's line rides in its lane's next change (SKILL.md section 5), since a pull request of its own
     # costs a whole CI run for one Markdown line: #1463 ran alone three minutes after that rule (retro 12-02 06:3xZ).
+    # A stacked pull request lands after its base: on 12-09 PR #2236 was REVIEWed while PR #2231, whose head it holds,
+    # was open, and staging failed it twice (retro 18:4xZ, finding 1).
+    holds = {c.get("oid") for c in pr.get("commits", [])}
+    for other in json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                            "--json", "number,headRefOid"], capture_output=True, text=True,
+                                           timeout=30).stdout or "[]"):
+        if str(other["number"]) != out and other["headRefOid"] in holds:
+            deny(f"#{out} holds the head of open PR #{other['number']}. REVIEW it once #{other['number']} lands, so the "
+                 "queue never tests it without its base (SHIP.md).")
     paths = [f.get("path", "") for f in pr.get("files", [])]
     if paths and all(p.startswith("benchmark/experiments/") for p in paths):
         deny(f"#{out} changes only benchmark/experiments/, so it runs CI for a log line. Close it and have the line ride in "
@@ -646,8 +658,10 @@ def require_research_ends(issue: str) -> None:
     """Refuses a dispatch once the issue holds RESEARCH research parts since its last Agent Brief, counted across the
     issues it continues: a speed entry, once its cost is located, gets a change (TRIAGE.md). From 22:30Z to 02:30Z on
     12-01 16 of 27 batch reports committed nothing, #1394 alone running parts 30 to 43 (retro 12-02 02:3xZ)."""
+    # The part the post check lets through past the limit, one that measures a design's unmeasured fact, is dispatched:
+    # on 12-09 #1935's part 11 was posted at 19:21 and its dispatch refused, idling the speed lane.
     parts = research_parts(issue, frozenset({issue}))
-    if parts > RESEARCH:
+    if parts > RESEARCH + 1 or (parts == RESEARCH + 1 and not failing_facts(entry_for(issue) or "")):
         deny(f"#{issue} holds {parts} research briefs since its last Agent Brief, counting the issues it continues. Brief "
              "the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
 
