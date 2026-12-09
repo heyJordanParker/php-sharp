@@ -12,11 +12,30 @@ import time
 TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
+# What only the Studio runs: the frozen project's counts and the profiler in its image.
+STUDIO_ONLY = r"benchmark/speed\.php|PHPSharpScratch/frozen|valgrind|callgrind|mac-studio"
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
 # process: on 12-01 a heap run and an fs_usage trace each held a lane about an hour under the old 30 (retro, 06:2xZ).
 RUN_LIMIT = 15
+
+
+def comments_of(issue: str) -> list:
+    # REST, whose limit no Monitor spends: on 12-09 at 14:19Z the builders' watches spent the GraphQL limit.
+    pages = subprocess.run(["gh", "api", "--paginate", "--slurp",
+                            f"repos/heyJordanParker/php-sharp/issues/{issue}/comments?per_page=100"],
+                           capture_output=True, text=True, timeout=60)
+    return [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
+            for page in json.loads(pages.stdout or "[]") for comment in page]
+
+
+def needs_studio(line: str) -> bool:
+    """Whether a lane's next brief, its issue's newest comment, holds work only the Studio runs, which the gate's
+    `require_work` refuses to dispatch while studio.down stands."""
+    issue = re.search(r"next: #(\d+)@", line)
+    newest = comments_of(issue.group(1))[-1:] if issue else []
+    return bool(newest and re.search(STUDIO_ONLY, newest[0]["body"]))
 
 
 def waits_on_its_run(log):
@@ -106,6 +125,37 @@ def reviews():
                if not any(check.get("context") == "REVIEW" and check.get("state") == "SUCCESS"
                           for check in pr.get("statusCheckRollup") or [])]
     return f"REVIEW, ACT FIRST: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n\n" if waiting else ""
+
+
+def shipped_open():
+    """Each open issue whose pull request merged and that no lane line names: one titled build, test, ci or docs closes
+    at its merge, since no user runs it, and any other once a published release carries it. On 12-08 #2093 sat open
+    1.6 h after v0.13.200 shipped it (retro 23:0xZ, finding 8, the 17:3xZ retro's finding 7 again)."""
+    try:
+        merged = json.loads(subprocess.run(
+            ["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "merged", "--limit", "60", "--json",
+             "number,title,headRefName,mergedAt"], capture_output=True, text=True, timeout=20).stdout or "[]")
+        published = subprocess.run(["gh", "release", "view", "--repo", "heyJordanParker/php-sharp", "--json",
+                                    "publishedAt,tagName", "--jq", ".publishedAt + \" \" + .tagName"],
+                                   capture_output=True, text=True, timeout=20).stdout.split()
+        still = set(subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                    "--limit", "400", "--json", "number", "--jq", ".[].number"],
+                                   capture_output=True, text=True, timeout=20).stdout.split())
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"SHIPPED, ACT FIRST: the merged pull requests couldn't be read: {error}.\n\n"
+    lanes_text = "\n".join(line for line in open(STATE, encoding="utf-8") if line.startswith("- ")) if os.path.exists(STATE) else ""
+    ready = []
+    for pr in merged:
+        found = re.fullmatch(r"(?:issue|blocking)/(\d+)", pr["headRefName"])
+        if not found or found[1] not in still or re.search(rf"#{found[1]}\b", lanes_text):
+            continue
+        if re.match(r"(build|test|ci|docs)\b", pr["title"]):
+            ready.append(f"#{found[1]} (PR #{pr['number']}, {pr['title'].split(':')[0]}, merged {pr['mergedAt'][5:16]}Z)")
+        elif published and pr["mergedAt"] < published[0]:
+            ready.append(f"#{found[1]} (PR #{pr['number']}, shipped in {published[1]})")
+    return (f"SHIPPED, ACT FIRST: rerun each one's repro or count and close it naming the version, or put its next cut "
+            f"on a lane line: {', '.join(ready)}\n\n"
+            if ready else "")
 
 
 def unlogged_failures():
@@ -314,7 +364,11 @@ def lanes():
         # Every build runs on the Studio, so while it refuses ssh no batch moves a lane, and an idle lane is the
         # outage's, which STUDIO in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
         # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes studio.down when ssh first fails.
-        waits = os.path.exists(STUDIO_DOWN)
+        # Only a lane whose next brief needs the Studio waits on it: excusing every lane let three idle about 700
+        # lane-minutes from 06:30Z to 13:30Z on 12-09 while CI could build #2154's approved design (retro 13:2xZ, finding
+        # 1), and the gate refuses exactly those dispatches, so the two hooks never demand and refuse one dispatch
+        # (finding 2).
+        waits = os.path.exists(STUDIO_DOWN) and not done and not running and needs_studio(line)
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running
                                                                          else ", waits on the Studio" if waits else ""))
         if idle >= IDLE and not done and not running and not waits:
@@ -761,6 +815,7 @@ def status(event, hook, prompt):
         reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
         unowned_f = pool.submit(unowned)
         failures_f = pool.submit(unlogged_failures)
+        shipped_f = pool.submit(shipped_open)
         mods_f = pool.submit(mods_off, event.get("session_id", ""))
         archive_finished()
         kept = backlog()
@@ -778,7 +833,7 @@ def status(event, hook, prompt):
         held = unowned_f.result()
         speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
-        context = f"{stale}{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        context = f"{stale}{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
     json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
               sys.stdout)
     return 0
@@ -823,16 +878,21 @@ def main():
         # works from origin/master, and from 12-06 01:23Z to 12-08 the SOP commits stayed on this checkout, so the 12-07
         # rule to count speed in sharp/docker's image never reached a builder (retros 12-07 02:3xZ finding 3, 15:2xZ
         # finding 2).
+        # The hooks run from this checkout, `worktrees/live`: detached, it follows origin/master, so a merged hook fix runs
+        # from the next turn on; on a sop/ branch it runs that branch's fix until the pull request merges (retro 12-08
+        # 22:30Z finding 2: the main checkout's master lagged origin by 2,520 commits, so #2205's merged fix never ran).
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", "master"], capture_output=True, timeout=60)
-        drift = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", "--", ".claude",
+        if subprocess.run(["git", "-C", repo, "symbolic-ref", "-q", "HEAD"], capture_output=True).returncode != 0:
+            subprocess.run(["git", "-C", repo, "switch", "-q", "--detach", "origin/master"], capture_output=True, timeout=30)
+        drift = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "--", ".claude",
                                 "rulebook.config.ts"], capture_output=True, text=True, timeout=30).stdout.split()
         carried = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
                                   "head:sop/", "--json", "number", "--jq", "length"],
                                  capture_output=True, text=True, timeout=60).stdout.strip()
         if drift and carried == "0":
             held = (f"SOP NOT LANDED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}) and no "
-                    "sop/ pull request carries them. Open one from worktrees/maintainer-1683, branched from origin/master, "
+                    "sop/ pull request carries them. Open one from worktrees/live, on a sop/ branch from origin/master, "
                     "with auto-merge on, so every builder reads them.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
@@ -864,11 +924,6 @@ def main():
         # the maintainer (retro 12-08 17:3xZ, finding 2).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
             nexts = re.findall(r"^- (\w+): [^\n]*?\| now: ([^|\n]*)\|[^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
-
-        def comments_of(issue: str) -> list:
-            return json.loads(subprocess.run(
-                ["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
-                capture_output=True, text=True, timeout=60).stdout or "{}").get("comments", [])
 
         unposted = []
         # A lane's first next item is a brief still waiting for it: the issue's newest comment, posted at its stamp. A lane
@@ -907,6 +962,12 @@ def main():
                 held = (f"RETRO UNWORKED: `{entry.split(chr(10), 1)[0][3:70]}` has open boxes past two ticks. Fix each "
                         "finding at its root, as a program check where one can catch it, and check its box with the "
                         "commit and the run that shows it.\n" + held)
+        # Nor while the last retro started over 4.5 h ago: on 12-09 the 10:3xZ retro never ran, 6 h 50 min between starts,
+        # while retro() printed it as a line of the status only (retro 12-09 13:2xZ, finding 3).
+        late = [line for line in retro().splitlines()
+                if line.startswith(("RETRO, ACT FIRST: the last retro started", "RETRO, ACT FIRST: no retro has run"))]
+        if late:
+            held = late[0].replace("RETRO, ACT FIRST", "RETRO LATE", 1) + "\n" + held
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).
@@ -959,6 +1020,18 @@ def main():
     except ValueError:
         return 0
     hook = event.get("hook_event_name", "UserPromptSubmit")
+    if sys.argv[1:] == ["dispatched"]:
+        # A builder's Skill call answers "already loaded" when the skill is in its context, and on 12-09 11:18Z the laws
+        # builder took that as the whole answer and never read #2126's brief (retro 13:2xZ, finding 5). So each call of
+        # `implement` is followed by the reads its step 1 asks for, one per issue the dispatch names.
+        given = event.get("tool_input", {})
+        dispatched = re.findall(r"#(\d+)@(\d\d:\d\d)", given.get("args", "")) if given.get("skill") == "implement" else []
+        if dispatched:
+            reads = "; ".join(f"`gh issue view {issue} --repo heyJordanParker/php-sharp --comments`, whose newest "
+                              f"comment is from {at}" for issue, at in dispatched)
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext":
+                  f"This dispatch is new work, whatever the Skill call answered. Run /implement step 1 now: {reads}."}}))
+        return 0
     prompt = event.get("prompt", "").strip()
     tick = prompt == TICK or prompt.startswith(f"{TICK}\n")
     # A compaction drops the SOP from the context, so it goes in again whole right after one.
