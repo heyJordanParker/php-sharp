@@ -372,6 +372,13 @@ def proposed_red_checks(text: str) -> int:
     return sum(1 for entry in entries if "(red check)" in entry.split("\n", 1)[0] and re.search(r"^- \[.\] proposal:", entry, re.MULTILINE))
 
 
+def has_counts(box: str) -> bool:
+    """Whether a speed change's diff box holds its counts: a before and an after measured at the head, or a before and
+    the first staging run, for a job only a staging run runs, as AGENT-BRIEF.md takes its count from that run: on 12-09
+    #1802's BUILD_LINUX_PACKAGES cut could show no after count before it landed."""
+    return bool(re.search(r"\bcounts: [^;]*?\d[\d,.]*[^;]*?(?:->|→)\s*(?:\d|the first staging run\b)", box))
+
+
 def main(event: dict) -> None:
     # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
@@ -472,7 +479,7 @@ def main(event: dict) -> None:
         # finding 2).
         box = re.search(rf"^- \[x\] diff {head[:11]}\b.*$", entries(), re.MULTILINE).group(0)
         section = next((part for part in entries().split("\n## ") if box in part), "")
-        if section.startswith("Speed:") and not re.search(r"\bcounts: [^;]*?\d[\d,.]*[^;]*?(?:->|→)\s*\d", box):
+        if section.startswith("Speed:") and not has_counts(box):
             deny(f"Head {head[:11]} is a speed change, and its diff box holds no `counts: <before> -> <after>` of the "
                  "count its brief names, measured at this head. Read them from the builder's report on this head, or send "
                  "the pull request back for them, then REVIEW (SKILL.md section 5, step 3).")
