@@ -8,7 +8,7 @@ A build that stops on `error[E0463]: can't find crate for <crate>` goes in your 
 
 A Linux build or test on the Studio runs in docker, which Colima serves from an arm64 Ubuntu VM that starts at boot: `sharp/docker/run <command>`, or `docker run` of a named image, each under `taskpolicy -c utility`. Its time limit runs inside the container, as `docker run --rm --init … timeout <seconds> <command>`, since a `timeout` outside stops only the docker client and leaves the run going: on 12-08 two callgrind runs left that way held the laws lane's container for 30 minutes.
 
-When `ssh mac-studio` fails, build and test on CI: push the issue's branch from its MacBook worktree, and the pull request's own run builds it and runs every Linux check, whose logs are your output. A speed count waits for the Studio, since only the frozen project there gives one.
+When `ssh mac-studio` fails, build and test on CI: push the issue's branch from its MacBook worktree, and the pull request's own run builds it and runs every Linux check, whose logs are your output.
 
 A test run there sets `GIT_CONFIG_GLOBAL` to an empty file, because the Studio's git signs commits through 1Password, which fails over `ssh`, and tests that commit in a throwaway repository then fail. A commit you push never sets it.
 
