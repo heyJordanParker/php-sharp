@@ -926,11 +926,10 @@ jobs:
   # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and MAGO_CHECKS's test-run mago, as sharp/bin/test --spec
   # --test-run does. Four slices checked
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
-  # LINUX's explain (#957). It runs only in a staging run, as LINUX's explain (#1345).
+  # LINUX's explain (#957). It runs on every run, as LINUX does (#2256).
   SPEC:
     name: SPEC (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1326,7 +1325,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, SPEC, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue
