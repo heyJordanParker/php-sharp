@@ -462,7 +462,9 @@ debug = 'line-tables-only'
 # codebase code: the build went from 383.2 to 428.7 CPU-seconds and the three shards from 937.0 to 777.2, while all of
 # the workspace crates at 1 raised the build from 368.9 to 1,047.3 CPU-seconds. mago-analyzer, the largest workspace crate,
 # builds at 1 too: with it the build went from 536.1 to 571.4 CPU-seconds without the third-party crates' build, and the
-# three shards from 836.8 to 763.5 (#1935).
+# three shards from 836.8 to 763.5 (#1935). mago-word, the interner every decode calls, builds at 1 too: the build went from
+# 571.4 to 590.4 and the shards from 763.5 to 743.1, while mago-sharp-bridge at 1 raised the build by 115.5 and lowered
+# the shards by 53.5, so it stays at 0.
 [profile.dev.package."*"]
 opt-level = 1
 
@@ -470,6 +472,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.dev.package.mago-analyzer]
+opt-level = 1
+
+[profile.dev.package.mago-word]
 opt-level = 1
 
 # The crates the prelude's decode runs in build optimized in every profile. A test process decodes the 7.6 MB prelude
