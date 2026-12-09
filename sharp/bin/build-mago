@@ -680,12 +680,12 @@ build_engine() {
         printf '%s\n' ${generated_recipes[@]+"${generated_recipes[@]}"}
         cd "$root"
         printf 'objects_format=%s\n' "$objects_format"
-        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
+        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)Zend/tests/*' ':(exclude)ext/*/tests/*' | xargs -0 git hash-object --
       })"
     for folder in "${upstream_folders[@]}"; do
       recipe="$({
           printf '%s\nfolder=%s\n' "$common" "$folder"
-          (cd "$root" && git ls-files -z -- "$folder" ':(exclude)*/tests/*' | xargs -0 git hash-object --)
+          (cd "$root" && git ls-files -z -- "$folder" ":(exclude)$folder/tests/*" ":(exclude)$folder/*/tests/*" | xargs -0 git hash-object --)
         } | shasum -a 256 | cut -c1-12)"
       package="deps-objects-${folder//\//-}-$recipe-$upstream_target"
       upstream_packages+=("$package")
