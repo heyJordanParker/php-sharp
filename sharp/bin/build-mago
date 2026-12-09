@@ -81,6 +81,26 @@ package_status() {
     echo "$status"' _ "$1"
 }
 
+# A prebuilt package is built once per key, as a bottle is, so its build and its pour test are no cost of the run that
+# makes them: sharp/bin/check ci-cost leaves out the seconds of each notice below (#2199). package_clock reads the wall
+# seconds of this run and the CPU seconds of its finished children, as bash's `times` prints them, in this shell, since a
+# command substitution's subshell has no children yet. package_build_notice prints the wall and CPU seconds since a
+# clock it was given, for the package it names.
+package_times="${TMPDIR:-/tmp}/package-clock.$$"
+temporaries+=("$package_times")
+package_clock() {
+  times > "$package_times"
+  clock_wall=$SECONDS
+  clock_cpu="$(awk 'NR == 2 { for (i = 1; i <= 2; i++) { split($i, part, /[ms]/); total += part[1] * 60 + part[2] } print total }' \
+    "$package_times")"
+}
+package_build_notice() {
+  local name=$1 wall=$2 cpu=$3
+  package_clock
+  awk -v name="$name" -v seconds=$((clock_wall - wall)) -v cpu="$cpu" -v now="$clock_cpu" \
+    'BEGIN { printf "::notice title=package build::seconds=%d cpu_seconds=%.0f package=%s\n", seconds, now - cpu, name }'
+}
+
 # Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
 # only after a clean copy of this checkout installs them, as brew test-bot pours a bottle into a clean prefix before it
 # uploads it. The run that packs a package builds from its own tree, which holds every file, so a package that misses
@@ -98,8 +118,10 @@ package_status() {
 # crate. Otherwise the run fails, naming the package and the first file the build made. The copy goes either way.
 publish_packages() {
   [[ -n ${MAGO_DEPS_PUBLISH:-} && $# -gt 1 ]] || return 0
-  local kind=$1 clean log package file notes first folder problem=''
+  local kind=$1 clean log package file notes first folder problem='' started_wall started_cpu
   local -a files=() existing=()
+  package_clock
+  started_wall=$clock_wall started_cpu=$clock_cpu
   shift
   clean="$(mktemp -d "${TMPDIR:-/tmp}/clean.XXXXXX")"
   log="$clean.log"
@@ -176,6 +198,7 @@ publish_packages() {
     fi
     echo "$package" >> "$root/sharp/build/published-packages"
   done
+  package_build_notice "$kind" "$started_wall" "$started_cpu"
 }
 
 # The PHP# engine mago links, which runs the extension hosts inside mago, one interpreter per analysis thread. It builds
@@ -365,6 +388,8 @@ build_engine() {
       echo "$archive's SHA-256 is not $sha256, so it isn't the release build-mago names" >&2
       exit 1
     fi
+    package_clock
+    local started_wall=$clock_wall started_cpu=$clock_cpu
     local folder="$deps/source/$name-$version"
     rm -rf "$folder"
     mkdir -p "$folder" "$deps/install"
@@ -374,6 +399,7 @@ build_engine() {
     rm -rf "$folder"
     pack_library "$deps/building.$$" "$file"
     echo "$name $version built from its archive into its package $package"
+    package_build_notice "$package" "$started_wall" "$started_cpu"
     unpublished+=("$package" "$file" "$name $version, built by sharp/bin/build-mago for $built_for.")
     rm -f "$deps/building.$$"
     printf '%s\n' "$key" > "$built"
@@ -1076,6 +1102,8 @@ third_party_crates() {
   if [[ -f $file ]]; then
     echo "The third-party crates installed from their package $package"
   else
+    package_clock
+    local started_wall=$clock_wall started_cpu=$clock_cpu
     # A folder of its own, so the package holds the third-party units alone, whatever the target folder holds.
     local staging="$target/third-party-crates.$$" errors wrapper
     temporaries+=("$staging")
@@ -1114,6 +1142,7 @@ third_party_crates() {
     (cd "$staging" && tar -cf - "$profile") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
     mv "$file.part.$$" "$file"
     echo "The third-party crates built and packed into their package $package"
+    package_build_notice "$package" "$started_wall" "$started_cpu"
     publish_packages crates "$package" "$file" \
       "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
   fi
