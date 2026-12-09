@@ -585,7 +585,7 @@ build_engine() {
   # build compile every object. Raise it whenever what a package holds or how it is installed changes. A raise that is
   # forgotten fails the staging run, since the clean copy publish_packages builds installs each package and compiles the
   # first object it still lacks (#2138). A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built.
-  objects_format=5
+  objects_format=6
   upstream_folders=()
   while IFS= read -r folder; do
     [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
@@ -656,10 +656,15 @@ build_engine() {
     fi
   done
   # Writes @@ROOT@@ for this checkout's folder in each text file of the folder $1, the way pack_library writes @@PREFIX@@,
-  # and writes it back as this checkout's folder. perl edits each file in place on both platforms.
+  # and writes it back as this checkout's folder. Only a path that begins with the folder is relocated: at the start of a
+  # line, after a space, a tab, a quote, `=`, `:` or `(`, or after a compiler's -I or -L, and before a `/` or the end of
+  # the path, as Homebrew relocates a bottle's prefix. The container's root, /src, is also a folder name inside the tree,
+  # as ext/bcmath/libbcmath/src, which a substring replacement turned into @@ROOT@@ there. perl edits each file in place
+  # on both platforms.
   relocate_out() {
     # shellcheck disable=SC2016 # The program is perl's own, whose $ENV the shell must not expand.
-    (grep -rlIF --null -- "$root" "$1" || true) | ROOT="$root" xargs -0 -r perl -pi -e 's#\Q$ENV{ROOT}\E#\@\@ROOT\@\@#g'
+    local program='s#(?:^|(?<=[\s"'\''=:(])|(?<=-I)|(?<=-L))\Q$ENV{ROOT}\E(?=/|[\s"'\'':)]|$)#\@\@ROOT\@\@#g'
+    (grep -rlIF --null -- "$root" "$1" || true) | ROOT="$root" xargs -0 -r perl -pi -e "$program"
   }
   relocate_in() {
     # shellcheck disable=SC2016 # The program is perl's own, whose $ENV the shell must not expand.
