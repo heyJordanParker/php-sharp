@@ -1,18 +1,11 @@
 namespace Served;
 
 import Sharp.Net.HttpContext;
-import Sharp.Net.Url;
+import Sharp.Net.HttpResponse;
 
-// A group's filter in the routed front controller: it refuses `/orders/denied` and lets every other request through.
+// A group's filter in the routed front controller: it refuses a request with no `Authorization` header.
 public class Authorize
 {
-    public void check(HttpContext context, Function<void(HttpContext)> next)
-    {
-        if (Url.parse(context.request.url).ok()?.path?.endsWith("/orders/denied") == true) {
-            context.response.status(403);
-            context.response.write("denied");
-        } else {
-            next(context);
-        }
-    }
+    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => (context.request.headers["Authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
 }

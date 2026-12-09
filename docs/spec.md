@@ -8974,6 +8974,7 @@ The standard library's `Routes` maps a web app's routes this way, in its front's
 
 <!-- example routes-in-main: members in Front
 import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
 module
 {
@@ -8982,11 +8983,16 @@ module
 }
 public class Authorize
 {
-    public void check(HttpContext context, Function<void(HttpContext)> next) { next(context); }
+    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => (context.request.headers["Authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
 }
 public class Orders
 {
-    public void show(HttpContext context, OrderRoute route) { context.response.write("order"); }
+    public HttpResponse show(HttpContext context, OrderRoute route) => HttpResponse.json(new Order(route.id, "widget"));
+}
+public struct Order
+{
+    public Order(public int id { get; }, public string name { get; }) { }
 }
 public struct HealthRoute
 {
@@ -9000,7 +9006,7 @@ public void main(HttpContext context)
     new Routes(context)
         .group("/orders", this.authorize.check, (Routes orders) => orders
             .get("/{id}", this.orders.show))
-        .get("/health", (HttpContext c, HealthRoute route) => c.response.write("ok"));
+        .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
 }
 
 public struct OrderRoute

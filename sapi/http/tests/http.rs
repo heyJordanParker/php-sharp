@@ -1390,14 +1390,27 @@ fn routed() -> Server {
 
 #[test]
 fn a_route_s_value_reaches_its_handler_as_the_type_its_struct_names() {
-    let reply = routed().get("/orders/7", &[]);
+    let reply = routed().get("/orders/7", &[("Authorization", "token")]);
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "order 7"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, r#"{"id":7,"name":"widget"}"#));
+}
+
+#[test]
+fn a_handler_s_returned_response_is_written_with_its_status_headers_and_body() {
+    let server = routed();
+
+    let allowed = server.get("/orders/7", &[("Authorization", "token")]);
+    let refused = server.get("/orders/7", &[]);
+
+    assert_eq!(allowed.status, 200);
+    assert_eq!(allowed.header("content-type"), Some("application/json"));
+    assert_eq!(allowed.body, r#"{"id":7,"name":"widget"}"#);
+    assert_eq!((refused.status, refused.body.as_str()), (401, ""));
 }
 
 #[test]
 fn a_route_value_its_struct_can_not_read_answers_400() {
-    let reply = routed().get("/orders/x", &[]);
+    let reply = routed().get("/orders/x", &[("Authorization", "token")]);
 
     assert_eq!((reply.status, reply.body.as_str()), (400, ""));
 }
@@ -1420,11 +1433,11 @@ fn a_path_matched_under_another_method_answers_405() {
 fn a_group_s_filter_runs_before_its_routes_and_can_stop_them() {
     let server = routed();
 
-    let denied = server.get("/orders/denied", &[]);
-    let allowed = server.get("/orders/8", &[]);
+    let denied = server.get("/orders/8", &[]);
+    let allowed = server.get("/orders/8", &[("Authorization", "token")]);
 
-    assert_eq!((denied.status, denied.body.as_str()), (403, "denied"));
-    assert_eq!((allowed.status, allowed.body.as_str()), (200, "order 8"));
+    assert_eq!((denied.status, denied.body.as_str()), (401, ""));
+    assert_eq!((allowed.status, allowed.body.as_str()), (200, r#"{"id":8,"name":"widget"}"#));
 }
 
 #[test]
