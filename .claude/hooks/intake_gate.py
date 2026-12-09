@@ -230,9 +230,12 @@ def require_one_in_progress(event: dict) -> None:
         earlier = [system for line in re.findall(ruling_line, section, re.MULTILINE) if line != ruling
                    for system in re.findall(r"\bprecedent: ([^:;]+):", line)]
         mine = re.findall(r"\bprecedent: ([^:;]+):", ruling)
-        if mine and earlier and mine[0] != earlier[0] and "system changed:" not in ruling:
+        # `system changed: none` beside another system's line let #2153's 12-09 18:2x ruling cite the speed measurement's
+        # line for routing (retro 18:4xZ, finding 3), so only a reason passes.
+        if mine and earlier and mine[0] != earlier[0] and not re.search(r"system changed: (?!none\b)", ruling):
             deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Write "
-                 "`system changed: <why the issue's system is now another>` in it, or cite the issue's system's line.")
+                 "`system changed: <why the issue's system is now another>` in it, never `none`, or cite the issue's "
+                 "system's line.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -369,6 +372,13 @@ def proposed_red_checks(text: str) -> int:
     return sum(1 for entry in entries if "(red check)" in entry.split("\n", 1)[0] and re.search(r"^- \[.\] proposal:", entry, re.MULTILINE))
 
 
+def has_counts(box: str) -> bool:
+    """Whether a speed change's diff box holds its counts: a before and an after measured at the head, or a before and
+    the first staging run, for a job only a staging run runs, as AGENT-BRIEF.md takes its count from that run: on 12-09
+    #1802's BUILD_LINUX_PACKAGES cut could show no after count before it landed."""
+    return bool(re.search(r"\bcounts: [^;]*?\d[\d,.]*[^;]*?(?:->|→)\s*(?:\d|the first staging run\b)", box))
+
+
 def main(event: dict) -> None:
     # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
@@ -469,7 +479,7 @@ def main(event: dict) -> None:
         # finding 2).
         box = re.search(rf"^- \[x\] diff {head[:11]}\b.*$", entries(), re.MULTILINE).group(0)
         section = next((part for part in entries().split("\n## ") if box in part), "")
-        if section.startswith("Speed:") and not re.search(r"\bcounts: [^;]*?\d[\d,.]*[^;]*?(?:->|→)\s*\d", box):
+        if section.startswith("Speed:") and not has_counts(box):
             deny(f"Head {head[:11]} is a speed change, and its diff box holds no `counts: <before> -> <after>` of the "
                  "count its brief names, measured at this head. Read them from the builder's report on this head, or send "
                  "the pull request back for them, then REVIEW (SKILL.md section 5, step 3).")
@@ -597,6 +607,15 @@ def require_shippable(head: str) -> None:
                                     "title,body,commits,files"], capture_output=True, text=True, timeout=30).stdout or "{}")
     # A dropped experiment's line rides in its lane's next change (SKILL.md section 5), since a pull request of its own
     # costs a whole CI run for one Markdown line: #1463 ran alone three minutes after that rule (retro 12-02 06:3xZ).
+    # A stacked pull request lands after its base: on 12-09 PR #2236 was REVIEWed while PR #2231, whose head it holds,
+    # was open, and staging failed it twice (retro 18:4xZ, finding 1).
+    holds = {c.get("oid") for c in pr.get("commits", [])}
+    for other in json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                            "--json", "number,headRefOid"], capture_output=True, text=True,
+                                           timeout=30).stdout or "[]"):
+        if str(other["number"]) != out and other["headRefOid"] in holds:
+            deny(f"#{out} holds the head of open PR #{other['number']}. REVIEW it once #{other['number']} lands, so the "
+                 "queue never tests it without its base (SHIP.md).")
     paths = [f.get("path", "") for f in pr.get("files", [])]
     if paths and all(p.startswith("benchmark/experiments/") for p in paths):
         deny(f"#{out} changes only benchmark/experiments/, so it runs CI for a log line. Close it and have the line ride in "
@@ -646,8 +665,10 @@ def require_research_ends(issue: str) -> None:
     """Refuses a dispatch once the issue holds RESEARCH research parts since its last Agent Brief, counted across the
     issues it continues: a speed entry, once its cost is located, gets a change (TRIAGE.md). From 22:30Z to 02:30Z on
     12-01 16 of 27 batch reports committed nothing, #1394 alone running parts 30 to 43 (retro 12-02 02:3xZ)."""
+    # The part the post check lets through past the limit, one that measures a design's unmeasured fact, is dispatched:
+    # on 12-09 #1935's part 11 was posted at 19:21 and its dispatch refused, idling the speed lane.
     parts = research_parts(issue, frozenset({issue}))
-    if parts > RESEARCH:
+    if parts > RESEARCH + 1 or (parts == RESEARCH + 1 and not failing_facts(entry_for(issue) or "")):
         deny(f"#{issue} holds {parts} research briefs since its last Agent Brief, counting the issues it continues. Brief "
              "the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
 
@@ -929,9 +950,12 @@ def require_ran_brief(issue: str, text: str) -> None:
                 " ".join(command.split()[:2]) not in ran:
             deny(f"#{issue}'s brief has the criterion `{command}`, and its newest ruling's `ran:` never ran it. Run it "
                  "on origin/master as the criterion names it, then write that run and what it printed as `ran:`.")
-    if "speed.php" in text and "speed.php" in ran and "--project" not in ran:
-        deny(f"#{issue}'s post asks for a speed.php count, and its ruling ran speed.php on no project, which prints only "
-             "its usage. Run it with `--project /Volumes/PHPSharpScratch/frozen` as the brief names it.")
+    # A speed.php run with no `--project` counts c2ks, as the SPEED job runs it, so only a run that printed its usage line
+    # counted nothing: on 12-09 #2126 part 27's ruling ran it as SPEED does, printed c2ks's edit, and was refused.
+    if "speed.php" in text and "speed.php" in ran and "Usage: php benchmark/speed.php" in newest:
+        deny(f"#{issue}'s post asks for a speed.php count, and its ruling's speed.php run printed only its usage. Run it "
+             "as the brief names it: with no `--project` for c2ks, as SPEED does, or with `--project "
+             "/Volumes/PHPSharpScratch/frozen` and its `--scenarios`.")
     if any(tool in text for tool in ("speed.php", "cachegrind", "callgrind", "dhat")) and not any(
             image in text for image in ("sharp/docker/run", "php-sharp-linux")):
         deny(f"#{issue}'s post asks for a count and names neither `sharp/docker/run` nor the `php-sharp-linux` image. "

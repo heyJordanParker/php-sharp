@@ -142,9 +142,11 @@ jobs:
     needs: CHANGES
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # Whether this staging run published a package, which BUILD_LINUX_PACKAGES builds again on arm64.
+    # Whether this staging run published a package, which BUILD_LINUX_PACKAGES builds the engine again on arm64 for, and
+    # whether it published the third-party crates' package, which BUILD_LINUX_PACKAGES builds mago again on arm64 for.
     outputs:
       published: ${{ steps.published.outputs.published }}
+      published_crates: ${{ steps.published.outputs.published_crates }}
     # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
@@ -234,14 +236,20 @@ jobs:
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/build-mago --timings
       # sharp/bin/build-mago lists each package it published in sharp/build/published-packages, which BUILD_LINUX_PACKAGES
-      # builds again on arm64 (#2147).
+      # builds again on arm64 (#2147), and mago's build only when a line names the third-party crates' package, the only
+      # package that build publishes (#1802).
       - id: published
-        name: Name whether the run published a package
+        name: Name whether the run published a package, and the third-party crates' package
         run: |
           if [[ -s sharp/build/published-packages ]]; then
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -q '^deps-crates-' sharp/build/published-packages 2> /dev/null; then
+            echo "published_crates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published_crates=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Upload the timing report of the mago build
         if: ${{ !cancelled() }}
@@ -322,8 +330,9 @@ jobs:
 
   # The packages of the engine's upstream objects and the third-party crates for linux-aarch64-debian13, which a build
   # in the sharp/docker image on an arm64 machine pours in place of compiling them. BUILD_LINUX publishes them for
-  # linux-x86_64-debian13 on a staging run, and this job builds the same two builds again on arm64 when it published
-  # any, so the other runs build nothing more (#2147). It uploads nothing.
+  # linux-x86_64-debian13 on a staging run, and this job builds the engine again on arm64 when it published any
+  # package, and mago when it published the third-party crates' package, so the other runs build nothing more (#2147,
+  # #1802). It uploads nothing.
   BUILD_LINUX_PACKAGES:
     needs: BUILD_LINUX
     if: ${{ needs.BUILD_LINUX.outputs.published == 'true' }}
@@ -340,13 +349,17 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
-      - name: Build the engine and mago, and publish their packages
+      - name: Build the engine, and publish its packages
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: '1'
-        run: |
-          sharp/docker/run sharp/bin/build-mago --engine --debug
-          sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-aarch64/install sharp/bin/build-mago --timings
+        run: sharp/docker/run sharp/bin/build-mago --engine --debug
+      - name: Build mago, and publish the third-party crates' package
+        if: ${{ needs.BUILD_LINUX.outputs.published_crates == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: '1'
+        run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-aarch64/install sharp/bin/build-mago --timings
       - *cancel-failed-run
       - *write-usage
 
@@ -926,11 +939,10 @@ jobs:
   # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and MAGO_CHECKS's test-run mago, as sharp/bin/test --spec
   # --test-run does. Four slices checked
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
-  # LINUX's explain (#957). It runs only in a staging run, as LINUX's explain (#1345).
+  # LINUX's explain (#957). It runs on every run, as LINUX does (#2256).
   SPEC:
     name: SPEC (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1326,7 +1338,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, SPEC, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue

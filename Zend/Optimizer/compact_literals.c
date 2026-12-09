@@ -730,6 +730,13 @@ void zend_optimizer_compact_literals(zend_op_array *op_array, zend_optimizer_ctx
 							? 5 : 1) * sizeof(void *);
 					}
 					break;
+				case ZEND_SHARP_IS_TYPE:
+					if (opline->op2_type == IS_CONST) {
+						// op2 type text, whose list the slot caches, beside the flag extended_value holds in its low bit
+						opline->extended_value = cache_size | (opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+						cache_size += sizeof(void *);
+					}
+					break;
 				case ZEND_SHARP_RECV_TYPE_ARGS:
 					// op1 bounds text and op2 parameters text, each spelled with the class and type arguments of this
 					// and the method's type arguments
