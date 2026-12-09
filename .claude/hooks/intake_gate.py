@@ -196,8 +196,8 @@ def require_one_in_progress(event: dict) -> None:
                    for system in re.findall(r"\bprecedent: ([^:;]+):", line)]
         mine = re.findall(r"\bprecedent: ([^:;]+):", ruling)
         if mine and earlier and mine[0] != earlier[0] and "system changed:" not in ruling:
-            deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Cite "
-                 "the issue's system's line, or write `system changed: <why the issue's system is now another>`.")
+            deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Write "
+                 "`system changed: <why the issue's system is now another>` in it, or cite the issue's system's line.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
