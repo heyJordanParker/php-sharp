@@ -142,7 +142,7 @@ def ruling_age(stamp: tuple, now: datetime.datetime) -> int:
 
 
 def require_fresh_ruling(issue: str, within: int = 70) -> None:
-    """A dispatch follows its issue's ruling in intake (SKILL.md section 5): twice on 12-02 the ruling's Edit and the
+    """A dispatch follows its issue's ruling in intake (loop.md section 2): twice on 12-02 the ruling's Edit and the
     dispatch went out in one batch of calls, the gate refused the Edit, and the lane got the dispatch with no ruling.
     A brief follows its ruling too, within 20 minutes: on 12-05 #1843's whole new brief was posted while the Edit that
     held its ruling failed, so the brief went out on no record."""
@@ -168,7 +168,7 @@ def require_ruling_after_last_post(issue: str) -> None:
     at = datetime.datetime.fromisoformat(posts[-1].replace("Z", "+00:00"))
     if min(ages) > (now - at.replace(minute=at.minute // 10 * 10, second=0)).total_seconds() // 60:
         deny(f"#{issue}'s newest ruling is older than its last post at {at:%H:%M}Z. Write this post's own ruling first, "
-             "in a call of its own (TRIAGE.md).")
+             "in a call of its own (loop.md section 2).")
 
 
 def in_progress(text: str) -> int:
@@ -177,7 +177,7 @@ def in_progress(text: str) -> int:
 
 def require_one_in_progress(event: dict) -> None:
     """Refuses an intake edit that leaves several entries in progress without lowering their count: on 11-24 three
-    were in progress at once, and the language owner's correction that morning was one entry at a time (TRIAGE.md)."""
+    were in progress at once, and the language owner's correction that morning was one entry at a time (loop.md section 2)."""
     tool, given = event.get("tool_name"), event.get("tool_input", {})
     before = INTAKE.read_text() if INTAKE.is_file() else ""
     if tool == "Write":
@@ -189,7 +189,7 @@ def require_one_in_progress(event: dict) -> None:
         return
     if in_progress(after) > 1 and in_progress(after) >= in_progress(before):
         deny(f"This edit leaves {in_progress(after)} intake entries marked (in progress). One entry is worked at a time: "
-             "mark the others (waiting on …) or (paused at …) with where each stopped (TRIAGE.md).")
+             "mark the others (waiting on …) or (paused at …) with where each stopped (loop.md section 2).")
     # A time typed by hand drifted 4 to 5 hours ahead of `date -u` for a whole evening (retro, 11-29 22:3xZ), so each
     # `MM-DD HH:MxZ` stamp an edit adds, the form that marks when the maintainer read or decided something, is within
     # 30 minutes of now, in UTC. A time with its exact minutes cites a record, as a run, a comment or a log line.
@@ -251,11 +251,11 @@ def require_one_in_progress(event: dict) -> None:
                            given.get("old_string", "") if tool == "Edit" else before)
     if proposed_red_checks(after) > proposed_red_checks(before):
         deny("A red check is PHP#'s own build, CI or process, which the maintainer decides: it takes no proposal box. "
-             "Only a change to what a PHP# program says or means goes to the language owner (TRIAGE.md).")
+             "Only a change to what a PHP# program says or means goes to the language owner (loop.md section 2).")
 
 
 def require_whole_repository(added: str, kept: str) -> None:
-    """Refuses a new `consistent:` box whose search names a folder or file: TRIAGE.md's box is a search of the whole
+    """Refuses a new `consistent:` box whose search names a folder or file: loop.md section 2's box is a search of the whole
     repository, and on 12-04 #1732's brief searched ext/sharp and sharp/composer alone, so it missed the checker's copy
     of the engine's functions in sharp/mago, and the builder stopped on it (retro 15:2xZ, finding 2)."""
     box = r"^- \[x\] consistent:[^`\n]*`((?:trace|git) grep [^`]+)`"
@@ -276,7 +276,7 @@ def require_whole_repository(added: str, kept: str) -> None:
         paths = [word for word in rest[1:] if word not in (".", "origin/master") and not re.fullmatch(r"v\d+\.\d+\.\d+|[0-9a-f]{7,40}", word)]
         if paths:
             deny(f"The consistent box's search `{command}` names {', '.join(paths)}. Search the whole repository, with no "
-                 "path, so every same-kind name is listed (TRIAGE.md).")
+                 "path, so every same-kind name is listed (loop.md section 2).")
 
 
 def require_ran_reads(event: dict, added: str, kept: str) -> None:
@@ -301,7 +301,7 @@ def require_ran_reads(event: dict, added: str, kept: str) -> None:
         tokens = [word.strip("'\"") for word in command.split()[1:] if len(word.strip("'\"")) >= 8]
         if tokens and not any(token in calls for token in tokens):
             deny(f"The box's command `{command}` ran nowhere in this session in the last hour. Run it, read its output, "
-                 "then write the box from what it showed (TRIAGE.md: each box holds the maintainer's own command "
+                 "then write the box from what it showed (loop.md section 2: each box holds the maintainer's own command "
                  "from that turn).")
 
 
@@ -340,7 +340,7 @@ def require_boxes_in_order(event: dict, added: str, kept: str) -> None:
     new_boxes = [line for line in new_boxes if line not in kept]
     if len(re.findall(r"^## ", added, re.MULTILINE)) > len(re.findall(r"^## ", kept, re.MULTILINE)) and new_boxes:
         deny("A new intake entry starts with every box open, `- [ ]`, before its issue is filed: check each box in its "
-             "own edit once its command has run (TRIAGE.md, Write it into intake first).")
+             "own edit once its command has run (loop.md section 2, Write it into intake first).")
     if len(new_boxes) > 1:
         deny(f"This edit checks {len(new_boxes)} boxes. Check one box per edit, each right after the command it records.")
     if not new_boxes:
@@ -374,13 +374,13 @@ def proposed_red_checks(text: str) -> int:
 
 def has_counts(box: str) -> bool:
     """Whether a speed change's diff box holds its counts: a before and an after measured at the head, or a before and
-    the first staging run, for a job only a staging run runs, as AGENT-BRIEF.md takes its count from that run: on 12-09
+    the first staging run, for a job only a staging run runs, as loop.md section 5 takes its count from that run: on 12-09
     #1802's BUILD_LINUX_PACKAGES cut could show no after count before it landed."""
     return bool(re.search(r"\bcounts: [^;]*?\d[\d,.]*[^;]*?(?:->|→)\s*(?:\d|the first staging run\b)", box))
 
 
 def main(event: dict) -> None:
-    # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
+    # loop.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
     # Builders are addressed by name, "PHP# <lane> lane builder": on 12-04 every dispatch went to a name, which the agent
     # ids this check matched never equal, so no dispatch was checked and lanes got one-issue batches and rulings over an
@@ -404,7 +404,7 @@ def main(event: dict) -> None:
     # The language owner, 11-28: "Your SOPs are the ONLY source of truth." A memory file is gone or stale after the
     # next compactions, so a rule written there is lost; every rule goes into the SOP files.
     if "/memory/" in path and "/.claude/projects/" in path:
-        deny("Nothing goes in memory. Write the rule into the SOP file that governs it (.claude/skills/maintain/*.md), "
+        deny("Nothing goes in memory. Write the rule into the SOP file that governs it (.claude/loop/loop.md), "
              "or the record into intake.md, state.md, log.md or the rulings record, and commit it this turn.")
         return
     # A file goes in the repository, its ignored `docs/agents/<YYYYMMDD>-<slug>/` holding a task's probes and
@@ -433,7 +433,7 @@ def main(event: dict) -> None:
                  "step's seconds from `gh api repos/heyJordanParker/php-sharp/actions/runs/<run>/jobs`, or from a "
                  "profile you run; a count CI keeps nowhere goes to a research brief the same tick, named on the line.")
         return
-    # An idle lane gets its batch before any SOP or hook work (SKILL.md section 1 step 6): the 12-05 10:4xZ retro found
+    # An idle lane gets its batch before any SOP or hook work (loop.md section 1 step 6): the 12-05 10:4xZ retro found
     # about 345 of 976 lane-minutes idle, the longest gaps (engine 21 minutes, CI 18) while the maintainer reworked this
     # gate.
     command = event.get("tool_input", {}).get("command", "")
@@ -450,8 +450,8 @@ def main(event: dict) -> None:
                 re.findall(r"^\s+(\w+)\s+[0-9a-f]{8} .*idle (\d+) min$", listed, re.M) if int(minutes) >= 5]
         if idle:
             deny(f"Lanes idle: {', '.join(idle)}. Brief and dispatch each idle lane's batch before filing an issue or "
-                 "changing the loop's own files (SKILL.md section 1 step 6).")
-    # An answer to another session's message is triage's outcome, so its message enters intake first (TRIAGE.md): on
+                 "changing the loop's own files (loop.md section 1 step 6).")
+    # An answer to another session's message is triage's outcome, so its message enters intake first (loop.md section 2): on
     # 11-29 tracer's request to resolve `global.f()` in any namespace was answered with no entry, and the language owner
     # asked that all work go through triage. A release notice, sent with no --reply-to, says only what shipped.
     # The rule is the maintainer's: a lane builder's report back to it is an arrival, never an answer (11-29: the speed
@@ -462,7 +462,7 @@ def main(event: dict) -> None:
     for mail in replying:
         if not re.search(rf"\bmail {mail}\b", entries()):
             deny(f"Mail {mail} has no intake entry. Enter it in ~/.claude/orchestrate/php-sharp/intake.md with "
-                 f"`source: <session>, mail {mail}` and its triage boxes (TRIAGE.md), then send the answer.")
+                 f"`source: <session>, mail {mail}` and its triage boxes (loop.md section 2), then send the answer.")
     # A REVIEW status admits a pull request's head to the queue (#1328, bors-ng's r+), so it follows my reading of that
     # head's diff against its brief, each call the brief didn't make ruled: #1297 shipped three unruled calls (11-29).
     heads = re.findall(r"\bstatuses/([0-9a-f]{7,40})\b(?=[^\n]*\bcontext=REVIEW\b)", command)
@@ -473,8 +473,8 @@ def main(event: dict) -> None:
         if not re.search(rf"^- \[x\] diff {head[:11]}\b", entries(), re.MULTILINE):
             deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
-                 "diff first (SKILL.md section 5).")
-        # A speed change lands only on its counts at the head it ships (SKILL.md section 5, step 3): on 12-07 #2033 got its
+                 "diff first (loop.md section 7).")
+        # A speed change lands only on its counts at the head it ships (loop.md section 7, step 3): on 12-07 #2033 got its
         # REVIEW with "this head's counts owed", and #2011's PR #2017 shipped a fix its upgrade never showed (retro 02:3xZ,
         # finding 2).
         box = re.search(rf"^- \[x\] diff {head[:11]}\b.*$", entries(), re.MULTILINE).group(0)
@@ -482,21 +482,21 @@ def main(event: dict) -> None:
         if section.startswith("Speed:") and not has_counts(box):
             deny(f"Head {head[:11]} is a speed change, and its diff box holds no `counts: <before> -> <after>` of the "
                  "count its brief names, measured at this head. Read them from the builder's report on this head, or send "
-                 "the pull request back for them, then REVIEW (SKILL.md section 5, step 3).")
+                 "the pull request back for them, then REVIEW (loop.md section 7, step 3).")
         require_shippable(head)
         require_rules_run(event, head)
     # Dispatches through `cmod sessions send` meet the same batch rules as SendMessage's.
     for match in re.finditer(r"\bcmod sessions send (\S+) [\"']?/implement([^\"'\n]*)", command):
         if match.group(1)[:8] in builders:
             require_dispatch(match.group(2))
-    # An issue is filed from an entry already in intake, its `issue:` box still open (TRIAGE.md, Write it into intake
+    # An issue is filed from an entry already in intake, its `issue:` box still open (loop.md section 2, Write it into intake
     # first): on 12-05 five issues were filed first and their entries written afterwards, filled.
     for title in re.findall(r"\bgh issue create\b[^\n]*?--title (?:\"([^\"]+)\"|'([^']+)')", command):
         title = title[0] or title[1]
         sections = entries().split("\n## ")
         if not any(entry.startswith(title) and re.search(r"^- \[ \] issue:", entry, re.MULTILINE) for entry in sections):
             deny("File an issue only from its intake entry: write `## <this title>` with every box open, `- [ ] issue:` "
-                 "among them, then file it and check the issue box (TRIAGE.md, Write it into intake first).")
+                 "among them, then file it and check the issue box (loop.md section 2, Write it into intake first).")
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match.group(1), match.group(2), body_of(invocation))
@@ -511,7 +511,7 @@ def main(event: dict) -> None:
         url = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/issues/comments/{match.group(1)}", "--jq",
                               ".issue_url"], capture_output=True, text=True, timeout=30).stdout.strip()
         check(event, "comment", url.rsplit("/", 1)[-1] or None, api_body(command[match.start():]))
-    # An issue closes as shipped only on the release that shipped it, its repro rerun there (SHIP.md section 2): #2025
+    # An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
     # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
     # (retro 12-07 06:24Z, finding 10).
     for match in re.finditer(r"\bgh issue close\b[^\n]*", command):
@@ -520,7 +520,7 @@ def main(event: dict) -> None:
             continue
         if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
             deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, and the "
-                 "repro or count you reran on it, in backticks, with what it printed (SHIP.md section 2). Close one that "
+                 "repro or count you reran on it, in backticks, with what it printed (loop.md section 8). Close one that "
                  "never shipped with `--reason \"not planned\"` and why.")
 
 
@@ -555,11 +555,11 @@ def require_fresh_log() -> None:
     logged = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
     if (now - logged).total_seconds() > 30 * 60:
         deny(f"log.md's newest line is from {logged:%H:%M}Z. Log each issue whose state changed since, with its time "
-             "from `date -u` in the same command, then dispatch (SKILL.md section 1 step 8).")
+             "from `date -u` in the same command, then dispatch (loop.md section 1 step 8).")
 
 
 def require_dispatch(batch: str) -> None:
-    """Refuses a dispatch that breaks SKILL.md section 4's batch rules. A batch of one issue goes out: on 12-05 the
+    """Refuses a dispatch that breaks loop.md section 6's batch rules. A batch of one issue goes out: on 12-05 the
     rule of two held a ready brief from an idle lane for an hour and made a red check filler (retro 14:2xZ, findings 1
     and 4), and the next batch is briefed before this one returns instead."""
     if not re.findall(r"#\d+@", batch):
@@ -605,7 +605,7 @@ def require_shippable(head: str) -> None:
         return
     pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
                                     "title,body,commits,files"], capture_output=True, text=True, timeout=30).stdout or "{}")
-    # A dropped experiment's line rides in its lane's next change (SKILL.md section 5), since a pull request of its own
+    # A dropped experiment's line rides in its lane's next change (loop.md section 7), since a pull request of its own
     # costs a whole CI run for one Markdown line: #1463 ran alone three minutes after that rule (retro 12-02 06:3xZ).
     # A stacked pull request lands after its base: on 12-09 PR #2236 was REVIEWed while PR #2231, whose head it holds,
     # was open, and staging failed it twice (retro 18:4xZ, finding 1).
@@ -615,11 +615,11 @@ def require_shippable(head: str) -> None:
                                            timeout=30).stdout or "[]"):
         if str(other["number"]) != out and other["headRefOid"] in holds:
             deny(f"#{out} holds the head of open PR #{other['number']}. REVIEW it once #{other['number']} lands, so the "
-                 "queue never tests it without its base (SHIP.md).")
+                 "queue never tests it without its base (loop.md section 8).")
     paths = [f.get("path", "") for f in pr.get("files", [])]
     if paths and all(p.startswith("benchmark/experiments/") for p in paths):
         deny(f"#{out} changes only benchmark/experiments/, so it runs CI for a log line. Close it and have the line ride in "
-             "its lane's next change (SKILL.md section 5).")
+             "its lane's next change (loop.md section 7).")
     # The spec is the language owner's: on 12-07 PR #2088 merged a section 27 sentence with no record of whose words it
     # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box.
     if any(p in ("docs/spec.md", "sharp/bin/spec") for p in paths):
@@ -627,7 +627,7 @@ def require_shippable(head: str) -> None:
         if not re.search(r"^- \[x\] specimen: \S", section, re.MULTILINE):
             deny(f"#{out} changes docs/spec.md or sharp/bin/spec, and its intake entry holds no `- [x] specimen: <the "
                  "language owner's approved program from the rulings record, or the spec sentence the change applies, "
-                 "quoted>` box. Write it from the record, then REVIEW (AGENT-BRIEF.md, new syntax reaches the spec only as "
+                 "quoted>` box. Write it from the record, then REVIEW (loop.md section 5, new syntax reaches the spec only as "
                  "he approved it).")
     texts = [pr.get("body") or ""] + [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in pr.get("commits", [])]
     if any(re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", text, re.IGNORECASE) for text in texts):
@@ -635,7 +635,7 @@ def require_shippable(head: str) -> None:
              "(/implement section 5); send it back with a Brief update before REVIEW.")
     if re.match(r"(feat|fix|perf)\b", pr.get("title", "")) and not re.search(r"^## Changelog", pr.get("body") or "", re.M):
         deny(f"#{out} is a change users run ({pr.get('title', '').split(':')[0]}) with no `## Changelog` section, so "
-             "its merge releases nothing. Send it back with a Brief update before REVIEW (AGENT-BRIEF.md's criterion).")
+             "its merge releases nothing. Send it back with a Brief update before REVIEW (loop.md section 5's criterion).")
 
 
 def is_update(comment: dict) -> bool:
@@ -663,14 +663,14 @@ def research_parts(issue: str, seen: frozenset) -> int:
 
 def require_research_ends(issue: str) -> None:
     """Refuses a dispatch once the issue holds RESEARCH research parts since its last Agent Brief, counted across the
-    issues it continues: a speed entry, once its cost is located, gets a change (TRIAGE.md). From 22:30Z to 02:30Z on
+    issues it continues: a speed entry, once its cost is located, gets a change (loop.md section 2). From 22:30Z to 02:30Z on
     12-01 16 of 27 batch reports committed nothing, #1394 alone running parts 30 to 43 (retro 12-02 02:3xZ)."""
     # The part the post check lets through past the limit, one that measures a design's unmeasured fact, is dispatched:
     # on 12-09 #1935's part 11 was posted at 19:21 and its dispatch refused, idling the speed lane.
     parts = research_parts(issue, frozenset({issue}))
     if parts > RESEARCH + 1 or (parts == RESEARCH + 1 and not failing_facts(entry_for(issue) or "")):
         deny(f"#{issue} holds {parts} research briefs since its last Agent Brief, counting the issues it continues. Brief "
-             "the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
+             "the change its parts located as a whole `## Agent Brief` (loop.md section 2).")
 
 
 def require_work(issue: str, stamp: str) -> None:
@@ -686,7 +686,7 @@ def require_work(issue: str, stamp: str) -> None:
   if not ("> *This was generated by AI during triage.*" in body[:400]
           and re.search(r"## Agent Brief|## Research brief|Brief update:", body)):
     deny(f"#{issue}'s newest comment is no Agent Brief, Research brief or Brief update of mine, so the lane has nothing "
-         "of it to build. Brief it, or put a buildable issue in its place (SKILL.md section 4).")
+         "of it to build. Brief it, or put a buildable issue in its place (loop.md section 6).")
   if created[11:16] != stamp:
     deny(f"#{issue}@{stamp} is not its newest comment's time, {created[11:16]}Z. Dispatch the brief the lane will read: "
          f"`#{issue}@{created[11:16]}`.")
@@ -700,14 +700,14 @@ def require_work(issue: str, stamp: str) -> None:
 
 
 def require_few_updates(issue: str) -> list:
-    """Refuses a Brief update once the issue holds UPDATES of them since its last Agent Brief (AGENT-BRIEF.md: a changed
+    """Refuses a Brief update once the issue holds UPDATES of them since its last Agent Brief (loop.md section 5: a changed
     goal gets a whole new brief)."""
     comments = issue_of(issue)["comments"]
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     updates = sum(is_update(comment) for comment in comments[last + 1:])
     if updates >= UPDATES:
         deny(f"#{issue} holds {updates} Brief updates since its last Agent Brief. Post a whole new `## Agent Brief` that "
-             "states the contract as it is now, instead of another update (AGENT-BRIEF.md).")
+             "states the contract as it is now, instead of another update (loop.md section 5).")
     return comments
 
 
@@ -718,7 +718,7 @@ def require_ruling(issue: str, comments: list) -> None:
     and #1302 took a builder's offered option without reading the code it reached: two were withdrawn within the hour."""
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. A Brief update is a ruling: triage it there first (TRIAGE.md).")
+        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. A Brief update is a ruling: triage it there first (loop.md section 2).")
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     # A research brief since the Agent Brief took its own ruling too, so an update counts past it: on 12-05 #1859's
     # 12:26 update went out on the ruling of its 12:14 research brief.
@@ -760,7 +760,7 @@ def require_ruling(issue: str, comments: list) -> None:
              "`ssh` command, or the commits, actions or compare API; a builder's comment alone is its claim, not your read), `consistent: \\`<the search for every existing "
              "file, test, name or command doing the same job>\\` <each match>`, `options: <each option and the failure it "
              "causes>` and `precedent: <a system of precedents.md>: <how the ruling copies it>`, decided from your own "
-             "reading, never the option a builder offered because it offered it (TRIAGE.md step 4).")
+             "reading, never the option a builder offered because it offered it (loop.md section 2 step 4).")
 
 
 def require_request(issue: str, entry: str, lines: list) -> None:
@@ -772,14 +772,14 @@ def require_request(issue: str, entry: str, lines: list) -> None:
         return
     if not any(line.startswith("- [x] request:") for line in lines):
         deny(f"#{issue} came from another agent, so its entry needs a checked `request:` box: the design's `## Request` "
-             "with each item it asked for as `kept: <precedent or neighbor>` or `dropped: <why>` (TRIAGE.md).")
+             "with each item it asked for as `kept: <precedent or neighbor>` or `dropped: <why>` (loop.md section 2).")
     for design in re.findall(r"- \[x\] (?:design|proposal): `(proposals/[^`]+\.md)`", entry):
         text = (INTAKE.parent / design).read_text() if (INTAKE.parent / design).is_file() else ""
         section = text.split("## Request", 1)[1].split("\n## ", 1)[0] if "## Request" in text else ""
         items = [line for line in section.splitlines() if line.startswith("- ")]
         if not items or any(not re.match(r"- .*?: (kept|dropped): \S", item) for item in items):
             deny(f"#{issue}'s design {design} needs a `## Request` section of `- <item>: kept: <precedent or neighbor>` "
-                 "or `- <item>: dropped: <why>` lines, one per item the agent asked for (TRIAGE.md).")
+                 "or `- <item>: dropped: <why>` lines, one per item the agent asked for (loop.md section 2).")
 
 
 def precedents() -> dict:
@@ -849,13 +849,13 @@ def require_listed_precedent(issue: str, lines: list) -> None:
 
 
 def require_experiments_searched(issue: str, entry: str) -> None:
-    """Refuses a speed entry's brief whose boxes never searched benchmark/experiments/ (TRIAGE.md step 2): on 12-01 #1377's
+    """Refuses a speed entry's brief whose boxes never searched benchmark/experiments/ (loop.md section 2 step 2): on 12-01 #1377's
     brief repeated `[profile.dev] opt-level = 1`, dropped on 11-27 and 12-01, and its pull request was reviewed before the
     tick's report flagged the entry."""
     if entry.startswith("Speed:") and "benchmark/experiments" not in entry:
         deny(f"#{issue} is a speed entry whose boxes never searched benchmark/experiments/. Run `trace grep` over "
              "benchmark/experiments and benchmark/experiments.md for the change, and name the lines it found in the design "
-             "box, with the new reason for any dropped line it repeats (TRIAGE.md step 2).")
+             "box, with the new reason for any dropped line it repeats (loop.md section 2 step 2).")
 
 
 def require_tested_paths(issue: str, text: str) -> None:
@@ -867,11 +867,11 @@ def require_tested_paths(issue: str, text: str) -> None:
                                     capture_output=True, text=True, timeout=30).stdout.split()
             if not any(name.endswith((".phpt", ".rs")) for name in listed):
                 deny(f"#{issue}'s brief runs `{command}`, and {path} holds no test on origin/master. Name the test "
-                     "files the criterion runs, read with `git ls-tree origin/master` (AGENT-BRIEF.md).")
+                     "files the criterion runs, read with `git ls-tree origin/master` (loop.md section 5).")
 
 
 def require_newest_release(issue: str, lines: list) -> None:
-    """Refuses a brief whose verified box ran on a mago older than the newest release (TRIAGE.md step 3): on 11-25 the
+    """Refuses a brief whose verified box ran on a mago older than the newest release (loop.md section 2 step 3): on 11-25 the
     #817 entry was verified on 0.6.52 while 0.7.3 was out (session review)."""
     verified = next((line for line in lines if line.startswith("- [x] verified:")), "")
     versions = set(re.findall(r"\b0\.\d+\.\d+\b", verified))
@@ -882,7 +882,7 @@ def require_newest_release(issue: str, lines: list) -> None:
     newest = json.loads(out.stdout or "{}").get("tagName", "").lstrip("v")
     if newest and newest not in versions:
         deny(f"#{issue}'s verified box ran on {', '.join(sorted(versions))}, and the newest release is {newest}. "
-             "Rerun the repro on it, then brief (TRIAGE.md step 3).")
+             "Rerun the repro on it, then brief (loop.md section 2 step 3).")
 
 
 def require_backlog_read(issue: str) -> None:
@@ -899,7 +899,7 @@ def require_backlog_read(issue: str) -> None:
                .total_seconds() > 7200]
     if waiting:
         deny(f"A builder's result has waited over 2 h on {', '.join(waiting)}. Read each and answer it with its ruling, a "
-             "Brief update, a close or a whole brief, before a new brief goes out (SKILL.md section 5).")
+             "Brief update, a close or a whole brief, before a new brief goes out (loop.md section 2).")
 
 
 def require_ran_brief(issue: str, text: str) -> None:
@@ -986,7 +986,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     written `Brief update:` and nothing else: on 12-07 #2023's "Brief update 2:" passed every check below unread."""
     if verb == "comment" and re.search(r"(?m)^Brief update\b(?!:)", text):
         deny("Open the update with exactly `Brief update:`, which the builder's dispatch and these checks read.")
-    # A triage post opens with its triage line (TRIAGE.md), which the tick's unread check and `is_update` read first: on
+    # A triage post opens with its triage line (loop.md section 2), which the tick's unread check and `is_update` read first: on
     # 12-08 #2093's and #1896's updates opened `Brief update:`, so neither counted toward its brief's updates, and the
     # tick listed them with #2128's and #2095's briefs as builders' comments waiting to be read.
     # The text is the command, then each body file, so a brief's heading or `Brief update:` before the line marks it.
@@ -1017,13 +1017,13 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     verified = re.search(r"^- \[x\] verified:.*$", entry_for(issue or "") or "", re.MULTILINE)
     if verified and re.search(r"/comments\b|\bgh issue view\b", verified.group(0)):
         deny(f"#{issue}'s `verified:` box reads an issue's comments, which hold another agent's claim. Reproduce it with "
-             "your own command on the released mago, CI's run log or the frozen project, then check the box (TRIAGE.md).")
+             "your own command on the released mago, CI's run log or the frozen project, then check the box (loop.md section 2).")
     if verb == "comment" and ("## Agent Brief" in text or "## Research brief" in text):
         each(lambda: require_backlog_read(issue or ""), lambda: require_nothing_unowned(issue or ""),
              lambda: require_compiled_programs(event, issue or "", text))
     if "## Research brief" in text and "## Agent Brief" not in text and "ready-for-agent" not in text:
         if entry_for(issue or "") is None:
-            deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (TRIAGE.md).")
+            deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (loop.md section 2).")
         # The limit holds when the part is posted, not only when it is dispatched: on 12-04 #1712's part 4 went out
         # past it, and only its dispatch was refused, so the lane's builder held a brief it could never get.
         # One part past the limit measures a fact the issue's design rests on and facts.py finds failing or unmeasured:
@@ -1032,20 +1032,20 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         if parts > RESEARCH or (parts == RESEARCH and not failing_facts(entry_for(issue or "") or "")):
             deny(f"#{issue} already holds {parts} research briefs since its last Agent Brief, counting the issues it "
                  "continues. Brief the change its parts located as a whole `## Agent Brief`, or, when the design's "
-                 "`## Facts` hold one facts.py finds failing or unmeasured, one more part that measures it (TRIAGE.md).")
+                 "`## Facts` hold one facts.py finds failing or unmeasured, one more part that measures it (loop.md section 2).")
         # A part names the build it measures: on 12-06 #1982's parts 3 and 4 measured an older program that printed to
         # stderr, found only by part 5 (retro 12-06 23:5xZ, finding 5).
         if not re.search(r"origin/master|\b\d+\.\d+\.\d+\b|\b[0-9a-f]{11,40}\b", text):
             deny(f"#{issue}'s research brief names no build to measure. Name `origin/master`, a release version or a "
-                 "commit, so its counts come from one program (SKILL.md section 4).")
+                 "commit, so its counts come from one program (loop.md section 6).")
         require_fresh_ruling(issue, 30)
         require_ruling_after_last_post(issue)
         return
     if verb == "create":
-        deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (TRIAGE.md).")
+        deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (loop.md section 2).")
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. Write it first, and brief it once every box is checked (TRIAGE.md).")
+        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. Write it first, and brief it once every box is checked (loop.md section 2).")
     lines = [line.strip() for line in entry.splitlines()]
     checked = {key for key in REQUIRED if any(line.startswith(f"- [x] {key}") for line in lines)}
     if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
@@ -1053,7 +1053,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     unchecked = [line for line in lines if line.startswith("- [ ]") and line[6:].startswith(REQUIRED)]
     missing = [key for key in REQUIRED if key not in checked]
     if missing or unchecked:
-        deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (TRIAGE.md)."
+        deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (loop.md section 2)."
              + (" `- [x] built on:` names each PHP extension, library or engine mechanism the design uses or keeps, against "
                 "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
                 if "built on" in missing else ""))
@@ -1076,7 +1076,7 @@ def require_speed_criterion(issue: str, text: str, entry: str) -> None:
                 if "/tests/" not in path and not path.endswith(".phpt")]
     if "## Agent Brief" in text and entry.startswith("Speed:") and measured and "benchmark/speed.php" not in text:
         deny(f"#{issue}'s brief changes code SPEED measures and names no `benchmark/speed.php` criterion. Add one comparing "
-             "every count it prints, before and after, as SPEED does (AGENT-BRIEF.md, a speed criterion).")
+             "every count it prints, before and after, as SPEED does (loop.md section 5, a speed criterion).")
 
 
 def require_compiled_programs(event: dict, issue: str, text: str) -> None:
@@ -1096,7 +1096,7 @@ def require_compiled_programs(event: dict, issue: str, text: str) -> None:
 def require_rules_run(event: dict, head: str) -> None:
     """Refuses REVIEW of a head that changes a rulebook rule until a full `rulebook check`, every file each rule covers,
     passed in this session: on 12-08 a rule landed with 13 errors on master, and `require-local-loop-variables` with 19,
-    9 of them its own false positives (retro 23:0xZ, finding 9; BUILDERS.md section 2)."""
+    9 of them its own false positives (retro 23:0xZ, finding 9; loop.md section 7)."""
     number = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/commits/{head}/pulls", "--jq", ".[0].number"],
                             capture_output=True, text=True, timeout=30).stdout.strip()
     files = subprocess.run(["gh", "pr", "view", number, "--repo", "heyJordanParker/php-sharp", "--json", "files", "--jq",
@@ -1108,7 +1108,7 @@ def require_rules_run(event: dict, head: str) -> None:
               if result.get("name") == "Bash" and not result.get("isError")]
     if not any(re.search(r"\brulebook check\b(?![^\n]*--stdin)", command) for command in passed):
         deny(f"Head {head[:11]} changes {', '.join(rules)}. Run `rulebook check` on the pull request's tree, every file each "
-             "rule covers, and fix each finding in the rule or brief it, before REVIEW (BUILDERS.md section 2).")
+             "rule covers, and fix each finding in the rule or brief it, before REVIEW (loop.md section 7).")
 
 
 def require_proposal_system(event: dict, path: str) -> None:
@@ -1142,7 +1142,7 @@ def require_proposal_system(event: dict, path: str) -> None:
 
 def require_no_wait_on_merge(issue: str, text: str) -> None:
     """Refuses a brief that starts once an open pull request merges: a lane builds its next issue while its pull request
-    is in CI or the queue (BUILDERS.md), on that pull request's branch when they share files. On 12-08 the speed lane's
+    is in CI or the queue (loop.md section 6), on that pull request's branch when they share files. On 12-08 the speed lane's
     briefs waited "once PR #2188 has merged" (retro 23:0xZ, finding 2), and on 12-09 cut 5 of #1935 held the speed lane
     idle on PR #2215's merge until its 12:32 Brief update."""
     for number in re.findall(r"\b(?:once|after|when|until)\s+(?:PR|pull request)\s+#(\d+)\s+(?:has\s+)?(?:merge|land)",

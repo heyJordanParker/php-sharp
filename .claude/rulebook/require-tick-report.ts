@@ -33,16 +33,16 @@ function waiting(): number {
   }
 }
 
-// SKILL.md section 7: a tick's reply gives what `maintain_tick.py report` printed, every line, so the language owner
+// loop.md section 9: a tick's reply gives what `maintain_tick.py report` printed, every line, so the language owner
 // sees the bars and targets each tick. The maintainer left it out of every tick reply from 16:50Z to 18:50Z on 11-30,
 // and the language owner hadn't seen the bars "in a long time". Every reply, a tick's or not, opens with each decision
 // waiting on him: on 12-08 three waited while replies named none ("why the FUCK if you have fucking shit that you're
 // WAITING FOR, this isn't FUKCING MENTIONED CONSTANTLY IN EVERY FUCKING MESSAGE??"), and the bars sat in a code block
 // as text.
 export default defineRule({
-  description: 'Open every reply with each decision waiting on the language owner, and give the tick report in every Maintainer tick reply.',
+  description: 'Open every reply with each decision waiting on the language owner, and give the tick report in every Loop tick reply.',
   message:
-    'Open the reply with one `Waiting on you:` line per `- waiting:` line of state.md, and in a `Maintainer tick` reply give what `python3 .claude/hooks/maintain_tick.py report` prints, every line, its bars as `<progress>` lines (SKILL.md section 7).',
+    'Open the reply with one `Waiting on you:` line per `- waiting:` line of state.md, and in a `Loop tick` reply give what `python3 .claude/hooks/maintain_tick.py report` prints, every line, its bars as `<progress>` lines (loop.md section 9).',
   files: ['@reply'],
   create(context) {
     const text = context.sourceCode.text
@@ -59,7 +59,7 @@ export default defineRule({
     } catch {
       return {}
     }
-    if (prompt !== 'Maintainer tick') return {}
+    if (prompt !== 'Loop tick') return {}
     if (!text.includes('Targets, worst first') || !text.includes('<progress')) context.report({ node: context.sourceCode.ast })
     return {}
   },
