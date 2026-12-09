@@ -523,23 +523,19 @@ def retro():
     unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
     automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
     lines = []
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
-        stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
     now = datetime.datetime.now(datetime.timezone.utc)
-    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
-    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
-    # report reached intake (retro 12-07 10:3xZ, finding 1). The newest retro is the newest of those starts and the
-    # log's lines: on 12-08 00:5xZ the 22:27Z start, never logged by hand, showed as a retro 6.3 h old.
+    # The starts come from the maintainer session's own Agent calls alone, since a start the maintainer had to log by
+    # hand went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and
+    # neither report reached intake (retro 12-07 10:3xZ, finding 1). A log.md line never counts: on 12-08 a line about
+    # a retro's findings read as a start, and the retro ran 5 h 32 min after the last (retro 23:0xZ, finding 5).
     with open(STATE, encoding="utf-8") as fh:
         maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
     tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
                            capture_output=True, text=True, timeout=30, check=True).stdout
     starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
               if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
-    logged = [now.replace(month=int(month), day=int(day), hour=int(hour), minute=int(minute), second=0, microsecond=0)
-              for month, day, hour, minute in stamps]
-    if starts or logged:
-        age = (now - max(starts + logged)).total_seconds() / 3600
+    if starts:
+        age = (now - max(starts)).total_seconds() / 3600
         if age > 4.5:
             lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
                          "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
