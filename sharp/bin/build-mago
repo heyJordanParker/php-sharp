@@ -751,11 +751,30 @@ build_engine() {
   if $debug; then
     modules=(build-modules)
   fi
+  local started_wall started_cpu
+  if ((${#missing[@]})); then
+    # The objects of every folder with no package build first, inside the clock of the package build notice, since a
+    # package is built once per key and its compile is no cost of the run that makes it. The make below compiles what no
+    # package holds, ext/sharp and the links among it, outside every clock.
+    local -a first=()
+    for object in "${linked[@]}" "${cli_objects[@]}"; do
+      for index in "${missing[@]}"; do
+        if [[ $object == "${upstream_folders[index]}"/* ]]; then
+          first+=("$object")
+          break
+        fi
+      done
+    done
+    package_clock
+    started_wall=$clock_wall started_cpu=$clock_cpu
+    "$record" "make upstream objects" -- make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${first[@]}" >/dev/null
+    package_build_notice objects "$started_wall" "$started_cpu"
+  fi
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" \
     ${modules[@]+"${modules[@]}"} >/dev/null
   if ((${#missing[@]})); then
-    local list started_wall started_cpu
+    local list
     local -a published=()
     mkdir -p "$deps/packages"
     outputs=()
