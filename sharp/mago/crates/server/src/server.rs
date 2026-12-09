@@ -326,7 +326,11 @@ impl Server {
         folder: Folder<'folder, Written>,
         hosts: Option<Folder<'folder, Written>>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), ServerError>
