@@ -803,10 +803,15 @@ mod tests {
         std::fs::write(path, contents).unwrap();
     }
 
+    /// The vendor files an analysis of [`project`] reads, by their paths from its root.
+    const READ: [&str; 3] =
+        ["vendor/acme/money/src/Amount.php", "vendor/acme/money/src/Money.php", "vendor/acme/money/helpers.php"];
+
     /// A project whose `src/Shop.php` reaches `Acme\Money` and calls `acme_loaded()` and `acme_unloaded()`, with the
     /// package `acme/money` in its vendor folder and the maps Composer writes for it: `Money` extends `Amount`, nothing
     /// reaches `Ledger`, and `helpers.php`, which Composer loads up front, declares `acme_loaded()`, while
-    /// `functions.php`, which it doesn't load, declares `acme_unloaded()`.
+    /// `functions.php`, which it doesn't load, declares `acme_unloaded()`. [`READ`] names the three files an analysis of
+    /// the project reads.
     fn project() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path();
@@ -1094,6 +1099,20 @@ mod tests {
         Status::of(&path, &std::fs::metadata(&path).unwrap(), &mut Filesystems::default()).1
     }
 
+    /// Whether the file `name` of `root` is not older than `marker`, so a restore can't prove it unchanged and reads it
+    /// again, as git re-checks a racily clean entry. Taken right after [`marker`], before any later write.
+    fn is_tied(root: &Path, name: &str, marker: i64) -> bool {
+        let path = root.join(name);
+        let status = Status::of(&path, &std::fs::metadata(&path).unwrap(), &mut Filesystems::default());
+
+        !status.is_older_than(marker)
+    }
+
+    /// How many of the files [`READ`] names are not older than `marker`.
+    fn tied(root: &Path, marker: i64) -> usize {
+        READ.iter().filter(|name| is_tied(root, name, marker)).count()
+    }
+
     /// A service of `root` that restores `tree` from `objects`, and how many vendor files its restore read the bytes of.
     fn restored(
         root: &Path,
@@ -1122,6 +1141,8 @@ mod tests {
     fn a_restore_reads_no_unchanged_vendor_file() {
         let root = project();
         let marker = marker(root.path());
+        let tied = tied(root.path(), marker);
+        let amount_tied = is_tied(root.path(), READ[0], marker);
         let (_, mut first) = service(root.path());
         first.analyze().unwrap();
         let store = tempfile::tempdir().unwrap();
@@ -1133,8 +1154,8 @@ mod tests {
         let (mut edited, read) = restored(root.path(), &objects, tree);
         let after = issues(&edited.analyze_incremental(None).unwrap().issues);
 
-        assert_eq!(unchanged, 0, "a restore read unchanged vendor files");
-        assert_eq!(read, 1, "a restore read other vendor files than the edited one");
+        assert_eq!(unchanged, tied, "a restore read vendor files other than those not older than the marker");
+        assert_eq!(read, tied + usize::from(!amount_tied), "a restore read other vendor files than the edited one");
         assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
         assert_eq!(after, analyzed(root.path()).2);
     }
@@ -1144,6 +1165,8 @@ mod tests {
     fn a_vendor_file_written_after_its_read_is_read_again() {
         let root = project();
         let marker = marker(root.path());
+        let tied = tied(root.path(), marker);
+        let amount_tied = is_tied(root.path(), READ[0], marker);
         let (_, mut first) = service(root.path());
         first.analyze().unwrap();
         write(root.path(), "vendor/acme/money/src/Amount.php", RENAMED);
@@ -1154,7 +1177,7 @@ mod tests {
         let (mut later, read) = restored(root.path(), &objects, tree);
         let after = issues(&later.analyze_incremental(None).unwrap().issues);
 
-        assert_eq!(read, 1, "a restore read other vendor files than the rewritten one");
+        assert_eq!(read, tied + usize::from(!amount_tied), "a restore read other vendor files than the rewritten one");
         assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
         assert_eq!(after, analyzed(root.path()).2);
     }

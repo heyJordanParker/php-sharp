@@ -5689,14 +5689,14 @@ const zend_class_entry *sharp_type_scope(const zend_class_entry *scope, const ze
 }
 
 const sharp_type *sharp_type_list_of_frame(const zval *text, zend_object *object, const sharp_type *method,
-	bool unresolved, const zend_class_entry *scope, void **cache)
+	bool unresolved, const zend_class_entry *scope, const zend_function *func, void **cache)
 {
 	/* A call with no object has no class and no type arguments of its own, whatever its scope and text say, so the site's
 	 * list is found before either is read. */
 	if (!object && cache[3] && !cache[0] && !cache[1] && cache[2] == method) {
 		return cache[3];
 	}
-	scope = sharp_type_scope(scope, NULL);
+	scope = sharp_type_scope(scope, func);
 	/* Only a text that names a `$i` reads this's type arguments, so one that names none never runs a lazy proxy's
 	 * initializer. A lambda bound to an object of an unrelated class has no type arguments of the class it is written
 	 * in to read. */
@@ -6049,8 +6049,18 @@ static zend_class_entry *sharp_class_value_carried_class(const zend_string *valu
 	return ce;
 }
 
+/* The class the string `value` names, as sharp_class_value_carried_class gives it. A class value the tables know holds
+ * type arguments, so its text names no class and its class-entry cache holds none: a string whose cache holds a class is
+ * a plain class's value, found before either table is searched, since it is in neither. */
 static zend_class_entry *sharp_class_value_class(const zend_string *value)
 {
+	if (ZSTR_HAS_CE_CACHE(value)) {
+		zend_class_entry *cached = ZSTR_GET_CE_CACHE(value);
+		if (cached) {
+			return cached;
+		}
+	}
+
 	return sharp_class_value_carried_class(value, sharp_class_value_type(value));
 }
 
@@ -11035,7 +11045,7 @@ static const sharp_type *sharp_caller_type_list(
 	ZVAL_STR(&spelled, text);
 	void *cache[4] = {NULL};
 	const sharp_type *list = sharp_type_list_of_frame(
-		&spelled, object, method, false, is_user_code ? caller->func->common.scope : NULL, cache);
+		&spelled, object, method, false, is_user_code ? caller->func->common.scope : NULL, NULL, cache);
 	if (!list && !EG(exception)) {
 		zend_argument_value_error(argument, "must name only type parameters the calling code has type arguments for");
 	}
@@ -11884,7 +11894,7 @@ bool sharp_returned(zend_execute_data *caller, zval *result, zval *value, zval *
 		return false;
 	}
 	const sharp_type *expected = sharp_type_list_of_frame(types, object, NULL, true,
-		is_user_code ? sharp_type_scope(caller->func->common.scope, caller->func) : NULL, cache + 2);
+		is_user_code ? caller->func->common.scope : NULL, is_user_code ? caller->func : NULL, cache + 2);
 	if (!expected) {
 		if (EG(exception)) {
 			ZVAL_UNDEF(result);
@@ -11984,6 +11994,14 @@ bool sharp_type_list_holds(const sharp_type *list, zval *value, bool binds)
 	const sharp_type *holding = sharp_type_holding(type, value);
 	/* A string a `Class<T>` test binds is the class value typeof gives the type it names, spec section 25. */
 	if (Z_TYPE_P(value) == IS_STRING && holding->kind == SHARP_TYPE_NAMED && holding->built_in == SHARP_BUILT_IN_CLASS) {
+		/* A string whose class-entry cache holds a class is a plain class's value, as sharp_class_value_class reads it, and
+		 * its class value is the class's name, so one that is the name byte for byte is already what the bind writes. */
+		if (ZSTR_HAS_CE_CACHE(Z_STR_P(value))) {
+			zend_class_entry *cached = ZSTR_GET_CE_CACHE(Z_STR_P(value));
+			if (cached && zend_string_equals(cached->name, Z_STR_P(value))) {
+				return true;
+			}
+		}
 		const sharp_type *named = sharp_class_value_of(Z_STR_P(value));
 		if (!named) {
 			return false;
@@ -12308,7 +12326,7 @@ void sharp_type_check_arguments(zend_execute_data *execute_data, const zval *tex
 {
 	/* Only a call from plain PHP is checked, and it gives the method no type arguments. */
 	const sharp_type *expected = sharp_type_list_of_frame(text,
-		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, sharp_type_scope(EX(func)->common.scope, EX(func)), cache);
+		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, EX(func)->common.scope, EX(func), cache);
 	if (!expected) {
 		return;
 	}
@@ -12450,7 +12468,7 @@ static bool sharp_type_verified(const sharp_type *type, const sharp_type *shown,
 bool sharp_type_verify(zend_execute_data *execute_data, zval *value, const zval *text, void **cache)
 {
 	const sharp_type *expected = sharp_type_list_of_frame(text,
-		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, sharp_type_scope(EX(func)->common.scope, EX(func)), cache);
+		Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, true, EX(func)->common.scope, EX(func), cache);
 	if (!expected) {
 		return !EG(exception);
 	}
@@ -12474,7 +12492,7 @@ static const sharp_type *sharp_property_type(const zend_property_info *info, zen
 	zval text;
 	ZVAL_STR(&text, info->sharp_type);
 	void *cache[4] = {NULL};
-	const sharp_type *list = sharp_type_list_of_frame(&text, object, NULL, true, info->ce, cache);
+	const sharp_type *list = sharp_type_list_of_frame(&text, object, NULL, true, info->ce, NULL, cache);
 
 	return list ? list->members[0] : NULL;
 }
@@ -12810,7 +12828,7 @@ static const sharp_type *sharp_function_carried(const zend_function *func, zend_
 	 * function's kept slots give it back. Any other is spelled for this call's object and type arguments. */
 	void *spelled[4] = {NULL};
 	void **cache = names_this || method ? spelled : sharp_carried_cache(func->op_array.opcodes);
-	const sharp_type *own = sharp_type_list_of_frame(&text, object, method, false, func->common.scope, cache);
+	const sharp_type *own = sharp_type_list_of_frame(&text, object, method, false, func->common.scope, NULL, cache);
 
 	return own ? own->members[0] : NULL;
 }

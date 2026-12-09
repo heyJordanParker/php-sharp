@@ -5778,7 +5778,15 @@ static void zend_compile_sharp_is_type(znode *result, zend_ast *ast)
 		&& !is_this_fetch(value_ast->child[0])
 		&& zend_try_compile_cv(&value_node, value_ast->child[0], BP_VAR_W) == SUCCESS;
 
-	if (binds) {
+	zend_ast *source_ast = binds ? value_ast->child[1] : NULL;
+	bool binds_itself = source_ast && source_ast->kind == ZEND_AST_VAR
+		&& source_ast->child[0]->kind == ZEND_AST_ZVAL && Z_TYPE_P(zend_ast_get_zval(source_ast->child[0])) == IS_STRING
+		&& value_ast->child[0]->child[0]->kind == ZEND_AST_ZVAL
+		&& zend_string_equals(zend_ast_get_str(source_ast->child[0]), zend_ast_get_str(value_ast->child[0]->child[0]));
+
+	if (binds_itself) {
+		/* A test that binds a variable to itself has no assignment to run: the local already holds the value. */
+	} else if (binds) {
 		znode assigned;
 		zend_compile_expr(&assigned, value_ast);
 		zend_do_free(&assigned);
@@ -5821,6 +5829,47 @@ static void zend_compile_sharp_recv_type_args(zend_ast *bounds_ast, zend_ast *pa
 		opline->op2.constant = zend_add_sharp_open_type_text(parameters_ast);
 	}
 	opline->extended_value = zend_alloc_cache_slots(4 * ((bounds_ast != NULL) + (parameters_ast != NULL)));
+}
+
+static bool zend_sharp_opline_may_read_type_arguments(const zend_op *opline, uint32_t hidden_local)
+{
+	switch (opline->opcode) {
+		case ZEND_DECLARE_LAMBDA_FUNCTION:
+		case ZEND_INIT_FCALL:
+		case ZEND_INIT_FCALL_BY_NAME:
+		case ZEND_INIT_NS_FCALL_BY_NAME:
+		case ZEND_INIT_METHOD_CALL:
+		case ZEND_INIT_STATIC_METHOD_CALL:
+		case ZEND_INIT_DYNAMIC_CALL:
+		case ZEND_INIT_USER_CALL:
+		case ZEND_NEW:
+			return true;
+		default:
+			return (opline->op1_type == IS_CV && opline->op1.var == hidden_local)
+				|| (opline->op2_type == IS_CV && opline->op2.var == hidden_local)
+				|| (opline->result_type == IS_CV && opline->result.var == hidden_local);
+	}
+}
+
+static void zend_sharp_drop_unread_type_arguments(zend_op_array *op_array)
+{
+	uint32_t received = op_array->num_args + ((op_array->fn_flags & ZEND_ACC_VARIADIC) != 0);
+	if (op_array->last <= received || (op_array->fn_flags & ZEND_ACC_GENERATOR)) {
+		return;
+	}
+
+	zend_op *receive = &op_array->opcodes[received];
+	if (receive->opcode != ZEND_SHARP_RECV_TYPE_ARGS || receive->result_type != IS_CV
+			|| receive->op2_type != IS_UNUSED) {
+		return;
+	}
+
+	for (zend_op *opline = op_array->opcodes, *end = opline + op_array->last; opline < end; opline++) {
+		if (opline != receive && zend_sharp_opline_may_read_type_arguments(opline, receive->result.var)) {
+			return;
+		}
+	}
+	MAKE_NOP(receive);
 }
 
 /* `type_args_ast` is the ZEND_AST_SHARP_TYPE_ARGS around a PHP# `new`, or NULL. A PHP# `new TItem(…)` names no class:
@@ -9234,6 +9283,7 @@ static zend_op_array *zend_compile_func_decl_ex(
 
 	zend_do_extended_stmt(NULL);
 	zend_emit_final_return(0);
+	zend_sharp_drop_unread_type_arguments(op_array);
 
 	pass_two(CG(active_op_array));
 	zend_oparray_context_end(&orig_oparray_context);

@@ -65,7 +65,13 @@ target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/m
 # them when the run ends, whatever its result: a success, an error or a signal. A shell that a signal ends runs no EXIT
 # trap, so each signal that ends a run, `timeout`'s TERM among them, exits it instead.
 temporaries=()
-trap 'rm -rf -- ${temporaries[@]+"${temporaries[@]}"}' EXIT
+package_seconds=0 package_cpu=0 package_count=0
+package_notice() {
+  if ((package_count > 0)); then
+    printf '::notice title=package build::seconds=%d cpu_seconds=%d packages=%d\n' "$package_seconds" "$package_cpu" "$package_count"
+  fi
+}
+trap 'rm -rf -- ${temporaries[@]+"${temporaries[@]}"}; package_notice' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -82,10 +88,12 @@ package_status() {
 }
 
 # A prebuilt package is built once per key, as a bottle is, so its build and its pour test are no cost of the run that
-# makes them: sharp/bin/check ci-cost leaves out the seconds of each notice below (#2199). package_clock reads the wall
+# makes them: sharp/bin/check ci-cost leaves out the seconds of the notice below (#2199). package_clock reads the wall
 # seconds of this run and the CPU seconds of its finished children, as bash's `times` prints them, in this shell, since a
-# command substitution's subshell has no children yet. package_build_notice prints the wall and CPU seconds since a
-# clock it was given, for the package it names.
+# command substitution's subshell has no children yet. package_build_notice adds the wall and CPU seconds since a clock
+# it was given to the run's totals and prints them with the package's name as plain text, and the EXIT trap prints the
+# totals as the one notice of the run, since GitHub keeps 10 notice annotations a step and a run that builds 64 packages
+# printed 66, so ci-cost read only the first 10 (run 48294689676).
 package_times="${TMPDIR:-/tmp}/package-clock.$$"
 temporaries+=("$package_times")
 package_clock() {
@@ -95,10 +103,14 @@ package_clock() {
     "$package_times")"
 }
 package_build_notice() {
-  local name=$1 wall=$2 cpu=$3
+  local name=$1 wall=$2 cpu=$3 seconds cpu_seconds
   package_clock
-  awk -v name="$name" -v seconds=$((clock_wall - wall)) -v cpu="$cpu" -v now="$clock_cpu" \
-    'BEGIN { printf "::notice title=package build::seconds=%d cpu_seconds=%.0f package=%s\n", seconds, now - cpu, name }'
+  seconds=$((clock_wall - wall))
+  cpu_seconds="$(awk -v cpu="$cpu" -v now="$clock_cpu" 'BEGIN { printf "%.0f", now - cpu }')"
+  package_seconds=$((package_seconds + seconds))
+  package_cpu=$((package_cpu + cpu_seconds))
+  package_count=$((package_count + 1))
+  echo "package build: seconds=$seconds cpu_seconds=$cpu_seconds package=$name"
 }
 
 # Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
@@ -313,17 +325,14 @@ build_engine() {
   unpublished=()
   repository="${GITHUB_REPOSITORY:-$(git -C "$root" remote get-url origin | sed -E 's#[.]git$##; s#^.*github[.]com[:/]##')}"
   # Writes the files of $deps/install whose status changed after the marker into the package file, each naming the
-  # install folder as @@PREFIX@@. perl edits each file in place on both platforms, where BSD sed's -i takes a suffix
-  # argument and GNU sed's reads it as a file name.
+  # install folder as @@PREFIX@@, as sharp/bin/relocate writes it.
   pack_library() {
-    local marker=$1 file=$2 stage="$deps/stage" path
+    local marker=$1 file=$2 stage="$deps/stage"
     rm -rf "$stage"
     mkdir -p "$stage" "$(dirname "$file")"
     (cd "$deps/install" && find . \( -type f -o -type l \) -cnewer "$marker" -print0 | tar --null -T - -cf -) \
       | tar -xf - -C "$stage"
-    while IFS= read -r -d '' path; do
-      INSTALL="$deps/install" perl -pi -e 's#\Q$ENV{INSTALL}\E#\@\@PREFIX\@\@#g' "$path"
-    done < <(grep -rlI --null -- "$deps/install" "$stage" || true)
+    "$root/sharp/bin/relocate" out @@PREFIX@@ "$deps/install" "$stage"
     temporaries+=("$file.part.$$")
     tar -czf "$file.part.$$" -C "$stage" .
     mv "$file.part.$$" "$file"
@@ -331,14 +340,10 @@ build_engine() {
   }
   # Installs the package file into $deps/install, writing @@PREFIX@@ back as the install folder in each file it holds.
   unpack_library() {
-    local file=$1 path
+    local file=$1
     mkdir -p "$deps/install"
     tar -xzf "$file" -C "$deps/install"
-    while IFS= read -r path; do
-      if [[ -f "$deps/install/$path" && ! -L "$deps/install/$path" ]] && grep -qI -- @@PREFIX@@ "$deps/install/$path"; then
-        INSTALL="$deps/install" perl -pi -e 's#\@\@PREFIX\@\@#$ENV{INSTALL}#g' "$deps/install/$path"
-      fi
-    done < <(tar -tzf "$file")
+    "$root/sharp/bin/relocate" in @@PREFIX@@ "$deps/install" "$deps/install"
   }
   static_library() {
     local name=$1 version=$2 archive="$root/sharp/engine-deps/$3" sha256=$4
@@ -550,22 +555,30 @@ build_engine() {
   # installs each it finds from the prerelease of the same name, each .lo with its .o and its .libs entry as make left
   # them, which libtool links the non-PIC object to the PIC one (experiment 11-30-1332), and sets their modification
   # times to one moment after their sources', so make builds only the rest, and packs a package for each folder it found
-  # none for after make. A package holds every file make wrote in its folder of the engine's tree, and in its folder of
-  # the source tree, where the engine, configured out of it, has re2c and bison write each scanner, parser and header:
-  # the sources, headers and tools it generates beside the objects, since a missing one is built again and compiles each
-  # object that includes it, as ir_emit_aarch64.h does ext/opcache's, and an object's .dep names the ones it reads. It
-  # keeps the first in engine/ and the second in source/. The second also holds each tracked file of the folder that a
-  # rule of the engine's Makefile writes, read from it as the folders are: Zend/zend_vm_execute.h, Zend/zend_vm_opcodes.c
-  # and main/debug_gdb_scripts.c today. Git writes each before its generator in a fresh checkout, so make writes it again
-  # in a clean copy and compiles the objects that read it again, where the package's install sets its time after the
-  # generator's. The recipe of a folder that holds one also hashes the inputs of those rules outside these folders, as
-  # scripts/gdb/*.py and .gdbinit are today, which no folder names. It hashes objects_format, which says how this script
-  # packs and installs them, in place of the script, so an edit that changes neither leaves the names as they are: 7 of
-  # the 30 merges before #2138 edited the script alone, and each made the next build compile every object. Raise it
-  # whenever what a package holds or how it is installed changes. A raise that is forgotten fails the staging run, since
-  # the clean copy publish_packages builds installs each package and compiles the first object it still lacks (#2138). A
-  # staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built.
-  objects_format=3
+  # none for after make. An objects package holds every file make wrote in its folder of the engine's tree, the objects,
+  # and the sources, headers and tools it generates beside them, such as ir_emit_aarch64.h, which ext/opcache's objects
+  # include, and an object's .dep names the ones it reads. The files a folder's rules write in the source tree, where the
+  # engine, configured out of it, has re2c and bison write each scanner, parser and header, are the folder's generated
+  # package instead, deps-generated-<folder>-<recipe>-<target>, which holds no object: a rule that runs again writes its
+  # files with a new time and the same bytes, and each object that includes one compiles again, as the three objects of
+  # ext/standard and ext/tokenizer that include Zend's parser and scanner headers did after each change to Zend (#2138).
+  # So a change to a source file of a folder renames its objects package alone, and each generated package is installed
+  # whatever objects package is missing. A generated package also holds each tracked file of the folder that a rule of
+  # the engine's Makefile writes, read from it as the folders are: Zend/zend_vm_execute.h, Zend/zend_vm_opcodes.c and
+  # main/debug_gdb_scripts.c today. Git writes each before its generator in a fresh checkout, so make writes it again in a
+  # clean copy and compiles the objects that read it again, where the package's install sets its time after the
+  # generator's. Every file a package holds names this checkout's folder as @@ROOT@@, which its install writes back as
+  # the folder it installs into, as a library package does its install folder, since make reads the absolute paths a .dep
+  # file names, and a checkout at another path found no such prerequisite. Its recipe hashes the folder, the inputs of the
+  # rules that write its files, as scripts/gdb/*.py and .gdbinit are for main's, and the versions of bison and re2c the
+  # engine's build finds, and every objects recipe hashes every generated recipe, so a change to a generator's input
+  # names every folder's objects anew. It hashes
+  # objects_format, which says how this script packs and installs them, in place of the script, so an edit that changes
+  # neither leaves the names as they are: 7 of the 30 merges before #2138 edited the script alone, and each made the next
+  # build compile every object. Raise it whenever what a package holds or how it is installed changes. A raise that is
+  # forgotten fails the staging run, since the clean copy publish_packages builds installs each package and compiles the
+  # first object it still lacks (#2138). A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built.
+  objects_format=6
   upstream_folders=()
   while IFS= read -r folder; do
     [[ $folder == ext/sharp ]] || upstream_folders+=("$folder")
@@ -608,23 +621,23 @@ build_engine() {
     done
   done < <(make_rules)
   generated_tracked=()
-  generated_inputs=()
   if ((${#generated_candidates[@]})); then
     while IFS= read -r -d '' file; do
       generated_tracked+=("$file")
     done < <(git -C "$root" ls-files -z -- "${generated_candidates[@]}")
   fi
-  if ((${#generated_tracked[@]})); then
-    while IFS= read -r input; do
-      inside=false
-      for folder in "${upstream_folders[@]}"; do
-        [[ $input == "$folder"/* ]] && inside=true
-      done
-      $inside || generated_inputs+=("$input")
-    done < <(make_rules | make_inputs "${generated_tracked[@]}" | LC_ALL=C sort -u)
-  fi
+  generated_folders=()
+  for folder in "${upstream_folders[@]}"; do
+    for candidate in ${generated_candidates[@]+"${generated_candidates[@]}"}; do
+      if [[ $candidate == "$folder"/* ]]; then
+        generated_folders+=("$folder")
+        break
+      fi
+    done
+  done
   local index package url stage reference common status
   local -a upstream_packages=() upstream_files=() upstream_urls=() lookups=() missing=()
+  local -a generated_packages=() generated_files=() generated_urls=() generated_recipes=() missing_generated=()
   for file in ${generated_tracked[@]+"${generated_tracked[@]}"}; do
     inside=false
     for folder in "${upstream_folders[@]}"; do
@@ -636,7 +649,7 @@ build_engine() {
     fi
   done
   if [[ ! -f $upstream_marker ]]; then
-    local recipe system found=''
+    local recipe system found='' generator_versions folder_targets folder_inputs input kind noun
     if [[ "$(uname -s)" == Darwin ]]; then
       upstream_target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
       upstream_built_for="$platform, macOS $MACOSX_DEPLOYMENT_TARGET"
@@ -646,39 +659,58 @@ build_engine() {
       upstream_target="$platform-$system"
       upstream_built_for="$platform, $system"
     fi
+    # shellcheck disable=SC2016 # The variables are make's, which make expands.
+    generator_versions="$(make -s -C "$engine" -f Makefile -f - print-generator-versions <<< 'print-generator-versions: ; @$(YACC) --version; $(RE2C) --version')"
+    for folder in "${generated_folders[@]}"; do
+      folder_targets=()
+      for candidate in "${generated_candidates[@]}"; do
+        if [[ $candidate == "$folder"/* ]]; then folder_targets+=("$candidate"); fi
+      done
+      folder_inputs=()
+      while IFS= read -r input; do
+        folder_inputs+=("$input")
+      done < <(make_rules | make_inputs "${folder_targets[@]}" | LC_ALL=C sort -u)
+      recipe="$({
+          printf 'objects_format=%s\nfolder=%s\n%s\n' "$objects_format" "$folder" "$generator_versions"
+          if ((${#folder_inputs[@]})); then
+            (cd "$root" && git ls-files -z -- "${folder_inputs[@]}" | xargs -0 -r git hash-object --)
+          fi
+        } | shasum -a 256 | cut -c1-12)"
+      generated_recipes+=("$recipe")
+      package="deps-generated-${folder//\//-}-$recipe-$upstream_target"
+      generated_packages+=("$package")
+      generated_files+=("$deps/packages/$package.tar.gz")
+      generated_urls+=("https://github.com/$repository/releases/download/$package/$package.tar.gz")
+    done
     common="$({
         printf '%s\n' "${configured_settings//"$root"/@@ROOT@@}" "$configured_files"
         "${CC:-cc}" --version
+        printf '%s\n' ${generated_recipes[@]+"${generated_recipes[@]}"}
         cd "$root"
         printf 'objects_format=%s\n' "$objects_format"
-        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
+        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)Zend/tests/*' ':(exclude)ext/*/tests/*' | xargs -0 git hash-object --
       })"
     for folder in "${upstream_folders[@]}"; do
       recipe="$({
           printf '%s\nfolder=%s\n' "$common" "$folder"
-          (cd "$root" && git ls-files -z -- "$folder" ':(exclude)*/tests/*' | xargs -0 git hash-object --)
-          for file in ${generated_tracked[@]+"${generated_tracked[@]}"}; do
-            if [[ $file == "$folder"/* ]]; then
-              if ((${#generated_inputs[@]})); then
-                (cd "$root" && git ls-files -z -- "${generated_inputs[@]}" | xargs -0 git hash-object --)
-              fi
-              break
-            fi
-          done
+          (cd "$root" && git ls-files -z -- "$folder" ":(exclude)$folder/tests/*" ":(exclude)$folder/*/tests/*" | xargs -0 git hash-object --)
         } | shasum -a 256 | cut -c1-12)"
       package="deps-objects-${folder//\//-}-$recipe-$upstream_target"
       upstream_packages+=("$package")
       upstream_files+=("$deps/packages/$package.tar.gz")
       upstream_urls+=("https://github.com/$repository/releases/download/$package/$package.tar.gz")
     done
-    # Every folder's package is looked up at once, with as many requests in flight as the machine has jobs.
+    # Every package is looked up at once, with as many requests in flight as the machine has jobs.
     mkdir -p "$deps/packages"
     status="$engine/upstream-status"
     rm -rf "$status"
     mkdir -p "$status"
     temporaries+=("$status")
+    for index in "${!generated_folders[@]}"; do
+      [[ -f ${generated_files[index]} ]] || lookups+=("$status/g$index" "${generated_urls[index]}")
+    done
     for index in "${!upstream_folders[@]}"; do
-      [[ -f ${upstream_files[index]} ]] || lookups+=("$status/$index" "${upstream_urls[index]}")
+      [[ -f ${upstream_files[index]} ]] || lookups+=("$status/o$index" "${upstream_urls[index]}")
     done
     if ((${#lookups[@]})); then
       export root
@@ -691,35 +723,48 @@ build_engine() {
     : > "$reference"
     temporaries+=("$reference")
     stage="$engine/upstream-stage"
-    for index in "${!upstream_folders[@]}"; do
-      package=${upstream_packages[index]}
-      url=${upstream_urls[index]}
-      if [[ ! -f ${upstream_files[index]} ]]; then
-        found="$(< "$status/$index")"
+    local -a order=()
+    for index in "${!generated_folders[@]}"; do order+=("g$index"); done
+    for index in "${!upstream_folders[@]}"; do order+=("o$index"); done
+    for kind in "${order[@]}"; do
+      index=${kind:1}
+      if [[ $kind == g* ]]; then
+        package=${generated_packages[index]} file=${generated_files[index]} url=${generated_urls[index]} noun='generated files'
+      else
+        package=${upstream_packages[index]} file=${upstream_files[index]} url=${upstream_urls[index]} noun='upstream objects'
+      fi
+      if [[ ! -f $file ]]; then
+        found="$(< "$status/${kind:0:1}$index")"
         if [[ $found == 200 ]]; then
-          temporaries+=("${upstream_files[index]}.part.$$")
-          "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "${upstream_files[index]}.part.$$" "$url"
-          mv "${upstream_files[index]}.part.$$" "${upstream_files[index]}"
+          temporaries+=("$file.part.$$")
+          "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
+          mv "$file.part.$$" "$file"
         elif [[ $found != 404 ]]; then
-          echo "$url answered HTTP $found, so the engine's upstream objects' package can't be read" >&2
+          echo "$url answered HTTP $found, so the engine's $noun package can't be read" >&2
           exit 1
         fi
       fi
-      if [[ -f ${upstream_files[index]} ]]; then
+      if [[ -f $file ]]; then
         rm -rf "$stage"
         mkdir -p "$stage"
-        tar -xzf "${upstream_files[index]}" -C "$stage"
-        (cd "$stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
-        (cd "$stage/source" && tar -cf - .) | tar -xf - -C "$root"
-        (cd "$stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$reference")
-        (cd "$stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
+        tar -xzf "$file" -C "$stage"
+        "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$stage"
+        if [[ $kind == g* ]]; then
+          (cd "$stage/source" && tar -cf - .) | tar -xf - -C "$root"
+          (cd "$stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$reference")
+        else
+          (cd "$stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+          (cd "$stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$reference")
+        fi
         rm -rf "$stage"
-        echo "The engine's upstream objects installed from their package $package"
+        echo "The engine's $noun installed from their package $package"
+      elif [[ $kind == g* ]]; then
+        missing_generated+=("$index")
       else
         missing+=("$index")
       fi
     done
-    ((${#missing[@]})) || printf '%s\n' "${upstream_packages[@]}" > "$upstream_marker"
+    ((${#missing[@]} + ${#missing_generated[@]})) || printf '%s\n' "${upstream_packages[@]}" > "$upstream_marker"
   fi
 
   # make builds only what the libphp link names, each .lo with its .o, and ext/sharp's libsharp.a among them, never the
@@ -734,7 +779,8 @@ build_engine() {
   cli_objects=()
   if ! $debug && [[ "$(uname -s)" == Linux ]]; then
     cli=true
-    read -r -a cli_objects <<< "$(make -s -C "$engine" -f Makefile -f - print-cli-objects <<< 'print-cli-objects: ; @echo $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)')"
+    # shellcheck disable=SC2016 # The variables are make's, which make expands.
+    read -r -a cli_objects <<< "$(make -s -C "$engine" -f Makefile -f - print-cli-objects <<<'print-cli-objects: ; @echo $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)')"
   fi
   # A debug engine also makes the two binaries the PHP# suite runs, from the same objects, and on Linux the libphp.so
   # php-http links.
@@ -752,11 +798,13 @@ build_engine() {
     modules=(build-modules)
   fi
   local started_wall started_cpu
-  if ((${#missing[@]})); then
+  if ((${#missing[@]} + ${#missing_generated[@]})); then
     # The objects of every folder with no package build first, inside the clock of the package build notice, since a
     # package is built once per key and its compile is no cost of the run that makes it. A debug engine's CLI, phpdbg
     # and shared extension objects join the list, which the make below compiles otherwise. The make below compiles what
-    # no package holds, ext/sharp and the links among it, outside every clock.
+    # no package holds, ext/sharp and the links among it, outside every clock. Each file of a folder with no generated
+    # package builds here too, so the package holds all of them whatever objects this engine compiles: a release engine
+    # compiles none of sapi/phpdbg's, whose lexer and parser a debug engine's objects need.
     candidates=("${linked[@]}" "${cli_objects[@]}")
     if $debug; then
       # shellcheck disable=SC2016 # The variables are make's, which make expands.
@@ -772,6 +820,11 @@ build_engine() {
         fi
       done
     done
+    for index in ${missing_generated[@]+"${missing_generated[@]}"}; do
+      for candidate in "${generated_candidates[@]}"; do
+        if [[ $candidate == "${generated_folders[index]}"/* ]]; then first+=("$root/$candidate"); fi
+      done
+    done
     if ((${#first[@]})); then
       package_clock
       started_wall=$clock_wall started_cpu=$clock_cpu
@@ -782,7 +835,7 @@ build_engine() {
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" \
     ${modules[@]+"${modules[@]}"} >/dev/null
-  if ((${#missing[@]})); then
+  if ((${#missing[@]} + ${#missing_generated[@]})); then
     local list
     local -a published=()
     mkdir -p "$deps/packages"
@@ -793,19 +846,15 @@ build_engine() {
     stage="$engine/upstream-stage"
     list="$engine/upstream-files"
     temporaries+=("$list")
-    for index in "${missing[@]}"; do
-      folder=${upstream_folders[index]}
+    for index in ${missing_generated[@]+"${missing_generated[@]}"}; do
+      folder=${generated_folders[index]}
       package_clock
       started_wall=$clock_wall started_cpu=$clock_cpu
-      temporaries+=("${upstream_files[index]}.part.$$")
+      temporaries+=("${generated_files[index]}.part.$$")
       rm -rf "$stage"
-      mkdir -p "$stage/engine" "$stage/source"
-      if [[ -d "$engine/$folder" ]]; then
-        (cd "$engine" && find "$folder" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0) > "$list"
-        [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/engine"
-      fi
+      mkdir -p "$stage/source"
       (cd "$root" && {
-        [[ ! -d $folder ]] || find "$folder" \( -type f -o -type l \) -newer "$stamp" -print0
+        find "$folder" \( -type f -o -type l \) -newer "$stamp" -print0
         for file in ${generated_tracked[@]+"${generated_tracked[@]}"}; do
           if [[ $file == "$folder"/* ]]; then
             printf '%s\0' "$file"
@@ -813,6 +862,27 @@ build_engine() {
         done
       } | LC_ALL=C sort -z -u) > "$list"
       [[ ! -s $list ]] || (cd "$root" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/source"
+      "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$stage"
+      tar -czf "${generated_files[index]}.part.$$" -C "$stage" .
+      rm -rf "$stage"
+      mv "${generated_files[index]}.part.$$" "${generated_files[index]}"
+      echo "The engine's generated files built and packed into their package ${generated_packages[index]}"
+      package_build_notice "${generated_packages[index]}" "$started_wall" "$started_cpu"
+      published+=("${generated_packages[index]}" "${generated_files[index]}"
+        "The files the rules of PHP 8.5.13's $folder folder write in its source tree, built by sharp/bin/build-mago for $upstream_built_for.")
+    done
+    for index in ${missing[@]+"${missing[@]}"}; do
+      folder=${upstream_folders[index]}
+      package_clock
+      started_wall=$clock_wall started_cpu=$clock_cpu
+      temporaries+=("${upstream_files[index]}.part.$$")
+      rm -rf "$stage"
+      mkdir -p "$stage/engine"
+      if [[ -d "$engine/$folder" ]]; then
+        (cd "$engine" && find "$folder" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0) > "$list"
+        [[ ! -s $list ]] || (cd "$engine" && tar --null -T "$list" -cf -) | tar -xf - -C "$stage/engine"
+      fi
+      "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$stage"
       tar -czf "${upstream_files[index]}.part.$$" -C "$stage" .
       rm -rf "$stage"
       mv "${upstream_files[index]}.part.$$" "${upstream_files[index]}"

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Moves a tree between folders by a placeholder, as Homebrew relocates a bottle's prefix: `relocate out <placeholder>
+# <folder> <tree>` writes <placeholder> for <folder> in each text file under <tree>, and `relocate in <placeholder>
+# <folder> <tree>` writes <folder> back for it. Only a path that begins with the folder is relocated: at the start of a
+# line, after a space, a tab, a quote, `=`, `:` or `(`, or after a compiler's -I or -L, and before a `/` or the end of
+# the path. The container's root, /src, is also a folder name inside the tree, as ext/bcmath/libbcmath/src, which a
+# substring replacement turned into @@ROOT@@ there (run c6878c0b24f's clean copy found
+# `@@ROOT@@/ext/bcmath/libbcmath@@ROOT@@/bcmath.h`). perl edits each file in place on both platforms, where BSD sed's -i
+# takes a suffix argument and GNU sed's reads it as a file name. sharp/bin/check workflows runs it on the trees under
+# sharp/bin/fixtures/relocate, and sharp/bin/build-mago runs it on every package it packs and installs.
+
+if [[ $# -ne 4 || ( $1 != out && $1 != in ) ]]; then
+  echo "usage: sharp/bin/relocate out|in <placeholder> <folder> <tree>" >&2
+  exit 2
+fi
+
+mode=$1 placeholder=$2 folder=$3 tree=$4
+
+if [[ $mode == out ]]; then
+  # shellcheck disable=SC2016 # The program is perl's own, whose $ENV the shell must not expand.
+  program='s#(?:^|(?<=[\s"'\''=:(])|(?<=-I)|(?<=-L))\Q$ENV{FOLDER}\E(?=/|[\s"'\'':)]|$)#$ENV{PLACEHOLDER}#g'
+  held=$folder
+else
+  # shellcheck disable=SC2016 # The program is perl's own, whose $ENV the shell must not expand.
+  program='s#\Q$ENV{PLACEHOLDER}\E#$ENV{FOLDER}#g'
+  held=$placeholder
+fi
+
+(grep -rlIF --null -- "$held" "$tree" || true) | FOLDER="$folder" PLACEHOLDER="$placeholder" xargs -0 -r perl -pi -e "$program"

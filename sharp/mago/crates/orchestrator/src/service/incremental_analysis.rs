@@ -1142,6 +1142,8 @@ pub struct IncrementalAnalysisService {
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
     /// The ID of the blob of the standard library's effect summaries, which [`Self::effects_name`] names.
     library_summaries: OnceLock<ObjectId>,
+    /// The ID of the blob of the standard library's declarations, which [`Self::declarations_name`] names.
+    library_declarations: OnceLock<ObjectId>,
     /// The files a compile analyzed again to lower them, which the tests of what the lowering reads count.
     #[cfg(test)]
     analyzed_to_lower: std::sync::Mutex<HashSet<FileId>>,
@@ -1237,7 +1239,8 @@ impl std::fmt::Debug for IncrementalAnalysisService {
                     .as_ref()
                     .map(|store| (store.effects, store.reach, store.use_findings, store.reached_files)),
             )
-            .field("library_summaries", &self.library_summaries.get());
+            .field("library_summaries", &self.library_summaries.get())
+            .field("library_declarations", &self.library_declarations.get());
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1354,6 +1357,7 @@ impl IncrementalAnalysisService {
             checked_laws: HashMap::default(),
             use_findings: None,
             library_summaries: OnceLock::new(),
+            library_declarations: OnceLock::new(),
             #[cfg(test)]
             analyzed_to_lower: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -1435,6 +1439,7 @@ impl IncrementalAnalysisService {
         self.library = library;
         self.effects.take();
         self.library_summaries.take();
+        self.library_declarations.take();
         self
     }
 
@@ -2545,22 +2550,47 @@ impl IncrementalAnalysisService {
         query_name(declarations, &summaries)
     }
 
-    /// The name of the codebase's declarations: the hash of each file's declarations, in file order, which a
-    /// project-wide query's name starts from. A pass and a persist each take it once, and give it to each query they
-    /// name.
+    /// The name of the codebase's declarations: the hash of each file's declarations the standard library's codex
+    /// doesn't hold, in file order, then the ID of the blob of the codex's, which a project-wide query's name starts
+    /// from. A pass and a persist each take it once, and give it to each query they name.
     #[allow(clippy::little_endian_bytes)]
     fn declarations_name(&self) -> ObjectId {
         #[cfg(test)]
         self.declarations_names.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut signatures: Vec<(&FileId, &FileSignature)> = self.codebase.file_signatures.iter().collect();
+        let library = self.library.as_ref().map(|library| &library.metadata.file_signatures);
+        let mut signatures: Vec<(&FileId, &FileSignature)> = self
+            .codebase
+            .file_signatures
+            .iter()
+            .filter(|(file_id, _)| library.is_none_or(|held| !held.contains_key(*file_id)))
+            .collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let mut bytes = Vec::with_capacity(signatures.len() * 24);
+        let mut bytes = Vec::with_capacity(signatures.len() * 24 + 32);
         for (file_id, signature) in signatures {
             bytes.extend(file_id.as_u64().to_le_bytes());
             bytes.extend(unit::declarations_hash(signature));
         }
+        bytes.extend(self.library_declarations().as_bytes());
 
         ObjectId::of_blob(&bytes)
+    }
+
+    /// The ID of the blob of the declarations of each file of the standard library's codex, in file order, which no
+    /// edit changes while the codex is loaded: the empty blob's with no codex.
+    #[allow(clippy::little_endian_bytes)]
+    fn library_declarations(&self) -> ObjectId {
+        *self.library_declarations.get_or_init(|| {
+            let mut signatures: Vec<(&FileId, &FileSignature)> =
+                self.library.iter().flat_map(|library| library.metadata.file_signatures.iter()).collect();
+            signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
+            let mut bytes = Vec::with_capacity(signatures.len() * 24);
+            for (file_id, signature) in signatures {
+                bytes.extend(file_id.as_u64().to_le_bytes());
+                bytes.extend(unit::declarations_hash(signature));
+            }
+
+            ObjectId::of_blob(&bytes)
+        })
     }
 
     /// The files of the project's test folders, its `autoload-dev` ones, in file order, which the too-wide members and
