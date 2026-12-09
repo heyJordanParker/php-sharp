@@ -11,6 +11,7 @@ import time
 
 TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
+STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
@@ -310,8 +311,13 @@ def lanes():
         if tail and '"isApiErrorMessage":true' in tail[-1]:
             running = False
             stalled.append(f"{lane} stopped on an API error {idle} min ago")
-        rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
-        if idle >= IDLE and not done and not running:
+        # Every build runs on the Studio, so while it refuses ssh no batch moves a lane, and an idle lane is the
+        # outage's, which STUDIO in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
+        # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes studio.down when ssh first fails.
+        waits = os.path.exists(STUDIO_DOWN)
+        rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running
+                                                                         else ", waits on the Studio" if waits else ""))
+        if idle >= IDLE and not done and not running and not waits:
             stalled.append(f"{lane} idle {idle} min")
         # Every loop ends within 5 minutes and a full build within 15, so a lane whose run is "going" past RUN_LIMIT
         # waits on a hung process: a trace that ignored SIGINT held the CI lane 128 minutes and the speed lane 49,
@@ -365,6 +371,10 @@ def lanes():
     if studio is not None and studio < 60:
         stalled.append(f"disk {studio} GB free on the Studio, no build starts: SKILL.md step 3")
     stalled += unrunnable_steps()
+    if os.path.exists(STUDIO_DOWN):
+        with open(STUDIO_DOWN, encoding="utf-8") as fh:
+            stalled.append(f"the Studio refuses ssh since {fh.read().strip()}, so no lane can build: restore it (SKILL.md "
+                           "section 3: a machine that is down is the maintainer's to clear)")
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
     return "\n".join([head, *rows, act])
@@ -523,23 +533,19 @@ def retro():
     unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
     automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
     lines = []
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
-        stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
     now = datetime.datetime.now(datetime.timezone.utc)
-    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
-    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
-    # report reached intake (retro 12-07 10:3xZ, finding 1). The newest retro is the newest of those starts and the
-    # log's lines: on 12-08 00:5xZ the 22:27Z start, never logged by hand, showed as a retro 6.3 h old.
+    # The starts come from the maintainer session's own Agent calls alone, since a start the maintainer had to log by
+    # hand went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and
+    # neither report reached intake (retro 12-07 10:3xZ, finding 1). A log.md line never counts: on 12-08 a line about
+    # a retro's findings read as a start, and the retro ran 5 h 32 min after the last (retro 23:0xZ, finding 5).
     with open(STATE, encoding="utf-8") as fh:
         maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
     tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
                            capture_output=True, text=True, timeout=30, check=True).stdout
     starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
               if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
-    logged = [now.replace(month=int(month), day=int(day), hour=int(hour), minute=int(minute), second=0, microsecond=0)
-              for month, day, hour, minute in stamps]
-    if starts or logged:
-        age = (now - max(starts + logged)).total_seconds() / 3600
+    if starts:
+        age = (now - max(starts)).total_seconds() / 3600
         if age > 4.5:
             lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
                          "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
