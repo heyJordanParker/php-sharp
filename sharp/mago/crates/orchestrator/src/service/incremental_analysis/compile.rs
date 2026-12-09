@@ -1208,7 +1208,11 @@ impl IncrementalAnalysisService {
         folder: Folder<'folder, Written>,
         hosts: Option<Folder<'folder, Written>>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), OrchestratorError>
@@ -1344,13 +1348,14 @@ impl IncrementalAnalysisService {
             }),
             "lowering read the codebase where the analysis it follows did not"
         );
-        let mut translations: Vec<Translation> = library
+        let mut translations: Vec<Arc<Translation>> = library
             .iter()
             .chain(&rest)
             .filter_map(|file| first.lowered.get(&file.id))
             .filter_map(|lowering| lowerings[*lowering].1.take())
+            .map(Arc::new)
             .collect();
-        translations.extend(translated.into_iter().filter_map(Result::ok));
+        translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
         translations.extend(self.codex_translations());
         let refused = check(translations, &reach, &errored)
             .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
@@ -2551,7 +2556,9 @@ impl IncrementalAnalysisService {
             library.into_iter().flat_map(|(_, summaries)| summaries.iter().cloned()).collect()
         };
 
-        Ok(LibraryCodex { metadata, effect_summaries, forms, translations: self.library_translations()? })
+        let translations = self.library_translations()?.into_iter().map(Arc::new).collect();
+
+        Ok(LibraryCodex { metadata, effect_summaries, forms, translations })
     }
 
     /// The Lean translation of each standard library file, in name order, with every declaration a project's law may
@@ -2577,8 +2584,8 @@ impl IncrementalAnalysisService {
     }
 
     /// The translations of the standard library's codex, which a project's laws take the library's declarations from.
-    fn codex_translations(&self) -> impl Iterator<Item = Translation> + '_ {
-        self.library.iter().flat_map(|library| library.translations.iter().cloned())
+    fn codex_translations(&self) -> impl Iterator<Item = Arc<Translation>> + '_ {
+        self.library.iter().flat_map(|library| library.translations.iter().map(Arc::clone))
     }
 
     /// `forms`, with the inline forms of the standard library's codex after them.
@@ -2669,8 +2676,12 @@ impl IncrementalAnalysisService {
                 |checked, _, _| translate(checked, &reach, &self.codebase),
             )?;
             let errored: HashSet<FileId> = errors.keys().copied().collect();
-            let translations: Vec<Translation> =
-                translations.into_iter().filter_map(Result::ok).chain(self.codex_translations()).collect();
+            let translations: Vec<Arc<Translation>> = translations
+                .into_iter()
+                .filter_map(Result::ok)
+                .map(Arc::new)
+                .chain(self.codex_translations())
+                .collect();
             let mut refused = refusals(&translations, &errored);
             for law_file in unchecked {
                 let refusals = refused.remove(&law_file).unwrap_or_default();
@@ -3747,7 +3758,7 @@ mod tests {
 
     /// Proves every law, as a Lean step that refuses nothing.
     fn proved(
-        _: Vec<Translation>,
+        _: Vec<Arc<Translation>>,
         _: &Reach,
         _: &HashSet<FileId>,
     ) -> std::io::Result<HashMap<FileId, IssueCollection>> {
@@ -3768,7 +3779,11 @@ mod tests {
     fn fresh(
         service: &mut IncrementalAnalysisService,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<Vec<(FileId, Compilation)>, OrchestratorError> {
@@ -5394,7 +5409,11 @@ mod tests {
         previous: &BTreeMap<String, Compilation>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         mut intact: impl FnMut(&File) -> bool,
-        check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
     ) -> (BTreeMap<String, Compilation>, CompiledFiles, BTreeSet<String>) {
         let asked = std::sync::Mutex::new(BTreeSet::new());
         let compiled = |file: &File| {
@@ -5437,7 +5456,7 @@ mod tests {
             ("app/Order.sharp", ORDER),
         ]);
         let checked = std::cell::RefCell::new(Vec::new());
-        let check = |translations: Vec<Translation>, _: &Reach, errored: &HashSet<FileId>| {
+        let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
             checked.borrow_mut().push(translations.len());
             Ok(refusals(&translations, errored))
         };
@@ -5493,8 +5512,9 @@ mod tests {
                 ("app/Order.sharp", ORDER),
             ])
         };
-        let check =
-            |translations: Vec<Translation>, _: &Reach, errored: &HashSet<FileId>| Ok(refusals(&translations, errored));
+        let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
+            Ok(refusals(&translations, errored))
+        };
         let edited = files("1");
         let mut service = analyzed(&files("\"one\""));
         let (first, last, _) = compile_keeping_checked(
