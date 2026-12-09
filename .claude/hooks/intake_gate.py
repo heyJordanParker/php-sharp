@@ -1071,6 +1071,13 @@ def require_proposal_system(event: dict, path: str) -> None:
         if cited and not any(line.lower() in section.lower() for line in cited) and "system changed:" not in section:
             deny(f"{Path(path).name}'s `## Precedent` doesn't cite #{issue}'s system, `{sorted(cited)[0]}`. Copy that "
                  "line, or write `system changed: <why the issue's system is now another>` in the section.")
+        # One system, no second witness: on 12-09 #2212's section cited .NET's line and Rust as more evidence (retro
+        # 13:2xZ, finding 8). A second line of precedents.md quoted beside the issue's is refused. A precedent's bare
+        # name can't be told from a fact about it, as "Kotlin's withTimeout" under Kotlin on the JVM, so names aren't.
+        others = [line for line in lines.values() if line not in cited and line.lower() in section.lower()]
+        if cited and others:
+            deny(f"{Path(path).name}'s `## Precedent` quotes `{others[0][:80]}` beside #{issue}'s system. Cite its one "
+                 "system and copy only it (precedents.md).")
 
 
 def require_no_wait_on_merge(issue: str, text: str) -> None:
