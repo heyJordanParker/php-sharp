@@ -1189,6 +1189,54 @@ fn a_member_a_marked_class_inherits_and_a_test_folder_class_are_not_too_wide() {
     );
 }
 
+/// Spec section 5: a use from a test file, in an `autoload-dev` folder, is no use of a class or member declared outside
+/// the test folders, since a deploy leaves the tests out. A public method only a test calls is too wide, and a class
+/// only tests use is unused, with the project compiled with its tests as without them. A test file's use of a class
+/// a test file declares still counts.
+#[test]
+fn a_member_only_a_test_file_uses_is_too_wide_and_its_class_unused() {
+    let greeter = (
+        "src/Probe/Greeter.sharp",
+        "namespace Probe;\n\npublic class Greeter\n{\n    public string greet()\n    {\n        return \"hello\";\n    }\n}\n",
+    );
+    let check = (
+        "tests/GreeterCheck.sharp",
+        "namespace Spec;\n\nimport Probe.Greeter;\n\npublic class GreeterCheck\n{\n    public string run(Greeter greeter)\n    {\n        return greeter.greet();\n    }\n}\n",
+    );
+    let helper = (
+        "tests/Shared/Helper.sharp",
+        "namespace Spec.Shared;\n\npublic class Helper\n{\n    public int help() => 1;\n}\n",
+    );
+    let user = (
+        "tests/HelperCheck.sharp",
+        "namespace Spec;\n\nimport Spec.Shared.Helper;\n\npublic class HelperCheck\n{\n    public int run(Helper helper) => helper.help();\n}\n",
+    );
+
+    let private = |file: &str, position: &str, member: &str, by: &str| {
+        format!(
+            "{file} {position} `{member}` is public, and nothing outside `{by}` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
+        )
+    };
+    let wide = [
+        "src/Probe/Greeter.sharp 3:14 `Greeter` is public, and nothing outside `Probe` uses it. | Declare it `internal`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on it.".to_string(),
+        private("src/Probe/Greeter.sharp", "5:19", "Greeter.greet", "Greeter"),
+    ];
+    let unused = ["src/Probe/Greeter.sharp 3:14 Nothing uses `Greeter`, so it never runs."];
+
+    assert_eq!(
+        too_wide(&[greeter, check]),
+        [&wide[..], &[private("tests/GreeterCheck.sharp", "7:19", "GreeterCheck.run", "GreeterCheck")]].concat()
+    );
+    assert_eq!(unused_classes(&[greeter, check]), unused);
+    assert_eq!(too_wide(&[greeter]), wide);
+    assert_eq!(unused_classes(&[greeter]), unused);
+    assert_eq!(
+        too_wide(&[helper, user]),
+        [private("tests/HelperCheck.sharp", "7:16", "HelperCheck.run", "HelperCheck")]
+    );
+    assert_eq!(unused_classes(&[helper, user]), Vec::<String>::new());
+}
+
 /// Spec section 5: `[DynamicallyAccessed]` on an attribute class says its framework reads the attribute, so the members
 /// and classes that carry it count as used. On a class that is no attribute class it marks a base class, whose
 /// framework creates each class that extends it and calls its methods, so a subclass in another namespace has no
