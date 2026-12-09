@@ -943,9 +943,12 @@ def require_ran_brief(issue: str, text: str) -> None:
                 " ".join(command.split()[:2]) not in ran:
             deny(f"#{issue}'s brief has the criterion `{command}`, and its newest ruling's `ran:` never ran it. Run it "
                  "on origin/master as the criterion names it, then write that run and what it printed as `ran:`.")
-    if "speed.php" in text and "speed.php" in ran and "--project" not in ran:
-        deny(f"#{issue}'s post asks for a speed.php count, and its ruling ran speed.php on no project, which prints only "
-             "its usage. Run it with `--project /Volumes/PHPSharpScratch/frozen` as the brief names it.")
+    # A speed.php run with no `--project` counts c2ks, as the SPEED job runs it, so only a run that printed its usage line
+    # counted nothing: on 12-09 #2126 part 27's ruling ran it as SPEED does, printed c2ks's edit, and was refused.
+    if "speed.php" in text and "speed.php" in ran and "Usage: php benchmark/speed.php" in newest:
+        deny(f"#{issue}'s post asks for a speed.php count, and its ruling's speed.php run printed only its usage. Run it "
+             "as the brief names it: with no `--project` for c2ks, as SPEED does, or with `--project "
+             "/Volumes/PHPSharpScratch/frozen` and its `--scenarios`.")
     if any(tool in text for tool in ("speed.php", "cachegrind", "callgrind", "dhat")) and not any(
             image in text for image in ("sharp/docker/run", "php-sharp-linux")):
         deny(f"#{issue}'s post asks for a count and names neither `sharp/docker/run` nor the `php-sharp-linux` image. "
