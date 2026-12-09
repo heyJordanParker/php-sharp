@@ -755,7 +755,7 @@ build_engine() {
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" \
     ${modules[@]+"${modules[@]}"} >/dev/null
   if ((${#missing[@]})); then
-    local list
+    local list started_wall started_cpu
     local -a published=()
     mkdir -p "$deps/packages"
     outputs=()
@@ -767,6 +767,8 @@ build_engine() {
     temporaries+=("$list")
     for index in "${missing[@]}"; do
       folder=${upstream_folders[index]}
+      package_clock
+      started_wall=$clock_wall started_cpu=$clock_cpu
       temporaries+=("${upstream_files[index]}.part.$$")
       rm -rf "$stage"
       mkdir -p "$stage/engine" "$stage/source"
@@ -787,6 +789,7 @@ build_engine() {
       rm -rf "$stage"
       mv "${upstream_files[index]}.part.$$" "${upstream_files[index]}"
       echo "The engine's upstream objects built and packed into their package ${upstream_packages[index]}"
+      package_build_notice "${upstream_packages[index]}" "$started_wall" "$started_cpu"
       published+=("${upstream_packages[index]}" "${upstream_files[index]}"
         "The objects of PHP 8.5.13's $folder folder, built by sharp/bin/build-mago for $upstream_built_for.")
     done
