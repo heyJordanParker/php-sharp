@@ -4506,7 +4506,7 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
         }
     }
-    codex.relocate(|file_id| moved.get(&file_id).cloned());
+    codex.relocate(moved);
 
     Ok(Some(Arc::new(codex)))
 }
