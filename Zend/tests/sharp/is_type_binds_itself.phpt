@@ -15,10 +15,9 @@ foreach (explode("\n", $declared[0] ?? '') as $line) {
 ?>
 --EXPECT--
 0000 CV0($type) = RECV 1
-0001 T2 = SHARP_TYPE_ARGS string("Class<Object>")
-0002 T1 = SHARP_IS_TYPE CV0($type) T2
-0003 JMPZ T1 0006
-0004 T1 = QM_ASSIGN CV0($type)
-0005 JMP 0007
-0006 T1 = QM_ASSIGN null
-0007 RETURN T1
+0001 T1 = SHARP_IS_TYPE CV0($type) string("Class<Object>")
+0002 JMPZ T1 0005
+0003 T1 = QM_ASSIGN CV0($type)
+0004 JMP 0006
+0005 T1 = QM_ASSIGN null
+0006 RETURN T1

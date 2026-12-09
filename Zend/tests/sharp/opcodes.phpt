@@ -39,6 +39,7 @@ Sites.sharp
   Opcodes\Sites::intParameter: -
   Opcodes\Sites::isTypeParameter: SHARP_RECV_TYPE_ARGS, SHARP_TYPE_ARGS, SHARP_IS_TYPE
   Opcodes\Sites::isClass: -
+  Opcodes\Sites::isClosedType: SHARP_IS_TYPE
   Opcodes\Sites::typeOfParameter: SHARP_RECV_TYPE_ARGS, SHARP_TYPE_ARGS, SHARP_TYPE_OF
   Opcodes\Sites::typeOfClass: -
   Opcodes\Sites::leaveOnNull: SHARP_LEAVE
