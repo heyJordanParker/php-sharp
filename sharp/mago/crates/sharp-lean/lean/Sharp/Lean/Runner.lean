@@ -571,6 +571,35 @@ partial def readAll (stream : IO.FS.Stream) (bytes : ByteArray := .empty) : IO B
 def found (module : Name) : IO Bool := do
   return (← (← searchPathRef.get).findModuleWithExt "olean" module).isSome
 
+/-- The name of the extension that holds the specialization cache, which the import leaves empty. -/
+def specializationCache : String :=
+  "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt"
+
+/-- The environment of the runtime library `library`, with the state of every persistent extension built from its
+imported entries, in the order Lean registers them, except the state of the specialization cache, which stays empty:
+the cache holds each specialization Lean's own modules made, which only the code generator reads, and it builds one
+that a miss asks for in the module it compiles. Lean's own import builds all of them, so this loop is its
+`finalizePersistentExtensions` without that one. -/
+def importLibrary (library : Array Name) : IO Environment := do
+  let mut env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := false)
+  unless (← persistentEnvExtensionsRef.get).any (·.name.toString == specializationCache) do
+    throw <| IO.userError s!"Lean registers no persistent extension named {specializationCache}"
+  let mut index := 0
+  repeat
+    let extensions ← persistentEnvExtensionsRef.get
+    let some extension := extensions[index]? | break
+    index := index + 1
+    if extension.name.toString == specializationCache then continue
+    let state := extension.toEnvExtension.getState (asyncMode := .sync) env
+    let imported ← extension.addImportedFn state.importedEntries { env, opts := {} }
+    env := extension.toEnvExtension.setState (asyncMode := .sync) env { state with state := imported }
+  -- Lean's import ends with these two steps on the environment that holds the extension states: the environment its
+  -- realizations start from is this one, and marked persistent, the threads of the checks share it with no atomic
+  -- counts.
+  env := env.setMainModule env.mainModule
+  env ← unsafe Runtime.markPersistent env
+  return env
+
 /-- Reads the request to the end of standard input, imports the runtime library its modules and checks import, and
 answers its checks on the threads it asks for, each taking the next check no thread took. Each answer is written to
 standard output as soon as its check has it, in the order the checks finish. Any other failure ends the runner with its
@@ -596,7 +625,7 @@ def respond : IO Unit := do
     for module in request.modules do
       unless isGenerated module || wanted.contains module do wanted := wanted.push module
   let library ← wanted.filterM found
-  let env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := true)
+  let env ← importLibrary library
   let shared : Shared := {
     sources := sources.foldl (fun sources source => sources.insert (nameOf source.name) source) {}
     library := env
