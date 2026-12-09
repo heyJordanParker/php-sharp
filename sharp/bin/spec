@@ -684,9 +684,10 @@ function build_files(array $block, int $index, array $read, array $blank): array
 
 /**
  * Splits a PHP# file's lines into one file per type it declares, each led by the file's `namespace` and `import` lines.
- * What is no type, such as an `extern` line, stays with the first type. A `module` block goes into a part of its own,
- * led by the file's `namespace` and `import` lines, as the language requires a module in its folder's `Module.sharp`,
- * unless `$named`, the name of the block's named file, is `Module`, which keeps it as written. A line with no code goes
+ * What is no type, such as an `extern` line, stays with the first type. A `module` block of a block that names no file
+ * goes into a part of its own, led by the file's `namespace` and `import` lines, as the language requires a module in
+ * its folder's `Module.sharp`. A block that names a file keeps its module as written, since the language declares a module
+ * in `Module.<Environment>.sharp` and in a test file too. A line with no code goes
  * with the construct after it, as a type's doc comment does. With `$named`, the name of a block's named file, the file
  * keeps every type the block writes a line of, as written, so `one-type-per-file` still shows its error, and the type
  * its name names, as `CheckoutTest` in `CheckoutTest.sharp`, and only each other type the setup alone declares gets a
@@ -738,7 +739,7 @@ function split_types(array $file, ?string $named): array
             } else {
                 $moved[] = $lines;
             }
-        } elseif ($named !== 'Module' && preg_match('~^module\b~', $declaration)) {
+        } elseif ($named === null && preg_match('~^module\b~', $declaration)) {
             $modules[] = $lines;
         } else {
             array_push($first, ...$lines);
