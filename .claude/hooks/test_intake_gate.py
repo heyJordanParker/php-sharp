@@ -78,6 +78,36 @@ class BriefCriteria(unittest.TestCase):
         self.assertIn("never ran it", refused)
         self.assertIn("which no command of this session searched or ran", refused)
 
+    def test_a_brief_whose_repro_never_ran_is_refused(self):
+        # 12-09: #2234's brief went out three times in 24 minutes, each stating a mechanism its fixture never ran (retro
+        # 17:1xZ, finding 4).
+        brief = f"{LINE}\n\n## Agent Brief\n\n**Verified:** `mago compile` on 0.13.232 prints a refusal\n"
+        self.assertIn("is verified by", refusal(brief, ran="gh issue view 1"))
+        self.assertNotIn("is verified by", refusal(brief, ran="mago compile --threads 1"))
+
+
+class LogFreshness(unittest.TestCase):
+    def test_a_dispatch_waits_for_a_log_line_of_the_last_30_minutes(self):
+        # 12-09: no log line from 15:17Z to 16:22Z while the lanes were dispatched (retro 17:1xZ, finding 6).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for minutes, refused in ((40, True), (10, False)):
+            with tempfile.TemporaryDirectory() as home:
+                log = Path(home, ".claude/orchestrate/php-sharp/log.md")
+                log.parent.mkdir(parents=True)
+                logged = now - datetime.timedelta(minutes=minutes)
+                log.write_text(f"- {logged:%m-%d %H:%M}Z #1 dispatched\n")
+                kept, os.environ["HOME"] = os.environ["HOME"], home
+                try:
+                    gate["require_fresh_log"]()
+                    self.assertFalse(refused)
+                except gate["Refused"]:
+                    self.assertTrue(refused)
+                finally:
+                    os.environ["HOME"] = kept
+
 
 class StudioOutage(unittest.TestCase):
     def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):

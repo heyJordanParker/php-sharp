@@ -531,6 +531,23 @@ def require_nothing_unowned(issue: str) -> None:
         deny(f"#{issue} is speed work, and {held.split(': ', 1)[1]}. Speed waits until each has a builder.")
 
 
+def require_fresh_log() -> None:
+    """Refuses a dispatch while log.md's newest line is over 30 minutes old: from 15:17Z to 16:22Z on 12-09 the lanes
+    were dispatched with no log line, inside one turn the Stop hook's 45-minute check never saw end (retro 17:1xZ,
+    finding 6)."""
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), "rb") as fh:
+        fh.seek(max(0, os.path.getsize(fh.name) - 4096))
+        stamps = re.findall(rb"(?m)^- (\d\d)-(\d\d) (\d\d):(\d\d)Z", fh.read())
+    if not stamps:
+        return
+    month, day, hour, minute = map(int, stamps[-1])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    logged = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
+    if (now - logged).total_seconds() > 30 * 60:
+        deny(f"log.md's newest line is from {logged:%H:%M}Z. Log each issue whose state changed since, with its time "
+             "from `date -u` in the same command, then dispatch (SKILL.md section 1 step 8).")
+
+
 def require_dispatch(batch: str) -> None:
     """Refuses a dispatch that breaks SKILL.md section 4's batch rules. A batch of one issue goes out: on 12-05 the
     rule of two held a ready brief from an idle lane for an hour and made a red check filler (retro 14:2xZ, findings 1
@@ -545,6 +562,7 @@ def require_dispatch(batch: str) -> None:
     if re.search(r"#\d+@(?!\d\d:\d\d\b)", batch):
         deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
              "one: post a brief in a command of its own, then dispatch.")
+    require_fresh_log()
     for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", batch):
         require_fresh_ruling(issue)
         require_research_ends(issue)
@@ -889,6 +907,12 @@ def require_ran_brief(issue: str, text: str) -> None:
                    if not span.startswith("trace "))
     # A profiler is a tool the image may lack: on 12-08 #1935 part 6 asked for `perf record` in the php-sharp-linux image,
     # which has no perf, and its steps 2 and 3 came back blocked.
+    # An Agent Brief's repro runs before its mechanism is stated: on 12-09 #2234's brief went out three times in 24
+    # minutes, each stating a mechanism its fixture never ran (retro 17:1xZ, finding 4).
+    verified = re.search(r"(?m)^\*\*Verified:\*\*[^`\n]*`([^`\n]+)`", text) if "## Agent Brief" in text else None
+    if verified and " ".join(verified[1].split()[:2]) not in ran:
+        deny(f"#{issue}'s brief is verified by `{verified[1]}`, and its newest ruling's `ran:` never ran it. Run the "
+             "repro as **Verified:** names it, then write that run and what it printed as `ran:`.")
     for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply"):
         if tool in text and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
