@@ -200,8 +200,8 @@ def require_one_in_progress(event: dict) -> None:
                    for system in re.findall(r"\bprecedent: ([^:;]+):", line)]
         mine = re.findall(r"\bprecedent: ([^:;]+):", ruling)
         if mine and earlier and mine[0] != earlier[0] and "system changed:" not in ruling:
-            deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Cite "
-                 "the issue's system's line, or write `system changed: <why the issue's system is now another>`.")
+            deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Write "
+                 "`system changed: <why the issue's system is now another>` in it, or cite the issue's system's line.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -958,9 +958,13 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (TRIAGE.md).")
         # The limit holds when the part is posted, not only when it is dispatched: on 12-04 #1712's part 4 went out
         # past it, and only its dispatch was refused, so the lane's builder held a brief it could never get.
-        if research_parts(issue, frozenset({issue})) >= RESEARCH:
-            deny(f"#{issue} already holds {RESEARCH} research briefs since its last Agent Brief, counting the issues it "
-                 "continues. Brief the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
+        # One part past the limit measures a fact the issue's design rests on and facts.py finds failing or unmeasured:
+        # on 12-08 the limit moved #2126's research onto the maintainer, who guessed cut 2 (retro 23:0xZ, finding 3).
+        parts = research_parts(issue, frozenset({issue}))
+        if parts > RESEARCH or (parts == RESEARCH and not failing_facts(entry_for(issue or "") or "")):
+            deny(f"#{issue} already holds {parts} research briefs since its last Agent Brief, counting the issues it "
+                 "continues. Brief the change its parts located as a whole `## Agent Brief`, or, when the design's "
+                 "`## Facts` hold one facts.py finds failing or unmeasured, one more part that measures it (TRIAGE.md).")
         # A part names the build it measures: on 12-06 #1982's parts 3 and 4 measured an older program that printed to
         # stderr, found only by part 5 (retro 12-06 23:5xZ, finding 5).
         if not re.search(r"origin/master|\b\d+\.\d+\.\d+\b|\b[0-9a-f]{11,40}\b", text):
@@ -1073,6 +1077,13 @@ def require_no_wait_on_merge(issue: str, text: str) -> None:
         if state == "OPEN":
             deny(f"#{issue}'s brief starts once open PR #{number} merges, which holds the lane idle while it waits. Build "
                  f"on PR #{number}'s branch, named under **Overlap:**, with the pull request against master.")
+
+
+def failing_facts(entry: str) -> bool:
+    """Whether facts.py finds a fact of a design `entry` names failing or unmeasured."""
+    return any(subprocess.run([sys.executable, str(FACTS), str(INTAKE.parent / design)], capture_output=True, text=True,
+                              timeout=110).returncode
+               for design in re.findall(r"- \[x\] (?:design|proposal): `(proposals/[^`]+\.md)`", entry))
 
 
 def require_facts(issue: str, entry: str) -> None:
