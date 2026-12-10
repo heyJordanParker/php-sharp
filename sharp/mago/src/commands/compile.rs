@@ -66,6 +66,7 @@ use mago_database::loader::Filesystems;
 use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
 use mago_database::loader::Manifests;
+use mago_database::loader::Reused;
 use mago_database::loader::STANDARD_LIBRARY_PACKAGE;
 use mago_database::loader::Status;
 use mago_database::loader::nearest_manifest;
@@ -2949,10 +2950,10 @@ fn compiled(
     // As git takes the hash its index holds for a file whose status matches, the load takes the last compile's hash of
     // each source file whose status that compile recorded, and reads the file only when something needs its bytes.
     if let Some(record) = &last {
-        listing.reuse_source_hashes(|listed| {
+        listing.reuse_sources(|listed| {
             let name = source_name(&root, &listed.path);
 
-            record.source_hash(&root, &name, sources.get(&name)?, &verdicts)
+            record.reused(&root, &name, sources.get(&name)?, &verdicts)
         });
     }
     let all_but_the_sources = last
@@ -3959,20 +3960,23 @@ impl Record {
     }
 
     /// The path of the record's own temp file, which the compile keeps in its folder until it is done.
-    /// The hash this record holds of the bytes of the source file `name`, whose status is now `found`, while that is
-    /// the status it recorded and both its times are older than the marker. A file written in the marker's tick may
-    /// have changed again since without a change to its status, as git's racy-git check finds, so its bytes are read.
-    /// A file on a filesystem whose status change time records no write has no status to hold, so the hash is the one
-    /// recorded while its bytes hash as recorded, as the run's `verdicts` take once.
-    fn source_hash(&self, root: &Path, name: &str, found: &Found, verdicts: &Verdicts) -> Option<[u8; 16]> {
+    /// What the run reuses of the source file `name`, whose status is now `found`, in place of reading it: the hash
+    /// this record holds of its bytes, while that is the status it recorded and both its times are older than the
+    /// marker. A file written in the marker's tick may have changed again since without a change to its status, as
+    /// git's racy-git check finds, so its bytes are read. A file on a filesystem whose status change time records no
+    /// write has no status to hold, so the run's `verdicts` read its bytes once, and the file is built with them while
+    /// they hash as this record holds.
+    fn reused(&self, root: &Path, name: &str, found: &Found, verdicts: &Verdicts) -> Option<Reused> {
         let (recorded, hash) = self.files.get(name)?;
-        let held = if found.0.sees_writes() {
-            recorded == found && found.0.is_older_than(self.marker)
-        } else {
-            verdicts.hashes_as(&root.join(name), hash)
-        };
+        if found.0.sees_writes() {
+            return (recorded == found && found.0.is_older_than(self.marker)).then_some(Reused::Hash(*hash));
+        }
+        let path = root.join(name);
+        if !verdicts.reads_as(&path, hash) {
+            return None;
+        }
 
-        held.then_some(*hash)
+        Some(verdicts.take_contents(&path).map_or(Reused::Hash(*hash), Reused::Contents))
     }
 
     fn marker_path(&self) -> Option<PathBuf> {
@@ -4226,17 +4230,40 @@ struct Verdicts {
     held: Mutex<HashMap<Vec<u8>, bool>>,
     /// Whether the bytes of each file the run hashed hash as recorded, by the bytes of its path and the recorded hash.
     hashed: Mutex<HashMap<Vec<u8>, bool>>,
+    /// The bytes of each source the run read that hash as recorded, by the bytes of its path, until [`Record::reused`]
+    /// takes them for the database.
+    kept: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
 }
 
 impl Verdicts {
     /// A run's table of verdicts, each status read with `filesystems`.
     fn new(filesystems: Filesystems) -> Self {
-        Self { filesystems: Mutex::new(filesystems), held: Mutex::default(), hashed: Mutex::default() }
+        Self {
+            filesystems: Mutex::new(filesystems),
+            held: Mutex::default(),
+            hashed: Mutex::default(),
+            kept: Mutex::default(),
+        }
     }
 
     /// Whether the bytes of the file at `path` hash to `hash`, as `unit::source_hash` hashes them, read once in the run
     /// for each path and hash.
     fn hashes_as(&self, path: &Path, hash: &[u8; 16]) -> bool {
+        self.verdict(path, hash, false)
+    }
+
+    /// Whether the bytes of the source at `path` hash to `hash`, read once in the run as [`Self::hashes_as`] reads them,
+    /// and kept for [`Self::take_contents`] while they do.
+    fn reads_as(&self, path: &Path, hash: &[u8; 16]) -> bool {
+        self.verdict(path, hash, true)
+    }
+
+    /// The bytes [`Self::reads_as`] kept of the source at `path`, once.
+    fn take_contents(&self, path: &Path) -> Option<Vec<u8>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).remove(path.as_os_str().as_encoded_bytes())
+    }
+
+    fn verdict(&self, path: &Path, hash: &[u8; 16], keep: bool) -> bool {
         let mut key = path.as_os_str().as_encoded_bytes().to_vec();
         key.extend(hash);
         if let Some(hashed) = self.hashed.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
@@ -4244,7 +4271,17 @@ impl Verdicts {
         }
         #[cfg(test)]
         HASHED.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_path_buf());
-        let hashed = read_output(path).is_some_and(|bytes| unit::source_hash(&bytes) == *hash);
+        let bytes = read_output(path);
+        let hashed = bytes.as_ref().is_some_and(|bytes| unit::source_hash(bytes) == *hash);
+        if keep
+            && hashed
+            && let Some(bytes) = bytes
+        {
+            self.kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.as_os_str().as_encoded_bytes().to_vec(), bytes);
+        }
         self.hashed.lock().unwrap_or_else(PoisonError::into_inner).insert(key, hashed);
 
         hashed
@@ -5761,19 +5798,59 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let written_in_its_tick = Found(Status(sources[name].0.0, record.marker, record.marker, 0, 0), None);
         let mut recorded = record;
         recorded.files.insert(name.to_owned(), (written_in_its_tick.clone(), hash));
-        assert_eq!(
-            recorded.source_hash(&root, name, &written_in_its_tick, &Verdicts::new(Filesystems::new())),
-            None,
+        assert!(
+            recorded.reused(&root, name, &written_in_its_tick, &Verdicts::new(Filesystems::new())).is_none(),
             "a file of the marker's tick is read"
         );
 
         let written_before = Found(Status(sources[name].0.0, recorded.marker - 1, recorded.marker - 1, 0, 0), None);
         recorded.files.insert(name.to_owned(), (written_before.clone(), hash));
-        assert_eq!(
-            recorded.source_hash(&root, name, &written_before, &Verdicts::new(Filesystems::new())),
-            Some(hash),
+        assert!(
+            matches!(
+                recorded.reused(&root, name, &written_before, &Verdicts::new(Filesystems::new())),
+                Some(Reused::Hash(reused)) if reused == hash
+            ),
             "an older file takes the recorded hash"
         );
+    }
+
+    /// On a filesystem whose change time records no write, the check of a source reads its bytes, so the database is
+    /// built with those bytes and no later step reads the file again, as the refusal report's line starts would: the
+    /// file is deleted once the database is built, and the database still holds its contents and its lines.
+    #[cfg(unix)]
+    #[test]
+    fn a_source_the_run_read_to_check_is_read_once() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_directory, root, configuration) = project();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let name = "app/Order.sharp";
+        let bytes = std::fs::read(root.join(name)).unwrap();
+        let mut forced = Filesystems::new();
+        forced.insert(std::fs::metadata(&root).unwrap().dev(), false);
+        let mut listed = listing(&configuration);
+        let sources = source_files(&root, &listed, &mut forced, None);
+        let stamps = unit::Stamps::new(&root);
+        let record =
+            Record::start(&configuration, &root, &sources, ListedFolders::new(), folder, forced.clone(), None, &stamps)
+                .unwrap();
+        record.write(&folder.join(INPUTS), Outcome::default(), &ReadDatabase::empty(), []).unwrap();
+        let record = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
+        let verdicts = Verdicts::new(forced.clone());
+        listed.reuse_sources(|file| {
+            let name = source_name(&root, &file.path);
+
+            record.reused(&root, &name, sources.get(&name)?, &verdicts)
+        });
+        let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false).unwrap();
+        let database = orchestrator.load_listed(&configuration.source.workspace, &listed).unwrap();
+        std::fs::remove_file(root.join(name)).unwrap();
+
+        let file = database.get_by_name(name.as_bytes()).unwrap();
+        assert_eq!(file.contents(), bytes.as_slice(), "the bytes the check read");
+        assert_eq!(file.read_error(), None, "no step read the file again");
+        assert_eq!(file.lines().len(), bytes.iter().filter(|byte| **byte == b'\n').count() + 1, "its lines");
     }
 
     /// A source file the compile took the hash of from its record and that is deleted before the compile reads it gets
@@ -5789,7 +5866,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let sources = source_files(&root, &listed, &mut filesystems, None);
         let name = "app/Order.sharp";
         let hash = unit::source_hash(&std::fs::read(root.join(name)).unwrap());
-        listed.reuse_source_hashes(|file| (source_name(&root, &file.path) == name).then_some(hash));
+        listed.reuse_sources(|file| (source_name(&root, &file.path) == name).then_some(Reused::Hash(hash)));
         let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false).unwrap();
         let database = orchestrator.load_listed(&configuration.source.workspace, &listed).unwrap();
         std::fs::remove_file(root.join(name)).unwrap();
@@ -5813,9 +5890,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         .unwrap();
         record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
         let written = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
-        assert_eq!(
-            written.source_hash(&root, name, &sources[name], &Verdicts::new(Filesystems::new())),
-            None,
+        assert!(
+            written.reused(&root, name, &sources[name], &Verdicts::new(Filesystems::new())).is_none(),
             "the next compile reads the file again"
         );
         assert!(written.files.contains_key("app/Paced.sharp"), "the record keeps every file it read");

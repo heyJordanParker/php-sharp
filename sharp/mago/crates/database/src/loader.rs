@@ -233,7 +233,7 @@ impl<'config> DatabaseLoader<'config> {
     /// The file `listed` names, read as a file of the workspace at `workspace`, or the stdin override's contents when
     /// its name is the override's. None when the file is gone since the listing.
     fn read(&self, workspace: &Path, listed: &Listed) -> Option<Result<File, DatabaseError>> {
-        let Listed { path, file_type, metadata, exact, .. } = listed;
+        let Listed { path, file_type, metadata, exact, reused, .. } = listed;
         if let Some((override_name, override_content)) = &self.stdin_override
             && override_name.as_ref() == File::logical_name(workspace, path).as_slice()
         {
@@ -242,12 +242,21 @@ impl<'config> DatabaseLoader<'config> {
             return Some(Ok(File::new(name, *file_type, Some(path.clone()), Cow::Owned(override_content.clone()))));
         }
         let modified = if *exact { None } else { metadata.modified().ok() };
-        if let Some(source_hash) = listed.source_hash {
-            let name = Cow::Owned(File::logical_name(workspace, path));
-            let mut file = File::recorded(name, *file_type, path.clone(), metadata.len() as u32, source_hash);
-            file.modified_ns = modified.map(nanos_since_epoch);
+        match reused {
+            Some(Reused::Hash(source_hash)) => {
+                let name = Cow::Owned(File::logical_name(workspace, path));
+                let mut file = File::recorded(name, *file_type, path.clone(), metadata.len() as u32, *source_hash);
+                file.modified_ns = modified.map(nanos_since_epoch);
 
-            return Some(Ok(file));
+                return Some(Ok(file));
+            }
+            Some(Reused::Contents(bytes)) => {
+                return Some(file_from(workspace, path, *file_type, bytes.clone()).map(|mut file| {
+                    file.modified_ns = modified.map(nanos_since_epoch);
+                    file
+                }));
+            }
+            None => {}
         }
 
         read_listed_file(workspace, path, *file_type, metadata.len(), modified)
@@ -426,7 +435,7 @@ impl<'config> DatabaseLoader<'config> {
             let metadata = metadata.or_else(|| std::fs::metadata(&path).ok())?;
             let file_type = first_tier(specificities);
 
-            Some(Listed { path, real, metadata, file_type, specificities, exact, source_hash: None })
+            Some(Listed { path, real, metadata, file_type, specificities, exact, reused: None })
         };
 
         let (direct_files, directory_files) = rayon::join(
@@ -715,12 +724,14 @@ impl Listing {
         &self.folders
     }
 
-    /// Gives each listed file the hash `recorded` gives it, which a record of an earlier run holds for the file while
-    /// its metadata matches the record's, so [`DatabaseLoader::load_listed`] takes that hash and reads the file only
-    /// when its contents are needed, as git trusts the hash its index holds for a file whose status matches.
-    pub fn reuse_source_hashes(&mut self, recorded: impl Fn(&Listed) -> Option<[u8; 16]>) {
+    /// Gives each listed file what `recorded` reuses of it. A [`Reused::Hash`] is the hash a record of an earlier run
+    /// holds for the file while its metadata matches the record's, so [`DatabaseLoader::load_listed`] takes that hash
+    /// and reads the file only when its contents are needed, as git trusts the hash its index holds for a file whose
+    /// status matches. [`Reused::Contents`] are the bytes the run read to check the file, which the load builds the
+    /// file with and reads nothing.
+    pub fn reuse_sources(&mut self, mut recorded: impl FnMut(&Listed) -> Option<Reused>) {
         for listed in &mut self.files {
-            listed.source_hash = recorded(listed);
+            listed.reused = recorded(listed);
         }
     }
 }
@@ -742,8 +753,18 @@ pub struct Listed {
     specificities: TierSpecs,
     /// Whether a root names the file itself, which keeps no modification time.
     exact: bool,
-    /// The hash of the file's bytes a record of an earlier run holds, which the load takes in place of reading them.
-    source_hash: Option<[u8; 16]>,
+    /// What the run reuses of the file in place of reading it.
+    reused: Option<Reused>,
+}
+
+/// What a run reuses of a listed file, which [`DatabaseLoader::load_listed`] takes in place of reading the file.
+#[derive(Debug, Clone)]
+pub enum Reused {
+    /// The hash of the file's bytes a record of an earlier run holds, which the file is built with, and its bytes are
+    /// read only when something needs them.
+    Hash([u8; 16]),
+    /// The file's bytes, which the run read to check the file, which the file is built with.
+    Contents(Vec<u8>),
 }
 
 /// Each folder a walk read, by its path as the walk reached it.
@@ -1860,7 +1881,7 @@ mod tests {
         let loader = DatabaseLoader::new(create_test_config(&temp_dir, vec!["src"], vec![]));
         let mut listing = loader.list(&ListedFolders::default()).unwrap();
         let recorded = xxhash_rust::xxh3::xxh3_128(b"<?php").to_be_bytes();
-        listing.reuse_source_hashes(|_| Some(recorded));
+        listing.reuse_sources(|_| Some(Reused::Hash(recorded)));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read(&path).is_ok() {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
