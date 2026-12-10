@@ -14,10 +14,6 @@ use Mago\Sdk\Span;
 use Mago\Sdk\Syntax\NodeKind;
 use Mago\Sdk\Worker;
 
-use function getenv;
-use function str_ends_with;
-use function strtolower;
-
 require_once __DIR__ . '/../../../../vendor/autoload.php';
 
 /**
