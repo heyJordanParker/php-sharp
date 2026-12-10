@@ -1568,7 +1568,6 @@ impl IncrementalAnalysisService {
                 effects,
                 errors,
             )? {
-                self.counted().kept_files += 1;
                 kept.insert(file.id, found);
             } else if let Some(refusal) =
                 self.kept_refusal(file, &mut folder.last, computes, reads, forms, effects, errors)
@@ -2023,6 +2022,7 @@ impl IncrementalAnalysisService {
         }
         compilations.extend(self.unlinkable_plain_php_classes(&target.errors));
         next.place_paths(stamps, &declared, &last.paths);
+        self.counted().kept_files += next.files.values().filter(|stored| stored.bytes.is_some()).count();
 
         Ok((compilations, next))
     }
