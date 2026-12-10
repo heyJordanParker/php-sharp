@@ -1568,6 +1568,7 @@ impl IncrementalAnalysisService {
                 effects,
                 errors,
             )? {
+                self.counted().kept_files += 1;
                 kept.insert(file.id, found);
             } else if let Some(refusal) =
                 self.kept_refusal(file, &mut folder.last, computes, reads, forms, effects, errors)

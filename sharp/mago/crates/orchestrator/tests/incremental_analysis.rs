@@ -3449,6 +3449,23 @@ fn test_watch_sequential_changes_across_files() {
     assert_matches_full(&service, &db, "cycle 3: user code changed");
 }
 
+/// An edit that removes a class from a file, with its parent unchanged, gives the issues a clean pass of the edited
+/// tree gives.
+#[test]
+fn test_watch_a_class_removed_from_a_file_leaves_no_inherits_edge() {
+    let base = "<?php\nclass Base {}\n";
+    let child = "<?php\nclass Child extends Base {}\nclass Other {}\n";
+    let mut db = make_database(vec![("src/Base.php", base), ("src/Child.php", child)]);
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+
+    db.update(FileId::new(b"src/Child.php"), Cow::Owned(b"<?php\nclass Other {}\n".to_vec()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(None).expect("Incremental failed.");
+
+    assert_matches_full(&service, &db, "the class was removed");
+}
+
 /// Alternating body and signature changes in the same file.
 #[test]
 fn test_watch_alternating_body_and_signature_changes() {

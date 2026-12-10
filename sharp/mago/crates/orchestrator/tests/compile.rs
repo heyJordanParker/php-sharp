@@ -2080,14 +2080,16 @@ fn a_newline_edit_computes_the_key_of_the_edited_file_alone() {
 /// The bytes of the record of `edited`'s compile after `base`'s, which keeps each file whose key holds, the bytes of the
 /// record of a clean compile of `edited`, each as the record is written and read back between compiles, and how many
 /// of the first record's files hold the bytes they were read from.
-fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -> (Vec<u8>, Vec<u8>) {
+fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -> (Vec<u8>, Vec<u8>, usize) {
     let mut warm = analyzed(base);
     let (before, last, _) =
         compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(base), |_| false);
     let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
     warm.update_database(edited.read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
+    let kept_before = warm.work().kept_files;
     let (_, kept, _) = compile_keeping(&mut warm, last, &before, database_stamp(edited), |_| true);
+    let reused = warm.work().kept_files - kept_before;
     let (_, clean, _) = compile_keeping(
         &mut analyzed(edited),
         CompiledFiles::default(),
@@ -2099,6 +2101,7 @@ fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -
     (
         kept.encode(CHECKER, [0; 16]).expect("the record encodes"),
         clean.encode(CHECKER, [0; 16]).expect("the record encodes"),
+        reused,
     )
 }
 
@@ -2109,9 +2112,10 @@ fn a_record_written_after_a_newline_edit_encodes_what_a_clean_compile_encodes() 
     let base = shop_project(&shop(MONEY, RATE));
     let edited = shop_project(&shop(&format!("{MONEY}\n"), RATE));
 
-    let (kept, clean) = records_after_an_edit(&base, &edited);
+    let (kept, clean, reused) = records_after_an_edit(&base, &edited);
 
     assert!(kept == clean, "the record after the edit differs from the record of a clean compile");
+    assert!(reused > 0, "{reused}");
 }
 
 /// A file whose path sorts before every recorded path, and which another file reads, moves the place of every path
@@ -2126,9 +2130,10 @@ fn a_record_written_after_a_file_whose_path_sorts_first_joins_encodes_what_a_cle
     files.push(("app/Aaa.sharp", first.to_string()));
     let edited = shop_project(&files);
 
-    let (kept, clean) = records_after_an_edit(&base, &edited);
+    let (kept, clean, reused) = records_after_an_edit(&base, &edited);
 
     assert!(kept == clean, "the record after the edit differs from the record of a clean compile");
+    assert_eq!(reused, 0);
 }
 
 /// A call that leaves out a library method's last arguments inlines the method's form for that call, which the
@@ -2758,6 +2763,47 @@ fn a_call_of_a_member_of_a_class_whose_base_class_is_missing_refuses_its_file() 
     };
     let codes: Vec<Option<&str>> = errors.iter().map(|issue| issue.code.as_deref()).collect();
     assert_eq!(codes, [Some("non-existent-method")], "{errors:?}");
+}
+
+/// A law reaches only what the members it reaches run. An attribute's constructor never runs as part of them, so
+/// the law of `Level`, whose class and whose `meets` carry `[Tag]`, reaches neither `Tag` nor the `Bag` it holds, and
+/// a body edit of `Bag` checks the law of `Shelf`, whose `count` builds a `Tag`, and no other law.
+#[test]
+fn a_law_reaches_no_attribute_of_what_it_reaches_and_every_class_its_code_builds() {
+    let files = |size: &str| {
+        project(&[
+            (
+                "app/Level.sharp",
+                "namespace App;\n\n[Tag]\npublic enum Level\n{\n    case View;\n    case Edit;\n\n    [Tag]\n    public bool meets(Level other) => this == other;\n\n    law meetsItself(Level a) => a.meets(a);\n}\n",
+            ),
+            (
+                "app/Shelf.sharp",
+                "namespace App;\n\n[Tag]\npublic class Shelf\n{\n    [Tag]\n    public int count()\n    {\n        const made = new Tag();\n        return 1;\n    }\n\n    law countsOne(Shelf shelf) => shelf.count() == 1;\n}\n",
+            ),
+            (
+                "app/Tag.sharp",
+                "namespace App;\n\n[Attribute(Attribute.TARGET_CLASS | Attribute.TARGET_METHOD)]\npublic class Tag\n{\n    public Bag bag { get; } = new Bag();\n}\n",
+            ),
+            (
+                "app/Bag.sharp",
+                &format!("namespace App;\n\npublic class Bag\n{{\n    public int size() => {size};\n}}\n"),
+            ),
+        ])
+    };
+    let (base, edited) = (files("1"), files("2"));
+    let mut warm = analyzed(&base);
+    let (before, last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    warm.update_database(edited.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+    let built_before = warm.work().inputs_built.len();
+
+    let (after, _, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
+
+    let built = inputs_built(&warm, built_before);
+    assert!(built.contains("app/Shelf.sharp"), "{built:?}");
+    assert!(!built.contains("app/Level.sharp"), "{built:?}");
+    assert_eq!(standing(&after, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
 }
 
 /// Spec section 32: a file whose check resolves services through modules names the module files of every namespace

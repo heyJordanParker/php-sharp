@@ -1062,6 +1062,8 @@ pub struct Work {
     pub declarations_names: usize,
     /// The name of each file whose compiled key a compile computed again, in the order it computed them.
     pub current_keys: Vec<String>,
+    /// How many files a compile kept without lowering them again.
+    pub kept_files: usize,
     /// The files the last pass analyzed again.
     pub analyzed_files: HashSet<FileId>,
 }
