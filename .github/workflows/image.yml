@@ -179,6 +179,7 @@ jobs:
             --platform "$PLATFORM" \
             --build-arg REGISTRY=ghcr.io/heyjordanparker \
             --build-arg SOURCE_DATE_EPOCH=0 \
+            --build-arg "LEAN_IMPORTS=$(sharp/docker/lean-imports)" \
             --build-context "tools=$TOOLS" \
             --build-context "base=$BASE_STAGE_IMAGE" \
             --build-context "extensions=$EXTENSIONS_IMAGE" \
@@ -237,7 +238,7 @@ jobs:
             archive+=_aarch64
           fi
           docker run --rm --user 1000:1000 --env ARCHIVE="$archive" "$IMAGE" \
-            sh -c '"$XDG_CACHE_HOME/mago/lean/$ARCHIVE/bin/lake" --version && touch "$XDG_CACHE_HOME/mago/install.lock"'
+            sh -c 'test -f "$XDG_CACHE_HOME/mago/lean/$ARCHIVE/lib/lean/Init.olean" && touch "$XDG_CACHE_HOME/mago/install.lock"'
       - name: Check that php -m lists each extension, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
