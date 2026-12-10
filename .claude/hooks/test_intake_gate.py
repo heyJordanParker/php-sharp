@@ -332,6 +332,34 @@ class Dispatches(unittest.TestCase):
         self.assertEqual(self.context("tdd", "#2126@15:12"), "")
 
 
+class ManyComments(unittest.TestCase):
+    def test_an_issue_past_100_comments_whose_newest_is_the_brief_holds_no_other_brief(self):
+        # 12-10 05:3xZ to 06:22Z: the gate read #2126's 100th comment, a builder's, as its newest while its 106th was the
+        # brief, so it refused every brief, and laws and speed sat idle 30 to 65 minutes (retro 06:3xZ, finding 1).
+        hours_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=3)
+        builders = [{"body": "## Research results", "createdAt": f"{hours_ago:%Y-%m-%dT%H:%M:%SZ}"}] * 100
+        brief = {"body": f"{LINE}\n\n## Agent Brief", "createdAt": f"{hours_ago:%Y-%m-%dT%H:%M:%SZ}"}
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        with tempfile.TemporaryDirectory() as bin_dir:
+            # GitHub answers as it does: `gh issue list --json comments` holds an issue's first 100 comments, and
+            # GraphQL's `comments(last: 1)` its newest.
+            gh = Path(bin_dir, "gh")
+            gh.write_text("#!/usr/bin/env python3\nimport json, sys\n"
+                          f"first, newest = {json.dumps(builders)}, {json.dumps([brief])}\n"
+                          "print(json.dumps([{'number': 7, 'comments': newest if 'graphql' in sys.argv else first}]))\n")
+            gh.chmod(0o755)
+            path = os.environ["PATH"]
+            os.environ["PATH"] = f"{bin_dir}:{path}"
+            try:
+                gate["require_backlog_read"]("1")
+            except gate["Refused"] as refused:
+                self.fail(f"refused on #7's 100th comment: {refused}")
+            finally:
+                os.environ["PATH"] = path
+
+
 class ReviewStatus(unittest.TestCase):
     def refusal(self, command: str) -> str:
         with tempfile.TemporaryDirectory() as home:

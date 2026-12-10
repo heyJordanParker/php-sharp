@@ -1,5 +1,11 @@
 //! Every integration test of the codex, in one test binary: each file of `tests/` is a module.
 
+mod array_comparator;
+mod atomic_comparator;
+mod attribute;
+mod class_like;
+mod class_string_comparator;
+mod combiner;
 mod combiner_arrays;
 mod combiner_atomic_pairs_explicit;
 mod combiner_combinatorial;
@@ -19,6 +25,7 @@ mod combiner_strings;
 mod combiner_table_cases;
 mod combiner_thresholds;
 mod combiner_triples;
+mod comparator;
 mod comparator_arrays;
 mod comparator_booleans;
 mod comparator_callable;
@@ -39,4 +46,18 @@ mod comparator_scalars;
 mod comparator_smoke;
 mod comparator_strings;
 mod comparator_unions;
+mod expander;
+mod flags;
+mod graph;
+mod int;
+mod key;
+mod metadata;
+mod populator;
 mod property_combiner_comparator;
+mod reference;
+mod scalar_comparator;
+mod scanner;
+mod shared;
+mod signature_builder;
+mod union;
+mod version_constraint;
