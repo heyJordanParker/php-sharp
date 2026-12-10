@@ -11,8 +11,8 @@ memory of an older Process runs the wrong stages, so nothing here waits on the A
     hook.py part <n>   UserPromptSubmit and SessionStart: part n of loop.md
 
 Claude Code swaps a hook message over 10,000 characters for a file path and a
-2,000-character preview, so loop.md goes in as parts under PART_LIMIT, one hook each,
-and the parts arrive in any order because Claude Code runs an event's hooks at once.
+2,000-character preview, so loop.md and tick.py's report each stay under PART_LIMIT,
+and one that grows past it opens the tick with TICK INPUT MISSING.
 It stops a command hook after 60 seconds, so tick.py gets STATE_TIMEOUT.
 
 The Precedent is php#'s maintain tick (.claude/hooks/maintain_tick.py), which runs this
@@ -26,7 +26,7 @@ import sys
 
 TICKS = ("Loop tick", "Loop retro")
 PART_LIMIT = 9_000
-PARTS = 4
+PARTS = 1
 STATE_TIMEOUT = 50
 HOOK = "hook.py"
 
@@ -126,6 +126,10 @@ def main():
         if hook != "UserPromptSubmit":
             return 0
         report = state(folder)
+        if len(report) > PART_LIMIT:
+            report = (f"TICK INPUT MISSING: tick.py's report is {len(report)} characters, past {PART_LIMIT}, so Claude "
+                      f"Code shows only its preview. Cut the report under {PART_LIMIT} before any other step.\n\n"
+                      f"{report[:PART_LIMIT]}")
         stages = re.search(r"^STAGES:.*$", report, re.M)
         output = {"hookSpecificOutput": {"hookEventName": hook, "additionalContext": f"=== tick.py ===\n\n{report}"}}
         if stages:
