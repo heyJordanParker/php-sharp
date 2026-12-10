@@ -1,7 +1,7 @@
 import { defineRule } from '@cmodjs/rulebook'
 import { started } from '../rulebook-lib/taskpolicy.ts'
 
-// Every verification loop ends within 5 minutes, since an agent can't debug a longer one (TRIAGE.md). On 12-01 the
+// Every verification loop ends within 5 minutes, since an agent can't debug a longer one (loop.md section 2). On 12-01 the
 // lanes ran scripts that chained several capped steps for 20 to 74 minutes, about 180 lane-minutes in four hours, and
 // one 74-minute script's RAM result came back unusable (retro 18:4xZ). A script is one run, so it runs under `timeout`
 // of at most 300 seconds, and a longer job is split into several commands that each end in a check.

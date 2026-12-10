@@ -618,8 +618,9 @@ pub fn too_wide_members(
     references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
 ) -> UseFindings {
-    let reaches = unseen_reaches(codebase, test_files);
-    let uses_on = uses_on(codebase, references, &reaches);
+    let test_files: HashSet<FileId> = test_files.iter().copied().collect();
+    let reaches = unseen_reaches(codebase, &test_files);
+    let uses_on = uses_on(codebase, references, &reaches, &test_files);
     let namespace_types = namespace_types(codebase, &uses_on);
     // The same uses by the member and each class-like the class the code names it on is an instance of, as
     // `CodebaseMetadata::is_instance_of` decides.
@@ -768,20 +769,27 @@ pub fn types_only_their_namespace_uses(
     references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
 ) -> HashSet<Word> {
-    namespace_types(codebase, &uses_on(codebase, references, &unseen_reaches(codebase, test_files)))
+    let test_files: HashSet<FileId> = test_files.iter().copied().collect();
+    namespace_types(codebase, &uses_on(codebase, references, &unseen_reaches(codebase, &test_files), &test_files))
 }
 
 /// The code each use of a member is in, the class or function, `None` for code outside both, by the member and the
 /// class the code names it on, an empty member for a use of the class itself. A member must be visible to each class
 /// that overrides or implements it, so each override uses the member it replaces from the class that declares the
-/// override. Each of `reaches`, which the checker can't see, is a use from outside, as [`unseen_reaches`] gives them.
+/// override. Each of `reaches`, which the checker can't see, is a use from outside, as [`unseen_reaches`] gives them. A
+/// use from code in one of `test_files` of a class or member declared in none of them is no use, as [`from_test_of`]
+/// says.
 fn uses_on(
     codebase: &CodebaseMetadata,
     references: SymbolReferenceParts<'_>,
     reaches: &[Reach],
+    test_files: &HashSet<FileId>,
 ) -> HashMap<(Word, Word), Vec<Option<Word>>> {
     let mut uses_on = HashMap::<(Word, Word), Vec<Option<Word>>>::default();
     references.for_each_reference(|origin, (class, member), _| {
+        if from_test_of(codebase, test_files, origin, class) {
+            return;
+        }
         let code_in = match origin {
             ReferenceOrigin::Symbol((symbol, _)) => Some(symbol),
             ReferenceOrigin::File(_) => None,
@@ -810,6 +818,30 @@ fn uses_on(
     }
 
     uses_on
+}
+
+/// Whether the code `origin` names is in one of `test_files`, the files of an `autoload-dev` folder, and `class` is
+/// declared in none of them. A deploy leaves the tests out, so such a use keeps no member or class in the production
+/// code alive, spec section 5. A class no metadata holds is no class of the project, so a use of it is none to drop.
+fn from_test_of(
+    codebase: &CodebaseMetadata,
+    test_files: &HashSet<FileId>,
+    origin: ReferenceOrigin,
+    class: Word,
+) -> bool {
+    let declared_in = |name: Word| {
+        codebase
+            .get_class_like(name)
+            .map(|class| class.span.file_id)
+            .or_else(|| codebase.get_function(name).map(|function| function.span.file_id))
+    };
+    let code_in = match origin {
+        ReferenceOrigin::Symbol((symbol, _)) => declared_in(symbol),
+        ReferenceOrigin::File(file) => Some(FileId::new(file.as_bytes())),
+    };
+
+    code_in.is_some_and(|file| test_files.contains(&file))
+        && codebase.get_class_like(class).is_some_and(|class| !test_files.contains(&class.span.file_id))
 }
 
 /// Who reaches a class or a member where the checker can't see it, spec section 5.
@@ -866,8 +898,7 @@ struct Reach {
 /// - a class in one of `test_files`, the files of an `autoload-dev` folder, which its test runner creates, as PHPUnit
 ///   creates a test class, each of its methods marked [`PHPUNIT_TEST`], and each method a [`PHPUNIT_DATA_PROVIDER`] of
 ///   one of them names
-fn unseen_reaches(codebase: &CodebaseMetadata, test_files: &[FileId]) -> Vec<Reach> {
-    let test_files: HashSet<FileId> = test_files.iter().copied().collect();
+fn unseen_reaches(codebase: &CodebaseMetadata, test_files: &HashSet<FileId>) -> Vec<Reach> {
     let (test, provider) = (codebase.class_key(word(PHPUNIT_TEST)), codebase.class_key(word(PHPUNIT_DATA_PROVIDER)));
     let mut reaches = Vec::new();
     for (class_name, class) in &codebase.class_likes {
@@ -1029,8 +1060,12 @@ pub fn unused_classes(
     references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
 ) -> UseFindings {
-    let mut used: HashSet<Word> = unseen_reaches(codebase, test_files).into_iter().map(|reach| reach.on).collect();
+    let test_files: HashSet<FileId> = test_files.iter().copied().collect();
+    let mut used: HashSet<Word> = unseen_reaches(codebase, &test_files).into_iter().map(|reach| reach.on).collect();
     references.for_each_reference(|origin, (class, _), _| {
+        if from_test_of(codebase, &test_files, origin, class) {
+            return;
+        }
         let from_inside = match origin {
             ReferenceOrigin::Symbol((symbol, _)) => {
                 symbol == class

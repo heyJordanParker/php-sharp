@@ -232,6 +232,52 @@ class ResearchLimit(unittest.TestCase):
                 self.assertTrue(refused, (parts, unmeasured))
 
 
+class PostedBriefs(unittest.TestCase):
+    def refusal(self, minutes: int, dispatched: bool) -> str:
+        # 12-09: about 135 lane-minutes idle between a brief's post and its dispatch (retro 23:2xZ, finding 2).
+        with tempfile.TemporaryDirectory() as home:
+            posted = Path(home, "brief.md")
+            posted.write_text(f"{LINE}\n\n## Research brief\n")
+            at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+            calls = [{"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "Bash", "isError": False,
+                      "input": {"command": f"gh issue comment 7 --repo heyJordanParker/php-sharp --body-file {posted}"}}]
+            if dispatched:
+                calls.append({"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "SendMessage", "isError": False,
+                              "input": {"to": "PHP# laws lane builder", "message": "/implement #7@01:11"}})
+            record = Path(home, ".local/state/php-sharp/tool-calls/s.jsonl")
+            record.parent.mkdir(parents=True)
+            record.write_text("".join(json.dumps(call) + "\n" for call in calls))
+            event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "date"}}
+            out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                                 timeout=60, env={**os.environ, "HOME": home}).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def test_a_brief_posted_3_minutes_ago_and_never_dispatched_refuses_the_next_command(self):
+        self.assertIn("#7's brief was posted 3 min ago", self.refusal(3, False))
+
+    def test_a_dispatched_brief_or_one_posted_a_minute_ago_lets_the_command_through(self):
+        self.assertEqual(self.refusal(3, True), "")
+        self.assertEqual(self.refusal(1, False), "")
+
+
+class ExperimentsSearch(unittest.TestCase):
+    def test_a_speed_rulings_own_search_of_the_experiments_counts_and_an_older_boxs_never_does(self):
+        # 12-09: #1935's parts 12 to 16 passed on cuts 6 and 7's search (retro 23:2xZ, finding 1).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        stamp = f"{now:%m-%d %H}:{now.minute // 10}x"
+        older = "- [x] ruling 12-01 03:1x (part 6): ran: `trace grep -n opt-level benchmark/experiments` at 03:1x\n"
+        for newest, refused in ((f"- [x] ruling {stamp} (part 12): ran: `ssh mac-studio 'x'`\n", True),
+                                (f"- [x] ruling {stamp} (part 12): ran: `trace grep -n profile benchmark/experiments`\n", False)):
+            try:
+                gate["require_experiments_searched"]("1", "Speed: CI CPU\n" + older + newest)
+                self.assertFalse(refused, newest)
+            except gate["Refused"]:
+                self.assertTrue(refused, newest)
+
+
 class Dispatches(unittest.TestCase):
     def context(self, skill: str, args: str) -> str:
         event = {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": skill, "args": args},

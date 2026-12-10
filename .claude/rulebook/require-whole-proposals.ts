@@ -49,12 +49,12 @@ function shownLines(): string[] {
   })
 }
 
-// SKILL.md section 7: a proposal is shown whole, never linked. On 12-08 the language owner asked for the whole proposal
+// loop.md section 9: a proposal is shown whole, never linked. On 12-08 the language owner asked for the whole proposal
 // three times, at 23:20Z, 23:21Z and 23:45Z, while replies gave its question and a link (retro 22:30Z, finding 3).
 export default defineRule({
   description: 'Show a waiting proposal whole when the language owner asks about it.',
   message:
-    "Quote the waiting proposal's `## Today`, `## Design` and `## Precedent` sections from its proposals/*.md file, as SKILL.md section 7 shows a proposal whole.",
+    "Quote the waiting proposal's `## Today`, `## Design` and `## Precedent` sections from its proposals/*.md file, as loop.md section 9 shows a proposal whole.",
   files: ['@reply'],
   create(context) {
     const transcript = context.call?.transcriptPath

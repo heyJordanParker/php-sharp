@@ -1,0 +1,70 @@
+# The PHP# loop
+
+PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
+
+The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide nothing. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
+
+The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide and finish that turn. A reply asks him nothing else and offers nothing.
+
+## 1. Each tick
+
+`Loop tick` fires at `7,37 * * * *` and `Loop retro` at `17 */4 * * *`. hook.py injects this file and tick.py's state. In order:
+1. `CronList`, and recreate a missing job. Fix `TICK INPUT MISSING` or `STALE` first.
+2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
+3. Each idle lane gets its batch. Each builder's return is read and verified that turn, and its lane gets the next batch.
+4. A `ROSE` target gets a change against its cause this tick.
+5. Under 60 GB free on either machine (`df -H`), delete every tree, target and scratch folder whose pull request merged or whose run ended.
+6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
+7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` at `origin/master`.
+8. One `log.md` line per changed issue, timed by `date -u`, and `state.md` updated.
+
+A `Loop retro` starts one `Agent` (`model: "opus"`) on `/process-retro`.
+
+## 2. Triage
+
+Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters. Another agent's questions get a no.
+
+For each entry: file the issue with a generic repro; check that it is new; verify it with the newest released `mago`; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
+
+The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read. PHP#'s numbers come from it and from CI.
+
+## 3. Design to the bar
+
+Write `proposals/<slug>.md` before deciding, from the code, the spec and the rulings record `/Users/jordan/.claude/jobs/6affb5f6/tmp/specimen-rulings.md`. A design:
+- adds no second way, service locator, cycle or unchecked lookup;
+- reads as C#, TypeScript and Rust write it, never as PHP;
+- copies one whole precedent, each departure with its reason;
+- rests only on facts checked in the code;
+- adds no time to any loop;
+- leaves nothing implicit: a missing declaration is a compile error naming what to write;
+- keeps the language consistent, a plain yes or no with no mode to choose around.
+
+## 4. Propose a specimen change
+
+`Proposal N of M`, then two or three plain sentences on the problem and the change. One program drawn as a diff with `/show-me`, holding every rule, name and error it adds and what it newly refuses. One line each from C#, TypeScript and Rust, its cost and its precedent. Attack it first as an agent that wants a wrong program to compile. A proposal is his until he rules.
+
+## 5. Brief a builder
+
+The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
+
+A design with no profile goes out as a `## Research brief` asking for measured facts only, each run under 3 minutes, three parts at most before an Agent Brief. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines.
+
+## 6. Run builders
+
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, then the rest. Every lane always holds work. Dispatch only `/implement #<issue>@<newest comment HH:MM> …` by `SendMessage`. How builders work lives in `.claude/skills/implement/SKILL.md`.
+
+## 7. Verify a return
+
+Read the diff against each criterion, from a run after the last edit. The correct way is the only way. A bug fix's test failed first. A speed change logs before and after counts in `benchmark/experiments/`, and goes back if any target gets worse. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
+
+## 8. Ship
+
+Changes reach `master` through `queue.yml` once auto-merge, the pull request's Linux checks and `REVIEW` are on its head. Staging runs every check and `LAND` moves `master`. A red staging run is fixed forward at its root, never rerun. A run hung past its limit is cancelled that tick. After a release, verify its assets, images and mirror tags, rerun each shipped repro, close each issue naming `v<version>`, and tell each consumer what changed for it.
+
+## 9. Report
+
+A reply opens with `Waiting on you:` only for a specimen decision. Then the tick report. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file that turn, as a program check where one can catch it, on a `sop/` pull request with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
+
+## 10. Stay safe
+
+Never force-push, amend, reset, restore, stash, clean or check out files from git. Never turn off auto-merge, rerun CI, or push to a pull request whose head passed CI. Builds run under `taskpolicy -c utility` and a timeout of at most 300 s, and every mago run names its threads. Delete only what the loop made, after `ps` shows nothing uses it. Never touch the consumer's Docker or OrbStack.
