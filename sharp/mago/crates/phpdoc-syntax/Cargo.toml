@@ -16,6 +16,9 @@ autotests = false
 name = "phpdoc-syntax"
 path = "tests/main.rs"
 
+[lib]
+test = false
+
 [lints]
 workspace = true
 

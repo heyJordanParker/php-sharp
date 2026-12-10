@@ -12,6 +12,9 @@ rust-version.workspace = true
 # crate's name, so `cargo test --workspace --test codex` builds it alone, with the workspace's features.
 autotests = false
 
+[lib]
+test = false
+
 [[test]]
 name = "codex"
 path = "tests/main.rs"

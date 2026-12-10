@@ -3,3 +3,4 @@
 #[path = "mod.rs"]
 mod cases;
 mod precedence;
+mod settings;
