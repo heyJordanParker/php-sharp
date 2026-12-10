@@ -1235,9 +1235,12 @@ third_party_crates() {
   # Every package of the workspace's graph with the features it enables, one line each, less the lines of the members,
   # which cargo prints with their paths and which hold no third-party unit. A package that cargo prints again below
   # another is marked (*), and every line is sorted and kept once, so where cargo meets a package first changes nothing.
+  # A package outside the workspace that sits in the repository, as ext/sharp, prints with its absolute folder, which
+  # goes into the hash as its path in the repository.
   packages="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" tree --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
     --workspace --target all --edges normal,build,dev --prefix none --format '{p} {f}' | sed -E 's/ \(\*\)$//' \
     | { grep -vE "^($(IFS='|'; echo "${members[*]}")) v" || true; } | LC_ALL=C sort -u)"
+  packages=${packages//"($root/"/"("}
   # Each file goes into the hash under its path in the repository, or as CARGO_HOME's, so every machine hashes one
   # build's inputs alike.
   recipe="$({
