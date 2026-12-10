@@ -9836,15 +9836,20 @@ static bool sharp_class_value_names_type(const zend_string *value)
  * class with no type arguments written, as `Class<Box>` of a generic `Box`, takes the class with any type arguments.
  * `Class<Object>` takes the class value of any class. A `Class` of a type that is no class, as `Class<int>` or
  * `Class<int|string>`, takes what sharp_class_value_fits takes, and `Class<Any?>` and a `Class` of a type parameter no
- * type argument resolves take the class value of any type. A string that names no type is no class value. */
-static bool sharp_class_value_is(const zval *value, const sharp_type *type)
+ * type argument resolves take the class value of any type. A string that names no type is no class value. With `found`,
+ * a test that finds the string's class gives it there, for the caller that binds the string. */
+static bool sharp_class_value_is(const zval *value, const sharp_type *type, zend_class_entry **found)
 {
 	if (Z_TYPE_P(value) != IS_STRING) {
 		return false;
 	}
 	const sharp_type *held = type->kind == SHARP_TYPE_NULLABLE ? type->members[0] : type;
 	if (held->kind == SHARP_TYPE_NAMED && held->built_in == SHARP_BUILT_IN_OBJECT) {
-		return sharp_class_value_class(Z_STR_P(value)) != NULL;
+		zend_class_entry *named = sharp_class_value_class(Z_STR_P(value));
+		if (found) {
+			*found = named;
+		}
+		return named != NULL;
 	}
 	if (held->kind == SHARP_TYPE_NAMED
 		&& (held->built_in == SHARP_BUILT_IN_ANY || zend_string_equals_literal(held->text, SHARP_TYPE_UNRESOLVED))) {
@@ -9858,6 +9863,9 @@ static bool sharp_class_value_is(const zval *value, const sharp_type *type)
 	 * implements, so `type`'s class is loaded whenever it is one of them. */
 	const sharp_type *carried = sharp_class_value_type(Z_STR_P(value));
 	zend_class_entry *given = sharp_class_value_carried_class(Z_STR_P(value), carried);
+	if (found) {
+		*found = given;
+	}
 	zend_class_entry *ce = given ? sharp_type_loaded_class(type) : NULL;
 	if (!ce || !instanceof_function(given, ce)) {
 		return false;
@@ -10037,8 +10045,13 @@ typedef enum {
 	SHARP_HOLDS_ENTRY_INT_AS_FLOAT,
 } sharp_holds_mode;
 
-static bool sharp_type_holds(
-	const sharp_type *type, const zval *value, sharp_holds_mode mode, sharp_type_problems *problems);
+static bool sharp_type_holds_found(const sharp_type *type, const zval *value, sharp_holds_mode mode,
+	sharp_type_problems *problems, zend_class_entry **found);
+static inline bool sharp_type_holds(
+	const sharp_type *type, const zval *value, sharp_holds_mode mode, sharp_type_problems *problems)
+{
+	return sharp_type_holds_found(type, value, mode, problems, NULL);
+}
 static bool sharp_closure_is(const zval *value, const sharp_type *type, sharp_holds_mode mode);
 static bool sharp_iterable_object_holds(const sharp_type *iterable, zend_object *object);
 static const sharp_type *sharp_type_iterable_member(const sharp_type *type);
@@ -10333,7 +10346,8 @@ static bool sharp_type_tuple_holds(
 }
 
 /* Whether `value`, dereferenced, is of the built-in type `type`, as `mode` takes it. */
-static bool sharp_type_built_in_holds(const sharp_type *type, const zval *value, sharp_holds_mode mode)
+static bool sharp_type_built_in_holds(
+	const sharp_type *type, const zval *value, sharp_holds_mode mode, zend_class_entry **found)
 {
 	switch (type->built_in) {
 		case SHARP_BUILT_IN_INT:
@@ -10364,7 +10378,7 @@ static bool sharp_type_built_in_holds(const sharp_type *type, const zval *value,
 			/* A crossing takes any other Traversable, and checks each element as it is read. */
 			return mode != SHARP_HOLDS_TEST || sharp_iterable_object_holds(type, Z_OBJ_P(value));
 		case SHARP_BUILT_IN_CLASS:
-			return sharp_class_value_is(value, type->members[0]);
+			return sharp_class_value_is(value, type->members[0], found);
 		case SHARP_BUILT_IN_NEVER:
 			return false;
 		case SHARP_BUILT_IN_CALLABLE: {
@@ -10383,9 +10397,10 @@ static bool sharp_type_built_in_holds(const sharp_type *type, const zval *value,
 }
 
 /* Whether `value` is of `type`, as `mode` takes it. With `problems`, it adds a problem for each bad value: an element of
- * a collection or a tuple at its own path, any other value at the path the walk is at. */
-static bool sharp_type_holds(
-	const sharp_type *type, const zval *value, sharp_holds_mode mode, sharp_type_problems *problems)
+ * a collection or a tuple at its own path, any other value at the path the walk is at. With `found`, a class value's test
+ * gives there the class it found for the string. */
+static bool sharp_type_holds_found(const sharp_type *type, const zval *value, sharp_holds_mode mode,
+	sharp_type_problems *problems, zend_class_entry **found)
 {
 	ZVAL_DEREF(value);
 	if (problems) {
@@ -10407,17 +10422,17 @@ static bool sharp_type_holds(
 
 	switch (type->kind) {
 		case SHARP_TYPE_NULLABLE:
-			return Z_TYPE_P(value) == IS_NULL || sharp_type_holds(type->members[0], value, mode, NULL);
+			return Z_TYPE_P(value) == IS_NULL || sharp_type_holds_found(type->members[0], value, mode, NULL, found);
 		case SHARP_TYPE_UNION:
 			for (uint32_t i = 0; i < type->count; i++) {
-				if (sharp_type_holds(type->members[i], value, mode, NULL)) {
+				if (sharp_type_holds_found(type->members[i], value, mode, NULL, found)) {
 					return true;
 				}
 			}
 			return false;
 		case SHARP_TYPE_INTERSECTION:
 			for (uint32_t i = 0; i < type->count; i++) {
-				if (!sharp_type_holds(type->members[i], value, mode, NULL)) {
+				if (!sharp_type_holds_found(type->members[i], value, mode, NULL, found)) {
 					return false;
 				}
 			}
@@ -10428,7 +10443,7 @@ static bool sharp_type_holds(
 			return sharp_type_tuple_shaped(type, value) && sharp_type_tuple_holds(type, value, mode, NULL);
 		case SHARP_TYPE_PARAMETER:
 			/* Only reflection reads a type parameter itself, which holds what its bound holds. */
-			return sharp_type_holds(type->members[0], value, mode, NULL);
+			return sharp_type_holds_found(type->members[0], value, mode, NULL, found);
 		/* No value is checked against a list or a function's result alone, which only a function carries. */
 		case SHARP_TYPE_LIST:
 		case SHARP_TYPE_RESULT:
@@ -10439,7 +10454,7 @@ static bool sharp_type_holds(
 	if (type->class_name) {
 		return Z_TYPE_P(value) == IS_OBJECT && sharp_object_is(Z_OBJ_P(value), type);
 	}
-	return sharp_type_built_in_holds(type, value, mode);
+	return sharp_type_built_in_holds(type, value, mode, found);
 }
 
 /* The member of `type` an int in `value` is converted by once sharp_type_holds took `value` with ints as floats: the type
@@ -10980,7 +10995,7 @@ static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *valu
 		if ((text_keys && name && !sharp_text_is_valid(name))
 			|| (checked_keys && !sharp_type_holds_key(keys, index, name))
 			|| (changes ? !sharp_type_enters_unchanged(elements, element)
-				: built_in_elements ? !sharp_type_built_in_holds(elements, element, SHARP_HOLDS_ENTRY)
+				: built_in_elements ? !sharp_type_built_in_holds(elements, element, SHARP_HOLDS_ENTRY, NULL)
 				: !sharp_type_holds(elements, element, SHARP_HOLDS_ENTRY, NULL))) {
 			return false;
 		}
@@ -11982,8 +11997,9 @@ bool sharp_type_list_holds(const sharp_type *list, zval *value, bool binds)
 	}
 
 	const sharp_type *type = list->members[0];
+	zend_class_entry *found = NULL;
 	/* A lazy proxy's initializer runs to read its type arguments, and can throw. */
-	if (!sharp_type_holds(type, value, SHARP_HOLDS_TEST, NULL) || EG(exception)) {
+	if (!sharp_type_holds_found(type, value, SHARP_HOLDS_TEST, NULL, binds ? &found : NULL) || EG(exception)) {
 		return false;
 	}
 	ZVAL_DEREF(value);
@@ -11994,13 +12010,10 @@ bool sharp_type_list_holds(const sharp_type *list, zval *value, bool binds)
 	const sharp_type *holding = sharp_type_holding(type, value);
 	/* A string a `Class<T>` test binds is the class value typeof gives the type it names, spec section 25. */
 	if (Z_TYPE_P(value) == IS_STRING && holding->kind == SHARP_TYPE_NAMED && holding->built_in == SHARP_BUILT_IN_CLASS) {
-		/* A string whose class-entry cache holds a class is a plain class's value, as sharp_class_value_class reads it, and
-		 * its class value is the class's name, so one that is the name byte for byte is already what the bind writes. */
-		if (ZSTR_HAS_CE_CACHE(Z_STR_P(value))) {
-			zend_class_entry *cached = ZSTR_GET_CE_CACHE(Z_STR_P(value));
-			if (cached && zend_string_equals(cached->name, Z_STR_P(value))) {
-				return true;
-			}
+		/* A string that is the name of the class its test found, byte for byte, is a plain class's value, whose class value is
+		 * the class's name, so it is already what the bind writes. */
+		if (found && zend_string_equals(found->name, Z_STR_P(value))) {
+			return true;
 		}
 		const sharp_type *named = sharp_class_value_of(Z_STR_P(value));
 		if (!named) {
