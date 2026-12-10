@@ -3491,7 +3491,7 @@ where
                 Some(parameters)
             };
 
-            TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new_with_type_parameters(
+            TUnion::from_atomic(get_object_collection(TObject::Named(TNamedObject::new_with_type_parameters(
                 word(name),
                 parameters,
             ))))
