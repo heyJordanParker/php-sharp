@@ -366,15 +366,20 @@ RUN php-http --help && \
 
 # The Lean the law checker runs, where mago reads it: `lean/<archive>/` in Mago's cache folder, named as Lean's release
 # archive for the platform is, which sharp/mago/crates/sharp-lean/src/library.rs pins. It is the tools stage's elan
-# toolchain of the Lean version sharp/mago/crates/sharp-lean/lean/lean-toolchain pins, unpacked from that archive, so a
-# new Lean version fails here until sharp/docker/tools/Dockerfile pins it too. Every user reads and writes the folder,
-# so a container run with --user finds the Lean and builds the library beside it.
+# toolchain of the Lean version sharp/mago/crates/sharp-lean/lean/lean-toolchain pins, so a new Lean version fails here
+# until sharp/docker/tools/Dockerfile pins it too. It keeps the files a law proof reads, as sharp/docker/Dockerfile's
+# lean stage does: the .olean, .olean.private, .olean.server, .ir and .ir.sig files of each module the law checker's
+# imports reach, which closure.lean lists from LEAN_IMPORTS, the import lines sharp/docker/lean-imports prints. A proof
+# runs none of the toolchain's programs. lean runs from the toolchain's bin, since no lean is on PATH. Every user reads
+# and writes the folder, so a container run with --user finds the Lean and builds the library beside it.
 FROM ${BASE_IMAGE} AS lean
 
 ARG TARGETARCH
+ARG LEAN_IMPORTS
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 COPY sharp/mago/crates/sharp-lean/lean/lean-toolchain /tmp/lean-toolchain
+COPY sharp/docker/closure.lean /tmp/closure.lean
 RUN --mount=type=bind,from=tools,source=/opt,target=/opt/tools \
 	set -eux; \
 	toolchain=$(< /tmp/lean-toolchain); \
@@ -389,9 +394,12 @@ RUN --mount=type=bind,from=tools,source=/opt,target=/opt/tools \
 		echo "The tools image carries no Lean $toolchain, which lean-toolchain pins. Pin it in sharp/docker/tools/Dockerfile." >&2; \
 		exit 1; \
 	fi; \
-	mkdir -p /cache/mago/lean; \
-	cp -a "$installed" "/cache/mago/lean/$archive"; \
-	"/cache/mago/lean/$archive/bin/lake" --version; \
+	test -n "$LEAN_IMPORTS"; \
+	printf '%s\n' "$LEAN_IMPORTS" | sed -n 's/^import //p' | grep -v '^Sharp\.' > /tmp/modules; \
+	PATH="$installed/bin:$PATH" lean --run /tmp/closure.lean $(< /tmp/modules) | sed "s|^$installed/||" > /tmp/keep; \
+	test -s /tmp/keep; \
+	mkdir -p "/cache/mago/lean/$archive"; \
+	tar -C "$installed" -cf - -T /tmp/keep | tar -C "/cache/mago/lean/$archive" -xf -; \
 	chmod -R a+rwX /cache/mago
 
 # ghcr.io/heyjordanparker/php-sharp:<version>-dev: the runtime image with the law checker's Lean installed, so a compile
