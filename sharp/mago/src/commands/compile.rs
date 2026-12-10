@@ -1464,6 +1464,7 @@ struct Restored<'a> {
     record: &'a Record,
     root: &'a Path,
     sources: &'a BTreeMap<String, Found>,
+    verdicts: &'a Verdicts,
     names: OnceLock<RestoredNames>,
     /// The files whose `extern` lines or `extern namespace` lines the restored analysis holds.
     extern_files: OnceLock<HashSet<FileId>>,
@@ -1482,7 +1483,7 @@ impl Restored<'_> {
     fn declares_extern(&self, file: &File) -> Option<bool> {
         let name = String::from_utf8_lossy(&file.name);
         let found = self.sources.get(name.as_ref())?;
-        if !the_source_is_current(self.record, self.root, &name, found) {
+        if !the_source_is_current(self.record, self.root, &name, found, self.verdicts) {
             return None;
         }
         let extern_files = self.extern_files.get_or_init(|| {
@@ -1506,7 +1507,7 @@ impl Restored<'_> {
     fn names(&self, file: &File) -> Option<Vec<Word>> {
         let name = String::from_utf8_lossy(&file.name);
         let found = self.sources.get(name.as_ref())?;
-        if !the_source_is_current(self.record, self.root, &name, found) {
+        if !the_source_is_current(self.record, self.root, &name, found, self.verdicts) {
             return None;
         }
         let names = self.names.get_or_init(|| self.read_names());
@@ -1726,7 +1727,9 @@ fn holds_compiled(
             && database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).all(|file| {
                 let name = String::from_utf8_lossy(&file.name);
 
-                sources.get(name.as_ref()).is_some_and(|found| the_source_is_current(record, root, &name, found))
+                sources
+                    .get(name.as_ref())
+                    .is_some_and(|found| the_source_is_current(record, root, &name, found, verdicts))
                     && intact(&file)
             })
     });
@@ -2097,6 +2100,10 @@ struct EveryFile {
 /// them, which the tests of what an edit compile reads count.
 #[cfg(test)]
 static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+/// Each file whose bytes a check read to hash, as the tests of what a run reads count.
+#[cfg(test)]
+static HASHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// The root of each walk of [`hosts_reach`] and the names of the files it reached, which the tests of what the
 /// hosts load compare.
@@ -2951,7 +2958,7 @@ fn compiled(
         listing.reuse_source_hashes(|listed| {
             let name = source_name(&root, &listed.path);
 
-            record.source_hash(&name, sources.get(&name)?)
+            record.source_hash(&root, &name, sources.get(&name)?, &verdicts)
         });
     }
     let all_but_the_sources = last
@@ -2959,7 +2966,7 @@ fn compiled(
         .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &root, &verdicts, &stamps));
     if all_but_the_sources
         && let Some(record) = last.as_mut()
-        && the_sources_are_current(record, &root, &sources, &stamps)
+        && the_sources_are_current(record, &root, &sources, &verdicts, &stamps)
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
@@ -3198,6 +3205,7 @@ fn compiled(
                         record,
                         root: &root,
                         sources: &sources,
+                        verdicts: &verdicts,
                         names: OnceLock::new(),
                         extern_files: OnceLock::new(),
                     })
@@ -3960,10 +3968,15 @@ impl Record {
     /// The hash this record holds of the bytes of the source file `name`, whose status is now `found`, while that is
     /// the status it recorded and both its times are older than the marker. A file written in the marker's tick may
     /// have changed again since without a change to its status, as git's racy-git check finds, so its bytes are read.
-    fn source_hash(&self, name: &str, found: &Found) -> Option<[u8; 16]> {
+    /// A file on a filesystem whose status change time records no write has no status to hold, so the hash is the one
+    /// recorded while its bytes hash as recorded, as the run's `verdicts` take once.
+    fn source_hash(&self, root: &Path, name: &str, found: &Found, verdicts: &Verdicts) -> Option<[u8; 16]> {
         let (recorded, hash) = self.files.get(name)?;
+        if recorded == found && found.0.is_older_than(self.marker) {
+            return Some(*hash);
+        }
 
-        (recorded == found && found.0.is_older_than(self.marker)).then_some(*hash)
+        (!found.0.sees_writes() && verdicts.hashes_as(&root.join(name), hash)).then_some(*hash)
     }
 
     fn marker_path(&self) -> Option<PathBuf> {
@@ -4096,7 +4109,7 @@ fn every_input_is_current(
     stamps: &unit::Stamps,
 ) -> bool {
     every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps)
-        && the_sources_are_current(record, root, sources, stamps)
+        && the_sources_are_current(record, root, sources, verdicts, stamps)
 }
 
 /// Whether `record` stands for a compile of the project at `root` with `configuration` now in all but its source
@@ -4117,7 +4130,7 @@ fn every_input_but_the_sources_is_current(
         && record.configuration == configuration_hash(configuration)
         && record.outputs.iter().all(|(name, output)| {
             let path = output_path(root, &generation, name);
-            is_unchanged(&path, Some(output), verdicts) || hashes_as(&path, &output.1)
+            is_unchanged(&path, Some(output), verdicts) || verdicts.hashes_as(&path, &output.1)
         })
         && record
             .inputs
@@ -4154,23 +4167,31 @@ fn the_sources_are_current(
     record: &Record,
     root: &Path,
     sources: &BTreeMap<String, Found>,
+    verdicts: &Verdicts,
     stamps: &unit::Stamps,
 ) -> bool {
     let found: Vec<(&String, &Found)> =
         sources.iter().filter(|(name, _)| !record.outputs.contains_key(name.as_str())).collect();
 
     found.len() == record.files.len()
-        && found.iter().all(|(name, found)| the_source_is_current(record, root, name, found))
+        && found.iter().all(|(name, found)| the_source_is_current(record, root, name, found, verdicts))
         && the_listings_are_current(record, root, stamps)
 }
 
 /// Whether `record` holds the source file `name` of the project at `root`, which the run found as `found`, at the same
 /// real path and unchanged: by its status, when the file was last written before the record's compile started, or else
-/// by the hash of its bytes.
-fn the_source_is_current(record: &Record, root: &Path, name: &str, Found(status, real): &Found) -> bool {
+/// by the hash of its bytes, which the run's `verdicts` take once.
+fn the_source_is_current(
+    record: &Record,
+    root: &Path,
+    name: &str,
+    Found(status, real): &Found,
+    verdicts: &Verdicts,
+) -> bool {
     record.files.get(name).is_some_and(|(Found(recorded, recorded_real), hash)| {
         real == recorded_real
-            && ((status == recorded && status.is_older_than(record.marker)) || hashes_as(&root.join(name), hash))
+            && ((status == recorded && status.is_older_than(record.marker))
+                || verdicts.hashes_as(&root.join(name), hash))
     })
 }
 
@@ -4186,31 +4207,56 @@ fn analysis_key(configuration: &Configuration, marker: i64) -> Vec<u8> {
     key
 }
 
-/// Whether the bytes of the file at `path` hash to `hash`, as `unit::source_hash` hashes them.
-fn hashes_as(path: &Path, hash: &[u8; 16]) -> bool {
-    read_output(path).is_some_and(|bytes| unit::source_hash(&bytes) == *hash)
-}
-
-/// Whether the file at `path`, an output a compile recorded as `output`, is the one it wrote: its status is the one
-/// recorded, on a filesystem whose status change time records every write, as the run's `verdicts` find it.
+/// Whether the file at `path`, an output a compile recorded as `output`, is the one it wrote, as the run's `verdicts`
+/// find it: its status is the one recorded, on a filesystem whose status change time records every write, or else its
+/// bytes hash as recorded.
 fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Verdicts) -> bool {
-    output.is_some_and(|(status, _)| status.sees_writes() && verdicts.held(path, *status))
+    output.is_some_and(
+        |(status, hash)| {
+            if status.sees_writes() { verdicts.held(path, *status) } else { verdicts.hashes_as(path, hash) }
+        },
+    )
 }
 
-/// The run's verdict on each output a compile recorded: whether its status was the recorded one, taken the first time
-/// the run checks the output, as [`unit::Stamps`] takes each input's stamp once in the run. Nothing writes an output
-/// between a run's checks of it, so each later check reads the first one's verdict.
+/// The hash a file's bytes were checked against, and whether they hashed as it.
+type Checked = ([u8; 16], bool);
+
+/// The run's verdict on each source file and each output a compile recorded, taken the first time the run checks it, as
+/// [`unit::Stamps`] takes each input's stamp once in the run: whether its status was the recorded one, where the
+/// filesystem's status change time records every write, and whether its bytes hashed as recorded, where it doesn't or
+/// where the status says nothing. Nothing writes a source file or an output between a run's checks of it, so each later
+/// check reads the first one's verdict, and the run reads a file's bytes at most once to find whether it changed.
 struct Verdicts {
     /// Which filesystems record every write, for the outputs' statuses.
     filesystems: Mutex<Filesystems>,
     /// Whether the status of each output the run checked was the recorded one, by the bytes of its status path.
     held: Mutex<HashMap<Vec<u8>, bool>>,
+    /// The hash each file the run hashed was checked against, and whether its bytes hashed as that, by the bytes of its
+    /// path.
+    hashed: Mutex<HashMap<Vec<u8>, Checked>>,
 }
 
 impl Verdicts {
     /// A run's table of verdicts, each status read with `filesystems`.
     fn new(filesystems: Filesystems) -> Self {
-        Self { filesystems: Mutex::new(filesystems), held: Mutex::default() }
+        Self { filesystems: Mutex::new(filesystems), held: Mutex::default(), hashed: Mutex::default() }
+    }
+
+    /// Whether the bytes of the file at `path` hash to `hash`, as `unit::source_hash` hashes them, read once in the run
+    /// for each path and hash.
+    fn hashes_as(&self, path: &Path, hash: &[u8; 16]) -> bool {
+        let key = path.as_os_str().as_encoded_bytes();
+        if let Some((checked, hashed)) = self.hashed.lock().unwrap_or_else(PoisonError::into_inner).get(key)
+            && checked == hash
+        {
+            return *hashed;
+        }
+        #[cfg(test)]
+        HASHED.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_path_buf());
+        let hashed = read_output(path).is_some_and(|bytes| unit::source_hash(&bytes) == *hash);
+        self.hashed.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_vec(), (*hash, hashed));
+
+        hashed
     }
 
     /// Whether the status of the output at `path`, the status of its [`status_path`], is `recorded`, read once in the
@@ -5643,6 +5689,60 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         }
     }
 
+    /// On a filesystem whose change time records no write, a run checks each source file and each output once: its
+    /// load, its hosts and its lowering check the same files again, and read the first check's verdict, so no file's
+    /// bytes are hashed twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_on_a_filesystem_whose_change_time_records_no_write_hashes_each_file_once() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_directory, root, configuration) = project();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let source = root.join("app/Order.sharp");
+        let output = folder.join("app/Order.sharpc");
+        write(folder, "app/Order.sharpc", "compiled");
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for path in [&source, &output] {
+            rewrite(path, &std::fs::read(path).unwrap(), an_hour_ago);
+        }
+        let mut forced = Filesystems::new();
+        for path in [&root, folder] {
+            forced.insert(std::fs::metadata(path).unwrap().dev(), false);
+        }
+        let sources = source_files(&root, &listing(&configuration), &mut forced, None);
+        let stamps = unit::Stamps::new(&root);
+        let mut record =
+            Record::start(&configuration, &root, &sources, ListedFolders::new(), folder, forced.clone(), None, &stamps)
+                .unwrap();
+        record.output(&output, unit::source_hash(b"compiled"));
+        record.write(&folder.join(INPUTS), Outcome::default(), &ReadDatabase::empty(), []).unwrap();
+        let record = Record::read(&folder.join(INPUTS));
+        let outputs = &record.as_ref().unwrap().outputs;
+        let hashed = |path: &Path| {
+            HASHED.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|hashed| *hashed == path).count()
+        };
+        let sources = source_files(&root, &listing(&configuration), &mut forced, None);
+        let stamps = unit::Stamps::new(&root);
+
+        let verdicts = Verdicts::new(forced.clone());
+        for _ in 0..3 {
+            assert!(
+                every_compiled_file_is_current(&configuration, &root, record.as_ref(), &sources, &verdicts, &stamps),
+                "each file hashes as it did"
+            );
+            is_unchanged(&output, outputs.get(&output_name(&root, &output)), &verdicts);
+        }
+
+        assert_eq!(hashed(&source), 1, "the source file's bytes");
+        assert_eq!(hashed(&output), 1, "the output's bytes");
+        assert!(
+            is_unchanged(&output, outputs.get(&output_name(&root, &output)), &verdicts),
+            "the output is the one written"
+        );
+    }
+
     /// A source file the record holds the hash of is read again when its times aren't older than the record's marker,
     /// since a write in the marker's tick can leave its status as recorded, and the hash is taken only once they are.
     #[test]
@@ -5670,11 +5770,19 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let written_in_its_tick = Found(Status(sources[name].0.0, record.marker, record.marker, 0, 0), None);
         let mut recorded = record;
         recorded.files.insert(name.to_owned(), (written_in_its_tick.clone(), hash));
-        assert_eq!(recorded.source_hash(name, &written_in_its_tick), None, "a file of the marker's tick is read");
+        assert_eq!(
+            recorded.source_hash(&root, name, &written_in_its_tick, &Verdicts::new(Filesystems::new())),
+            None,
+            "a file of the marker's tick is read"
+        );
 
         let written_before = Found(Status(sources[name].0.0, recorded.marker - 1, recorded.marker - 1, 0, 0), None);
         recorded.files.insert(name.to_owned(), (written_before.clone(), hash));
-        assert_eq!(recorded.source_hash(name, &written_before), Some(hash), "an older file takes the recorded hash");
+        assert_eq!(
+            recorded.source_hash(&root, name, &written_before, &Verdicts::new(Filesystems::new())),
+            Some(hash),
+            "an older file takes the recorded hash"
+        );
     }
 
     /// A source file the compile took the hash of from its record and that is deleted before the compile reads it gets
@@ -5714,7 +5822,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         .unwrap();
         record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
         let written = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
-        assert_eq!(written.source_hash(name, &sources[name]), None, "the next compile reads the file again");
+        assert_eq!(
+            written.source_hash(&root, name, &sources[name], &Verdicts::new(Filesystems::new())),
+            None,
+            "the next compile reads the file again"
+        );
         assert!(written.files.contains_key("app/Paced.sharp"), "the record keeps every file it read");
     }
 
