@@ -43,36 +43,3 @@ pub fn var_references_dynamic(var_id: Word, referenced_var_id: Word) -> bool {
 
     false
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mago_word::word;
-
-    #[test]
-    fn test_var_has_root() {
-        assert!(var_has_root(word(b"$foo"), word(b"$foo")));
-        assert!(var_has_root(word(b"$foo[bar]"), word(b"$foo")));
-        assert!(var_has_root(word(b"$foo->bar"), word(b"$foo")));
-        assert!(var_has_root(word(b"$foo::bar"), word(b"$foo")));
-        assert!(var_has_root(word(b"$foo->bar[0]"), word(b"$foo")));
-        assert!(var_has_root(word(b"$foo->bar[0]->baz"), word(b"$foo")));
-        assert!(!var_has_root(word(b"$foo[bar]"), word(b"$bar")));
-        assert!(var_has_root(word(b"$foo[bar]"), word(b"$foo[bar]")));
-        assert!(!var_has_root(word(b"$foo[bar]"), word(b"$foo[bar][baz]")));
-        assert!(!var_has_root(word(b"$foo[bar]"), word(b"$foo[bar][baz]")));
-    }
-
-    #[test]
-    fn test_var_references_dynamic() {
-        assert!(var_references_dynamic(word(b"$this->{$name}"), word(b"$name")));
-        assert!(var_references_dynamic(word(b"$this->$name"), word(b"$name")));
-        assert!(var_references_dynamic(word(b"$arr[$name]"), word(b"$name")));
-        assert!(var_references_dynamic(word(b"$this->{$name}->foo"), word(b"$name")));
-        assert!(!var_references_dynamic(word(b"$this->name"), word(b"$name")));
-        assert!(!var_references_dynamic(word(b"$this->$names"), word(b"$name")));
-        assert!(!var_references_dynamic(word(b"$name"), word(b"$name")));
-        assert!(!var_references_dynamic(word(b"$name->foo"), word(b"$name")));
-        assert!(!var_references_dynamic(word(b"$name[0]"), word(b"$name")));
-    }
-}

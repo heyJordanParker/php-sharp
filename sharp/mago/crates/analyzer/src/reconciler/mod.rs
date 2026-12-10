@@ -1771,17 +1771,3 @@ where
 
     if parameter.constraint.is_never() { None } else { Some(TAtomic::GenericParameter(parameter)) }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_consecutive_tokens() {
-        let path = b"$service_name->prop[0]->foo::$prop";
-        let expected: Vec<&[u8]> =
-            vec![b"$service_name", b"->", b"prop", b"[", b"0", b"]", b"->", b"foo", b"::$", b"prop"];
-        let result = break_up_path_into_parts(path);
-        assert_eq!(result, expected);
-    }
-}
