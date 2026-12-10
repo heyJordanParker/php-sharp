@@ -970,7 +970,9 @@ def require_ran_brief(issue: str, text: str) -> None:
     if verified and " ".join(verified[1].split()[:2]) not in ran:
         deny(f"#{issue}'s brief is verified by `{verified[1]}`, and its newest ruling's `ran:` never ran it. Run the "
              "repro as **Verified:** names it, then write that run and what it printed as `ran:`.")
-    for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply"):
+    # strace too: on 12-09 #2126 part 29 named it in the dev image, which has none (retro 23:2xZ, finding 3).
+    for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply",
+                 "strace"):
         if tool in text and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
