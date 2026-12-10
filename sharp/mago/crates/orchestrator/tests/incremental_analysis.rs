@@ -239,6 +239,38 @@ fn a_name_declared_in_two_files_survives_signature_edits_to_either_file() {
     }
 }
 
+/// A call that names a member its class lacks reads that class's members, so adding the member clears its error, and
+/// removing it brings the error back, as a clean compile of each edited project does.
+#[test]
+fn a_member_added_after_a_call_named_it_clears_each_error_as_a_clean_compile_does() {
+    let without = "<?php\nclass Base { public function run(): string { return 'ok'; } }\n";
+    let with = "<?php\nclass Base {\n    const MAX = 3;\n    public int $label = 1;\n    public function run(): string { return 'ok'; }\n    public function extra(): void {}\n}\n";
+    let mut db = make_database(vec![
+        ("src/Base.php", without),
+        ("src/take.php", "<?php\nfunction take(Base $base): void { $base->extra(); }\n"),
+        ("src/read.php", "<?php\nfunction read(Base $base): mixed { return $base->label; }\n"),
+        (
+            "src/Holder.php",
+            "<?php\nclass Holder { public Base $item; public function __construct(Base $item) { $this->item = $item; } }\n",
+        ),
+        (
+            "src/Wrapper.php",
+            "<?php\nclass Wrapper { public function make(Holder $holder): Holder { $holder->item->extra(); return $holder; } public function name(Holder $holder): mixed { return $holder->item->label; } }\n",
+        ),
+        ("src/limit.php", "<?php\nfunction limit(): mixed { return Base::MAX; }\n"),
+    ]);
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    assert_matches_full(&service, &db, "initial");
+
+    for (name, contents) in [("added", with), ("removed", without)] {
+        db.update(FileId::new(b"src/Base.php"), Cow::Owned(contents.as_bytes().to_vec()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental analysis failed.");
+        assert_matches_full(&service, &db, name);
+    }
+}
+
 #[test]
 fn test_incremental_no_change_returns_same_result() {
     let db = make_database(vec![

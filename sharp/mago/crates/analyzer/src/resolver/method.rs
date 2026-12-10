@@ -261,6 +261,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
 ) -> Result<MethodResolutionResult, AnalysisError> {
     let mut result = MethodResolutionResult::default();
     let mut asserted_descendant_method_references = Vec::new();
+    let mut missing_method_references: Vec<MethodIdentifier> = Vec::new();
     let mut readonly_calls = Vec::new();
 
     // A class value's member reflects where it is written, but `name()` hands out the class's name, spec section 25.
@@ -612,6 +613,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
                                     // A PHP# union of one generic class, as `Pair<int, Order>|Pair<string, Order>`,
                                     // misses the method once.
                                     if !context.dialect.is_sharp() || missing.insert((classname, method_name)) {
+                                        missing_method_references.push(MethodIdentifier::new(classname, method_name));
                                         report_non_existent_method(
                                             context,
                                             object.span(),
@@ -654,6 +656,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
                         {
                             if mixin_info.target_is_final {
                                 // Final class - error, method can never work at runtime
+                                missing_method_references.push(MethodIdentifier::new(classname, method_name));
                                 report_non_existent_mixin_method(
                                     context,
                                     object.span(),
@@ -780,7 +783,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
         }
     }
 
-    for method_id in asserted_descendant_method_references {
+    for method_id in missing_method_references.into_iter().chain(asserted_descendant_method_references) {
         artifacts.symbol_references.add_reference_for_method_call(context.codebase, &block_context.scope, &method_id);
     }
     artifacts.readonly_calls.append(&mut readonly_calls);

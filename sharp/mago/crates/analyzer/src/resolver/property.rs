@@ -494,6 +494,8 @@ pub fn resolve_instance_properties<'ctx, 'ast, 'arena>(
 
                             report_non_existent_property(
                                 context,
+                                block_context,
+                                artifacts,
                                 object_type.get_id(),
                                 *prop_name,
                                 property_selector.span(),
@@ -1258,6 +1260,8 @@ fn find_property_in_class<'ctx, 'ast, 'arena>(
                 if class_metadata.flags.is_final() {
                     report_non_existent_mixin_property(
                         context,
+                        block_context,
+                        artifacts,
                         object_expr.span(),
                         selector.span(),
                         class_id,
@@ -1400,7 +1404,16 @@ fn find_property_in_class<'ctx, 'ast, 'arena>(
 
             return None;
         }
-        report_non_existent_property(context, class_id, prop_name, selector.span(), object_expr.span(), false);
+        report_non_existent_property(
+            context,
+            block_context,
+            artifacts,
+            class_id,
+            prop_name,
+            selector.span(),
+            object_expr.span(),
+            false,
+        );
         return None;
     };
 
@@ -2577,12 +2590,25 @@ pub(crate) fn public_getter(codebase: &CodebaseMetadata, class: Word, property: 
 
 fn report_non_existent_property(
     context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
     classname: Word,
     prop_name: Word,
     selector_span: Span,
     object_span: Span,
     is_sealed_object: bool, // `true` if we are accessing undefined prop on `object{foo: string}` type, not an actual class
 ) {
+    if !is_sealed_object {
+        artifacts.symbol_references.add_reference_to_class_member(
+            &block_context.scope,
+            (
+                context.codebase.class_key(classname),
+                word([b"$".as_slice(), trim_start_byte(prop_name.as_bytes(), b'$')].concat()),
+            ),
+            false,
+        );
+    }
+
     let class_kind_str = context.codebase.get_class_like(classname).map_or("class", |m| m.kind.as_str());
     let getter = public_getter(context.codebase, classname, prop_name.as_bytes());
     let classname = display_class_like_name(context, classname);
@@ -2742,6 +2768,8 @@ fn report_possibly_non_existent_mixin_property(
 
 fn report_non_existent_mixin_property(
     context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
@@ -2749,6 +2777,14 @@ fn report_non_existent_mixin_property(
     mixin_classname: Word,
     magic_method_name: &str,
 ) {
+    artifacts.symbol_references.add_reference_to_class_member(
+        &block_context.scope,
+        (
+            context.codebase.class_key(classname),
+            word([b"$".as_slice(), trim_start_byte(prop_name.as_bytes(), b'$')].concat()),
+        ),
+        false,
+    );
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let classname = display_class_like_name(context, classname);
     context.collector.report_with_code(
