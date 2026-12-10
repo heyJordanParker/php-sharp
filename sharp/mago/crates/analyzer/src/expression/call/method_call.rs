@@ -530,6 +530,7 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
     if !method_resolution.unresolved_methods.is_empty() {
         method_resolution.has_invalid_target |= prepare_unresolved_method_targets(
             context,
+            block_context,
             artifacts,
             std::mem::take(&mut method_resolution.unresolved_methods),
             InvocationArgumentsSource::ArgumentList(argument_list),
@@ -1056,7 +1057,8 @@ pub(super) fn add_called_property_targets<'ctx>(
 /// otherwise unresolved methods before Mago reports them as non-existent.
 pub(super) fn prepare_unresolved_method_targets<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
-    artifacts: &AnalysisArtifacts,
+    block_context: &BlockContext<'ctx>,
+    artifacts: &mut AnalysisArtifacts,
     unresolved_methods: Vec<UnresolvedMethod>,
     arguments: InvocationArgumentsSource<'_, 'arena>,
     span: Span,
@@ -1067,6 +1069,11 @@ pub(super) fn prepare_unresolved_method_targets<'ctx, 'arena>(
     let mut has_invalid_target = false;
     for unresolved in unresolved_methods {
         let Some(class_like_metadata) = context.codebase.get_class_like(unresolved.classname) else {
+            artifacts.symbol_references.add_reference_for_method_call(
+                context.codebase,
+                &block_context.scope,
+                &MethodIdentifier::new(unresolved.classname, unresolved.method_name),
+            );
             report_non_existent_method(
                 context,
                 unresolved.target_span,
@@ -1097,6 +1104,11 @@ pub(super) fn prepare_unresolved_method_targets<'ctx, 'arena>(
         if apply_callable_signature(context, artifacts, &identifier, &mut invocation) {
             targets.push(invocation.target);
         } else if context.dialect.is_sharp() || !class_like_metadata.has_incomplete_hierarchy() {
+            artifacts.symbol_references.add_reference_for_method_call(
+                context.codebase,
+                &block_context.scope,
+                &MethodIdentifier::new(unresolved.classname, unresolved.method_name),
+            );
             report_non_existent_method(
                 context,
                 unresolved.target_span,
@@ -1215,6 +1227,11 @@ pub(super) fn analyze_undocumented_method_return_type<'ctx, 'arena>(
             // Spec section 23: PHP# calls only a method a class declares, by its PHP declaration or its PHPDoc's
             // `@method` or `@mixin`, so a call only `__call` or `__callStatic` answers is a missing method.
             None if context.dialect.is_sharp() && !signature_handled => {
+                artifacts.symbol_references.add_reference_for_method_call(
+                    context.codebase,
+                    &block_context.scope,
+                    &MethodIdentifier::new(undocumented_method.classname, undocumented_method.method_name),
+                );
                 report_non_existent_method(
                     context,
                     undocumented_method.target_span,

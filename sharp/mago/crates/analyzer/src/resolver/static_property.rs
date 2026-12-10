@@ -1,3 +1,4 @@
+use mago_bytes::trim_start_byte;
 use mago_word::Word;
 use mago_word::concat_word;
 use mago_word::word;
@@ -225,6 +226,7 @@ pub fn resolve_static_properties<'ctx, 'arena>(
             if let Some(resolved_property) = find_static_property_in_class(
                 context,
                 block_context,
+                artifacts,
                 fqcn,
                 *property_name,
                 access.name.span(),
@@ -294,6 +296,7 @@ pub(crate) fn resolve_called_static_property<'ctx, 'arena>(
     let Some(property) = find_static_property_in_class(
         context,
         block_context,
+        artifacts,
         class,
         property_name,
         name_span,
@@ -338,6 +341,7 @@ pub(crate) fn record_statics_type_arguments(
 fn find_static_property_in_class<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
+    artifacts: &mut AnalysisArtifacts,
     class_id: Word,
     property_name: Word,
     name_span: Span,
@@ -424,6 +428,8 @@ fn find_static_property_in_class<'ctx, 'arena>(
         }
         report_non_existent_property(
             context,
+            block_context,
+            artifacts,
             declaring_class_metadata.original_name,
             property_name,
             name_span,
@@ -443,6 +449,8 @@ fn find_static_property_in_class<'ctx, 'arena>(
         result.has_invalid_path = true;
         report_non_existent_property(
             context,
+            block_context,
+            artifacts,
             declaring_class_metadata.original_name,
             property_name,
             name_span,
@@ -571,11 +579,22 @@ fn find_static_property_in_class<'ctx, 'arena>(
 
 fn report_non_existent_property(
     context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
     classname: Word,
     property_name: Word,
     selector_span: Span,
     class_like_name_span: Span,
 ) {
+    // The access depends on the property it looked for, so adding it analyzes the caller again.
+    artifacts.symbol_references.add_reference_to_class_member(
+        &block_context.scope,
+        (
+            context.codebase.class_key(classname),
+            word([b"$".as_slice(), trim_start_byte(property_name.as_bytes(), b'$')].concat()),
+        ),
+        false,
+    );
     let class_kind_str = context.codebase.get_class_like(classname).map_or("class", |m| m.kind.as_str());
 
     // PHP# writes a constant, an enum case and a static property alike, `Class.name`, so the read names no kind.

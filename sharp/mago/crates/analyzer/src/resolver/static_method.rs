@@ -129,6 +129,7 @@ pub fn resolve_static_method_targets<'ctx, 'ast, 'arena>(
             let resolved_methods = resolve_method_from_classname(
                 context,
                 block_context,
+                artifacts,
                 block_context.scope.get_class_like(),
                 *method_name,
                 class_expr.span(),
@@ -149,6 +150,7 @@ pub fn resolve_static_method_targets<'ctx, 'ast, 'arena>(
 fn resolve_method_from_classname<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
+    artifacts: &mut AnalysisArtifacts,
     current_class_metadata: Option<&'ctx ClassLikeMetadata>,
     method_name: Word,
     class_span: Span,
@@ -346,6 +348,11 @@ fn resolve_method_from_classname<'ctx, 'arena>(
             resolved_methods.push(resolved_method);
         } else {
             if class_metadata.flags.is_final() {
+                artifacts.symbol_references.add_reference_for_method_call(
+                    context.codebase,
+                    &block_context.scope,
+                    &MethodIdentifier::new(fq_class_id, method_name),
+                );
                 report_non_existent_mixin_static_method(
                     context,
                     class_span,
@@ -404,6 +411,11 @@ fn resolve_method_from_classname<'ctx, 'arena>(
                         result.encountered_mixed = true;
                     } else {
                         result.has_invalid_target = true;
+                        artifacts.symbol_references.add_reference_for_method_call(
+                            context.codebase,
+                            &block_context.scope,
+                            &MethodIdentifier::new(fq_class_id, method_name),
+                        );
                         report_non_existent_method(context, class_span, method_span, fq_class_id, method_name);
                     }
                 } else {

@@ -248,6 +248,7 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
     if !method_resolution.unresolved_methods.is_empty() {
         method_resolution.has_invalid_target |= prepare_unresolved_method_targets(
             context,
+            block_context,
             artifacts,
             std::mem::take(&mut method_resolution.unresolved_methods),
             InvocationArgumentsSource::ArgumentList(call.argument_list),
