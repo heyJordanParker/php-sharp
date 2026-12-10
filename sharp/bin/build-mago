@@ -538,8 +538,9 @@ build_engine() {
   fi
   # What buildconf and configure write is a package, deps-configured-<recipe>-<target>, as the objects and generated files
   # are: a CI checkout is fresh, so each of the staging run's five engine builds ran both, 68.7 of MAC_TESTS's engine
-  # build's 173.7 CPU-s (#1800). The recipe hashes what the stamp holds, with the checkout's folder taken out, and the
-  # versions of the two tools and the machine that write the files: autoconf, the compiler and config.guess's triplet.
+  # build's 173.7 CPU-s (#1800). The recipe hashes what the stamp holds, with the checkout's folder taken out of its
+  # settings and not of its file names, where /src is also ext/uri/uriparser/src, and the versions of the two tools and
+  # the machine that write the files: autoconf, the compiler and config.guess's triplet.
   # source/ holds buildconf's configure and main/php_config.h.in, engine/ every file and folder configure wrote in the
   # engine's folder but config.log, which holds the hostname, the kernel and the time of the run. Each names the checkout's
   # folder as @@ROOT@@, which the install writes back, and takes one time, the first of the install. A build that finds
@@ -554,7 +555,7 @@ build_engine() {
     local configured_recipe configured_package configured_file configured_url configured_found configured_stage
     local configured_reference configured_marker configured_list configured_wall configured_cpu
     configured_recipe="$({
-        printf '%s\n' "${configured//"$root"/@@ROOT@@}"
+        printf '%s\n' "${configured_settings//"$root"/@@ROOT@@}" "$configured_files"
         autoconf --version | sed -n 1p
         "${CC:-cc}" --version
         /bin/sh "$root/build/config.guess"
