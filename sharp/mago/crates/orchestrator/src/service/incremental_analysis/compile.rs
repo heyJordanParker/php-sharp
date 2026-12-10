@@ -877,7 +877,7 @@ impl IncrementalAnalysisService {
             |store| store.reach,
             Vec::new(),
             || {
-                self.counted().reach_walks += 1;
+                self.count(|work| work.reach_walks += 1);
                 Reach::new(&self.codebase, &self.native_symbol_references)
             },
         );
@@ -923,7 +923,7 @@ impl IncrementalAnalysisService {
             |store| store.reached_files,
             self.plugin_reads_name(),
             || {
-                self.counted().cascade_walks += 1;
+                self.count(|work| work.cascade_walks += 1);
                 ReachedFiles::walked(self)
             },
         )
@@ -1753,7 +1753,7 @@ impl IncrementalAnalysisService {
 
             Some((file, &lowered.namespace_classes, lowered.reaches_extension))
         }) {
-            self.counted().inputs_built.push(file.id);
+            self.count(|work| work.inputs_built.push(file.id));
             let mut sources: HashSet<FileId> = reach.files(file.id).iter().copied().collect();
             sources.insert(file.id);
             // A file this one reaches through declarations or bodies names the hash of its declarations beside its
@@ -2022,7 +2022,7 @@ impl IncrementalAnalysisService {
         }
         compilations.extend(self.unlinkable_plain_php_classes(&target.errors));
         next.place_paths(stamps, &declared, &last.paths);
-        self.counted().kept_files += next.files.values().filter(|stored| stored.bytes.is_some()).count();
+        self.count(|work| work.kept_files += next.files.values().filter(|stored| stored.bytes.is_some()).count());
 
         Ok((compilations, next))
     }
@@ -2076,7 +2076,7 @@ impl IncrementalAnalysisService {
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
     ) -> [u8; 16] {
-        self.counted().current_keys.push(String::from_utf8_lossy(&file.name).into_owned());
+        self.count(|work| work.current_keys.push(file.id));
         let mut current = reads.of(file);
         current.inlined = record.inlined.iter().map(|read| form_read(forms, read.name)).collect();
         current.function_types =
@@ -2479,13 +2479,13 @@ impl IncrementalAnalysisService {
                     "Solving the effects of {} files, reading the summaries of {unread} from the store.",
                     states.len()
                 );
-                self.counted().summaries_read += unread;
+                self.count(|work| work.summaries_read += unread);
                 let read: Vec<&Arc<[EffectSummary]>> =
                     states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
                 let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
                 let summaries: Vec<&EffectSummary> =
                     library.chain(read.into_iter().flat_map(|summaries| summaries.iter())).collect();
-                self.counted().solves += 1;
+                self.count(|work| work.solves += 1);
                 (name, Effects::solve(&self.codebase, &summaries))
             })
             .1
@@ -2829,7 +2829,9 @@ impl IncrementalAnalysisService {
                 let (input, reaches_extension) = match kept {
                     Some(kept) => kept,
                     None if issues.is_empty() && program.errors.is_empty() => {
-                        self.counted().analyzed_to_lower.insert(file.id);
+                        self.count(|work| {
+                            work.analyzed_to_lower.insert(file.id);
+                        });
                         // This analysis of the one file records exactly what its code reaches, unlike the references
                         // the warm path keeps from a method it analyzed before.
                         let mut result = AnalysisResult::new(SymbolReferences::new());

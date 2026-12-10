@@ -109,6 +109,7 @@ fn analyzed_for_lowering(database: &Database<'static>) -> IncrementalAnalysisSer
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
     )
+    .recording_work()
     .keeping_lowering_inputs();
     service.analyze().expect("the analysis runs");
 
@@ -141,7 +142,8 @@ fn analyzed_with(database: &Database<'static>, settings: Settings) -> Incrementa
         settings,
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
-    );
+    )
+    .recording_work();
     service.analyze().expect("the analysis runs");
 
     service
@@ -1223,7 +1225,8 @@ fn restored(
         Settings::default(),
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
-    );
+    )
+    .recording_work();
     let folders = mago_database::membership::CanonicalFolders::default();
     assert!(restored.restore(objects, root, b"key", None, &folders).expect("the restore runs"), "the state restores");
 
@@ -1900,6 +1903,7 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
     )
+    .recording_work()
     .with_library(Some(codex(&bytes)));
     service.analyze().expect("the analysis runs");
     let (first, last, _) = compile_keeping_checked(
@@ -2194,7 +2198,7 @@ fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
         let keys = warm.work().current_keys[computed_before..].to_vec();
 
         assert_eq!(standing(&kept_compiled, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)), "{edit}");
-        assert_eq!(keys.contains(&"app/Desk.sharp".to_string()), computed, "{edit}: {keys:?}");
+        assert_eq!(keys.contains(&FileId::new(b"app/Desk.sharp")), computed, "{edit}: {keys:?}");
     }
 }
 
@@ -3661,6 +3665,7 @@ fn an_analysis_given_another_analysis_scans_compiles_as_a_clean_analysis_of_its_
                 ParserSettings::default(),
                 Arc::clone(&PLUGIN_REGISTRY),
             )
+            .recording_work()
         };
         let mut first = service(&first).keeping_scans();
         first.analyze().expect("the first analysis runs");

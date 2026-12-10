@@ -1068,7 +1068,7 @@ pub struct Work {
     /// How many times the service named the codebase's declarations.
     pub declarations_names: usize,
     /// The name of each file whose compiled key a compile computed again, in the order it computed them.
-    pub current_keys: Vec<String>,
+    pub current_keys: Vec<FileId>,
     /// How many files a compile kept without lowering them again, whose compiled bytes the record keeps as it read them.
     pub kept_files: usize,
     /// The files the last pass analyzed again.
@@ -1198,8 +1198,8 @@ pub struct IncrementalAnalysisService {
     library_summaries: OnceLock<ObjectId>,
     /// The ID of the blob of the standard library's declarations, which [`Self::declarations_name`] names.
     library_declarations: OnceLock<ObjectId>,
-    /// What the service did, which [`Self::work`] gives.
-    work: Mutex<Work>,
+    /// What the service did, which [`Self::work`] gives, held once a caller asks with [`Self::recording_work`].
+    work: Option<Mutex<Work>>,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -1265,7 +1265,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             )
             .field("library_summaries", &self.library_summaries.get())
             .field("library_declarations", &self.library_declarations.get())
-            .field("work", &*self.counted());
+            .field("recording", &self.work.is_some());
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1300,14 +1300,29 @@ impl IncrementalAnalysisService {
         }
     }
 
-    /// What the service did since it was made.
+    /// Records what the service does, which [`Self::work`] gives, as salsa calls an event callback only when the
+    /// database sets one: a service no caller asked to record takes no lock and builds no record while it works.
     #[must_use]
-    pub fn work(&self) -> Work {
-        Work { analyzed_files: self.analyzed_files.clone(), ..self.counted().clone() }
+    pub fn recording_work(mut self) -> Self {
+        self.work = Some(Mutex::default());
+
+        self
     }
 
-    fn counted(&self) -> std::sync::MutexGuard<'_, Work> {
-        self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    /// What the service did since [`Self::recording_work`], or nothing when no caller asked.
+    #[must_use]
+    pub fn work(&self) -> Work {
+        self.work.as_ref().map_or_else(Work::default, |work| Work {
+            analyzed_files: self.analyzed_files.clone(),
+            ..work.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        })
+    }
+
+    /// Runs `record` on the record of what the service did, when a caller asked for one.
+    fn count(&self, record: impl FnOnce(&mut Work)) {
+        if let Some(work) = &self.work {
+            record(&mut work.lock().unwrap_or_else(PoisonError::into_inner));
+        }
     }
 
     /// Ends a run that exits next: drops the plugin registry, which holds the extension hosts' processes, and the
@@ -1393,7 +1408,7 @@ impl IncrementalAnalysisService {
             use_findings: None,
             library_summaries: OnceLock::new(),
             library_declarations: OnceLock::new(),
-            work: Mutex::default(),
+            work: None,
         }
     }
 
@@ -1799,18 +1814,20 @@ impl IncrementalAnalysisService {
         }
         let root = batch.write_tree(&tree).map_err(not_stored)?;
         batch.finish().map_err(not_stored)?;
-        self.counted().encoded_parts = stored
-            .iter()
-            .filter(|(.., encoded)| *encoded)
-            .map(|(name, ..)| {
-                part_file(name)
-                    .and_then(|named| owners.iter().map(|(file_id, _)| **file_id).find(|id| id.as_u64() == named))
-                    .map_or(Part::Shared, Part::File)
-            })
-            .chain([Part::State])
-            .chain((!references_held).then_some(Part::References))
-            .chain((hosted_bytes > 0).then_some(Part::Hosted))
-            .collect();
+        self.count(|work| {
+            work.encoded_parts = stored
+                .iter()
+                .filter(|(.., encoded)| *encoded)
+                .map(|(name, ..)| {
+                    part_file(name)
+                        .and_then(|named| owners.iter().map(|(file_id, _)| **file_id).find(|id| id.as_u64() == named))
+                        .map_or(Part::Shared, Part::File)
+                })
+                .chain([Part::State])
+                .chain((!references_held).then_some(Part::References))
+                .chain((hosted_bytes > 0).then_some(Part::Hosted))
+                .collect();
+        });
         *last = stored.into_iter().map(|(name, part, _)| (name, part)).collect();
         *stored_references = Some(StoredReferences { id: references_id, graphs: references.map(Shared::clone) });
         *queries = Some(StoredQueries {
@@ -2574,7 +2591,7 @@ impl IncrementalAnalysisService {
     /// from. A pass and a persist each take it once, and give it to each query they name.
     #[allow(clippy::little_endian_bytes)]
     fn declarations_name(&self) -> ObjectId {
-        self.counted().declarations_names += 1;
+        self.count(|work| work.declarations_names += 1);
         let library = self.library.as_ref().map(|library| &library.metadata.file_signatures);
         let mut signatures: Vec<(&FileId, &FileSignature)> = self
             .codebase
@@ -2717,7 +2734,7 @@ impl IncrementalAnalysisService {
                 |store| store.use_findings,
                 file_ids(&test_files),
                 || {
-                    self.counted().use_checks += 1;
+                    self.count(|work| work.use_checks += 1);
                     (
                         too_wide_members(&self.codebase, self.symbol_references(), &test_files),
                         unused_classes(&self.codebase, self.symbol_references(), &test_files),

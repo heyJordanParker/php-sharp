@@ -68,6 +68,7 @@ fn make_service(db: &Database<'_>) -> IncrementalAnalysisService {
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
     )
+    .recording_work()
 }
 
 static PRELUDE_DECODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -99,7 +100,8 @@ fn the_prelude_is_decoded_for_each_analysis_from_scratch_and_never_kept() {
         Settings::default(),
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
-    );
+    )
+    .recording_work();
     assert_eq!(PRELUDE_DECODES.load(Relaxed), 0);
 
     let first = service.analyze().expect("Full analysis failed.");
@@ -1371,6 +1373,7 @@ fn make_service_with_settings(db: &Database<'_>, settings: Settings) -> Incremen
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
     )
+    .recording_work()
 }
 
 /// Regression test: body-only change followed by signature change must not lose issues.
@@ -1473,6 +1476,7 @@ fn make_library_watch_service(db: &Database<'_>) -> IncrementalAnalysisService {
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
     )
+    .recording_work()
 }
 
 /// Compare incremental analysis against a fresh full analysis.

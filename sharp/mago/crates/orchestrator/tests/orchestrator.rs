@@ -121,6 +121,7 @@ fn service(root: &Path) -> (ReadDatabase, IncrementalAnalysisService) {
         ParserSettings::default(),
         Arc::new(PluginRegistry::with_library_providers()),
     )
+    .recording_work()
     .with_autoloader(orchestrator.autoloader());
 
     (database.read_only(), service)
@@ -362,6 +363,7 @@ fn restored(
         ParserSettings::default(),
         Arc::new(PluginRegistry::with_library_providers()),
     )
+    .recording_work()
     .with_autoloader(Some(Arc::clone(&autoloader)));
     let restored = service.restore(objects, tree, b"key", None, &CanonicalFolders::default()).unwrap();
     assert!(restored, "the state restores");
