@@ -194,6 +194,16 @@ struct Observation {
 }
 
 fn run_files(files: &[(&'static str, &str)], switches: &[&str], worker: &str) -> Result<Observation, String> {
+    run_files_with_plugins(files, switches, worker, &[], false)
+}
+
+fn run_files_with_plugins(
+    files: &[(&'static str, &str)],
+    switches: &[&str],
+    worker: &str,
+    enabled_plugins: &[String],
+    disable_defaults: bool,
+) -> Result<Observation, String> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
@@ -208,7 +218,8 @@ fn run_files(files: &[(&'static str, &str)], switches: &[&str], worker: &str) ->
         common::NO_DEADLINE,
         &environment,
     );
-    let external = ExternalAnalyzer::initialize([host], PHPVersion::PHP85, &[], false).expect("the worker registers");
+    let external = ExternalAnalyzer::initialize([host], PHPVersion::PHP85, enabled_plugins, disable_defaults)
+        .expect("the worker registers");
     let mut registry = PluginRegistry::with_library_providers();
     registry.set_external_analyzer(Arc::new(ExternalAnalyzerHandle::ready(external)));
 
@@ -489,4 +500,76 @@ fn a_worker_reads_each_declaration_as_the_code_of_its_file_sees_it() {
         observation.audit,
         [r#"{"App\\Shelf::counts":{"return":"Sharp\\Map","parameters":["Sharp\\Set"],"found":["Sharp\\Map"]},"Lib\\Sink::take":{"return":"int","parameters":["array"],"found":["int"]},"property":"Sharp\\Map","missing":[false,true,false],"descendants":["Child::run","Child::stop"],"nothing":[],"sink":[true,true,true,true,true]}"#]
     );
+}
+
+const CONSTRUCTED_SOURCE: &str = "<?php
+
+declare(strict_types=1);
+
+function echo_type(mixed $value): string {}
+
+function make_service(): mixed {}
+
+function make_count(): mixed {}
+
+function make_text(): mixed {}
+
+function make_texts(): mixed {}
+
+function make_same(mixed $value): mixed {}
+
+function probe(): void
+{
+    echo_type(make_service());
+    echo_type(make_count());
+    echo_type(make_text());
+    echo_type(make_texts());
+    echo_type(make_same('hello'));
+}
+";
+
+#[test]
+fn an_external_analyzer_reads_each_type_a_worker_returns_as_the_worker_means_it() {
+    let observation =
+        run_files(&[("src/Probe.php", CONSTRUCTED_SOURCE)], &[], "analyzer-echo-worker.php").expect("the analysis completes");
+
+    assert_eq!(
+        observation.audit,
+        ["Demo\\Service", "non-negative-int", "non-empty-string", "list<non-empty-string>", "string('hello')"]
+    );
+}
+
+#[test]
+fn a_default_plugin_runs_once_disabled_defaults_are_re_enabled_by_the_alias_of_the_plugin() {
+    let files = [("src/Probe.php", CONSTRUCTED_SOURCE)];
+    let run = |enabled: &[&str], disable_defaults| {
+        let enabled = enabled.iter().map(|alias| (*alias).to_owned()).collect::<Vec<_>>();
+
+        run_files_with_plugins(&files, &[], "analyzer-echo-worker.php", &enabled, disable_defaults)
+            .expect("the analysis completes")
+            .audit
+    };
+
+    assert_eq!(run(&[], true), Vec::<String>::new());
+    assert_eq!(run(&["EXAMPLE"], true).len(), 5);
+    assert_eq!(run(&[], false).len(), 5);
+}
+
+const MODEL: (&str, &str) = (
+    "src/Lib/Model.php",
+    "<?php\n\nnamespace Lib;\n\nclass Model\n{\n    public function find(): void\n    {\n    }\n\n    public function getName(): void\n    {\n    }\n}\n",
+);
+
+const POST: (&str, &str) = (
+    "src/App/Post.sharp",
+    "namespace App;\n\nimport Lib.Model;\n\nextern Model uses none;\n\npublic class Post : Model\n{\n    public Map<string, int> stock { get; set; } = [:];\n\n    public void run()\n    {\n        this.find();\n        this.getName();\n        let map = this.stock;\n    }\n}\n",
+);
+
+#[test]
+fn a_provider_of_a_plain_class_serves_a_php_sharp_subclass_by_the_exact_method_name_and_by_its_prefix() {
+    let observation = run_files(&[MODEL, POST, ("src/Probe.php", "<?php\n")], &[], "analyzer-echo-worker.php")
+        .expect("the analysis completes");
+
+    assert_eq!(observation.issues, Vec::<String>::new());
+    assert_eq!(observation.audit, ["method Lib\\Model::find", "method Lib\\Model::getname", "property App\\Post App\\Post"]);
 }
