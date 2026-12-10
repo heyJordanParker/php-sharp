@@ -7,7 +7,7 @@ description: Run PHP#'s 4-hourly process retro of the maintainer loop, as a post
 
 - The retro finds the few failures that cost users the most time in the window, and the root cause of each in how the loop runs.
 - Its precedent is Google SRE's postmortem: each failure gets its root cause and one owned action item, and the next retro says whether it held.
-- The window is the 4 hours before the dispatch, or the window the dispatch names.
+- The window starts at what `python3 .claude/hooks/maintain_tick.py retro-window` prints, where the last retro began, and ends at the dispatch.
 - It changes nothing: the orchestrator files and fixes each action item.
 
 ## 1. Read the window
