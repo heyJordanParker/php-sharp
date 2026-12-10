@@ -36,9 +36,6 @@ pub use security::*;
 
 mod utils;
 
-#[cfg(test)]
-mod tests;
-
 #[cfg(feature = "serde")]
 pub trait Config: Default + serde::de::DeserializeOwned {
     /// Whether the rule is enabled by default.

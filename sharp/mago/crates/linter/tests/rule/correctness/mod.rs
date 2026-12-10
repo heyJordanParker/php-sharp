@@ -1,0 +1,15 @@
+mod ineffective_format_ignore_next;
+mod ineffective_format_ignore_region;
+mod no_assign_in_argument;
+mod no_dead_store;
+mod no_missing_format_argument;
+mod no_only;
+mod no_redundant_variable;
+mod no_unused_closure_capture;
+mod no_unused_global;
+mod no_unused_static;
+mod strict_assertions;
+mod strict_behavior;
+mod suspicious_explode_arguments;
+mod switch_continue_to_break;
+mod use_specific_assertions;

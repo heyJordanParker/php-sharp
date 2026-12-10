@@ -1,19 +1,18 @@
-//! Test infrastructure for lint rules.
+//! The harness every rule's tests run on: a PHP source goes in and the issues one rule reports come out.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use mago_allocator::prelude::*;
 use mago_database::file::File;
+use mago_linter::Linter;
+use mago_linter::registry::RuleRegistry;
+use mago_linter::rule::LintRule;
+use mago_linter::settings::Settings;
 use mago_names::resolver::NameResolver;
 use mago_syntax::parser::parse_file;
 
-use crate::Linter;
-use crate::registry::RuleRegistry;
-use crate::rule::LintRule;
-use crate::settings::Settings;
-
-pub(super) fn collect_issues<R, F>(
+pub(crate) fn collect_issues<R, F>(
     code: &str,
     filename: Option<&'static str>,
     settings_fn: Option<F>,
@@ -67,7 +66,7 @@ where
 /// Panics if:
 /// - The code fails to parse
 /// - The actual issue count doesn't match the expected count
-pub fn run_lint_test<R, F>(
+pub(crate) fn run_lint_test<R, F>(
     code: &str,
     filename: Option<&'static str>,
     expected_count: Option<usize>,
@@ -123,8 +122,12 @@ pub fn run_lint_test<R, F>(
 /// - No issues are produced
 /// - No edits are attached to any issue
 /// - The fixed output doesn't match `expected_fixed`
-pub fn run_lint_fix_test<R, F>(code: &str, filename: Option<&'static str>, expected_fixed: &str, settings_fn: Option<F>)
-where
+pub(crate) fn run_lint_fix_test<R, F>(
+    code: &str,
+    filename: Option<&'static str>,
+    expected_fixed: &str,
+    settings_fn: Option<F>,
+) where
     F: FnOnce(&mut Settings),
     R: LintRule,
 {
@@ -185,7 +188,6 @@ where
 ///     "#}
 /// }
 /// ```
-#[macro_export]
 macro_rules! test_lint_success {
     {
         name = $test_name:ident,
@@ -196,7 +198,7 @@ macro_rules! test_lint_success {
     } => {
         #[test]
         fn $test_name() {
-            $crate::rule::tests::run_lint_test::<$rule, _>(
+            $crate::harness::run_lint_test::<$rule, _>(
                 $code,
                 None $(.or(Some($filename)))?,
                 Some(0),
@@ -212,7 +214,7 @@ macro_rules! test_lint_success {
     } => {
         #[test]
         fn $test_name() {
-            $crate::rule::tests::run_lint_test::<$rule, fn(&mut $crate::settings::Settings)>(
+            $crate::harness::run_lint_test::<$rule, fn(&mut mago_linter::settings::Settings)>(
                 $code,
                 None $(.or(Some($filename)))?,
                 Some(0),
@@ -280,7 +282,6 @@ macro_rules! test_lint_success {
 ///     "#}
 /// }
 /// ```
-#[macro_export]
 macro_rules! test_lint_failure {
     {
         name = $test_name:ident,
@@ -292,7 +293,7 @@ macro_rules! test_lint_failure {
     } => {
         #[test]
         fn $test_name() {
-            $crate::rule::tests::run_lint_test::<$rule, _>(
+            $crate::harness::run_lint_test::<$rule, _>(
                 $code,
                 None $(.or(Some($filename)))?,
                 None $(.or(Some($count)))?,
@@ -309,7 +310,7 @@ macro_rules! test_lint_failure {
     } => {
         #[test]
         fn $test_name() {
-            $crate::rule::tests::run_lint_test::<$rule, fn(&mut $crate::settings::Settings)>(
+            $crate::harness::run_lint_test::<$rule, fn(&mut mago_linter::settings::Settings)>(
                 $code,
                 None $(.or(Some($filename)))?,
                 None $(.or(Some($count)))?,
@@ -358,7 +359,6 @@ macro_rules! test_lint_failure {
 ///     "#}
 /// }
 /// ```
-#[macro_export]
 macro_rules! test_lint_fix {
     {
         name = $test_name:ident,
@@ -370,7 +370,7 @@ macro_rules! test_lint_fix {
     } => {
         #[test]
         fn $test_name() {
-            $crate::rule::tests::run_lint_fix_test::<$rule, _>(
+            $crate::harness::run_lint_fix_test::<$rule, _>(
                 $code,
                 None $(.or(Some($filename)))?,
                 $fixed,
@@ -387,7 +387,7 @@ macro_rules! test_lint_fix {
     } => {
         #[test]
         fn $test_name() {
-            $crate::rule::tests::run_lint_fix_test::<$rule, fn(&mut $crate::settings::Settings)>(
+            $crate::harness::run_lint_fix_test::<$rule, fn(&mut mago_linter::settings::Settings)>(
                 $code,
                 None $(.or(Some($filename)))?,
                 $fixed,
@@ -396,3 +396,7 @@ macro_rules! test_lint_fix {
         }
     };
 }
+
+pub(crate) use test_lint_failure;
+pub(crate) use test_lint_fix;
+pub(crate) use test_lint_success;
