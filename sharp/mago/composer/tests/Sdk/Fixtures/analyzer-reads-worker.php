@@ -14,8 +14,12 @@ use Mago\Sdk\Analyzer\Plugin;
 use Mago\Sdk\Analyzer\PluginDefinition;
 use Mago\Sdk\Analyzer\PluginRegistry;
 use Mago\Sdk\Extension;
+use Mago\Sdk\Internal\Hosts;
 use Mago\Sdk\Worker;
+use ReflectionMethod;
 
+use function array_map;
+use function array_slice;
 use function dirname;
 use function file_put_contents;
 use function getenv;
@@ -60,9 +64,32 @@ final class OwnerListingPlugin implements Plugin
     }
 }
 
-(new Worker(new Extension(
+$worker = new Worker(new Extension(
     identifier: 'mago/reads-proof',
     name: 'Mago reads proof',
     version: '1.0.0',
     analyzerPlugins: [new OwnerListingPlugin()],
-)))->run();
+));
+
+$corrupt = match (true) {
+    getenv('MAGO_READS_SHORT') === '1' => 'short',
+    getenv('MAGO_READS_UNKNOWN') === '1' => 'unknown',
+    default => null,
+};
+if ($corrupt === null) {
+    $worker->run();
+} else {
+    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
+    Hosts::register(static function (array $payload) use ($handle, $corrupt): array {
+        $response = $handle($payload);
+        if (($response[1] ?? null) !== 0x8009) {
+            return $response;
+        }
+
+        return match ($corrupt) {
+            'short' => array_slice($response, 0, -1),
+            'unknown' => array_map(static fn(mixed $value): mixed => $value === 'src/A.php' ? 'src/b.php' : $value, $response),
+            default => $response,
+        };
+    });
+}

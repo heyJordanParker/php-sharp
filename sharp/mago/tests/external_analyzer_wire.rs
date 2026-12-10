@@ -496,9 +496,14 @@ fn a_worker_reads_each_declaration_as_the_code_of_its_file_sees_it() {
         .expect("the analysis completes");
 
     assert_eq!(observation.issues, Vec::<String>::new());
+    let mut audit = observation.audit;
+    audit.sort();
     assert_eq!(
-        observation.audit,
-        [r#"{"App\\Shelf::counts":{"return":"Sharp\\Map","parameters":["Sharp\\Set"],"found":["Sharp\\Map"]},"Lib\\Sink::take":{"return":"int","parameters":["array"],"found":["int"]},"property":"Sharp\\Map","missing":[false,true,false],"descendants":["Child::run","Child::stop"],"nothing":[],"sink":[true,true,true,true,true]}"#]
+        audit,
+        [
+            r#"file {"expressions":["Sharp\\Map","App\\Shelf"],"returns":[]}"#,
+            r#"{"App\\Shelf::counts":{"return":"Sharp\\Map","parameters":["Sharp\\Set"],"found":["Sharp\\Map"]},"Lib\\Sink::take":{"return":"int","parameters":["array"],"found":["int"]},"property":"Sharp\\Map","missing":[false,true,false],"descendants":["Child::run","Child::stop"],"nothing":[],"sink":[true,true,true,true,true]}"#
+        ]
     );
 }
 
@@ -572,4 +577,26 @@ fn a_provider_of_a_plain_class_serves_a_php_sharp_subclass_by_the_exact_method_n
 
     assert_eq!(observation.issues, Vec::<String>::new());
     assert_eq!(observation.audit, ["method Lib\\Model::find", "method Lib\\Model::getname", "property App\\Post App\\Post"]);
+}
+
+#[test]
+fn the_reads_of_a_response_cut_short_or_naming_a_file_mago_did_not_analyze_are_refused() {
+    let analyze = |corruption: &str| {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let audit = temporary.path().join("analyzed.txt");
+        let registry = reads_registry(&audit, &[corruption]);
+        let mut service = IncrementalAnalysisService::new(
+            owners_database(&[("src/A.php", owners_source("A", &[("run", true)]))]).read_only(),
+            Default::default,
+            Settings::new(PHPVersion::PHP85),
+            ParserSettings::default(),
+            Arc::new(registry),
+        );
+
+        service.analyze().map(|_| ()).map_err(|error| error.to_string())
+    };
+
+    assert_eq!(analyze("MAGO_READS_UNCORRUPTED"), Ok(()));
+    assert!(analyze("MAGO_READS_SHORT").is_err());
+    assert!(analyze("MAGO_READS_UNKNOWN").is_err());
 }

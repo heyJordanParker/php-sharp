@@ -8,6 +8,7 @@ require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
 use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\FileAnalysisRequirement;
 use Mago\Sdk\Analyzer\Metadata\MethodFields;
 use Mago\Sdk\Analyzer\Plugin;
 use Mago\Sdk\Analyzer\PluginDefinition;
@@ -16,6 +17,8 @@ use Mago\Sdk\Extension;
 use Mago\Sdk\Worker;
 
 use function array_map;
+use function array_unique;
+use function array_values;
 use function dirname;
 use function file_put_contents;
 use function getenv;
@@ -28,11 +31,23 @@ final class QueriesHook implements AfterFileAnalysisHook
 {
     public function getRequirements(): array
     {
-        return [];
+        return [FileAnalysisRequirement::ExpressionTypes];
     }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
+        if ($context->analysis->file === 'src/App/Shelf.sharp') {
+            $strings = static fn(array $types): array => array_values(array_unique(array_map(static fn($type): string => (string) ($type->type ?? $type), $types)));
+            file_put_contents(
+                (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+                'file ' . json_encode([
+                    'expressions' => $strings($context->analysis->getAllExpressionTypes()),
+                    'returns' => $strings($context->analysis->getInferredReturnTypes()),
+                ]) . "\n",
+                FILE_APPEND | LOCK_EX,
+            );
+        }
+
         if ($context->analysis->file !== 'src/Probe.php') {
             return;
         }
