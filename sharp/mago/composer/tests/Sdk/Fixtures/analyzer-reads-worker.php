@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
-
 use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
 use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
 use Mago\Sdk\Analyzer\Codebase;
@@ -29,6 +27,8 @@ use function getenv;
 
 use const FILE_APPEND;
 use const LOCK_EX;
+
+require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class OwnerListingHook implements AfterFileAnalysisHook
 {

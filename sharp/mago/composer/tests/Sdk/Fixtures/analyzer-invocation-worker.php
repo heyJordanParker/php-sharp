@@ -58,6 +58,8 @@ use Mago\Sdk\Syntax\NodeKind;
 use Mago\Sdk\Worker;
 use RuntimeException;
 
+use function array_map;
+use function array_slice;
 use function count;
 use ReflectionMethod;
 

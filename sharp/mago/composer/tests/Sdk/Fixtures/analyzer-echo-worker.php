@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
-
 use Mago\Sdk\Analyzer\FunctionReturnTypeProvider;
 use Mago\Sdk\Analyzer\FunctionTarget;
 use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
@@ -30,6 +28,8 @@ use function getenv;
 
 use const FILE_APPEND;
 use const LOCK_EX;
+
+require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class EchoTypeProvider implements FunctionReturnTypeProvider
 {

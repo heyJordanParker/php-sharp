@@ -24,10 +24,10 @@ test_analysis! {
         function aaa(string $_): void {}
         /** @param 'AAA' $_ */
         function big_aaa(string $_): void {}
-        /** @param 'abd0' $_ */
-        function abd0(string $_): void {}
-        /** @param 'abd00' $_ */
-        function abd00(string $_): void {}
+        /** @param 'abf0' $_ */
+        function inc0(string $_): void {}
+        /** @param 'abf00' $_ */
+        function inc00(string $_): void {}
         /** @param 'b0' $_ */
         function b0(string $_): void {}
         /** @param 'b00a' $_ */
@@ -52,8 +52,8 @@ test_analysis! {
             $a = 'xyz'; $a++; xza($a);
             $a = 'zz'; $a++; aaa($a);
             $a = 'ZZ'; $a++; big_aaa($a);
-            $a = 'abc9'; $a++; abd0($a);
-            $a = 'abc99'; $a++; abd00($a);
+            $a = 'abe9'; $a++; inc0($a);
+            $a = 'abe99'; $a++; inc00($a);
             $a = 'a9'; $a++; b0($a);
             $a = 'a99z'; $a++; b00a($a);
             $a = 'Z9'; $a++; aa0($a);

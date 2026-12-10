@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
-
 use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
 use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
 use Mago\Sdk\Analyzer\FileAnalysisRequirement;
@@ -20,12 +18,15 @@ use function array_map;
 use function array_unique;
 use function array_values;
 use function dirname;
+use function explode;
 use function file_put_contents;
 use function getenv;
 use function json_encode;
 
 use const FILE_APPEND;
 use const LOCK_EX;
+
+require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class QueriesHook implements AfterFileAnalysisHook
 {
