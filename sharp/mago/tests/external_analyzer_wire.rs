@@ -461,3 +461,32 @@ const STALE_FILES: [&str; 12] = [
     "src/F10.php",
     "src/F11.php",
 ];
+
+const SHELF: (&str, &str) = (
+    "src/App/Shelf.sharp",
+    "namespace App;\n\npublic class Shelf\n{\n    public Map<string, int> stock { get; set; } = [:];\n\n    public Map<string, int> counts(Set<string> tags)\n    {\n        return this.stock;\n    }\n}\n",
+);
+
+const LEVEL: (&str, &str) = ("src/App/Level.sharp", "namespace App;\n\npublic enum Level : int\n{\n    case Low = 1;\n}\n");
+
+const SINK: (&str, &str) = (
+    "src/Lib/Sink.php",
+    "<?php\n\nnamespace Lib;\n\nfinal class Sink\n{\n    public const LIMITS = ['shelf' => 1];\n\n    /**\n     * @param array<string, int> $items\n     */\n    public static function take(array $items): int\n    {\n        return $items === [] ? 0 : 1;\n    }\n}\n\nconst LIMIT = 3;\n",
+);
+
+const FAMILY: (&str, &str) = (
+    "src/Family.php",
+    "<?php\n\nclass Base\n{\n    public function run(): void {}\n}\n\nfinal class Child extends Base\n{\n    public function stop(): void {}\n}\n\nfinal class Other\n{\n    public function idle(): void {}\n}\n",
+);
+
+#[test]
+fn a_worker_reads_each_declaration_as_the_code_of_its_file_sees_it() {
+    let observation = run_files(&[SHELF, LEVEL, SINK, FAMILY, ("src/Probe.php", "<?php\n")], &[], "analyzer-queries-worker.php")
+        .expect("the analysis completes");
+
+    assert_eq!(observation.issues, Vec::<String>::new());
+    assert_eq!(
+        observation.audit,
+        [r#"{"App\\Shelf::counts":{"return":"Sharp\\Map","parameters":["Sharp\\Set"],"found":["Sharp\\Map"]},"Lib\\Sink::take":{"return":"int","parameters":["array"],"found":["int"]},"property":"Sharp\\Map","missing":[false,true,false],"descendants":["Child::run","Child::stop"],"nothing":[],"sink":[true,true,true,true,true]}"#]
+    );
+}
