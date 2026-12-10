@@ -76,6 +76,7 @@ jobs:
             /sharp/mago/crates/analyzer/tests/**/*.rs
             /sharp/mago/crates/engine/tests/**/*.rs
             /sharp/mago/crates/orchestrator/src/**/*.rs
+            /sharp/mago/crates/orchestrator/tests/**/*.rs
             /sharp/mago/crates/prelude/src/**/*.rs
             /sharp/mago/crates/sharp-bridge/tests/**/*.rs
             /sharp/mago/crates/sharp-lean/src/**/*.rs

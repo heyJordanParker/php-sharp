@@ -1,0 +1,15 @@
+mod inline_variable_return;
+mod no_duplicate_match_arm;
+mod no_is_null;
+mod no_iterator_to_array_in_foreach;
+mod no_null_property_init;
+mod no_redundant_binary_string_prefix;
+mod no_redundant_else;
+mod no_redundant_isset;
+mod no_redundant_literal_return;
+mod no_redundant_math;
+mod no_redundant_readonly;
+mod no_redundant_string_concat;
+mod no_redundant_use;
+mod no_redundant_yield_from;
+mod redundant_static;
