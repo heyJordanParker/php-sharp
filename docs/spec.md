@@ -7941,6 +7941,51 @@ public class Report
 }
 ```
 
+A web front controller reads a request's cookies through `context.request.cookies`, writes a cookie with `context.response.cookie`, which sends it Secure, HttpOnly and SameSite=Lax on Path=/ unless a `CookieOptions` says otherwise, and keeps each visitor's values across requests in the `Session` that `Sessions.of(context)` gives, which the app's `Cache` holds for 20 minutes after its last write:
+
+<!-- example web-session -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+import Sharp.Data.Cache;
+import Sharp.Data.SystemCache;
+import Sharp.Net.Sessions;
+import Sharp.Random;
+import Sharp.System.Environment;
+
+module
+{
+    singleton Cache(Environment environment) = new SystemCache(environment.require("SESSION_CACHE"));
+    singleton Sessions(Cache cache, Random random) = new Sessions(cache, random);   // compiles
+}
+```
+
+<!-- example web-session -->
+```csharp
+// app/Cart.sharp
+namespace App;
+
+import Sharp.Net.CookieOptions;
+import Sharp.Net.HttpContext;
+import Sharp.Net.Sessions;
+import Sharp.Time.Duration;
+
+public class Cart
+{
+    public Cart(private Sessions sessions) { }
+
+    public void main(HttpContext context)   // compiles
+    {
+        const visitor = context.request.cookies.get("visitor") ?? "guest";
+        context.response.cookie("visitor", visitor, new CookieOptions(maxAge: Duration.ofDays(30)));
+        const session = this.sessions.of(context);
+        session.set("cart", "3".toBytes());
+        context.response.write(`${visitor} has ${session.get("cart")?.toText() ?? "0"} items`);
+    }
+}
+```
+
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 
 | The program | Exits with |
