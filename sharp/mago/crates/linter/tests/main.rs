@@ -4,6 +4,7 @@
 #![allow(clippy::needless_raw_string_hashes)]
 
 mod harness;
+mod import_tracker;
 mod no_trailing_space;
 mod prefer_early_continue;
 mod rule;
