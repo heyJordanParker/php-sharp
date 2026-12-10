@@ -1,0 +1,33 @@
+namespace Served;
+
+import Sharp.Encoding.Query;
+import Sharp.IO.Files;
+import Sharp.Net.Form;
+import Sharp.Net.HttpContext;
+
+// php-http's front controller for posted forms and uploaded files, in sapi/http/tests: the `do` query parameter names
+// what the request does.
+public class Uploads
+{
+    public Uploads(private Files files) { }
+
+    public void main(HttpContext context)
+    {
+        const request = context.request;
+        const response = context.response;
+        const action = Query.values(request.url.split("?", 2).getOrNull(1) ?? "")["do"] is string value ? value : "-";
+        if (action == "upload") {
+            const form = Form.parse<Upload>(request).unwrap();
+            const file = request.files[0];
+            const start = this.files.readBytes(file.path)?.slice(0, 4).toText() ?? "-";
+            response.write(`title=${form.title};${file.name}|${file.fileName}|${file.contentType}|${file.size}|${start}`);
+        } else if (action == "tags") {
+            const form = Form.parse<Tagged>(request).unwrap();
+            response.write(`title=${form.title};tags=${form.tags.join(",")};files=${request.files.count()}`);
+        } else if (action == "size") {
+            response.write(`size=${request.files[0].size}`);
+        } else {
+            response.write(`files=${request.files.count()}`);
+        }
+    }
+}
