@@ -5,11 +5,11 @@ use crate::harness::test_lint_failure;
 use crate::harness::test_lint_fix;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = pipe_delimited_rule_string,
-        rule = PreferArrayValidationRulesRule,
-        count = 2,
-        code = indoc! {r"
+test_lint_failure! {
+    name = pipe_delimited_rule_string,
+    rule = PreferArrayValidationRulesRule,
+    count = 2,
+    code = indoc! {r"
             <?php
 
             class StoreUserRequest
@@ -23,12 +23,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = array_rules,
-        rule = PreferArrayValidationRulesRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = array_rules,
+    rule = PreferArrayValidationRulesRule,
+    code = indoc! {r"
             <?php
 
             class StoreUserRequest
@@ -41,12 +41,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = single_rule_string,
-        rule = PreferArrayValidationRulesRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = single_rule_string,
+    rule = PreferArrayValidationRulesRule,
+    code = indoc! {r"
             <?php
 
             class StoreUserRequest
@@ -59,12 +59,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = regex_rule_not_split,
-        rule = PreferArrayValidationRulesRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = regex_rule_not_split,
+    rule = PreferArrayValidationRulesRule,
+    code = indoc! {r"
             <?php
 
             class StoreUserRequest
@@ -77,12 +77,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = pipe_string_outside_rules_method,
-        rule = PreferArrayValidationRulesRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = pipe_string_outside_rules_method,
+    rule = PreferArrayValidationRulesRule,
+    code = indoc! {r"
             <?php
 
             class Report
@@ -95,12 +95,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_fix! {
-        name = fix_pipe_string_to_array,
-        rule = PreferArrayValidationRulesRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_pipe_string_to_array,
+    rule = PreferArrayValidationRulesRule,
+    code = indoc! {r"
             <?php
 
             class StoreUserRequest
@@ -113,7 +113,7 @@ use crate::harness::test_lint_success;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             class StoreUserRequest
@@ -126,4 +126,4 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}

@@ -6,15 +6,15 @@ use mago_linter::settings::Settings;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    fn symfony_settings(s: &mut Settings) {
-        s.integrations.insert(Integration::Symfony);
-    }
+fn symfony_settings(s: &mut Settings) {
+    s.integrations.insert(Integration::Symfony);
+}
 
-    test_lint_success! {
-        name = assignment_in_constructor_is_allowed,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = assignment_in_constructor_is_allowed,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -27,13 +27,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = assignment_in_reset_method_is_allowed,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = assignment_in_reset_method_is_allowed,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -46,13 +46,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = excluded_namespace_entity,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = excluded_namespace_entity,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Entity;
@@ -65,13 +65,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = excluded_namespace_dto,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = excluded_namespace_dto,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\DTO;
@@ -84,13 +84,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = outside_included_namespace,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = outside_included_namespace,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace Vendor\Library;
@@ -103,13 +103,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = local_variable_assignment_is_fine,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = local_variable_assignment_is_fine,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -122,13 +122,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = reading_property_is_fine,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = reading_property_is_fine,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -141,13 +141,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = no_namespace_is_skipped,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = no_namespace_is_skipped,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             class OrderService
@@ -158,14 +158,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = mutation_in_nested_class_reported_once,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = mutation_in_nested_class_reported_once,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -186,14 +186,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = direct_assignment_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = direct_assignment_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -206,14 +206,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = compound_assignment_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = compound_assignment_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -226,14 +226,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = post_increment_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = post_increment_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -246,14 +246,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = pre_decrement_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = pre_decrement_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -266,14 +266,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = array_push_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = array_push_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -286,14 +286,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = unset_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = unset_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -306,14 +306,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = multiple_mutations_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 2,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = multiple_mutations_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 2,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -327,14 +327,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = array_key_assignment_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = array_key_assignment_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -347,14 +347,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = addition_assignment_in_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = addition_assignment_in_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -367,14 +367,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = multiple_unset_targets,
-        rule = NoServiceStateMutationRule,
-        count = 2,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = multiple_unset_targets,
+    rule = NoServiceStateMutationRule,
+    count = 2,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -387,14 +387,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = static_property_post_increment_self,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = static_property_post_increment_self,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -409,14 +409,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = static_property_assignment_via_static,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = static_property_assignment_via_static,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -431,13 +431,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = class_implementing_reset_interface_is_skipped,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = class_implementing_reset_interface_is_skipped,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -457,14 +457,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = static_property_compound_assignment,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = static_property_compound_assignment,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -479,14 +479,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = mutation_in_trait_method,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = mutation_in_trait_method,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -499,13 +499,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = trait_constructor_is_allowed,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = trait_constructor_is_allowed,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -518,14 +518,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = mutation_in_return_expression,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = mutation_in_return_expression,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -540,14 +540,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = mutation_via_null_coalescing_assignment,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = mutation_via_null_coalescing_assignment,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -562,14 +562,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = mutation_in_nested_array_key,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = mutation_in_nested_array_key,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -584,14 +584,14 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_failure! {
-        name = static_mutation_in_return,
-        rule = NoServiceStateMutationRule,
-        count = 1,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = static_mutation_in_return,
+    rule = NoServiceStateMutationRule,
+    count = 1,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -606,13 +606,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}
 
-    test_lint_success! {
-        name = property_reads_in_array_literal_are_not_mutations,
-        rule = NoServiceStateMutationRule,
-        settings = symfony_settings,
-        code = indoc! {r#"
+test_lint_success! {
+    name = property_reads_in_array_literal_are_not_mutations,
+    rule = NoServiceStateMutationRule,
+    settings = symfony_settings,
+    code = indoc! {r#"
             <?php
 
             namespace App\Service;
@@ -628,4 +628,4 @@ use crate::harness::test_lint_success;
                 }
             }
         "#},
-    }
+}

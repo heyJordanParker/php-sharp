@@ -3,10 +3,10 @@ use mago_linter::rule::PreferEarlyReturnRule;
 
 use crate::harness::test_lint_fix;
 
-    test_lint_fix! {
-        name = fix_without_comments_keeps_compact_shape,
-        rule = PreferEarlyReturnRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_without_comments_keeps_compact_shape,
+    rule = PreferEarlyReturnRule,
+    code = indoc! {r"
             <?php
 
             function process($node) {
@@ -15,7 +15,7 @@ use crate::harness::test_lint_fix;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             function process($node) {
@@ -24,12 +24,12 @@ use crate::harness::test_lint_fix;
             handle($node);
             }
         "}
-    }
+}
 
-    test_lint_fix! {
-        name = fix_preserves_leading_comment,
-        rule = PreferEarlyReturnRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_preserves_leading_comment,
+    rule = PreferEarlyReturnRule,
+    code = indoc! {r"
             <?php
 
             function process($node) {
@@ -39,7 +39,7 @@ use crate::harness::test_lint_fix;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             function process($node) {
@@ -49,12 +49,12 @@ use crate::harness::test_lint_fix;
                     handle($node);
             }
         "}
-    }
+}
 
-    test_lint_fix! {
-        name = fix_method_body,
-        rule = PreferEarlyReturnRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_method_body,
+    rule = PreferEarlyReturnRule,
+    code = indoc! {r"
             <?php
 
             class Foo {
@@ -65,7 +65,7 @@ use crate::harness::test_lint_fix;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             class Foo {
@@ -76,4 +76,4 @@ use crate::harness::test_lint_fix;
                 }
             }
         "}
-    }
+}

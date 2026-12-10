@@ -4,10 +4,10 @@ use mago_linter::rule::NoRedundantVariableRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = simple_unused_variable,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = simple_unused_variable,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -15,12 +15,12 @@ use crate::harness::test_lint_success;
                 return;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = unused_assignment_with_side_effect_rhs,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = unused_assignment_with_side_effect_rhs,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -28,25 +28,25 @@ use crate::harness::test_lint_success;
                 return 'world';
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = potential_by_ref_assignment_unused,
-        rule = NoRedundantVariableRule,
-        count = 2,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = potential_by_ref_assignment_unused,
+    rule = NoRedundantVariableRule,
+    count = 2,
+    code = indoc! {r#"
             <?php
 
             function f() {
                 $a = bar($y);
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = used_variable_is_fine,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = used_variable_is_fine,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(string $name) {
@@ -54,12 +54,12 @@ use crate::harness::test_lint_success;
                 return $greeting;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = underscore_prefix_silenced,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = underscore_prefix_silenced,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -67,24 +67,24 @@ use crate::harness::test_lint_success;
                 $_ignored = compute2();
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = global_declaration_kept,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = global_declaration_kept,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
                 global $config;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = static_declaration_kept,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = static_declaration_kept,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function next_id(): int {
@@ -93,12 +93,12 @@ use crate::harness::test_lint_success;
                 return $counter;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = compact_marks_named_locals_as_used,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = compact_marks_named_locals_as_used,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -107,12 +107,12 @@ use crate::harness::test_lint_success;
                 return compact('name', 'age');
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = extract_bails_function,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = extract_bails_function,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(array $data) {
@@ -121,12 +121,12 @@ use crate::harness::test_lint_success;
                 return $local;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = variable_variable_bails_function,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = variable_variable_bails_function,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -135,12 +135,12 @@ use crate::harness::test_lint_success;
                 return null;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = if_else_branches_share_scope,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = if_else_branches_share_scope,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond) {
@@ -152,12 +152,12 @@ use crate::harness::test_lint_success;
                 return $msg;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = closure_use_clause_captures_outer,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = closure_use_clause_captures_outer,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -168,12 +168,12 @@ use crate::harness::test_lint_success;
                 return $add(5);
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = arrow_fn_captures_outer_variable,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = arrow_fn_captures_outer_variable,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -182,12 +182,12 @@ use crate::harness::test_lint_success;
                 return $add(5);
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = anonymous_class_constructor_argument_counts_as_use,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = anonymous_class_constructor_argument_counts_as_use,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             declare(strict_types=1);
@@ -210,12 +210,12 @@ use crate::harness::test_lint_success;
                 };
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = catch_variable_unused,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = catch_variable_unused,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -226,12 +226,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = foreach_value_unused,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = foreach_value_unused,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(array $items) {
@@ -242,12 +242,12 @@ use crate::harness::test_lint_success;
                 return $count;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = unset_counts_as_use,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = unset_counts_as_use,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -255,12 +255,12 @@ use crate::harness::test_lint_success;
                 unset($tmp);
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = foreach_loop_wraparound_read,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = foreach_loop_wraparound_read,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(array $items): void {
@@ -274,12 +274,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = while_loop_wraparound_read,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = while_loop_wraparound_read,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(): void {
@@ -294,12 +294,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = do_while_loop_wraparound_read,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = do_while_loop_wraparound_read,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(): void {
@@ -312,12 +312,12 @@ use crate::harness::test_lint_success;
                 } while (random_int(0, 1));
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = for_loop_wraparound_read,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = for_loop_wraparound_read,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(): void {
@@ -330,12 +330,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = unused_variable_inside_loop,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = unused_variable_inside_loop,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(array $items): void {
@@ -345,12 +345,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = body_writes_only_value_never_read,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = body_writes_only_value_never_read,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(array $items): void {
@@ -360,12 +360,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = nested_loop_running_totals_observed_on_next_iteration,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = nested_loop_running_totals_observed_on_next_iteration,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             /**
@@ -390,12 +390,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = for_loop_condition_observes_body_write_on_wraparound,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = for_loop_condition_observes_body_write_on_wraparound,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             /** @param array<int> $par */
@@ -411,12 +411,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = while_loop_condition_observes_body_write_on_wraparound,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = while_loop_condition_observes_body_write_on_wraparound,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function f(): void {
@@ -428,12 +428,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = passing_this_as_argument_is_not_flagged,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = passing_this_as_argument_is_not_flagged,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             namespace App;
@@ -446,12 +446,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = this_passed_in_non_static_closure,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = this_passed_in_non_static_closure,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             class C {
@@ -461,12 +461,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = closure_by_ref_capture_does_not_flag_outer_assignment,
-        rule = NoRedundantVariableRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = closure_by_ref_capture_does_not_flag_outer_assignment,
+    rule = NoRedundantVariableRule,
+    code = indoc! {r#"
             <?php
 
             function test(array &$par): void {
@@ -485,4 +485,4 @@ use crate::harness::test_lint_success;
                 $par['struct'] = $rec(123);
             }
         "#}
-    }
+}

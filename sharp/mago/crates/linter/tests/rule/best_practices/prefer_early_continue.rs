@@ -3,10 +3,10 @@ use mago_linter::rule::PreferEarlyContinueRule;
 
 use crate::harness::test_lint_fix;
 
-    test_lint_fix! {
-        name = fix_without_comments_keeps_compact_shape,
-        rule = PreferEarlyContinueRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_without_comments_keeps_compact_shape,
+    rule = PreferEarlyContinueRule,
+    code = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
@@ -15,7 +15,7 @@ use crate::harness::test_lint_fix;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
@@ -24,14 +24,14 @@ use crate::harness::test_lint_fix;
             process($node);
             }
         "}
-    }
+}
 
-    // Regression for issue #1946: comments inside the if body must survive
-    // the rewrite. The result may be poorly indented; `--fmt` handles that.
-    test_lint_fix! {
-        name = fix_preserves_leading_comment,
-        rule = PreferEarlyContinueRule,
-        code = indoc! {r"
+// Regression for issue #1946: comments inside the if body must survive
+// the rewrite. The result may be poorly indented; `--fmt` handles that.
+test_lint_fix! {
+    name = fix_preserves_leading_comment,
+    rule = PreferEarlyContinueRule,
+    code = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
@@ -41,7 +41,7 @@ use crate::harness::test_lint_fix;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
@@ -51,12 +51,12 @@ use crate::harness::test_lint_fix;
                     process($node);
             }
         "}
-    }
+}
 
-    test_lint_fix! {
-        name = fix_preserves_trailing_comment,
-        rule = PreferEarlyContinueRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_preserves_trailing_comment,
+    rule = PreferEarlyContinueRule,
+    code = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
@@ -66,23 +66,23 @@ use crate::harness::test_lint_fix;
                 }
             }
         "},
-        fixed = concat!(
-            "<?php\n",
-            "\n",
-            "foreach ($nodes as $node) {\n",
-            "    if (!(is_array($node))) { continue; }\n",
-            "\n",
-            "process($node);\n",
-            "        // trailing note\n",
-            "    \n",
-            "}\n",
-        )
-    }
+    fixed = concat!(
+        "<?php\n",
+        "\n",
+        "foreach ($nodes as $node) {\n",
+        "    if (!(is_array($node))) { continue; }\n",
+        "\n",
+        "process($node);\n",
+        "        // trailing note\n",
+        "    \n",
+        "}\n",
+    )
+}
 
-    test_lint_fix! {
-        name = fix_preserves_comments_in_colon_delimited_body,
-        rule = PreferEarlyContinueRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_preserves_comments_in_colon_delimited_body,
+    rule = PreferEarlyContinueRule,
+    code = indoc! {r"
             <?php
 
             foreach ($nodes as $node):
@@ -93,31 +93,31 @@ use crate::harness::test_lint_fix;
                 endif;
             endforeach;
         "},
-        fixed = concat!(
-            "<?php\n",
-            "\n",
-            "foreach ($nodes as $node):\n",
-            "    if (!(is_array($node))){ continue; }\n",
-            "\n",
-            "        // leading note\n",
-            "        process($node);\n",
-            "        // trailing note\n",
-            "    \n",
-            "endforeach;\n",
-        )
-    }
+    fixed = concat!(
+        "<?php\n",
+        "\n",
+        "foreach ($nodes as $node):\n",
+        "    if (!(is_array($node))){ continue; }\n",
+        "\n",
+        "        // leading note\n",
+        "        process($node);\n",
+        "        // trailing note\n",
+        "    \n",
+        "endforeach;\n",
+    )
+}
 
-    test_lint_fix! {
-        name = fix_preserves_comment_before_non_block_statement,
-        rule = PreferEarlyContinueRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_preserves_comment_before_non_block_statement,
+    rule = PreferEarlyContinueRule,
+    code = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
                 if (is_array($node)) /* keep */ process($node);
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             foreach ($nodes as $node) {
@@ -125,4 +125,4 @@ use crate::harness::test_lint_fix;
              /* keep */ process($node);
             }
         "}
-    }
+}

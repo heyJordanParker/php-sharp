@@ -6,160 +6,160 @@ use crate::harness::collect_issues;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = sprintf_all_args_provided,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_all_args_provided,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello %s, you have %d messages', $name, $count);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = sprintf_no_placeholders,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_no_placeholders,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello world');
         "},
-    }
+}
 
-    test_lint_success! {
-        name = sprintf_escaped_percent,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_escaped_percent,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('100%% complete');
         "},
-    }
+}
 
-    test_lint_success! {
-        name = sprintf_positional_with_enough_args,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_positional_with_enough_args,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello %2$s, you have %1$d messages', $count, $name);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = sprintf_positional_reused,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_positional_reused,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello %1$s, again %1$s', $name);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = sprintf_non_literal_format,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_non_literal_format,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf($format, $value);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = printf_enough_args,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = printf_enough_args,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             printf('Hello %s', $name);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = vsprintf_has_array,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = vsprintf_has_array,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = vsprintf('Hello %s', $values);
         "},
-    }
+}
 
-    test_lint_failure! {
-        name = sprintf_missing_argument,
-        rule = NoMissingFormatArgumentRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = sprintf_missing_argument,
+    rule = NoMissingFormatArgumentRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello %s, you have %d messages', $name);
         "},
-    }
+}
 
-    test_lint_failure! {
-        name = printf_no_values,
-        rule = NoMissingFormatArgumentRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = printf_no_values,
+    rule = NoMissingFormatArgumentRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             printf('Hello %s');
         "},
-    }
+}
 
-    test_lint_failure! {
-        name = sprintf_positional_missing_higher,
-        rule = NoMissingFormatArgumentRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = sprintf_positional_missing_higher,
+    rule = NoMissingFormatArgumentRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello %2$s, you have %1$d messages', $count);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = fprintf_enough_args,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = fprintf_enough_args,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             fprintf($handle, 'Hello %s', $name);
         "},
-    }
+}
 
-    test_lint_failure! {
-        name = fprintf_missing_format_arg,
-        rule = NoMissingFormatArgumentRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = fprintf_missing_format_arg,
+    rule = NoMissingFormatArgumentRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             fprintf($handle, 'Hello %s %s', $name);
         "},
-    }
+}
 
-    test_lint_success! {
-        name = sprintf_with_extra_args_is_ok,
-        rule = NoMissingFormatArgumentRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = sprintf_with_extra_args_is_ok,
+    rule = NoMissingFormatArgumentRule,
+    code = indoc! {r"
             <?php
 
             $result = sprintf('Hello %s', $name, $extra);
         "},
-    }
+}
 
-    test_lint_failure! {
-        name = vsprintf_missing_array,
-        rule = NoMissingFormatArgumentRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = vsprintf_missing_array,
+    rule = NoMissingFormatArgumentRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             $result = vsprintf('Hello %s');
         "},
-    }
+}
 
 fn the_message_of(format: &str) -> Option<String> {
     let code = format!("<?php\n\nsprintf({format});\n");

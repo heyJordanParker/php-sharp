@@ -4,10 +4,10 @@ use mago_linter::rule::AmbiguousFunctionCallRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = language_constructs_are_not_ambiguous_function_calls,
-        rule = AmbiguousFunctionCallRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = language_constructs_are_not_ambiguous_function_calls,
+    rule = AmbiguousFunctionCallRule,
+    code = indoc! {r#"
             <?php
 
             namespace App;
@@ -25,12 +25,12 @@ use crate::harness::test_lint_success;
             $exit = exit('done');
             $die = die('done');
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = language_construct_names_are_case_insensitive,
-        rule = AmbiguousFunctionCallRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = language_construct_names_are_case_insensitive,
+    rule = AmbiguousFunctionCallRule,
+    code = indoc! {r#"
             <?php
 
             namespace App;
@@ -43,13 +43,13 @@ use crate::harness::test_lint_success;
             $exit = EXIT('done');
             $die = DiE('done');
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = similarly_named_functions_remain_ambiguous,
-        rule = AmbiguousFunctionCallRule,
-        count = 3,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = similarly_named_functions_remain_ambiguous,
+    rule = AmbiguousFunctionCallRule,
+    count = 3,
+    code = indoc! {r#"
             <?php
 
             namespace App;
@@ -58,4 +58,4 @@ use crate::harness::test_lint_success;
             exit_now();
             die_hard();
         "#}
-    }
+}

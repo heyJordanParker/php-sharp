@@ -4,10 +4,10 @@ use mago_linter::rule::UseSpecificAssertionsRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = specific_assertions_not_flagged,
-        rule = UseSpecificAssertionsRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = specific_assertions_not_flagged,
+    rule = UseSpecificAssertionsRule,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -22,12 +22,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = non_null_bool_literals_not_flagged,
-        rule = UseSpecificAssertionsRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = non_null_bool_literals_not_flagged,
+    rule = UseSpecificAssertionsRule,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -41,12 +41,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = variable_comparisons_not_flagged,
-        rule = UseSpecificAssertionsRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = variable_comparisons_not_flagged,
+    rule = UseSpecificAssertionsRule,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -59,13 +59,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_equals_null_first_position,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_equals_null_first_position,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -78,13 +78,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_equals_null_second_position,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_equals_null_second_position,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -97,13 +97,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_same_null,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_same_null,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -116,13 +116,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_not_equals_null,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_not_equals_null,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -135,13 +135,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_not_same_null,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_not_same_null,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -154,13 +154,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_equals_true,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_equals_true,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -173,13 +173,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_same_true_second_position,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_same_true_second_position,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -192,13 +192,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_equals_false,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_equals_false,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -211,13 +211,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = assert_same_false,
-        rule = UseSpecificAssertionsRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = assert_same_false,
+    rule = UseSpecificAssertionsRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -230,13 +230,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = multiple_specific_assertions,
-        rule = UseSpecificAssertionsRule,
-        count = 3,
-        code = indoc! {r"
+test_lint_failure! {
+    name = multiple_specific_assertions,
+    rule = UseSpecificAssertionsRule,
+    count = 3,
+    code = indoc! {r"
             <?php
 
             use PHPUnit\Framework\TestCase;
@@ -251,4 +251,4 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}

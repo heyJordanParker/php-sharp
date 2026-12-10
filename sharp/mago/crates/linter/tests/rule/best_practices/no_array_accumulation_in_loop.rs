@@ -3,10 +3,10 @@ use mago_linter::rule::NoArrayAccumulationInLoopRule;
 
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
-    test_lint_success! {
-        name = array_merge_outside_loop,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = array_merge_outside_loop,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $chunks = [];
@@ -15,12 +15,12 @@ use crate::harness::test_lint_success;
             }
             $result = array_merge(...$chunks);
         "}
-    }
+}
 
-    test_lint_success! {
-        name = simple_push_in_loop,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = simple_push_in_loop,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -28,12 +28,12 @@ use crate::harness::test_lint_success;
                 $result[] = $item;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_merge_in_foreach,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_merge_in_foreach,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -41,12 +41,12 @@ use crate::harness::test_lint_success;
                 $result = array_merge($result, $item);
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_merge_recursive_in_foreach,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_merge_recursive_in_foreach,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -54,12 +54,12 @@ use crate::harness::test_lint_success;
                 $result = array_merge_recursive($result, $item);
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_merge_in_for,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_merge_in_for,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -67,12 +67,12 @@ use crate::harness::test_lint_success;
                 $result = array_merge($result, getItems($i));
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_merge_in_while,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_merge_in_while,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -80,12 +80,12 @@ use crate::harness::test_lint_success;
                 $result = array_merge($result, $item);
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_unique_in_loop,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_unique_in_loop,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -94,12 +94,12 @@ use crate::harness::test_lint_success;
                 $result = array_unique($result);
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_values_in_loop,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_values_in_loop,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -108,12 +108,12 @@ use crate::harness::test_lint_success;
                 $result = array_values($result);
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = spread_in_foreach,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = spread_in_foreach,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -121,12 +121,12 @@ use crate::harness::test_lint_success;
                 $result = [...$result, ...$item];
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_merge_uppercase,
-        rule = NoArrayAccumulationInLoopRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_merge_uppercase,
+    rule = NoArrayAccumulationInLoopRule,
+    code = indoc! {r"
             <?php
 
             $result = [];
@@ -134,13 +134,13 @@ use crate::harness::test_lint_success;
                 $result = ARRAY_MERGE($result, $item);
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = nested_loop_only_inner_reported,
-        rule = NoArrayAccumulationInLoopRule,
-        count = 1,
-        code = indoc! {r"
+test_lint_failure! {
+    name = nested_loop_only_inner_reported,
+    rule = NoArrayAccumulationInLoopRule,
+    count = 1,
+    code = indoc! {r"
             <?php
 
             foreach ($groups as $group) {
@@ -149,4 +149,4 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}

@@ -4,10 +4,10 @@ use mago_linter::rule::DeprecatedSwitchSemicolonRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = deprecated_switch_semicolon,
-        rule = DeprecatedSwitchSemicolonRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = deprecated_switch_semicolon,
+    rule = DeprecatedSwitchSemicolonRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -22,12 +22,12 @@ use crate::harness::test_lint_success;
                     break;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = switch_colon_not_flagged,
-        rule = DeprecatedSwitchSemicolonRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = switch_colon_not_flagged,
+    rule = DeprecatedSwitchSemicolonRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -42,4 +42,4 @@ use crate::harness::test_lint_success;
                     break;
             }
         "}
-    }
+}

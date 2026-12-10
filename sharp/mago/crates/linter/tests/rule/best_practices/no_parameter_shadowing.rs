@@ -4,10 +4,10 @@ use mago_linter::rule::NoParameterShadowingRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = no_shadowing,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = no_shadowing,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function read(array $domains, array $locales): void
@@ -17,12 +17,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = no_params,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = no_params,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function noParams(): void
@@ -32,12 +32,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = nested_closure_does_not_trigger,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = nested_closure_does_not_trigger,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function outer(string $name): void
@@ -47,12 +47,12 @@ use crate::harness::test_lint_success;
                 };
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = foreach_value_shadows_param,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = foreach_value_shadows_param,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function read(array $domains, array $locales): void
@@ -64,12 +64,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = foreach_key_shadows_param,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = foreach_key_shadows_param,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function process(string $key, array $items): void
@@ -79,12 +79,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = catch_shadows_param,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = catch_shadows_param,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function handle(Exception $e): void
@@ -96,13 +96,13 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = multiple_shadows,
-        rule = NoParameterShadowingRule,
-        count = 2,
-        code = indoc! {r"
+test_lint_failure! {
+    name = multiple_shadows,
+    rule = NoParameterShadowingRule,
+    count = 2,
+    code = indoc! {r"
             <?php
 
             function process(string $key, array $items): void
@@ -112,12 +112,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = method_with_abstract_body,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = method_with_abstract_body,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             abstract class Foo
@@ -125,12 +125,12 @@ use crate::harness::test_lint_success;
                 abstract public function bar(string $name): void;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = closure_param_shadowed,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = closure_param_shadowed,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             $fn = function (array $items): void {
@@ -139,12 +139,12 @@ use crate::harness::test_lint_success;
                 }
             };
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = global_shadows_param,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = global_shadows_param,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function test(int &$out): void {
@@ -153,12 +153,12 @@ use crate::harness::test_lint_success;
                 $out = 42;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = static_shadows_param,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = static_shadows_param,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function test(int $count): void {
@@ -167,12 +167,12 @@ use crate::harness::test_lint_success;
                 $count++;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = global_unrelated_name,
-        rule = NoParameterShadowingRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = global_unrelated_name,
+    rule = NoParameterShadowingRule,
+    code = indoc! {r"
             <?php
 
             function test(int $value): void {
@@ -181,4 +181,4 @@ use crate::harness::test_lint_success;
                 $registry[$value] = true;
             }
         "}
-    }
+}

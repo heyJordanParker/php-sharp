@@ -4,10 +4,10 @@ use mago_linter::rule::InlineVariableReturnRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = valid_variable_used_multiple_times,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_variable_used_multiple_times,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -16,12 +16,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_different_variables,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_different_variables,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -29,12 +29,12 @@ use crate::harness::test_lint_success;
                 return $other;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_complex_return_expression,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_complex_return_expression,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -42,12 +42,12 @@ use crate::harness::test_lint_success;
                 return $result + 1;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_not_simple_assignment,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_not_simple_assignment,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -55,12 +55,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_return_without_value,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_return_without_value,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -68,12 +68,12 @@ use crate::harness::test_lint_success;
                 return;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_not_consecutive,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_not_consecutive,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -82,12 +82,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_array_destructuring,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_array_destructuring,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -95,12 +95,12 @@ use crate::harness::test_lint_success;
                 return $a;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_closure_with_reference_capture,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_closure_with_reference_capture,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -108,12 +108,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_parenthesized_closure_with_reference_capture,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_parenthesized_closure_with_reference_capture,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -121,12 +121,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_by_ref_function_with_variable_return,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_by_ref_function_with_variable_return,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function &test(): string {
@@ -134,12 +134,12 @@ use crate::harness::test_lint_success;
                 return $string;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = valid_by_ref_method_with_variable_return,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = valid_by_ref_method_with_variable_return,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             class Foo {
@@ -149,12 +149,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = simple_function_call,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = simple_function_call,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -162,12 +162,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = array_literal,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = array_literal,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getArray() {
@@ -175,12 +175,12 @@ use crate::harness::test_lint_success;
                 return $arr;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = new_expression,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = new_expression,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getInstance() {
@@ -188,12 +188,12 @@ use crate::harness::test_lint_success;
                 return $instance;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = arithmetic_expression,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = arithmetic_expression,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function calculate() {
@@ -201,12 +201,12 @@ use crate::harness::test_lint_success;
                 return $sum;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = string_literal,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = string_literal,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getMessage() {
@@ -214,12 +214,12 @@ use crate::harness::test_lint_success;
                 return $message;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = method_chain,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = method_chain,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getResult() {
@@ -227,12 +227,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = closure_with_value_capture,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = closure_with_value_capture,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -240,12 +240,12 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = closure_with_different_reference_capture,
-        rule = InlineVariableReturnRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = closure_with_different_reference_capture,
+    rule = InlineVariableReturnRule,
+    code = indoc! {r"
             <?php
 
             function getValue() {
@@ -253,4 +253,4 @@ use crate::harness::test_lint_success;
                 return $result;
             }
         "}
-    }
+}

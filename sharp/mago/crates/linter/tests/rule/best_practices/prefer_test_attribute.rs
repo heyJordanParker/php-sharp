@@ -5,10 +5,10 @@ use crate::harness::test_lint_failure;
 use crate::harness::test_lint_fix;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = already_has_test_attribute,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = already_has_test_attribute,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
@@ -16,12 +16,12 @@ use crate::harness::test_lint_success;
                 public function itWorks(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = non_test_method,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = non_test_method,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
@@ -29,24 +29,24 @@ use crate::harness::test_lint_success;
                 public function helper(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = method_named_testing,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = method_named_testing,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
                 public function testing(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = short_alias_attribute,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = short_alias_attribute,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             use PHPUnit\Framework\Attributes\Test;
@@ -56,61 +56,61 @@ use crate::harness::test_lint_success;
                 public function testItWorks(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = camel_case_test_method,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = camel_case_test_method,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
                 public function testSomethingWorks(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = snake_case_test_method,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = snake_case_test_method,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
                 public function test_something_works(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = uppercase_test_prefix,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = uppercase_test_prefix,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
                 public function TestSomethingWorks(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = bare_test_method,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = bare_test_method,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
                 public function test(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = multiple_test_methods,
-        rule = PreferTestAttributeRule,
-        count = 2,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = multiple_test_methods,
+    rule = PreferTestAttributeRule,
+    count = 2,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
@@ -118,12 +118,12 @@ use crate::harness::test_lint_success;
                 public function testTwo(): void {}
             }
         "#}
-    }
+}
 
-    test_lint_fix! {
-        name = the_fix_renames_each_method_by_the_prefix_it_drops,
-        rule = PreferTestAttributeRule,
-        code = indoc! {r#"
+test_lint_fix! {
+    name = the_fix_renames_each_method_by_the_prefix_it_drops,
+    rule = PreferTestAttributeRule,
+    code = indoc! {r#"
             <?php
 
             class FooTest {
@@ -138,7 +138,7 @@ use crate::harness::test_lint_success;
                 public function Test_(): void {}
             }
         "#},
-        fixed = indoc! {r#"
+    fixed = indoc! {r#"
             <?php
 
             class FooTest {
@@ -162,4 +162,4 @@ use crate::harness::test_lint_success;
                 public function Test_(): void {}
             }
         "#}
-    }
+}

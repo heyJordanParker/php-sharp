@@ -4,10 +4,10 @@ use mago_linter::rule::SwitchContinueToBreakRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = break_in_switch_is_ok,
-        rule = SwitchContinueToBreakRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = break_in_switch_is_ok,
+    rule = SwitchContinueToBreakRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -19,12 +19,12 @@ use crate::harness::test_lint_success;
                     break;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = continue_in_switch_is_bad,
-        rule = SwitchContinueToBreakRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = continue_in_switch_is_bad,
+    rule = SwitchContinueToBreakRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -33,12 +33,12 @@ use crate::harness::test_lint_success;
                     continue;
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = continue_1_in_switch_is_bad,
-        rule = SwitchContinueToBreakRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = continue_1_in_switch_is_bad,
+    rule = SwitchContinueToBreakRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -47,12 +47,12 @@ use crate::harness::test_lint_success;
                     continue 1;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = continue_2_in_switch_is_ok,
-        rule = SwitchContinueToBreakRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = continue_2_in_switch_is_ok,
+    rule = SwitchContinueToBreakRule,
+    code = indoc! {r"
             <?php
 
             foreach ($items as $item) {
@@ -62,12 +62,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = nested_continue_in_switch_is_bad,
-        rule = SwitchContinueToBreakRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = nested_continue_in_switch_is_bad,
+    rule = SwitchContinueToBreakRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -78,12 +78,12 @@ use crate::harness::test_lint_success;
                     break;
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = continue_inside_nested_loop_is_ok,
-        rule = SwitchContinueToBreakRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = continue_inside_nested_loop_is_ok,
+    rule = SwitchContinueToBreakRule,
+    code = indoc! {r"
             <?php
 
             switch ($value) {
@@ -94,4 +94,4 @@ use crate::harness::test_lint_success;
                     break;
             }
         "}
-    }
+}

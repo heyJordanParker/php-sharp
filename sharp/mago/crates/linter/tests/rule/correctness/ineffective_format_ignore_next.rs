@@ -4,10 +4,10 @@ use mago_linter::rule::IneffectiveFormatIgnoreNextRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_success! {
-        name = valid_before_statement,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_before_statement,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             $a = 1;
@@ -15,12 +15,12 @@ use crate::harness::test_lint_success;
             $b=2;  $c=3;
             $d = 4;
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_before_const,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_before_const,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             // @mago-format-ignore-next
@@ -28,12 +28,12 @@ use crate::harness::test_lint_success;
               [1, 2, 3], [1, 2, ], [0,    0],
             ];
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_in_function_body,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_in_function_body,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             function foo() {
@@ -41,12 +41,12 @@ use crate::harness::test_lint_success;
                 $a=1;  $b=2;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_in_class_body,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_in_class_body,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             class Foo {
@@ -56,12 +56,12 @@ use crate::harness::test_lint_success;
                 ];
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_before_property,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_before_property,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             class Foo {
@@ -69,12 +69,12 @@ use crate::harness::test_lint_success;
                 public $prop = 123;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_before_method,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_before_method,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             class Foo {
@@ -82,12 +82,12 @@ use crate::harness::test_lint_success;
                 public function foo() {}
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_in_trait,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_in_trait,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             trait MyTrait {
@@ -95,12 +95,12 @@ use crate::harness::test_lint_success;
                 public $prop = 123;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_in_interface,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_in_interface,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             interface MyInterface {
@@ -108,12 +108,12 @@ use crate::harness::test_lint_success;
                 public function foo();
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_in_enum,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_in_enum,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             enum Status: int {
@@ -121,12 +121,12 @@ use crate::harness::test_lint_success;
                 case Pending = 1;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_in_anonymous_class,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_in_anonymous_class,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             $obj = new class {
@@ -134,12 +134,12 @@ use crate::harness::test_lint_success;
                 public const A = 1;
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_before_trait_use,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_before_trait_use,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             trait SomeTrait {}
@@ -149,12 +149,12 @@ use crate::harness::test_lint_success;
                 use SomeTrait;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = valid_multiple_markers,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = valid_multiple_markers,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             // @mago-format-ignore-next
@@ -162,24 +162,24 @@ use crate::harness::test_lint_success;
             // @mago-format-ignore-next
             $b=2;
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = no_markers_at_all,
-        rule = IneffectiveFormatIgnoreNextRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = no_markers_at_all,
+    rule = IneffectiveFormatIgnoreNextRule,
+    code = indoc! {r#"
             <?php
 
             $a = 1;
             $b = 2;
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = invalid_inside_array,
-        rule = IneffectiveFormatIgnoreNextRule,
-        count = 1,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = invalid_inside_array,
+    rule = IneffectiveFormatIgnoreNextRule,
+    count = 1,
+    code = indoc! {r#"
             <?php
 
             $arr = [ // @mago-format-ignore-next
@@ -188,13 +188,13 @@ use crate::harness::test_lint_success;
                 3
             ];
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = invalid_inside_function_call,
-        rule = IneffectiveFormatIgnoreNextRule,
-        count = 1,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = invalid_inside_function_call,
+    rule = IneffectiveFormatIgnoreNextRule,
+    count = 1,
+    code = indoc! {r#"
             <?php
 
             foo( // @mago-format-ignore-next
@@ -202,17 +202,17 @@ use crate::harness::test_lint_success;
                 $y
             );
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = invalid_inside_method_chain,
-        rule = IneffectiveFormatIgnoreNextRule,
-        count = 1,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = invalid_inside_method_chain,
+    rule = IneffectiveFormatIgnoreNextRule,
+    count = 1,
+    code = indoc! {r#"
             <?php
 
             $result = $foo // @mago-format-ignore-next
                 ->bar()
                 ->baz();
         "#}
-    }
+}

@@ -4,10 +4,10 @@ use mago_linter::rule::NoUnusedClosureCaptureRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = simple_unused_capture,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = simple_unused_capture,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $base = 10;
@@ -15,13 +15,13 @@ use crate::harness::test_lint_success;
                 return 0;
             };
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = multiple_captures_one_unused,
-        rule = NoUnusedClosureCaptureRule,
-        count = 1,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = multiple_captures_one_unused,
+    rule = NoUnusedClosureCaptureRule,
+    count = 1,
+    code = indoc! {r#"
             <?php
 
             $a = 1;
@@ -30,12 +30,12 @@ use crate::harness::test_lint_success;
                 return $a;
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = capture_used_for_read,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = capture_used_for_read,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $base = 10;
@@ -43,12 +43,12 @@ use crate::harness::test_lint_success;
                 return $x + $base;
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = capture_used_inside_arrow_function,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = capture_used_inside_arrow_function,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $base = 10;
@@ -56,12 +56,12 @@ use crate::harness::test_lint_success;
                 return fn(int $x) => $x + $base;
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = capture_used_inside_inner_closure_use_clause,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = capture_used_inside_inner_closure_use_clause,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $base = 10;
@@ -71,24 +71,24 @@ use crate::harness::test_lint_success;
                 };
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = by_reference_capture_ignored_even_if_unused_in_body,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = by_reference_capture_ignored_even_if_unused_in_body,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $sink = null;
             $cb = function () use (&$sink): void {
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = underscore_capture_silenced,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = underscore_capture_silenced,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $_unused = 1;
@@ -96,12 +96,12 @@ use crate::harness::test_lint_success;
                 return 0;
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = capture_used_via_compact,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = capture_used_via_compact,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $name = 'mago';
@@ -109,12 +109,12 @@ use crate::harness::test_lint_success;
                 return compact('name');
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = extract_bails,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = extract_bails,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $config = ['foo' => 1];
@@ -122,12 +122,12 @@ use crate::harness::test_lint_success;
                 extract($data);
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = variable_variable_bails,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = variable_variable_bails,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $secret = 'shh';
@@ -135,12 +135,12 @@ use crate::harness::test_lint_success;
                 $$name = 1;
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = capture_written_only_still_used,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = capture_written_only_still_used,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $config = [];
@@ -148,16 +148,16 @@ use crate::harness::test_lint_success;
                 $config = ['reset'];
             };
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = closure_without_use_clause_ignored,
-        rule = NoUnusedClosureCaptureRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = closure_without_use_clause_ignored,
+    rule = NoUnusedClosureCaptureRule,
+    code = indoc! {r#"
             <?php
 
             $cb = function (int $x): int {
                 return $x + 1;
             };
         "#}
-    }
+}

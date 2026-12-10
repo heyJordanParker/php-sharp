@@ -5,10 +5,10 @@ use crate::harness::test_lint_failure;
 use crate::harness::test_lint_fix;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = faker_property_in_factory,
-        rule = PreferFakeHelperRule,
-        code = indoc! {r"
+test_lint_failure! {
+    name = faker_property_in_factory,
+    rule = PreferFakeHelperRule,
+    code = indoc! {r"
             <?php
 
             class UserFactory
@@ -19,12 +19,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = fake_helper_used,
-        rule = PreferFakeHelperRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = fake_helper_used,
+    rule = PreferFakeHelperRule,
+    code = indoc! {r"
             <?php
 
             class UserFactory
@@ -35,12 +35,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = faker_property_outside_factory,
-        rule = PreferFakeHelperRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = faker_property_outside_factory,
+    rule = PreferFakeHelperRule,
+    code = indoc! {r"
             <?php
 
             class ReportService
@@ -51,12 +51,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_fix! {
-        name = fix_faker_property,
-        rule = PreferFakeHelperRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = fix_faker_property,
+    rule = PreferFakeHelperRule,
+    code = indoc! {r"
             <?php
 
             class UserFactory
@@ -67,7 +67,7 @@ use crate::harness::test_lint_success;
                 }
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             class UserFactory
@@ -78,12 +78,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_failure! {
-        name = faker_in_braced_interpolation_is_reported_but_not_fixed,
-        rule = PreferFakeHelperRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = faker_in_braced_interpolation_is_reported_but_not_fixed,
+    rule = PreferFakeHelperRule,
+    code = indoc! {r#"
             <?php
 
             class UserFactory
@@ -94,12 +94,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = faker_in_bare_interpolation_is_reported_but_not_fixed,
-        rule = PreferFakeHelperRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = faker_in_bare_interpolation_is_reported_but_not_fixed,
+    rule = PreferFakeHelperRule,
+    code = indoc! {r#"
             <?php
 
             class UserFactory
@@ -110,4 +110,4 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}

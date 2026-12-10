@@ -6,11 +6,11 @@ use crate::harness::test_lint_failure;
 use crate::harness::test_lint_fix;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = reports_all_static_references_in_final_class,
-        rule = RedundantStaticRule,
-        count = 7,
-        code = indoc! {r"
+test_lint_failure! {
+    name = reports_all_static_references_in_final_class,
+    rule = RedundantStaticRule,
+    count = 7,
+    code = indoc! {r"
             <?php
 
             final class Example
@@ -32,12 +32,12 @@ use crate::harness::test_lint_success;
                 private static function call(): void {}
             }
         "}
-    }
+}
 
-    test_lint_fix! {
-        name = replaces_all_static_references_with_self,
-        rule = RedundantStaticRule,
-        code = indoc! {r"
+test_lint_fix! {
+    name = replaces_all_static_references_with_self,
+    rule = RedundantStaticRule,
+    code = indoc! {r"
             <?php
 
             final class Example
@@ -59,7 +59,7 @@ use crate::harness::test_lint_success;
                 private static function call(): void {}
             }
         "},
-        fixed = indoc! {r"
+    fixed = indoc! {r"
             <?php
 
             final class Example
@@ -81,12 +81,12 @@ use crate::harness::test_lint_success;
                 private static function call(): void {}
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = allows_static_references_in_extensible_class,
-        rule = RedundantStaticRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = allows_static_references_in_extensible_class,
+    rule = RedundantStaticRule,
+    code = indoc! {r"
             <?php
 
             class Example
@@ -99,12 +99,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = ignores_static_modifiers_and_local_variables,
-        rule = RedundantStaticRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = ignores_static_modifiers_and_local_variables,
+    rule = RedundantStaticRule,
+    code = indoc! {r"
             <?php
 
             final class Example
@@ -118,12 +118,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = stops_at_nested_class_like_scope,
-        rule = RedundantStaticRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = stops_at_nested_class_like_scope,
+    rule = RedundantStaticRule,
+    code = indoc! {r"
             <?php
 
             final class Outer
@@ -139,12 +139,12 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    test_lint_success! {
-        name = ignores_enums_traits_and_interfaces,
-        rule = RedundantStaticRule,
-        code = indoc! {r"
+test_lint_success! {
+    name = ignores_enums_traits_and_interfaces,
+    rule = RedundantStaticRule,
+    code = indoc! {r"
             <?php
 
             interface Factory
@@ -170,9 +170,9 @@ use crate::harness::test_lint_success;
                 }
             }
         "}
-    }
+}
 
-    #[test]
-    fn is_disabled_by_default() {
-        assert!(!Settings::default().rules.redundant_static.enabled);
-    }
+#[test]
+fn is_disabled_by_default() {
+    assert!(!Settings::default().rules.redundant_static.enabled);
+}

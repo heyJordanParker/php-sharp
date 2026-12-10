@@ -4,10 +4,10 @@ use mago_linter::rule::NoDeadStoreRule;
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
 
-    test_lint_failure! {
-        name = simple_dead_store,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = simple_dead_store,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -16,13 +16,13 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = three_assignments_first_two_dead,
-        rule = NoDeadStoreRule,
-        count = 2,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = three_assignments_first_two_dead,
+    rule = NoDeadStoreRule,
+    count = 2,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -32,12 +32,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = compound_assignment_uses_previous_value,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = compound_assignment_uses_previous_value,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(int $x) {
@@ -46,12 +46,12 @@ use crate::harness::test_lint_success;
                 return $sum;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = if_else_branches_do_not_pair,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = if_else_branches_do_not_pair,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond) {
@@ -63,12 +63,12 @@ use crate::harness::test_lint_success;
                 return $msg;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = no_dead_store_when_value_is_used,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = no_dead_store_when_value_is_used,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -78,12 +78,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = single_unused_assignment_is_not_a_dead_store,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = single_unused_assignment_is_not_a_dead_store,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -91,12 +91,12 @@ use crate::harness::test_lint_success;
                 return;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = underscore_prefix_silenced,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = underscore_prefix_silenced,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -105,12 +105,12 @@ use crate::harness::test_lint_success;
                 return;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = extract_bails_function,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = extract_bails_function,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(array $data) {
@@ -120,12 +120,12 @@ use crate::harness::test_lint_success;
                 return $local;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = dead_store_inside_branch,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = dead_store_inside_branch,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond) {
@@ -137,12 +137,12 @@ use crate::harness::test_lint_success;
                 return null;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = foreach_target_does_not_dead_store_pre_loop,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = foreach_target_does_not_dead_store_pre_loop,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function some(mixed $_): void {}
@@ -156,12 +156,12 @@ use crate::harness::test_lint_success;
                 some($child);
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = foreach_key_value_target_does_not_dead_store_pre_loop,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = foreach_key_value_target_does_not_dead_store_pre_loop,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function some(mixed $_): void {}
@@ -177,12 +177,12 @@ use crate::harness::test_lint_success;
                 some($v);
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = store_clobbered_by_global,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = store_clobbered_by_global,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -192,12 +192,12 @@ use crate::harness::test_lint_success;
                 return $v;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = store_clobbered_by_static,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = store_clobbered_by_static,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -207,12 +207,12 @@ use crate::harness::test_lint_success;
                 return $v;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = global_then_store_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = global_then_store_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -221,12 +221,12 @@ use crate::harness::test_lint_success;
                 $registry = 2;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = read_before_global_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = read_before_global_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f() {
@@ -237,13 +237,13 @@ use crate::harness::test_lint_success;
                 return $v;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = conditional_write_does_not_hide_outer_dead_store,
-        rule = NoDeadStoreRule,
-        count = 2,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = conditional_write_does_not_hide_outer_dead_store,
+    rule = NoDeadStoreRule,
+    count = 2,
+    code = indoc! {r#"
             <?php
 
             function getint(): int
@@ -263,13 +263,13 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = outer_store_dead_across_conditional_overwrite,
-        rule = NoDeadStoreRule,
-        count = 2,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = outer_store_dead_across_conditional_overwrite,
+    rule = NoDeadStoreRule,
+    count = 2,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond): int {
@@ -281,12 +281,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = outer_store_read_inside_branch_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = outer_store_read_inside_branch_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond): int {
@@ -298,12 +298,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = conditional_only_store_read_after_branch,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = conditional_only_store_read_after_branch,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond): int {
@@ -314,12 +314,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = write_before_break_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = write_before_break_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function test(): bool
@@ -336,12 +336,12 @@ use crate::harness::test_lint_success;
                 return $good > 0;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = write_before_continue_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = write_before_continue_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function test(): bool
@@ -357,12 +357,12 @@ use crate::harness::test_lint_success;
                 return $result > 0;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = write_before_return_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = write_before_return_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond): int {
@@ -374,12 +374,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = write_before_throw_is_not_dead,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = write_before_throw_is_not_dead,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(bool $cond): void {
@@ -391,12 +391,12 @@ use crate::harness::test_lint_success;
                 echo $x;
             }
         "#}
-    }
+}
 
-    test_lint_failure! {
-        name = write_before_break_is_dead_when_overwritten_in_next_iteration,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_failure! {
+    name = write_before_break_is_dead_when_overwritten_in_next_iteration,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function f(): int {
@@ -409,12 +409,12 @@ use crate::harness::test_lint_success;
                 return $x;
             }
         "#}
-    }
+}
 
-    test_lint_success! {
-        name = loop_body_write_not_flagged_outside_loop,
-        rule = NoDeadStoreRule,
-        code = indoc! {r#"
+test_lint_success! {
+    name = loop_body_write_not_flagged_outside_loop,
+    rule = NoDeadStoreRule,
+    code = indoc! {r#"
             <?php
 
             function test(): void
@@ -440,4 +440,4 @@ use crate::harness::test_lint_success;
                 }
             }
         "#}
-    }
+}

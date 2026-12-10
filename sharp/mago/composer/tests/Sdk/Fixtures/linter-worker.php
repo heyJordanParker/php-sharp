@@ -78,21 +78,23 @@ $scenario = getenv('MAGO_LINTER_SCENARIO');
 $extensions = match ($scenario) {
     'calls' => [new Extension('acme/tools', 'Acme Tools', '1.0.0', linterRules: [new NoCallRule()])],
     'native-code' => [
-        new Extension('acme/tools', 'Acme', '1', linterRules: [new FixedRule('array-style', NodeKind::Array, Level::Warning)]),
+        new Extension('acme/tools', 'Acme', '1', linterRules: [new FixedRule(
+            'array-style',
+            NodeKind::Array,
+            Level::Warning,
+        )]),
     ],
     'two-extensions' => [
-        new Extension(
-            'acme/iteration',
-            'Iteration',
-            '1.0.0',
-            linterRules: [new FixedRule('acme/prefer-array-any', NodeKind::FunctionCall, Level::Help)],
-        ),
-        new Extension(
-            'acme/architecture',
-            'Architecture',
-            '2.0.0',
-            linterRules: [new FixedRule('acme/no-interface', NodeKind::Interface, Level::Warning)],
-        ),
+        new Extension('acme/iteration', 'Iteration', '1.0.0', linterRules: [new FixedRule(
+            'acme/prefer-array-any',
+            NodeKind::FunctionCall,
+            Level::Help,
+        )]),
+        new Extension('acme/architecture', 'Architecture', '2.0.0', linterRules: [new FixedRule(
+            'acme/no-interface',
+            NodeKind::Interface,
+            Level::Warning,
+        )]),
     ],
     default => [new Extension((string) getenv('MAGO_LINTER_IDENTIFIER'), 'Acme', '1')],
 };
