@@ -650,8 +650,8 @@ static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *argu
 }
 
 /* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
- * header fields by name, the fields of one name joined by ", ", and its body as Bytes, or null when it has none. False
- * when its build throws. */
+ * header fields by name, the fields of one name joined by ", " and the Cookie fields by "; " (RFC 9113 section 8.2.3),
+ * and its body as Bytes, or null when it has none. False when its build throws. */
 static bool request_of(const http_request *r, zval *request) {
   zend_string *method_name = zend_string_init(r->method, strlen(r->method), false);
   zend_object *method = NULL;
@@ -687,7 +687,7 @@ static bool request_of(const http_request *r, zval *request) {
     for (size_t k = i + 1; k < r->field_count; k++) {
       const http_field *other = &r->fields[k];
       if (other->name.len == f->name.len && strncasecmp(other->name.ptr, f->name.ptr, f->name.len) == 0) {
-        smart_str_appendl(&joined, ", ", 2);
+        smart_str_appendl(&joined, f->name.len == 6 && strncasecmp(f->name.ptr, "cookie", 6) == 0 ? "; " : ", ", 2);
         smart_str_appendl(&joined, other->value.ptr, other->value.len);
       }
     }

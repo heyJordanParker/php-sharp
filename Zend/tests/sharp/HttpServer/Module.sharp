@@ -1,5 +1,11 @@
 namespace Served;
 
+import Sharp.Data.Cache;
+import Sharp.Data.SystemCache;
+import Sharp.Net.Sessions;
+import Sharp.Random;
+import Sharp.System.Environment;
+
 module
 {
     singleton Authorize = Authorize;
@@ -8,4 +14,6 @@ module
     singleton Failing = Failing.make();
     singleton Orders = Orders;
     transient Page = Page;
+    singleton Cache(Environment environment) = new SystemCache(environment.variable("SESSION_CACHE") ?? "");
+    singleton Sessions(Cache cache, Random random) = new Sessions(cache, random);
 }

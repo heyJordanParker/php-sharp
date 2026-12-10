@@ -1375,7 +1375,7 @@ fn the_response_has_the_status_headers_and_body_the_request_set() {
 
     assert_eq!(made.status, 201);
     assert_eq!(made.header("X-One"), Some("1"));
-    assert_eq!(made.header("Set-Cookie"), Some("flavor=mint"));
+    assert_eq!(made.header("Set-Cookie"), Some("flavor=mint; path=/; secure; HttpOnly; SameSite=Lax"));
     assert_eq!(made.header("X-Powered-By"), None, "expose_php is off");
     assert_eq!(made.body, "made");
     assert_eq!(coded.status, 500, "a status outside 100 to 999 gives 500");
@@ -2271,4 +2271,117 @@ fn sigterm_waits_its_shutdown_timeout_for_a_request_in_flight() {
         );
         assert_eq!(exited.expect("php-http's status").code(), Some(code), "{target}");
     }
+}
+
+/// The key ring a session's cookie encrypts its id under.
+const SESSION_KEYS: &str = "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// The cookie `.Sharp.Session` holding the JSON `{"id":"0123456789abcdef"}`, whose id no key encrypted.
+const PLAIN_SESSION_COOKIE: &str = ".Sharp.Session=eyJpZCI6IjAxMjM0NTY3ODlhYmNkZWYifQ";
+
+/// The cookie `.Sharp.Session` holding the encrypted form `{"id":{"encrypted":"…"}}` with bytes no key encrypted.
+const FORGED_SESSION_COOKIE: &str = ".Sharp.Session=eyJpZCI6eyJlbmNyeXB0ZWQiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSJ9fQ";
+
+/// php-http on the front controller of cookies and sessions, Zend/tests/sharp/HttpServer/Visitor.sharp, with the key ring
+/// and the SQLite file that keeps the sessions' values, which the test removes when it ends.
+struct Visitors {
+    server: Server,
+    cache: PathBuf,
+}
+
+impl Visitors {
+    fn start() -> Self {
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cache = std::env::temp_dir().join(format!("php-http-sessions-{}-{number}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&cache);
+        let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Visitor.sharp"));
+        let variables = [("SHARP_KEYS", SESSION_KEYS), ("SESSION_CACHE", cache.to_str().expect("a UTF-8 path"))];
+
+        Self { server: Server::serving(front, &variables), cache }
+    }
+}
+
+impl std::ops::Deref for Visitors {
+    type Target = Server;
+
+    fn deref(&self) -> &Server {
+        &self.server
+    }
+}
+
+impl Drop for Visitors {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.cache);
+    }
+}
+
+/// The `Set-Cookie` header lines of `reply`.
+fn set_cookies(reply: &Reply) -> Vec<&str> {
+    reply
+        .headers
+        .iter()
+        .filter(|(header, _)| header.eq_ignore_ascii_case("set-cookie"))
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+/// The `name=value` pair of the `Set-Cookie` line of `reply` that sets `name`, which a next request sends as its `Cookie`.
+fn cookie_to_send(reply: &Reply, name: &str) -> Option<String> {
+    set_cookies(reply)
+        .into_iter()
+        .filter_map(|line| line.split(';').next())
+        .find(|pair| pair.starts_with(&format!("{name}=")))
+        .map(str::to_owned)
+}
+
+#[test]
+fn a_request_s_cookies_reach_its_handler() {
+    let reply = Visitors::start().get("/?do=cookies", &[("Cookie", "a=1; b=two%20words")]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "a=1,b=two words"));
+}
+
+#[test]
+fn a_cookie_the_handler_writes_is_secure_http_only_and_lax() {
+    let reply = Visitors::start().get("/?do=cookie", &[]);
+
+    let cookies = set_cookies(&reply);
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    for attribute in ["cart=3", "path=/", "secure", "HttpOnly", "SameSite=Lax"] {
+        assert!(cookies[0].contains(attribute), "{attribute} in {}", cookies[0]);
+    }
+}
+
+#[test]
+fn a_session_value_reaches_the_visitor_s_next_request() {
+    let server = Visitors::start();
+
+    let stored = server.get("/?do=store", &[]);
+    let cookie = cookie_to_send(&stored, ".Sharp.Session").expect("the first write sends the session's cookie");
+    let next = server.get("/?do=read", &[("Cookie", cookie.as_str())]);
+    let stranger = server.get("/?do=read", &[]);
+
+    assert_eq!((stored.status, stored.body.as_str()), (200, "stored"));
+    assert_eq!((next.status, next.body.as_str()), (200, "cart=3"));
+    assert_eq!((stranger.status, stranger.body.as_str()), (200, "cart=-"));
+}
+
+#[test]
+fn a_visitor_who_stores_nothing_gets_no_session_cookie() {
+    let reply = Visitors::start().get("/?do=read", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "cart=-"));
+    assert_eq!(set_cookies(&reply), Vec::<&str>::new());
+}
+
+#[test]
+fn a_session_cookie_the_keys_did_not_encrypt_counts_as_none() {
+    let server = Visitors::start();
+
+    let plain = server.get("/?do=read", &[("Cookie", PLAIN_SESSION_COOKIE)]);
+    let forged = server.get("/?do=read", &[("Cookie", FORGED_SESSION_COOKIE)]);
+
+    assert_eq!((plain.status, plain.body.as_str()), (200, "cart=-"));
+    assert_eq!((forged.status, forged.body.as_str()), (200, "cart=-"));
 }
