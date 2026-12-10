@@ -325,6 +325,26 @@ fn an_external_analyzer_receives_a_map_and_a_set_a_php_function_takes_as_php_giv
     assert_eq!(observation.audit, ["array<string, int>", "list<int>", "list<int>"]);
 }
 
+/// A worker's `Sharp\Map<K, V>` and `Sharp\Set<T>` are the `Map<K, V>` and the `Set<T>` PHP# declares, so the value a
+/// provider returns for a plain PHP method assigns to a local of that type.
+#[test]
+fn a_worker_that_returns_a_map_or_a_set_gives_the_map_or_set_php_sharp_declares() {
+    let tools = (
+        "src/Tools.php",
+        "<?php\n\nnamespace Demo;\n\nfinal class Tools\n{\n    public static function make_map(): array\n    {\n        return [];\n    }\n\n    public static function make_set(): array\n    {\n        return [];\n    }\n}\n",
+    );
+    let externs = ("src/Externs.sharp", "namespace Demo;\n\nextern Tools uses none;\n");
+    let holder = (
+        "src/Holder.sharp",
+        "namespace Demo;\n\npublic class Holder\n{\n    public static void run()\n    {\n        Map<string, int> map = Tools.make_map();\n        Set<int> set = Tools.make_set();\n    }\n}\n",
+    );
+
+    let observation =
+        run_files(&[tools, externs, holder], &[], "analyzer-collection-worker.php").expect("the analysis completes");
+
+    assert_eq!(observation.issues, Vec::<String>::new());
+}
+
 fn owners_source(class: &str, methods: &[(&str, bool)]) -> String {
     let mut source = format!("<?php\n\ndeclare(strict_types=1);\n\nfinal class {class}\n{{\n");
     for (method, owned) in methods {
