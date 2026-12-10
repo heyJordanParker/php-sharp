@@ -186,7 +186,7 @@ const INPUTS: &str = "inputs.json";
 const COMPILED_FILES: &str = "compiled.bin";
 
 /// The ref, in the `.sharp` folder beside `current`, that names the tree of the last compile's analysis in the
-/// project's [`ANALYSIS_STORE`] in the hosts' folder, as `Server::persist` stores it under [`analysis_key`]: the codebase
+/// project's [`ANALYSIS_OBJECTS`] store beside it, as `Server::persist` stores it under [`analysis_key`]: the codebase
 /// part of each file, the reference graphs and each file's state, and beside them what the analysis with the extension
 /// hosts after the compile holds apart from them, under the [`hosts_key`] of those hosts. A compile whose record holds
 /// in all but its source files restores it and rechecks the files that changed since, as watch mode does, and the
@@ -195,15 +195,15 @@ const COMPILED_FILES: &str = "compiled.bin";
 /// nothing to do never reads it.
 const ANALYSIS: &str = "analysis";
 
-/// The project's content-addressed store of its analysis in its hosts' folder, in mago's cache outside the project, as
-/// Git's object database keeps one, which holds what the `.sharp` folder's [`ANALYSIS`] ref reaches. The folder's
+/// The project's content-addressed store of its analysis, in its `.sharp` folder beside the [`ANALYSIS`] ref that
+/// names its tree, as Git keeps `.git/objects` beside `.git/refs`, so a copy of the project carries both. The folder's
 /// generations keep their own [`sharp::OBJECTS`] store, so a read of the analysis indexes and maps none of their
 /// objects.
-const ANALYSIS_STORE: &str = "analysis";
+const ANALYSIS_OBJECTS: &str = "analysis-objects";
 
-/// The analysis store in the hosts' folder `hosts_folder`.
-pub(crate) fn objects(hosts_folder: &Path) -> Objects {
-    Objects::at(hosts_folder.join(ANALYSIS_STORE))
+/// The analysis store in the `.sharp` folder `compiled_folder`.
+pub(crate) fn objects(compiled_folder: &Path) -> Objects {
+    Objects::at(compiled_folder.join(ANALYSIS_OBJECTS))
 }
 
 /// The folder in mago's cache that holds each project's hosts' folder, its store.
@@ -341,9 +341,10 @@ pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
-/// Stores the analysis `server` holds under `key`, with `marker`, the start of the compile `key` names, in the store of
-/// the hosts' folder `hosts_folder` of the project at `root`, which it makes as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of the `.sharp` folder
-/// `compiled_folder` at its tree, unless `stored`, the tree the run read the ref names, is that tree, and then deletes
+/// Stores the analysis `server` holds under `key`, with `marker`, the start of the compile `key` names, in the
+/// [`ANALYSIS_OBJECTS`] store of the `.sharp` folder `compiled_folder`, makes the hosts' folder `hosts_folder` of the
+/// project at `root` as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of `compiled_folder`
+/// at its tree, unless `stored`, the tree the run read the ref names, is that tree, and then deletes
 /// each object that ref doesn't reach, as `git gc` keeps what each ref reaches. Gives whether it stored one, which the
 /// server leaves out when its analysis holds state no store keeps. A store mago's cache can't take never fails the
 /// compile, as a build cache never fails a build: the compile warns once, naming the store's folder, and keeps no
@@ -363,7 +364,7 @@ fn store_analysis(
 ) -> Result<bool, Error> {
     make_hosts_folder(hosts_folder, root);
     let path = compiled_folder.join(ANALYSIS);
-    let objects = objects(hosts_folder);
+    let objects = objects(compiled_folder);
     let root = match server.persist(key, marker, &objects) {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(false),
@@ -1078,8 +1079,9 @@ impl LastCompile {
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(orchestrator))
             .with_library(codex)
             .keeping_lowering_inputs();
-        if let Some((root, key)) = analysis {
-            server.restore(&objects(folder), *root, key, None, &CanonicalFolders::default())?;
+        if let Some((tree, key)) = analysis {
+            let store = objects(&root.join(unit::COMPILED_FOLDER));
+            server.restore(&store, *tree, key, None, &CanonicalFolders::default())?;
         }
         server.analyze_changed()?;
         let compiled_files = held_compiled_files(folder);
@@ -1320,7 +1322,7 @@ fn write_hosts(
     kept.extend(record.as_ref().and_then(Record::marker_path));
     let next_outputs = record.as_ref().map(|record| record.outputs.clone()).unwrap_or_default();
     let deleted = if outputs.is_empty() {
-        delete_all_but(folder, &kept, &folder.join(ANALYSIS_STORE))?
+        delete_all_but(folder, &kept, None)?
     } else {
         delete_outputs_but(root, folder, outputs, &kept)?
     };
@@ -2632,7 +2634,7 @@ pub(crate) fn restored_server(
         )
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
-        let store = objects(&hosts_folder_of(configuration, &root)?);
+        let store = objects(&compiled_folder);
         server.restore(&store, tree, &analysis_key(configuration, record.marker), hosts, &folders)?;
     }
 
@@ -2673,7 +2675,7 @@ fn hosted(
             let mut server = project_server(configuration, &orchestrator)?;
             if let Some(Kept { marker, analysis: Some(tree), .. }) = &kept {
                 let key = analysis_key(configuration, *marker);
-                server.restore(&objects(&hosts_folder), *tree, &key, Some(&hosts), folders)?;
+                server.restore(&objects(&compiled_folder), *tree, &key, Some(&hosts), folders)?;
             }
             server
         }
@@ -3179,7 +3181,7 @@ fn compiled(
     let restored = match &analysis {
         Some((tree, key)) => {
             let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-            server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts, folders)?
+            server.restore(&objects(&compiled_folder), *tree, key, hosts, folders)?
         }
         None => false,
     };
@@ -3455,6 +3457,7 @@ fn compiled(
         };
         if stored {
             written.insert(compiled_folder.join(ANALYSIS));
+            written.insert(compiled_folder.join(ANALYSIS_OBJECTS));
         }
         written.insert(compiled_folder.join(PROOFS));
         // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
@@ -3483,7 +3486,7 @@ fn compiled(
             ])
             .chain(old_generations(&compiled_folder)?)
             .collect();
-        delete_all_but(&compiled_folder, &kept, &compiled_folder.join(PACKAGE_FOLDER))?;
+        delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)))?;
     }
 
     for folder in package_compiled_folders(&root, database) {
@@ -4922,15 +4925,15 @@ fn delete_outputs_but(
     Ok(deleted)
 }
 
-/// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns,
-/// then every folder left empty, `folder` included. Returns how many files it deleted.
-fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: &Path) -> Result<usize, DatabaseError> {
+/// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns
+/// when there is one, then every folder left empty, `folder` included. Returns how many files it deleted.
+fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: Option<&Path>) -> Result<usize, DatabaseError> {
     let open = |error| DatabaseError::io(IOAction::OpenFolder, folder, error);
     let mut deleted = 0;
     for entry in std::fs::read_dir(folder).map_err(open)? {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
         let path = entry.path();
-        if path == owned || kept.contains(&path) {
+        if owned == Some(path.as_path()) || kept.contains(&path) {
             continue;
         }
         if entry.file_type().map_err(|error| DatabaseError::io(IOAction::ReadMetadata, &path, error))?.is_dir() {
@@ -5944,7 +5947,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (environment, hosts) = cache_at(cache.path());
         let now = SystemTime::now();
         for (store, age) in [("unused", 31 * DAY), ("used", 29 * DAY)] {
-            std::fs::create_dir_all(hosts.join(store).join(ANALYSIS_STORE)).unwrap();
+            std::fs::create_dir_all(hosts.join(store)).unwrap();
             dated(&hosts.join(store), now, age);
         }
 

@@ -96,13 +96,15 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Every file of the `.sharp` folder of `root`, relative to it, in path order, but the objects of its store, which their
+/// Every file of the `.sharp` folder of `root`, relative to it, in path order, but the objects of its stores, which their
 /// hashes name, with each file of its newest generation under `generations` in place of the generation's ref, so the
 /// files of two projects compare whatever number each compile reached.
 pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = files_under(&root.join(".sharp"))
         .into_iter()
-        .filter(|path| !path.starts_with("objects") && !path.starts_with("generations"))
+        .filter(|path| {
+            !path.starts_with("objects") && !path.starts_with("analysis-objects") && !path.starts_with("generations")
+        })
         .chain(
             generation_files(&newest_generation(root)).into_iter().map(|(name, _)| Path::new("generations").join(name)),
         )
