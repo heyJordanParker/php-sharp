@@ -12,6 +12,15 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/intake_gate.py\""
           }
         ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tool_record.py\""
+          }
+        ]
       }
     ],
     "PostToolUse": [
