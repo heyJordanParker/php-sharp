@@ -6854,6 +6854,33 @@ methods[0].parameters()[1].hasConstantDefault;                // true
 methods[0].parameters()[1].defaultValue();                    // 1
 ```
 
+**`method(name)`, `property(name)` and `field(name)` read one member by its name,** as .NET's `Type.GetMethod(name)` does. Each gives the element of `methods()`, `properties()` or `fields()` whose `name` equals `name` exactly, so `typeof(Bin).method("weigh") == typeof(Bin).methods()[0]` holds and a `Map<Method, V>` key still matches, and gives null for a name no member has, and for a type that is no class, whose lists are `[]`. A read costs about what PHP's `ReflectionClass::getMethod` costs, whatever the class's member count: the first read of a class's members keeps a table of the list by name beside the list, and each later read is one hash lookup, where `methods().first(...)` runs its predicate once per method.
+
+<!-- example member-by-name -->
+```csharp
+// app/Shelf/Bin.sharp
+namespace App.Shelf;
+
+public class Bin
+{
+    public int size { get; set; } = 0;
+
+    public int weigh() => this.size;
+}
+```
+
+<!-- example member-by-name: statements
+import App.Shelf.Bin;
+-->
+```csharp
+typeof(Bin).method("weigh") == typeof(Bin).methods()[0];      // true: the one `methods()` holds
+typeof(Bin).method("missing");                                // null
+typeof(Bin).property("size")?.name;                           // "size"
+typeof(Bin).field("size")?.name;                              // "size"
+typeof(Bin).field("absent");                                  // null
+typeof(int).method("weigh");                                  // null: a type that is no class has no members
+```
+
 **A class value takes any type apart,** so the type a member declares reads whole, as `typeof` gives it, and never as a text to parse. `kind()` gives its `TypeKind`: `Named` for a type with a name and its arguments, as `int`, `List<int>` and `Crate<Mark>`, `Union`, `Intersection`, `Tuple`, `Function` or `TypeParameter`. `isNullable()` holds for `T?` and a union that holds null, and `nonNullable()` gives the type without it. Each other member reads the type without its `?`: `typeArguments()`, each whole, and `genericDefinition()`, the generic type with no type arguments, for a named type; `unionMembers()` for a union, which never holds null; `intersectionMembers()` for an intersection, as `[typeof(Billable), typeof(Shippable)]` for `Shippable & Billable`, in the order PHP# spells the type; `tupleElements()`, each a `TupleElement` with its `name`, null for an element written without one, and its `type`; `parameterTypes()` and `returnType()` for a function type; and `bound()` for a type parameter, `Any?` where none is written, since such a type parameter takes `int` too (section 11). `typeParameters()` gives a generic type's type parameters, and a type parameter's `name()` is its own. A member of another kind gives `[]`, or throws `OutOfRangeException` where it gives one value. `makeGenericType(arguments)` gives the type with its type arguments, and throws `InvalidArgumentException` on a count or a bound they break. `isAssignableTo(other)` holds when a value of the type fits `other`, as `is` answers it for such a value, so a framework that holds two class values only while the code runs, as a container binding an interface to a class, tests one against the other. Generic types follow their type parameters' variance, and unions and nullable types fit as `is` fits them:
 
 <!-- example taking-types-apart -->
@@ -7210,8 +7237,8 @@ import App.Shop.Billing;
 -->
 ```csharp
 const billing = new Billing();
-const pause = typeof(Billing).methods().first(method => method.name == "pause");
-const create = typeof(Billing).methods().first(method => method.name == "create");
+const pause = typeof(Billing).method("pause") ?? throw new OutOfRangeException("pause");
+const create = typeof(Billing).method("create") ?? throw new OutOfRangeException("create");
 const paused = pause.createInvoker<Function<string(Object, List<Any?>) uses Database>>();
 const created = create.createInvoker<Function<string(List<Any?>)>>();
 paused(billing, ["moving", 30]);                              // "moving for 30 days"
@@ -7295,7 +7322,7 @@ public class FormBuilder
     public string tagFor(string kind)
     {
         const type = this.elements[kind] ?? throw new UnknownElement(kind);
-        const defaultTag = type.methods().first(method => method.name == "defaultTag");
+        const defaultTag = type.method("defaultTag") ?? throw new OutOfRangeException("defaultTag");
         return defaultTag.createInvoker<Function<string(List<Any?>)>>()([]);   // runs defaultTag on the class type holds
     }
 
@@ -7320,7 +7347,7 @@ import App.Forms;
 import App.InputElement;
 -->
 ```csharp
-const make = typeof(Forms).methods().first(method => method.name == "make");
+const make = typeof(Forms).method("make") ?? throw new OutOfRangeException("make");
 make.typeParameters()[0].bound() == typeof(Element);            // true
 make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
 ```
@@ -7421,14 +7448,14 @@ public class Actions
 }
 -->
 ```csharp
-const method = typeof(Actions).methods().first((Method declared) => declared.name == "publish");
+const method = typeof(Actions).method("publish") ?? throw new OutOfRangeException("publish");
 method.attributes<Access>().count();                                 // 2: built objects, arguments gone
 const written = method.attributeData<Access>();
 written[0].type == typeof(Access);                                   // true
 written[0].arguments == [Level.Edit];                                // true
 written[1].arguments == [typeof(System)];                            // true
 const access = written[0].type.createInstance(written[0].arguments); // the same Access(Level.Edit), built with no effect
-const review = typeof(Actions).methods().first((Method declared) => declared.name == "review");
+const review = typeof(Actions).method("review") ?? throw new OutOfRangeException("review");
 review.attributeData<Access>()[0].arguments == [Level.Edit];         // true, the same as for [Access(Level.Edit)]
 ```
 

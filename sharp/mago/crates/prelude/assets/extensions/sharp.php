@@ -704,6 +704,24 @@ function fields(string $type): array {}
 function methods(string $type): array {}
 
 /**
+ * The `Method` of `methods()` for the class value `$type` whose name is exactly `$name`, the same object the list
+ * holds, or null for none. The standard library's `Class<T>.method()` returns it.
+ */
+function method(string $type, string $name): ?\Sharp\Method {}
+
+/**
+ * The `Property` of `properties()` for the class value `$type` whose name is exactly `$name`, the same object the list
+ * holds, or null for none. The standard library's `Class<T>.property()` returns it.
+ */
+function property(string $type, string $name): ?\Sharp\Property {}
+
+/**
+ * The `Field` of `fields()` for the class value `$type` whose name is exactly `$name`, the same object the list
+ * holds, or null for none. The standard library's `Class<T>.field()` returns it.
+ */
+function field(string $type, string $name): ?\Sharp\Field {}
+
+/**
  * The `Constructor` of the class the class value `$type` names, its own or the one it inherits, or null for a class
  * that has none. The standard library's `Class<T>.constructor()` returns it.
  */

@@ -1,0 +1,10 @@
+namespace App.Names;
+
+public class Billing
+{
+    public int balance { get; set; } = 0;
+
+    public string pause(string reason) => reason;
+
+    public string resume() => "resumed";
+}

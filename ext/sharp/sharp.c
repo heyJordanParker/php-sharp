@@ -7568,16 +7568,23 @@ static bool sharp_read_properties(zval *list, zend_string *value, sharp_reflecti
 	return true;
 }
 
+/* The key a list of the kind `kind` of the class value `value` is kept under: a class value carries its type arguments
+ * by its address, so the key is the whole type it carries. */
+static zend_string *sharp_members_key(const char *kind, const zend_string *value)
+{
+	const sharp_type *carried = sharp_class_value_type(value);
+	const zend_string *text = carried ? carried->text : value;
+
+	return zend_string_concat3(kind, strlen(kind), "#", 1, ZSTR_VAL(text), ZSTR_LEN(text));
+}
+
 /* Spec section 25: the member list a call of the kind `kind` gave for the class value `value` before, kept for the
  * app's lifetime beside the singleton services, as Sharp_Internal_keep keeps a `static lazy` value, so the same
  * objects come back and a test's start and end forget them. True when it copied one into `return_value`; otherwise
  * `key` holds the key to keep the list under. */
 static bool sharp_kept_members(const char *kind, const zend_string *value, zval *return_value, zend_string **key)
 {
-	/* A class value carries its type arguments by its address, so the key is the whole type it carries. */
-	const sharp_type *carried = sharp_class_value_type(value);
-	const zend_string *text = carried ? carried->text : value;
-	*key = zend_string_concat3(kind, strlen(kind), "#", 1, ZSTR_VAL(text), ZSTR_LEN(text));
+	*key = sharp_members_key(kind, value);
 	zval *kept = zend_hash_find(&SHARP_G(container_singletons), *key);
 	if (!kept) {
 		return false;
@@ -7601,14 +7608,8 @@ static void sharp_keep_members(zend_string *key, zval *return_value)
 /* Spec section 25: what `Class<T>.properties()` gives, a `Sharp\Property` of each property of the class the class value
  * `type` names, auto-properties, ones with accessors and computed ones, and no field, as sharp_read_properties reads
  * them. */
-ZEND_FUNCTION(Sharp_Internal_properties)
+static void sharp_properties_list(zend_string *value, zval *return_value)
 {
-	zend_string *value;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_STR(value)
-	ZEND_PARSE_PARAMETERS_END();
-
 	zend_string *key;
 	if (sharp_kept_members("properties", value, return_value, &key)) {
 		return;
@@ -7627,9 +7628,7 @@ ZEND_FUNCTION(Sharp_Internal_properties)
 	sharp_keep_members(key, return_value);
 }
 
-/* Spec section 25: what `Class<T>.fields()` gives, a `Sharp\Field` of each member of the class the class value `type`
- * names that is storage, as sharp_add_field tells, in the order sharp_read_properties reads them. */
-ZEND_FUNCTION(Sharp_Internal_fields)
+ZEND_FUNCTION(Sharp_Internal_properties)
 {
 	zend_string *value;
 
@@ -7637,6 +7636,13 @@ ZEND_FUNCTION(Sharp_Internal_fields)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
+	sharp_properties_list(value, return_value);
+}
+
+/* Spec section 25: what `Class<T>.fields()` gives, a `Sharp\Field` of each member of the class the class value `type`
+ * names that is storage, as sharp_add_field tells, in the order sharp_read_properties reads them. */
+static void sharp_fields_list(zend_string *value, zval *return_value)
+{
 	zend_string *key;
 	if (sharp_kept_members("fields", value, return_value, &key)) {
 		return;
@@ -7653,6 +7659,17 @@ ZEND_FUNCTION(Sharp_Internal_fields)
 		RETURN_THROWS();
 	}
 	sharp_keep_members(key, return_value);
+}
+
+ZEND_FUNCTION(Sharp_Internal_fields)
+{
+	zend_string *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_fields_list(value, return_value);
 }
 
 /* A property of a class as reflection finds it by its name: `info` its storage, `get` the hidden static method that
@@ -8045,14 +8062,8 @@ ZEND_FUNCTION(Sharp_Internal_methodVisibility)
  * `type` names, its own first and then those it inherits, in the order they are declared, without its constructor, the
  * magic methods PHP names with `__`, and the methods PHP# runs a member's accessors as, whose names hold `#`, at every
  * visibility, as sharp_method_value builds it. */
-ZEND_FUNCTION(Sharp_Internal_methods)
+static void sharp_methods_list(zend_string *value, zval *return_value)
 {
-	zend_string *value;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_STR(value)
-	ZEND_PARSE_PARAMETERS_END();
-
 	zend_string *key;
 	if (sharp_kept_members("methods", value, return_value, &key)) {
 		return;
@@ -8084,6 +8095,104 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 	} ZEND_HASH_FOREACH_END();
 	sharp_reflection_close(&reflection);
 	sharp_keep_members(key, return_value);
+}
+
+ZEND_FUNCTION(Sharp_Internal_methods)
+{
+	zend_string *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_methods_list(value, return_value);
+}
+
+/* Spec section 25: the member `name` of the kept list `list` gives for the class value `value`, the element whose `name`
+ * equals `name` exactly, or null. The first read of a list keeps a table of its elements by name beside the list, so a
+ * read is one hash lookup and runs no PHP# call per member, and the element is the one the list holds. */
+typedef void (*sharp_members_list)(zend_string *value, zval *return_value);
+
+static void sharp_member_named(
+	const char *kind, sharp_members_list list, zend_string *value, zend_string *name, zval *return_value)
+{
+	zend_string *key = sharp_members_key(kind, value);
+	zval *table = zend_hash_find(&SHARP_G(container_singletons), key);
+	if (!table) {
+		zval members;
+		list(value, &members);
+		if (EG(exception)) {
+			zend_string_release_ex(key, false);
+			RETURN_THROWS();
+		}
+		zval built;
+		array_init(&built);
+		zval *member;
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL(members), member) {
+			zval read;
+			zval *member_name = zend_read_property(Z_OBJCE_P(member), Z_OBJ_P(member), ZEND_STRL("name"), true, &read);
+			if (Z_TYPE_P(member_name) == IS_STRING) {
+				Z_ADDREF_P(member);
+				if (!zend_hash_add(Z_ARRVAL(built), Z_STR_P(member_name), member)) {
+					zval_ptr_dtor(member);
+				}
+			}
+			if (member_name == &read) {
+				zval_ptr_dtor(&read);
+			}
+		} ZEND_HASH_FOREACH_END();
+		zval_ptr_dtor(&members);
+		table = zend_hash_update(&SHARP_G(container_singletons), key, &built);
+	}
+	zend_string_release_ex(key, false);
+	const zval *found = zend_hash_find(Z_ARRVAL_P(table), name);
+	if (found) {
+		ZVAL_COPY(return_value, found);
+	} else {
+		RETVAL_NULL();
+	}
+}
+
+/* Spec section 25: what `Class<T>.method(name)` gives, the `Sharp\Method` of `Class<T>.methods()` named `name`. */
+ZEND_FUNCTION(Sharp_Internal_method)
+{
+	zend_string *value;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(value)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_member_named("method", sharp_methods_list, value, name, return_value);
+}
+
+/* Spec section 25: what `Class<T>.property(name)` gives, the `Sharp\Property` of `Class<T>.properties()` named `name`. */
+ZEND_FUNCTION(Sharp_Internal_property)
+{
+	zend_string *value;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(value)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_member_named("property", sharp_properties_list, value, name, return_value);
+}
+
+/* Spec section 25: what `Class<T>.field(name)` gives, the `Sharp\Field` of `Class<T>.fields()` named `name`. */
+ZEND_FUNCTION(Sharp_Internal_field)
+{
+	zend_string *value;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(value)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_member_named("field", sharp_fields_list, value, name, return_value);
 }
 
 /* Spec section 25: what `Class<T>.constructor()` gives, the `Sharp\Constructor` of the class `type` names, its own or
