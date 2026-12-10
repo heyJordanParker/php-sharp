@@ -529,9 +529,17 @@ network_retries() {
   fi
   echo 0 > "$tries"
   status=0
-  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 4 'connection reset by peer' 4 > /dev/null 2>&1 || status=$?
-  if ((status != 4)) || [[ $(< "$tries") != 4 ]]; then
-    echo "sharp/bin/network exited $status after $(< "$tries") tries of a command the network failed every time, not 4 after 4." >&2
+  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 9 'connection reset by peer' 4 > /dev/null 2>&1 || status=$?
+  if ((status != 4)) || [[ $(< "$tries") != 9 ]]; then
+    echo "sharp/bin/network exited $status after $(< "$tries") tries of a command the network failed every time, not 4 after 9." >&2
+    return 1
+  fi
+  # The release run 48584483332 of master, whose engine build got 504 from GitHub for 8 tries over an outage of about 5
+  # minutes: the ninth try succeeds.
+  echo 0 > "$tries"
+  printed="$("$root/sharp/bin/network" bash -c "$command" _ "$tries" 8 'curl: (22) The requested URL returned error: 504' 22 2> /dev/null)" || true
+  if [[ $printed != 'try 9' || $(< "$tries") != 9 ]]; then
+    echo "sharp/bin/network printed '$printed' after $(< "$tries") tries of a download a 504 failed 8 times, not 'try 9' after 9." >&2
     return 1
   fi
   # SPEED's download on staging run 47907999149, which a 503 failed on 3 tries in 1.5 s: the fourth try succeeds.

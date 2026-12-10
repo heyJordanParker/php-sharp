@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# Runs a command that fetches from a registry or a download server, and runs it again, up to 4 tries in all, when its
+# Runs a command that fetches from a registry or a download server, and runs it again, up to 9 tries in all, when its
 # output shows the network failed it, so one dropped connection never fails a CI job: HOSTS failed run 45091043799 on
 # "dial tcp 4.149.173.82:443: i/o timeout" from ghcr.io, and passed on a rerun. It waits before each retry, as Cargo's
-# net.retry does: a random 0.5 to 1.5 s before the second try, 4 s before the third and 7.5 s before the fourth, since a
-# service that is unavailable for several seconds failed all 3 back-to-back tries of SPEED's download on staging run
-# 47907999149 with 503 in 1.5 s. __SHARP_TEST_FIXED_RETRY_SLEEP_MS replaces every wait with that many milliseconds, as
+# net.retry does: a random 0.5 to 1.5 s before the second try, then 4 s, 7.5 s, 15 s, 30 s, 60 s, 120 s and 240 s, 8
+# minutes in all, since a service that is unavailable for several seconds failed all 3 back-to-back tries of SPEED's
+# download on staging run 47907999149 with 503 in 1.5 s, and one that is unavailable for several minutes failed all 4
+# tries of the engine build of release run 48584483332 in 13 s: GitHub answered 503 and 504 from 15:47 to 15:52.
+# __SHARP_TEST_FIXED_RETRY_SLEEP_MS replaces every wait with that many milliseconds, as
 # Cargo's __CARGO_TEST_FIXED_RETRY_SLEEP_MS does for its tests. Any other failure fails at once, with
 # the command's own status. Its standard error streams as the command prints it, and its standard output prints once,
 # the last try's, so a caller reads data from it as from the command: `tree=$(sharp/bin/network gh api ...)`. A read
@@ -34,7 +36,8 @@ trap 'rm -f "$log" "$output"' EXIT
 
 # The command's standard output goes to the output file through file descriptor 3, and its standard error through the
 # pipe to tee, which streams it and keeps it in the log. pipefail makes the command's own status the group's.
-# Waits before try $1: a random 0.5 to 1.5 s, then 4 s, then 7.5 s, or the fixed milliseconds a test names.
+# Waits before try $1: a random 0.5 to 1.5 s, then 4 s, 7.5 s, 15 s, 30 s, 60 s, 120 s and 240 s, or the fixed
+# milliseconds a test names.
 wait_before() {
   local milliseconds
   if [[ -n ${__SHARP_TEST_FIXED_RETRY_SLEEP_MS:-} ]]; then
@@ -44,12 +47,17 @@ wait_before() {
       2) milliseconds=$((500 + RANDOM % 1001)) ;;
       3) milliseconds=4000 ;;
       4) milliseconds=7500 ;;
+      5) milliseconds=15000 ;;
+      6) milliseconds=30000 ;;
+      7) milliseconds=60000 ;;
+      8) milliseconds=120000 ;;
+      9) milliseconds=240000 ;;
     esac
   fi
   sleep "$((milliseconds / 1000)).$(printf '%03d' $((milliseconds % 1000)))"
 }
 
-for try in 1 2 3 4; do
+for try in 1 2 3 4 5 6 7 8 9; do
   if [[ $try -gt 1 ]]; then
     wait_before "$try"
   fi
@@ -59,10 +67,10 @@ for try in 1 2 3 4; do
     cat "$output"
     exit "$status"
   fi
-  if [[ $try -lt 4 ]]; then
-    echo "sharp/bin/network: $1 failed on the network, try $try of 4, so it runs again." >&2
+  if [[ $try -lt 9 ]]; then
+    echo "sharp/bin/network: $1 failed on the network, try $try of 9, so it runs again." >&2
   fi
 done
-echo "sharp/bin/network: $1 failed on the network 4 times." >&2
+echo "sharp/bin/network: $1 failed on the network 9 times." >&2
 cat "$output"
 exit "$status"
