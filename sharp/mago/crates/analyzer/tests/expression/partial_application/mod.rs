@@ -1,0 +1,2 @@
+mod function_partial_application;
+mod method_partial_application;
