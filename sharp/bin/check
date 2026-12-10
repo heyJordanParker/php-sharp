@@ -28,16 +28,16 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each gate's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/check ]] || exec "$root/sharp/bin/record" sharp/bin/check -- "$0" "$@"
 
-# ci-cost's bars. Each is twice the largest distance from 1 of the ratios the gate gave the last 20 green pull request
+# ci-cost's CPU bar is twice the largest distance from 1 of the CPU ratios the gate gave the last 20 green pull request
 # and staging runs whose compare with the run before changed no workflow, sharp/bin, sharp/docker, Cargo or test file,
-# each against the 100 green runs before it (#1845). On 12-05, CPU and wall: staging 47510652586 0.943 1.030,
-# 47505915502 0.945 0.928, 47493847081 0.923 0.857, 47478066550 0.946 0.846, 47465765901 0.933 0.948, 47437135287
-# 0.929 0.812, 47391270348 0.959 0.953, 47351875937 0.911 0.859, 47348325167 0.940 1.081; pull request 47509124284
-# 0.967 1.020, 47504360519 0.969 1.097, 47492469918 0.988 0.951, 47455250733 0.991 1.006, 47454619064 0.959 0.956,
-# 47431865653 0.972 0.998, 47429275080 0.965 0.922, 47400170296 0.965 0.973, 47384119411 0.999 1.129, 47363741685
-# 0.983 0.985, 47347843838 0.966 0.913. CPU moved at most 0.089 and wall 0.188.
+# each against the 100 green runs before it (#1845). On 12-05, staging 47510652586 0.943, 47505915502 0.945,
+# 47493847081 0.923, 47478066550 0.946, 47465765901 0.933, 47437135287 0.929, 47391270348 0.959, 47351875937 0.911,
+# 47348325167 0.940; pull request 47509124284 0.967, 47504360519 0.969, 47492469918 0.988, 47455250733 0.991,
+# 47454619064 0.959, 47431865653 0.972, 47429275080 0.965, 47400170296 0.965, 47384119411 0.999, 47363741685 0.983,
+# 47347843838 0.966. CPU moved at most 0.089. The wall has no bar: GitHub's delay in marking a job complete moves it,
+# which no commit causes, as in staging run 48594426646, whose CPU was 0.875 times its history's and whose wall 1.399
+# times, because SPEED and IMAGE (linux/amd64) each closed 3 minutes after their logs ended (#2301).
 CI_COST_CPU_BAR=1.18
-CI_COST_WALL_BAR=1.38
 
 # With ci-cost, it compares the CPU and wall of a sharp.yml run with master's history, as CI_PASSED does for a pull
 # request or staging run: its history is the last 100 green runs of the same event, and for a push the same branch, of
@@ -49,7 +49,7 @@ CI_COST_WALL_BAR=1.38
 # baselines, and the wall ratio its wall over the history's median. A run's wall runs from its start to the latest end
 # of its jobs but CI_PASSED and LAND, each end less that job's own wait for a runner, from its creation to its start,
 # which is the queue's and no cost of the run, so a runner another run holds fails no pull request (#1911). The REST API
-# gives each job's creation, start and end, a call a run, read at once beside the GraphQL batches. It prints both and the 5 jobs that rose most, and exits 1 when either ratio passes its bar. GraphQL reads the
+# gives each job's creation, start and end, a call a run, read at once beside the GraphQL batches. It prints both and the 5 jobs that rose most, and exits 1 when the CPU ratio passes its bar. GraphQL reads the
 # runs' jobs and notices 10 runs a query, at once, each read through sharp/bin/network. The run's wall leaves out the
 # seconds of the `image build` notice sharp/docker/publish prints in CHANGES, which every job waits on: that build is
 # paid once per version of sharp/docker's pinned tools and image inputs, and no later run pays it, so it measures no cost
@@ -110,7 +110,7 @@ ci_cost() {
 # passes its bar.
 ci_cost_report() {
   jq -n -r --slurpfile runs "$1/runs" --slurpfile nodes "$1/nodes" --argjson cpu_bar "$CI_COST_CPU_BAR" \
-    --argjson wall_bar "$CI_COST_WALL_BAR" -f /dev/stdin <<'JQ'
+    -f /dev/stdin <<'JQ'
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
 # The sum of one field of a job's `package build` notices, which sharp/bin/build-mago prints for each package it builds and
@@ -154,11 +154,11 @@ $runs[0] as $runs
 | [range(1; $runs | length) as $i | $all[$i] | wall($runs[$i].started) | select(. != null)] as $walls
 | (if $walls == [] then null else $walls | median end) as $baseline_wall
 | (if $baseline_wall == null then 0 else $wall / $baseline_wall end) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s\(if $package_builds > 0 then " after \($package_builds) CPU-s of package builds" else "" end), \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\([(if $image_build > 0 then "\($image_build) s of image build" else empty end), (if $package_chain > 0 then "\($package_chain) s of package builds" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs, bar \($wall_bar)" end).",
+| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s\(if $package_builds > 0 then " after \($package_builds) CPU-s of package builds" else "" end), \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\([(if $image_build > 0 then "\($image_build) s of image build" else empty end), (if $package_chain > 0 then "\($package_chain) s of package builds" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs" end).",
   "The 5 jobs that rose most against their baselines:",
   ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
     | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
-  (if $cpu_ratio > $cpu_bar or $wall_ratio > $wall_bar then
+  (if $cpu_ratio > $cpu_bar then
      "The run costs more than master's history allows.\n" | halt_error(1) else empty end)
 JQ
 }
@@ -669,6 +669,23 @@ ci_cost_package_builds() {
     return 1
   }
 }
+# Staging run 48594426646 cost 0.875 times its history's CPU, and its wall 973 s, 1.399 times their 695.5 s, because
+# GitHub marked SPEED complete 3 minutes after its log ended, and IMAGE (linux/amd64) 3 minutes after its log ended.
+# sharp/bin/fixtures/ci-cost/48594426646 holds its `runs` and `nodes` as ci_cost fetches them, and the comparison passes
+# it, printing the wall.
+ci_cost_wall_is_reported() {
+  local printed
+  printed="$(ci_cost_report "$root/sharp/bin/fixtures/ci-cost/48594426646" 2>&1)" || {
+    echo "sharp/bin/check ci-cost, on the saved run 48594426646 whose CPU is below its history's and whose wall GitHub's delay in closing two jobs raised, printed:" >&2
+    echo "$printed" >&2
+    return 1
+  }
+  if [[ $printed != *'wall 973 s, 1.399 times their'* ]]; then
+    echo "sharp/bin/check ci-cost, on the saved run 48594426646, printed no 'wall 973 s, 1.399 times their' line:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+}
 # sharp/bin/relocate writes a placeholder for a folder only where no letter, digit, `_`, `.`, `-` or `/` comes right
 # before it, or right after `-I` or `-L`, and no letter, digit, `_`, `.` or `-` comes right after it, so a package that
 # names the packing checkout's folder installs in another: sharp/bin/fixtures/relocate/source holds a .dep file with the
@@ -703,6 +720,7 @@ gate_workflows() {
   step release_notes
   step declared_test_parts
   step ci_cost_package_builds
+  step ci_cost_wall_is_reported
   step relocation
 }
 
