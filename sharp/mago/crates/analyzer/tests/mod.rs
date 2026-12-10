@@ -55,6 +55,10 @@ macro_rules! test_case {
 
 test_case!(accessing_undefined_class_constant);
 test_case!(attribute_target_constant);
+test_case!(pcre_pattern_accepts_matching_delimiters);
+test_case!(pcre_pattern_refuses_a_missing_closing_delimiter);
+test_case!(pcre_pattern_refuses_an_empty_pattern_or_an_invalid_delimiter);
+test_case!(pcre_pattern_check_names_the_function_in_any_case_and_no_other);
 test_case!(attribute_target_constant_php84, {
     let mut settings = default_test_settings();
     settings.version = mago_php_version::PHPVersion::PHP84;
