@@ -283,10 +283,15 @@ def stray():
     launchd = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
     lines += [f"  MacBook runs CI runner {line.split()[-1]}: launchctl bootout it, move its plist to the Trash, "
               "and delete its registration" for line in launchd.splitlines() if "actions.runner." in line]
+    # gh prints a failed call's error body on standard output, so only a call that succeeded lists runners: on 12-10 a
+    # rate-limited read listed each word of the 403 body as a runner and pushed the report past 9,000 characters.
     registered = subprocess.run(["gh", "api", "repos/heyJordanParker/php-sharp/actions/runners", "--jq", ".runners[].name"],
-                                capture_output=True, text=True, timeout=30).stdout.split()
-    lines += [f"  runner {name} is registered beside the Studio's image: delete its registration"
-              for name in registered if name != "jordan-studio-vm"]
+                                capture_output=True, text=True, timeout=30)
+    if registered.returncode != 0:
+        lines.append(f"  the runner list couldn't be read: gh api exited {registered.returncode}")
+    else:
+        lines += [f"  runner {name} is registered beside the Studio's image: delete its registration"
+                  for name in registered.stdout.split() if name != "jordan-studio-vm"]
     if not lines:
         return ""
     loads = ", ".join(f"{where} load {machine['load']}" for where, machine in read["machines"].items())
