@@ -926,12 +926,20 @@ def require_newest_release(issue: str, lines: list) -> None:
              "Rerun the repro on it, then brief (loop.md section 2 step 3).")
 
 
+# Each open issue's newest comment, by GraphQL's `comments(last: 1)`: `gh issue list --json comments` gives an issue's first
+# 100 comments only, so on 12-10 #2126's 100th, a builder's from 03:30Z, read as its newest while its 106th was my brief,
+# and every new brief was refused.
+LAST_COMMENTS = ("query { repository(owner: \"heyJordanParker\", name: \"php-sharp\") { issues(states: OPEN, first: 100, "
+                 "orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number comments(last: 1) { nodes { body createdAt } } } } } }")
+LAST_COMMENTS_SHAPE = "[.data.repository.issues.nodes[] | {number, comments: .comments.nodes}]"
+
+
 def require_backlog_read(issue: str) -> None:
     """Refuses a new Agent Brief or Research brief while another open issue's newest comment is a builder's, unanswered
     over 2 h: on 12-05 20:5xZ ten such results waited 2 to 6.5 h while new briefs went out, and #1915 was filed as a
     duplicate of #1899, whose research no one had read (the language owner: "make sure you're triaging everything")."""
-    out = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "100",
-                          "--json", "number,comments"], capture_output=True, text=True, timeout=30)
+    out = subprocess.run(["gh", "api", "graphql", "-f", f"query={LAST_COMMENTS}", "--jq", LAST_COMMENTS_SHAPE],
+                         capture_output=True, text=True, timeout=30)
     now = datetime.datetime.now(datetime.timezone.utc)
     waiting = [f"#{each['number']}" for each in json.loads(out.stdout or "[]")
                if str(each["number"]) != issue and each.get("comments")

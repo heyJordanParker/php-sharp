@@ -180,13 +180,20 @@ def unlogged_failures():
             if missing else "")
 
 
+# Each open issue's newest comment, by GraphQL's `comments(last: 1)`: `gh issue list --json comments` gives an issue's first
+# 100 comments only, so on 12-10 #2126's 100th, a builder's from 03:30Z, read as its newest while its 106th was my brief,
+# and the gate refused every new brief.
+LAST_COMMENTS = ("query { repository(owner: \"heyJordanParker\", name: \"php-sharp\") { issues(states: OPEN, first: 100, "
+                 "orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number comments(last: 1) { nodes { body createdAt } } } } } }")
+LAST_COMMENTS_SHAPE = "[.data.repository.issues.nodes[] | {number, comments: .comments.nodes}]"
+
+
 def unread():
     """Each open issue whose newest comment is a builder's, not the maintainer's triage: a report or research the
     maintainer hasn't answered. On 11-29 #1322's research sat 2 h and #713's 3 h unread."""
     try:
         issues = json.loads(subprocess.run(
-            ["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "60",
-             "--search", "sort:updated-desc", "--json", "number,comments"],
+            ["gh", "api", "graphql", "-f", f"query={LAST_COMMENTS}", "--jq", LAST_COMMENTS_SHAPE],
             capture_output=True, text=True, timeout=30).stdout or "[]")
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"UNREAD, ACT FIRST: the open issues couldn't be read: {error}.\n\n"
