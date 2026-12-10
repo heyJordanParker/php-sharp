@@ -34,11 +34,12 @@ Sites.sharp
   $_main: -
   Opcodes\Sites::newGeneric: SHARP_TYPE_ARGS
   Opcodes\Sites::newPlain: -
-  Opcodes\Sites::genericMethod: SHARP_RECV_TYPE_ARGS, SHARP_RETURN_ARRAY
+  Opcodes\Sites::genericMethod: SHARP_RETURN_ARRAY
   Opcodes\Sites::listParameter: SHARP_RECV_TYPE_ARGS
   Opcodes\Sites::intParameter: -
   Opcodes\Sites::isTypeParameter: SHARP_RECV_TYPE_ARGS, SHARP_TYPE_ARGS, SHARP_IS_TYPE
   Opcodes\Sites::isClass: -
+  Opcodes\Sites::isClosedType: SHARP_IS_TYPE
   Opcodes\Sites::typeOfParameter: SHARP_RECV_TYPE_ARGS, SHARP_TYPE_ARGS, SHARP_TYPE_OF
   Opcodes\Sites::typeOfClass: -
   Opcodes\Sites::leaveOnNull: SHARP_LEAVE

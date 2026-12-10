@@ -6189,7 +6189,7 @@ ZEND_VM_HANDLER(211, ZEND_SHARP_TYPE_ARGS, UNUSED|CV, CONST|UNUSED, CACHE_SLOT)
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -6233,7 +6233,7 @@ ZEND_VM_HANDLER(212, ZEND_SHARP_RECV_TYPE_ARGS, CONST|UNUSED, CONST|UNUSED, CACH
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -6272,19 +6272,33 @@ ZEND_VM_HANDLER(213, ZEND_SHARP_VERIFY_TYPE_ARGS, TMPVAR|CV, CONST, CACHE_SLOT)
 	ZEND_VM_NEXT_OPCODE();
 }
 
-/* PHP#: whether the value op1 holds is of the type the IS_PTR list in the TMP op2 holds, which ZEND_SHARP_TYPE_ARGS
- * spelled for the frame, as `value is T` tests it. With ZEND_SHARP_IS_TYPE_BINDS, the CV op1 is the local the test
- * binds, which takes the value as the type holds it, and the SSA defines it there. */
-ZEND_VM_HANDLER(214, ZEND_SHARP_IS_TYPE, CONST|TMPVAR|CV, TMP)
+/* PHP#: whether the value op1 holds is of the type the list op2 holds, as `value is T` tests it. A CONST op2 spells a
+ * type that names no type parameter, whose list is cached per site in the slot extended_value holds, as a closed
+ * ZEND_SHARP_TYPE_ARGS caches its list. A TMP op2 holds the IS_PTR list ZEND_SHARP_TYPE_ARGS spelled for the frame.
+ * ZEND_SHARP_IS_TYPE_BINDS in extended_value's low bit makes the CV op1 the local the test binds, which takes the value
+ * as the type holds it, and the SSA defines it there. */
+ZEND_VM_HANDLER(214, ZEND_SHARP_IS_TYPE, CONST|TMPVAR|CV, CONST|TMP, CACHE_SLOT)
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (OP2_TYPE == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = GET_OP1_ZVAL_PTR(BP_VAR_R);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 	FREE_OP1();
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
 	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();

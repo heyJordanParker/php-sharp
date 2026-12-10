@@ -2293,6 +2293,12 @@ fn read_in_generation(generation: &Path, path: &Path) -> Result<Option<Vec<u8>>,
         .map_err(|error| DatabaseError::io(IOAction::ReadFile, path, error))
 }
 
+/// Whether the generation whose ref is `generation` holds the file at `path`, as [`read_in_generation`] finds it, with no
+/// read of its bytes.
+fn has_in_generation(generation: &Path, path: &Path) -> bool {
+    sharp::generation_has_file(generation, bytes_under(generation, path).map_or(path, path_of)).unwrap_or(false)
+}
+
 /// The bytes of `path` after `folder` and the `/` that follows it, or none when `path` names no file under `folder`.
 fn bytes_under<'path>(folder: &Path, path: &'path Path) -> Option<&'path [u8]> {
     path.as_os_str().as_encoded_bytes().strip_prefix(folder.as_os_str().as_encoded_bytes())?.strip_prefix(b"/")
@@ -4502,11 +4508,11 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         };
         moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
         let compiled = generation.join(relative).with_extension("sharpc");
-        if !matches!(read_in_generation(&generation, &compiled), Ok(Some(_))) {
+        if !has_in_generation(&generation, &compiled) {
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
         }
     }
-    codex.relocate(|file_id| moved.get(&file_id).cloned());
+    codex.relocate(moved);
 
     Ok(Some(Arc::new(codex)))
 }

@@ -661,6 +661,29 @@ ci_cost_package_builds() {
     return 1
   }
 }
+# sharp/bin/relocate writes a placeholder for a folder only where a path begins with it, so a package that names the
+# packing checkout's folder installs in another: sharp/bin/fixtures/relocate/source holds a .dep file with the folder
+# /src at the start of a path, after `-I` and a quote, at the end of one, inside the path ext/bcmath/libbcmath/src,
+# where it stays, and in /srcfoo/x, where it stays. `packed` holds what `relocate out @@ROOT@@ /src` writes for it, and
+# `installed` what `relocate in @@ROOT@@ /work` writes for `packed`. Run c6878c0b24f's clean copy found
+# `@@ROOT@@/ext/bcmath/libbcmath@@ROOT@@/bcmath.h` in a package, which no pull request check had caught.
+relocation() {
+  local fixtures="$root/sharp/bin/fixtures/relocate" tree="$TMPDIR/relocate" differences
+  mkdir -p "$tree"
+  cp -R "$fixtures/source/." "$tree"
+  "$root/sharp/bin/relocate" out @@ROOT@@ /src "$tree"
+  if ! differences="$(diff -r "$fixtures/packed" "$tree")"; then
+    echo "sharp/bin/relocate out @@ROOT@@ /src wrote the files of sharp/bin/fixtures/relocate/source differently from sharp/bin/fixtures/relocate/packed:" >&2
+    echo "$differences" >&2
+    return 1
+  fi
+  "$root/sharp/bin/relocate" in @@ROOT@@ /work "$tree"
+  if ! differences="$(diff -r "$fixtures/installed" "$tree")"; then
+    echo "sharp/bin/relocate in @@ROOT@@ /work wrote the files of sharp/bin/fixtures/relocate/packed differently from sharp/bin/fixtures/relocate/installed:" >&2
+    echo "$differences" >&2
+    return 1
+  fi
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -671,6 +694,7 @@ gate_workflows() {
   step release_notes
   step declared_test_parts
   step ci_cost_package_builds
+  step relocation
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices

@@ -65,7 +65,9 @@ public class Repository
 
     public static int one<T>() => 1;
 
-    public static int called() => Repository.one<Order>();
+    public static int reads<T>() => Repository.one<T>();
+
+    public static int called() => Repository.reads<Order>();
 
     public static Order converted(Order order) => Converter.convert<Order>(order);
 
@@ -251,4 +253,6 @@ public class Repository
     }
 
     public static int counted<TCounter : Counter<Order>>() => TCounter.count;
+
+    public static Class<T>? declared<T>(Class<T> type) => type is Class<Object> ? type : null;
 }

@@ -23,6 +23,15 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/stale_runs.py\""
           }
         ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/maintain_tick.py\" dispatched"
+          }
+        ]
       }
     ],
     "SessionStart": [

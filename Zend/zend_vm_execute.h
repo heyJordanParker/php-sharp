@@ -7945,7 +7945,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_RECV_TY
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -7967,6 +7967,36 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_RECV_TY
  * ZEND_SHARP_RECV_TYPE_ARGS checks an argument, an int as a float where the type takes one. The literal after the text
  * names what takes the value. A value of the wrong type throws a TypeError, which names the second type the text spells
  * where it has one. Four cache slots follow the text. */
+static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
+{
+	USE_OPLINE
+	zval *value;
+	const sharp_type *list;
+	bool is;
+
+	SAVE_OPLINE();
+	if (IS_CONST == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
+	value = RT_CONSTANT(opline, opline->op1);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+
+
+	ZVAL_BOOL(EX_VAR(opline->result.var), is);
+	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
+}
+
+/* PHP#: the class value of the type the IS_PTR list in the TMP op1 holds, which ZEND_SHARP_TYPE_ARGS spelled for the
+ * frame, as `typeof(T)` gives it. */
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_FETCH_CLASS_CONSTANT_SPEC_CONST_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	zend_class_entry *ce, *scope;
@@ -11181,12 +11211,24 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_IS_TYPE
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (IS_TMP_VAR == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = RT_CONSTANT(opline, opline->op1);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 
 
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
@@ -11840,7 +11882,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_RECV_TY
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -18054,9 +18096,40 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_VERIFY_
 	ZEND_VM_NEXT_OPCODE();
 }
 
-/* PHP#: whether the value op1 holds is of the type the IS_PTR list in the TMP op2 holds, which ZEND_SHARP_TYPE_ARGS
- * spelled for the frame, as `value is T` tests it. With ZEND_SHARP_IS_TYPE_BINDS, the CV op1 is the local the test
- * binds, which takes the value as the type holds it, and the SSA defines it there. */
+/* PHP#: whether the value op1 holds is of the type the list op2 holds, as `value is T` tests it. A CONST op2 spells a
+ * type that names no type parameter, whose list is cached per site in the slot extended_value holds, as a closed
+ * ZEND_SHARP_TYPE_ARGS caches its list. A TMP op2 holds the IS_PTR list ZEND_SHARP_TYPE_ARGS spelled for the frame.
+ * ZEND_SHARP_IS_TYPE_BINDS in extended_value's low bit makes the CV op1 the local the test binds, which takes the value
+ * as the type holds it, and the SSA defines it there. */
+static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
+{
+	USE_OPLINE
+	zval *value;
+	const sharp_type *list;
+	bool is;
+
+	SAVE_OPLINE();
+	if (IS_CONST == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
+	value = _get_zval_ptr_var(opline->op1.var EXECUTE_DATA_CC);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+	zval_ptr_dtor_nogc(EX_VAR(opline->op1.var));
+	ZVAL_BOOL(EX_VAR(opline->result.var), is);
+	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
+}
+
+/* PHP#: the class value of the type the IS_PTR list in the TMP op1 holds, which ZEND_SHARP_TYPE_ARGS spelled for the
+ * frame, as `typeof(T)` gives it. */
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_TMPVAR_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	USE_OPLINE
@@ -19709,12 +19782,24 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_IS_TYPE
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (IS_TMP_VAR == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = _get_zval_ptr_var(opline->op1.var EXECUTE_DATA_CC);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 	zval_ptr_dtor_nogc(EX_VAR(opline->op1.var));
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
 	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
@@ -37370,7 +37455,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_TYPE_AR
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -37414,7 +37499,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_RECV_TY
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -40463,7 +40548,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_TYPE_AR
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -40507,7 +40592,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_RECV_TY
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -48028,7 +48113,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_TYPE_AR
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -48067,9 +48152,41 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_VERIFY_
 	ZEND_VM_NEXT_OPCODE();
 }
 
-/* PHP#: whether the value op1 holds is of the type the IS_PTR list in the TMP op2 holds, which ZEND_SHARP_TYPE_ARGS
- * spelled for the frame, as `value is T` tests it. With ZEND_SHARP_IS_TYPE_BINDS, the CV op1 is the local the test
- * binds, which takes the value as the type holds it, and the SSA defines it there. */
+/* PHP#: whether the value op1 holds is of the type the list op2 holds, as `value is T` tests it. A CONST op2 spells a
+ * type that names no type parameter, whose list is cached per site in the slot extended_value holds, as a closed
+ * ZEND_SHARP_TYPE_ARGS caches its list. A TMP op2 holds the IS_PTR list ZEND_SHARP_TYPE_ARGS spelled for the frame.
+ * ZEND_SHARP_IS_TYPE_BINDS in extended_value's low bit makes the CV op1 the local the test binds, which takes the value
+ * as the type holds it, and the SSA defines it there. */
+static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_IS_TYPE_SPEC_CV_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
+{
+	USE_OPLINE
+	zval *value;
+	const sharp_type *list;
+	bool is;
+
+	SAVE_OPLINE();
+	if (IS_CONST == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
+	value = _get_zval_ptr_cv_BP_VAR_R(opline->op1.var EXECUTE_DATA_CC);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+
+
+	ZVAL_BOOL(EX_VAR(opline->result.var), is);
+	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
+}
+
+/* PHP#: the class value of the type the IS_PTR list in the TMP op1 holds, which ZEND_SHARP_TYPE_ARGS spelled for the
+ * frame, as `typeof(T)` gives it. */
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_ADD_ARRAY_ELEMENT_SPEC_CV_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	USE_OPLINE
@@ -52643,12 +52760,24 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_IS_TYPE
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (IS_TMP_VAR == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = _get_zval_ptr_cv_BP_VAR_R(opline->op1.var EXECUTE_DATA_CC);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 
 
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
@@ -54136,7 +54265,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_SHARP_TYPE_AR
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -65674,7 +65803,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_RECV_TYPE_AR
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -65696,6 +65825,36 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_RECV_TYPE_AR
  * ZEND_SHARP_RECV_TYPE_ARGS checks an argument, an int as a float where the type takes one. The literal after the text
  * names what takes the value. A value of the wrong type throws a TypeError, which names the second type the text spells
  * where it has one. Four cache slots follow the text. */
+static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
+{
+	USE_OPLINE
+	zval *value;
+	const sharp_type *list;
+	bool is;
+
+	SAVE_OPLINE();
+	if (IS_CONST == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
+	value = RT_CONSTANT(opline, opline->op1);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+
+
+	ZVAL_BOOL(EX_VAR(opline->result.var), is);
+	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
+}
+
+/* PHP#: the class value of the type the IS_PTR list in the TMP op1 holds, which ZEND_SHARP_TYPE_ARGS spelled for the
+ * frame, as `typeof(T)` gives it. */
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_FETCH_CLASS_CONSTANT_SPEC_CONST_CONST_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	zend_class_entry *ce, *scope;
@@ -68910,12 +69069,24 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_IS_TYPE_SPEC
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (IS_TMP_VAR == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = RT_CONSTANT(opline, opline->op1);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 
 
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
@@ -69467,7 +69638,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_RECV_TYPE_AR
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -75681,9 +75852,40 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_VERIFY_TYPE_
 	ZEND_VM_NEXT_OPCODE();
 }
 
-/* PHP#: whether the value op1 holds is of the type the IS_PTR list in the TMP op2 holds, which ZEND_SHARP_TYPE_ARGS
- * spelled for the frame, as `value is T` tests it. With ZEND_SHARP_IS_TYPE_BINDS, the CV op1 is the local the test
- * binds, which takes the value as the type holds it, and the SSA defines it there. */
+/* PHP#: whether the value op1 holds is of the type the list op2 holds, as `value is T` tests it. A CONST op2 spells a
+ * type that names no type parameter, whose list is cached per site in the slot extended_value holds, as a closed
+ * ZEND_SHARP_TYPE_ARGS caches its list. A TMP op2 holds the IS_PTR list ZEND_SHARP_TYPE_ARGS spelled for the frame.
+ * ZEND_SHARP_IS_TYPE_BINDS in extended_value's low bit makes the CV op1 the local the test binds, which takes the value
+ * as the type holds it, and the SSA defines it there. */
+static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
+{
+	USE_OPLINE
+	zval *value;
+	const sharp_type *list;
+	bool is;
+
+	SAVE_OPLINE();
+	if (IS_CONST == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
+	value = _get_zval_ptr_var(opline->op1.var EXECUTE_DATA_CC);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+	zval_ptr_dtor_nogc(EX_VAR(opline->op1.var));
+	ZVAL_BOOL(EX_VAR(opline->result.var), is);
+	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
+}
+
+/* PHP#: the class value of the type the IS_PTR list in the TMP op1 holds, which ZEND_SHARP_TYPE_ARGS spelled for the
+ * frame, as `typeof(T)` gives it. */
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_TMPVAR_CONST_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	USE_OPLINE
@@ -77336,12 +77538,24 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_IS_TYPE_SPEC
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (IS_TMP_VAR == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = _get_zval_ptr_var(opline->op1.var EXECUTE_DATA_CC);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 	zval_ptr_dtor_nogc(EX_VAR(opline->op1.var));
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
 	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
@@ -94897,7 +95111,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_TYPE_ARGS_SP
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -94941,7 +95155,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_RECV_TYPE_AR
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -97990,7 +98204,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_TYPE_ARGS_SP
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -98034,7 +98248,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_RECV_TYPE_AR
 			SAVE_OPLINE();
 			arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op1),
 				Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL, NULL, false,
-				sharp_type_scope(EX(func)->common.scope, EX(func)), CACHE_ADDR(opline->extended_value));
+				EX(func)->common.scope, EX(func), CACHE_ADDR(opline->extended_value));
 			if (UNEXPECTED(EG(exception))) {
 				HANDLE_EXCEPTION();
 			}
@@ -105555,7 +105769,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_TYPE_ARGS_SP
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -105594,9 +105808,41 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_VERIFY_TYPE_
 	ZEND_VM_NEXT_OPCODE();
 }
 
-/* PHP#: whether the value op1 holds is of the type the IS_PTR list in the TMP op2 holds, which ZEND_SHARP_TYPE_ARGS
- * spelled for the frame, as `value is T` tests it. With ZEND_SHARP_IS_TYPE_BINDS, the CV op1 is the local the test
- * binds, which takes the value as the type holds it, and the SSA defines it there. */
+/* PHP#: whether the value op1 holds is of the type the list op2 holds, as `value is T` tests it. A CONST op2 spells a
+ * type that names no type parameter, whose list is cached per site in the slot extended_value holds, as a closed
+ * ZEND_SHARP_TYPE_ARGS caches its list. A TMP op2 holds the IS_PTR list ZEND_SHARP_TYPE_ARGS spelled for the frame.
+ * ZEND_SHARP_IS_TYPE_BINDS in extended_value's low bit makes the CV op1 the local the test binds, which takes the value
+ * as the type holds it, and the SSA defines it there. */
+static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_IS_TYPE_SPEC_CV_CONST_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
+{
+	USE_OPLINE
+	zval *value;
+	const sharp_type *list;
+	bool is;
+
+	SAVE_OPLINE();
+	if (IS_CONST == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
+	value = _get_zval_ptr_cv_BP_VAR_R(opline->op1.var EXECUTE_DATA_CC);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
+
+
+	ZVAL_BOOL(EX_VAR(opline->result.var), is);
+	ZEND_VM_NEXT_OPCODE_CHECK_EXCEPTION();
+}
+
+/* PHP#: the class value of the type the IS_PTR list in the TMP op1 holds, which ZEND_SHARP_TYPE_ARGS spelled for the
+ * frame, as `typeof(T)` gives it. */
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_ADD_ARRAY_ELEMENT_SPEC_CV_CONST_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	USE_OPLINE
@@ -110170,12 +110416,24 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_IS_TYPE_SPEC
 {
 	USE_OPLINE
 	zval *value;
+	const sharp_type *list;
 	bool is;
 
 	SAVE_OPLINE();
+	if (IS_TMP_VAR == IS_CONST) {
+		list = CACHED_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS);
+		if (UNEXPECTED(list == NULL)) {
+			zval *text = RT_CONSTANT(opline, opline->op2);
+
+			list = sharp_type_list(Z_STRVAL_P(text), Z_STRLEN_P(text));
+			ZEND_ASSERT(list != NULL);
+			CACHE_PTR(opline->extended_value & ~ZEND_SHARP_IS_TYPE_BINDS, (void *) list);
+		}
+	} else {
+		list = Z_PTR_P(EX_VAR(opline->op2.var));
+	}
 	value = _get_zval_ptr_cv_BP_VAR_R(opline->op1.var EXECUTE_DATA_CC);
-	is = sharp_type_list_holds(Z_PTR_P(EX_VAR(opline->op2.var)), value,
-		opline->extended_value == ZEND_SHARP_IS_TYPE_BINDS);
+	is = sharp_type_list_holds(list, value, opline->extended_value & ZEND_SHARP_IS_TYPE_BINDS);
 
 
 	ZVAL_BOOL(EX_VAR(opline->result.var), is);
@@ -111561,7 +111819,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_SHARP_TYPE_ARGS_SP
 		}
 		arguments = sharp_type_list_of_frame(RT_CONSTANT(opline, opline->op2),
 			Z_TYPE(EX(This)) == IS_OBJECT ? Z_OBJ(EX(This)) : NULL,
-			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], cache);
+			method && Z_TYPE_P(method) == IS_PTR ? Z_PTR_P(method) : NULL, false, cache[4], NULL, cache);
 	} else {
 		/* A lazy proxy's initializer runs here, and can throw. */
 		arguments = sharp_type_arguments(Z_OBJ(EX(This)));
@@ -119528,11 +119786,31 @@ ZEND_API void execute_ex(zend_execute_data *ex)
 			(void*)&&ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_TMPVAR_CONST_LABEL,
 			(void*)&&ZEND_NULL_LABEL,
 			(void*)&&ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_CV_CONST_LABEL,
+			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST_LABEL,
 			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_CONST_TMP_LABEL,
-			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_LABEL,
 			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_LABEL,
 			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_LABEL,
+			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_CV_CONST_LABEL,
 			(void*)&&ZEND_SHARP_IS_TYPE_SPEC_CV_TMP_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
+			(void*)&&ZEND_NULL_LABEL,
 			(void*)&&ZEND_SHARP_TYPE_OF_SPEC_TMP_UNUSED_LABEL,
 			(void*)&&ZEND_SHARP_LEAVE_SPEC_LABEL,
 			(void*)&&ZEND_SHARP_RETURN_ARRAY_SPEC_CONST_LABEL,
@@ -121528,6 +121806,11 @@ zend_leave_helper_SPEC_LABEL:
 				ZEND_SHARP_RECV_TYPE_ARGS_SPEC_CONST_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
 				VM_TRACE_OP_END(ZEND_SHARP_RECV_TYPE_ARGS_SPEC_CONST_CONST)
 				HYBRID_BREAK();
+			HYBRID_CASE(ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST):
+				VM_TRACE(ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST)
+				ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
+				VM_TRACE_OP_END(ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST)
+				HYBRID_BREAK();
 			HYBRID_CASE(ZEND_FETCH_CLASS_CONSTANT_SPEC_CONST_CONST):
 				VM_TRACE(ZEND_FETCH_CLASS_CONSTANT_SPEC_CONST_CONST)
 				ZEND_FETCH_CLASS_CONSTANT_SPEC_CONST_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
@@ -122852,6 +123135,11 @@ zend_leave_helper_SPEC_LABEL:
 				VM_TRACE(ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_TMPVAR_CONST)
 				ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_TMPVAR_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
 				VM_TRACE_OP_END(ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_TMPVAR_CONST)
+				HYBRID_BREAK();
+			HYBRID_CASE(ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST):
+				VM_TRACE(ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST)
+				ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
+				VM_TRACE_OP_END(ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST)
 				HYBRID_BREAK();
 			HYBRID_CASE(ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_TMPVAR_CONST):
 				VM_TRACE(ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_TMPVAR_CONST)
@@ -125499,6 +125787,11 @@ zend_leave_helper_SPEC_LABEL:
 				VM_TRACE(ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_CV_CONST)
 				ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_CV_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
 				VM_TRACE_OP_END(ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_CV_CONST)
+				HYBRID_BREAK();
+			HYBRID_CASE(ZEND_SHARP_IS_TYPE_SPEC_CV_CONST):
+				VM_TRACE(ZEND_SHARP_IS_TYPE_SPEC_CV_CONST)
+				ZEND_SHARP_IS_TYPE_SPEC_CV_CONST_HANDLER(ZEND_OPCODE_HANDLER_ARGS_PASSTHRU);
+				VM_TRACE_OP_END(ZEND_SHARP_IS_TYPE_SPEC_CV_CONST)
 				HYBRID_BREAK();
 			HYBRID_CASE(ZEND_ADD_ARRAY_ELEMENT_SPEC_CV_CONST):
 				VM_TRACE(ZEND_ADD_ARRAY_ELEMENT_SPEC_CV_CONST)
@@ -129085,11 +129378,31 @@ void zend_vm_init(void)
 		ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_TMPVAR_CONST_HANDLER,
 		ZEND_NULL_HANDLER,
 		ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_CV_CONST_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST_HANDLER,
 		ZEND_SHARP_IS_TYPE_SPEC_CONST_TMP_HANDLER,
-		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_HANDLER,
 		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_HANDLER,
 		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_CV_CONST_HANDLER,
 		ZEND_SHARP_IS_TYPE_SPEC_CV_TMP_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
+		ZEND_NULL_HANDLER,
 		ZEND_SHARP_TYPE_OF_SPEC_TMP_UNUSED_HANDLER,
 		ZEND_SHARP_LEAVE_SPEC_HANDLER,
 		ZEND_SHARP_RETURN_ARRAY_SPEC_CONST_HANDLER,
@@ -132698,11 +133011,31 @@ void zend_vm_init(void)
 		ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_TMPVAR_CONST_TAILCALL_HANDLER,
 		ZEND_NULL_TAILCALL_HANDLER,
 		ZEND_SHARP_VERIFY_TYPE_ARGS_SPEC_CV_CONST_TAILCALL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_CONST_CONST_TAILCALL_HANDLER,
 		ZEND_SHARP_IS_TYPE_SPEC_CONST_TMP_TAILCALL_HANDLER,
-		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_TAILCALL_HANDLER,
 		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_TAILCALL_HANDLER,
 		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_CONST_TAILCALL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_TMPVAR_TMP_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_SHARP_IS_TYPE_SPEC_CV_CONST_TAILCALL_HANDLER,
 		ZEND_SHARP_IS_TYPE_SPEC_CV_TMP_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
+		ZEND_NULL_TAILCALL_HANDLER,
 		ZEND_SHARP_TYPE_OF_SPEC_TMP_UNUSED_TAILCALL_HANDLER,
 		ZEND_SHARP_LEAVE_SPEC_TAILCALL_HANDLER,
 		ZEND_SHARP_RETURN_ARRAY_SPEC_CONST_TAILCALL_HANDLER,
@@ -133703,7 +134036,7 @@ void zend_vm_init(void)
 		1255,
 		1256 | SPEC_RULE_OP1,
 		1261 | SPEC_RULE_OP1,
-		3609,
+		3629,
 		1266 | SPEC_RULE_OP1,
 		1271 | SPEC_RULE_OP1,
 		1276 | SPEC_RULE_OP2,
@@ -133737,7 +134070,7 @@ void zend_vm_init(void)
 		1579 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
 		1604 | SPEC_RULE_OP1,
 		1609,
-		3609,
+		3629,
 		1610 | SPEC_RULE_OP1,
 		1615 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
 		1640 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
@@ -133872,48 +134205,48 @@ void zend_vm_init(void)
 		2602 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
 		2627 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
 		2652 | SPEC_RULE_OP1,
-		2657 | SPEC_RULE_OP1,
-		2662,
-		2663,
-		2664 | SPEC_RULE_OP1,
-		2669 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
-		3609,
+		2657 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
+		2682,
+		2683,
+		2684 | SPEC_RULE_OP1,
+		2689 | SPEC_RULE_OP1 | SPEC_RULE_OP2,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
+		3629,
 	};
 #if 0
 #elif (ZEND_VM_KIND == ZEND_VM_KIND_HYBRID)
@@ -134106,7 +134439,7 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2702 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 2722 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 				if (op->op1_type < op->op2_type) {
 					zend_swap_operands(op);
 				}
@@ -134114,7 +134447,7 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2727 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 2747 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 				if (op->op1_type < op->op2_type) {
 					zend_swap_operands(op);
 				}
@@ -134122,7 +134455,7 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2752 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 2772 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 				if (op->op1_type < op->op2_type) {
 					zend_swap_operands(op);
 				}
@@ -134133,17 +134466,17 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2777 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
+				spec = 2797 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
 			} else if (op1_info == MAY_BE_LONG && op2_info == MAY_BE_LONG) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2802 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
+				spec = 2822 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2827 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
+				spec = 2847 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
 			}
 			break;
 		case ZEND_MUL:
@@ -134154,17 +134487,17 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2852 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 2872 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 			} else if (op1_info == MAY_BE_LONG && op2_info == MAY_BE_LONG) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2877 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 2897 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2902 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 2922 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 			}
 			break;
 		case ZEND_IS_IDENTICAL:
@@ -134175,19 +134508,19 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2927 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 2947 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3002 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3022 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op->op2_type == IS_CONST && (Z_TYPE_P(RT_CONSTANT(op, op->op2)) == IS_ARRAY && zend_hash_num_elements(Z_ARR_P(RT_CONSTANT(op, op->op2))) == 0)) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3227 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3247 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op->op1_type == IS_CV && (op->op2_type & (IS_CONST|IS_CV)) && !(op1_info & (MAY_BE_UNDEF|MAY_BE_REF)) && !(op2_info & (MAY_BE_UNDEF|MAY_BE_REF)) && !((op1_info & op2_info) & MAY_BE_ARRAY_OF_ARRAY)) {
-				spec = 3233 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 3253 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 			}
 			break;
 		case ZEND_IS_NOT_IDENTICAL:
@@ -134198,19 +134531,19 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3077 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3097 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3152 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3172 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op->op2_type == IS_CONST && (Z_TYPE_P(RT_CONSTANT(op, op->op2)) == IS_ARRAY && zend_hash_num_elements(Z_ARR_P(RT_CONSTANT(op, op->op2))) == 0)) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3230 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3250 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op->op1_type == IS_CV && (op->op2_type & (IS_CONST|IS_CV)) && !(op1_info & (MAY_BE_UNDEF|MAY_BE_REF)) && !(op2_info & (MAY_BE_UNDEF|MAY_BE_REF)) && !((op1_info & op2_info) & MAY_BE_ARRAY_OF_ARRAY)) {
-				spec = 3238 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
+				spec = 3258 | SPEC_RULE_OP2 | SPEC_RULE_COMMUTATIVE;
 			}
 			break;
 		case ZEND_IS_EQUAL:
@@ -134221,12 +134554,12 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 2927 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 2947 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3002 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3022 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			}
 			break;
 		case ZEND_IS_NOT_EQUAL:
@@ -134237,12 +134570,12 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3077 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3097 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3152 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
+				spec = 3172 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH | SPEC_RULE_COMMUTATIVE;
 			}
 			break;
 		case ZEND_IS_SMALLER:
@@ -134250,12 +134583,12 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3243 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
+				spec = 3263 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3318 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
+				spec = 3338 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
 			}
 			break;
 		case ZEND_IS_SMALLER_OR_EQUAL:
@@ -134263,79 +134596,79 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3393 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
+				spec = 3413 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
 			} else if (op1_info == MAY_BE_DOUBLE && op2_info == MAY_BE_DOUBLE) {
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3468 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
+				spec = 3488 | SPEC_RULE_OP1 | SPEC_RULE_OP2 | SPEC_RULE_SMART_BRANCH;
 			}
 			break;
 		case ZEND_QM_ASSIGN:
 			if (op1_info == MAY_BE_LONG) {
-				spec = 3555 | SPEC_RULE_OP1;
+				spec = 3575 | SPEC_RULE_OP1;
 			} else if (op1_info == MAY_BE_DOUBLE) {
-				spec = 3560 | SPEC_RULE_OP1;
+				spec = 3580 | SPEC_RULE_OP1;
 			} else if ((op->op1_type == IS_CONST) ? !Z_REFCOUNTED_P(RT_CONSTANT(op, op->op1)) : (!(op1_info & ((MAY_BE_ANY|MAY_BE_UNDEF)-(MAY_BE_NULL|MAY_BE_FALSE|MAY_BE_TRUE|MAY_BE_LONG|MAY_BE_DOUBLE))))) {
-				spec = 3565 | SPEC_RULE_OP1;
+				spec = 3585 | SPEC_RULE_OP1;
 			}
 			break;
 		case ZEND_PRE_INC:
 			if (res_info == MAY_BE_LONG && op1_info == MAY_BE_LONG) {
-				spec = 3543 | SPEC_RULE_RETVAL;
+				spec = 3563 | SPEC_RULE_RETVAL;
 			} else if (op1_info == MAY_BE_LONG) {
-				spec = 3545 | SPEC_RULE_RETVAL;
+				spec = 3565 | SPEC_RULE_RETVAL;
 			}
 			break;
 		case ZEND_PRE_DEC:
 			if (res_info == MAY_BE_LONG && op1_info == MAY_BE_LONG) {
-				spec = 3547 | SPEC_RULE_RETVAL;
+				spec = 3567 | SPEC_RULE_RETVAL;
 			} else if (op1_info == MAY_BE_LONG) {
-				spec = 3549 | SPEC_RULE_RETVAL;
+				spec = 3569 | SPEC_RULE_RETVAL;
 			}
 			break;
 		case ZEND_POST_INC:
 			if (res_info == MAY_BE_LONG && op1_info == MAY_BE_LONG) {
-				spec = 3551;
+				spec = 3571;
 			} else if (op1_info == MAY_BE_LONG) {
-				spec = 3552;
+				spec = 3572;
 			}
 			break;
 		case ZEND_POST_DEC:
 			if (res_info == MAY_BE_LONG && op1_info == MAY_BE_LONG) {
-				spec = 3553;
+				spec = 3573;
 			} else if (op1_info == MAY_BE_LONG) {
-				spec = 3554;
+				spec = 3574;
 			}
 			break;
 		case ZEND_JMP:
 			if (OP_JMP_ADDR(op, op->op1) > op) {
-				spec = 2701;
+				spec = 2721;
 			}
 			break;
 		case ZEND_INIT_FCALL:
 			if (Z_EXTRA_P(RT_CONSTANT(op, op->op2)) != 0) {
-				spec = 2694;
+				spec = 2714;
 			}
 			break;
 		case ZEND_RECV:
 			if (op->op2.num == MAY_BE_ANY) {
-				spec = 2695;
+				spec = 2715;
 			}
 			break;
 		case ZEND_SEND_VAL:
 			if (op->op1_type == IS_CONST && op->op2_type == IS_UNUSED && !Z_REFCOUNTED_P(RT_CONSTANT(op, op->op1))) {
-				spec = 3605;
+				spec = 3625;
 			}
 			break;
 		case ZEND_SEND_VAR_EX:
 			if (op->op2_type == IS_UNUSED && op->op2.num <= MAX_ARG_FLAG_NUM && (op1_info & (MAY_BE_UNDEF|MAY_BE_REF)) == 0) {
-				spec = 3600 | SPEC_RULE_OP1;
+				spec = 3620 | SPEC_RULE_OP1;
 			}
 			break;
 		case ZEND_FE_FETCH_R:
 			if (op->op2_type == IS_CV && (op1_info & (MAY_BE_ANY|MAY_BE_REF)) == MAY_BE_ARRAY) {
-				spec = 3607 | SPEC_RULE_RETVAL;
+				spec = 3627 | SPEC_RULE_RETVAL;
 			}
 			break;
 		case ZEND_FETCH_DIM_R:
@@ -134343,22 +134676,22 @@ ZEND_API void ZEND_FASTCALL zend_vm_set_opcode_handler_ex(zend_op* op, uint32_t 
 				if (op->op1_type == IS_CONST && op->op2_type == IS_CONST) {
 					break;
 				}
-				spec = 3570 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
+				spec = 3590 | SPEC_RULE_OP1 | SPEC_RULE_OP2;
 			}
 			break;
 		case ZEND_SEND_VAL_EX:
 			if (op->op2_type == IS_UNUSED && op->op2.num <= MAX_ARG_FLAG_NUM && op->op1_type == IS_CONST && !Z_REFCOUNTED_P(RT_CONSTANT(op, op->op1))) {
-				spec = 3606;
+				spec = 3626;
 			}
 			break;
 		case ZEND_SEND_VAR:
 			if (op->op2_type == IS_UNUSED && (op1_info & (MAY_BE_UNDEF|MAY_BE_REF)) == 0) {
-				spec = 3595 | SPEC_RULE_OP1;
+				spec = 3615 | SPEC_RULE_OP1;
 			}
 			break;
 		case ZEND_COUNT:
 			if (op->op1_type != IS_CONST && (op1_info & (MAY_BE_ANY|MAY_BE_UNDEF|MAY_BE_REF)) == MAY_BE_ARRAY) {
-				spec = 2696 | SPEC_RULE_OP1;
+				spec = 2716 | SPEC_RULE_OP1;
 			}
 			break;
 		case ZEND_BW_OR:
