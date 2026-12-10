@@ -1,5 +1,10 @@
 #![allow(clippy::panic, clippy::expect_used)]
 
+#[path = "binder/resolver.rs"]
+mod resolver;
+#[path = "binder/scope.rs"]
+mod scope;
+
 use std::borrow::Cow;
 
 use mago_allocator::LocalArena;
