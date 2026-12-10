@@ -166,6 +166,12 @@ function fields(string $type): array {}
 
 function methods(string $type): array {}
 
+function method(string $type, string $name): ?\Sharp\Method {}
+
+function property(string $type, string $name): ?\Sharp\Property {}
+
+function field(string $type, string $name): ?\Sharp\Field {}
+
 function constructor(string $type): ?\Sharp\Constructor {}
 
 function hiddenMethod(string $class, string $name): ?\Closure {}
