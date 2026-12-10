@@ -1,4 +1,4 @@
-"""Appends each Bash, Edit and Write call a session made to that session's record, which the intake gate reads.
+"""Appends each Bash, Edit, Write, SendMessage and Agent call a session made to that session's record, which the intake gate reads.
 
 The gate checks a box's command against what the session ran in the last hour. It read that from cmod's index of the
 transcript, and on 12-09 from 22:5xZ `cmod sessions read messages <session> --last 600 --json` hung past its 30 s
@@ -25,7 +25,7 @@ def main() -> None:
         "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
         "type": "toolResult",
         "name": event.get("tool_name", ""),
-        "input": {key: given[key] for key in ("command", "file_path") if key in given},
+        "input": {key: given[key] for key in ("command", "file_path", "to", "message", "description") if key in given},
         "isError": event.get("hook_event_name") == "PostToolUseFailure",
     }
     RECORDS.mkdir(parents=True, exist_ok=True)

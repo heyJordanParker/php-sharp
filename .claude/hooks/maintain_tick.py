@@ -581,22 +581,42 @@ def backlog():
             "to an outcome or close it, this tick:\n" + "\n".join(lines))
 
 
+def retro_starts():
+    """When each retro started, from the maintainer session's own Agent calls, as tool_record.py appends them. A start
+    the maintainer had to log by hand went unlogged or unmatched twice on 12-07 (retro 12-07 10:3xZ, finding 1), and a
+    log.md line about a retro's findings read as a start on 12-08 (retro 23:0xZ, finding 5). cmod's index of the session
+    hung past 90 s on 12-10, as it hung the gate on 12-09, so the record is read instead."""
+    with open(STATE, encoding="utf-8") as fh:
+        maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
+    starts = []
+    for record in glob.glob(os.path.expanduser(f"~/.local/state/php-sharp/tool-calls/{maintainer.group(1)}*.jsonl")):
+        with open(record, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        for line in lines:
+            call = json.loads(line)
+            if call.get("name") == "Agent" and re.search(r"\bretro\b", (call.get("input") or {}).get("description", ""),
+                                                         re.IGNORECASE):
+                starts.append(datetime.datetime.fromisoformat(call["at"].replace("Z", "+00:00")))
+    return starts
+
+
+def retro_window(starts):
+    """Where the next retro's window starts: where the last retro began, over 30 minutes ago, so a retro run now skips
+    its own start. Each retro took the 4 hours before its dispatch, and on 12-09 the 23:23Z retro's window began at 19:20Z
+    while the last one had read up to 18:48Z, so 32 minutes went unreviewed (retro 12-09 23:2xZ, finding 6)."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    earlier = [at for at in starts if (now - at).total_seconds() > 1800]
+    return max(earlier) if earlier else now - datetime.timedelta(hours=4)
+
+
 def retro():
     """The 4-hour retro's state: when log.md last recorded one, and each retro entry in intake with a box left
     unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
     automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
     lines = []
     now = datetime.datetime.now(datetime.timezone.utc)
-    # The starts come from the maintainer session's own Agent calls alone, since a start the maintainer had to log by
-    # hand went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and
-    # neither report reached intake (retro 12-07 10:3xZ, finding 1). A log.md line never counts: on 12-08 a line about
-    # a retro's findings read as a start, and the retro ran 5 h 32 min after the last (retro 23:0xZ, finding 5).
-    with open(STATE, encoding="utf-8") as fh:
-        maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
-    tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
-                           capture_output=True, text=True, timeout=30, check=True).stdout
-    starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
-              if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
+    starts = retro_starts()
+    lines.append(f"RETRO WINDOW: the next retro reads from {retro_window(starts):%m-%d %H:%M}Z to its dispatch.")
     if starts:
         age = (now - max(starts)).total_seconds() / 3600
         if age > 4.5:
@@ -985,16 +1005,21 @@ def main():
                                  "--limit", "1", "--json", "databaseId,conclusion", "--jq",
                                  ".[]|select(.conclusion==\"failure\")|.databaseId"],
                                 capture_output=True, text=True, timeout=60).stdout.split()
-        if drafts and failed and failed[0] not in open(STATE, encoding="utf-8").read():
-            held = (f"RELEASE BLOCKED: {', '.join(drafts)} drafts behind failed release run {failed[0]}: read its failed "
-                    "step, give its fix to the lane whose commit caused it, first in that lane's batch, and name the run "
-                    "in that lane's line in state.md.\n" + held)
+        # A failed release run blocks with no draft too: on 12-09 the 22:24Z run failed on HTTP 403 before it made one,
+        # v0.13.249 never shipped, and no entry was opened (retro 23:2xZ, finding 5).
+        if failed and failed[0] not in open(STATE, encoding="utf-8").read():
+            held = (f"RELEASE BLOCKED: release run {failed[0]} failed" + (f", {', '.join(drafts)} drafts behind it" if drafts
+                    else "") + ": read its failed step, give its fix to the lane whose commit caused it, first in that "
+                    "lane's batch, and name the run in that lane's line in state.md.\n" + held)
         if held:
             print(json.dumps({"decision": "block", "reason": held.strip()}))
         elif idle:
             print(json.dumps({"decision": "block", "reason": ", ".join(idle)
                               + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
                               "dispatch it before this turn ends (loop.md section 6)."}))
+        return 0
+    if sys.argv[1:] == ["retro-window"]:
+        print(f"{retro_window(retro_starts()):%m-%d %H:%M}Z")
         return 0
     if sys.argv[1:] == ["report"]:
         print(report())
