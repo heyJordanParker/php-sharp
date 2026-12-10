@@ -300,7 +300,7 @@ fn store_summaries(
 /// # Panics
 ///
 /// Panics when they don't encode, which no summary's fields can make them.
-fn summaries_blob(summaries: &[EffectSummary]) -> Vec<u8> {
+pub(crate) fn summaries_blob(summaries: &[EffectSummary]) -> Vec<u8> {
     bincode::serde::encode_to_vec(summaries, bincode::config::standard())
         .unwrap_or_else(|error| panic!("The effect summaries don't encode: {error}."))
 }
@@ -2570,9 +2570,7 @@ impl IncrementalAnalysisService {
     #[allow(clippy::little_endian_bytes)]
     fn effects_name(&self, declarations: ObjectId) -> ObjectId {
         let library = *self.library_summaries.get_or_init(|| {
-            let summaries = self.library.as_ref().map_or(&[][..], |library| &library.effect_summaries);
-
-            ObjectId::of_blob(&summaries_blob(summaries))
+            self.library.as_ref().map_or_else(|| ObjectId::of_blob(&summaries_blob(&[])), |library| library.summaries)
         });
         let mut states: Vec<(&FileId, &Shared<FileState>)> = self.file_states.iter().collect();
         states.sort_unstable_by_key(|(file_id, _)| **file_id);
