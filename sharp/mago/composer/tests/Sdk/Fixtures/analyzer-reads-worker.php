@@ -29,6 +29,7 @@ use Mago\Sdk\Worker;
 use ReflectionMethod;
 
 use function array_slice;
+use function array_values;
 use function dirname;
 use function file_put_contents;
 use function getenv;
@@ -55,29 +56,36 @@ final class OwnerListingHook implements AfterFileAnalysisHook
      */
     private static function nested(): Type
     {
-        $named = static fn(string $name, ?array $intersections = null): NamedObjectType => new NamedObjectType(
+        $named = static fn(string $name, NamedObjectType ...$intersections): NamedObjectType => new NamedObjectType(
             $name,
             null,
             null,
             false,
             false,
-            $intersections,
+            $intersections === [] ? null : array_values($intersections),
             false,
         );
-        $classString = static fn(ClassLikeStringType $type): ScalarType => new ScalarType(ScalarTypeKind::ClassLikeString, $type);
+        $classString = static fn(ClassLikeStringType $type): ScalarType => new ScalarType(
+            ScalarTypeKind::ClassLikeString,
+            $type,
+        );
 
         return Type::fromAtomics(
-            $named('Basket', [$named('Taxable')]),
-            $classString(new ClassLikeStringType(
-                ClassLikeStringVariant::OfType,
-                ClassLikeStringKind::Class_,
-                constraint: $named('Invoice'),
-            )),
-            $classString(new ClassLikeStringType(
-                ClassLikeStringVariant::Literal,
-                ClassLikeStringKind::Class_,
-                literal: 'Shipment',
-            )),
+            $named('Basket', $named('Taxable')),
+            $classString(
+                new ClassLikeStringType(
+                    ClassLikeStringVariant::OfType,
+                    ClassLikeStringKind::Class_,
+                    constraint: $named('Invoice'),
+                ),
+            ),
+            $classString(
+                new ClassLikeStringType(
+                    ClassLikeStringVariant::Literal,
+                    ClassLikeStringKind::Class_,
+                    literal: 'Shipment',
+                ),
+            ),
             new EnumType('Status'),
             new ObjectShapeType([new ObjectProperty('customer', false, Type::namedObject('Customer'))], false),
         );

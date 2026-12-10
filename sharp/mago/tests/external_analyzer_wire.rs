@@ -547,7 +547,14 @@ fn an_external_analyzer_reads_each_type_a_worker_returns_as_the_worker_means_it(
 
     assert_eq!(
         observation.audit,
-        ["Demo\\Service", "non-negative-int", "non-empty-string", "list<non-empty-string>", "iterable<mixed, scalar>", "string('hello')"]
+        [
+            "Demo\\Service",
+            "non-negative-int",
+            "non-empty-string",
+            "list<non-empty-string>",
+            "iterable<mixed, scalar>",
+            "string('hello')"
+        ]
     );
 }
 
@@ -568,7 +575,10 @@ fn a_default_plugin_is_initialized_and_runs_once_disabled_defaults_are_re_enable
         .audit;
         let initialized = audit.iter().any(|line| line == "initialized");
 
-        (initialized, audit.len() - usize::from(initialized) * audit.iter().filter(|line| *line == "initialized").count())
+        (
+            initialized,
+            audit.len() - usize::from(initialized) * audit.iter().filter(|line| *line == "initialized").count(),
+        )
     };
 
     assert_eq!(run(&[], true), (false, 0));
@@ -694,7 +704,12 @@ fn an_external_analyzer_receives_a_class_value_of_one_type_as_that_class_and_of_
     )
     .expect("the analysis completes");
 
-    assert_eq!(observation.audit, ["class-string<Demo\\Order>", "class-string<int|string>"], "{:?}", observation.issues);
+    assert_eq!(
+        observation.audit,
+        ["class-string<Demo\\Order>", "class-string<int|string>"],
+        "{:?}",
+        observation.issues
+    );
 }
 
 fn nested_probe(kind: &str, levels: usize) -> String {
@@ -728,14 +743,28 @@ fn an_external_analyzer_is_not_sent_a_list_a_map_key_a_map_value_or_a_set_elemen
         (observation.audit.len(), observation.issues)
     };
 
+    let mut deepest = Vec::new();
     for kind in ["list", "set", "key", "value"] {
         assert_eq!(audit(kind, 3).0, 1, "{kind} nested 3 levels: {:?}", audit(kind, 3).1);
         assert_eq!(audit(kind, 86).0, 0, "{kind} nested 86 levels");
+        let (mut sent, mut refused) = (3, 86);
+        while refused - sent > 1 {
+            let middle = (sent + refused) / 2;
+            if audit(kind, middle).0 == 1 {
+                sent = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        deepest.push(sent);
     }
+
+    assert_eq!(deepest, [84, 84, 63, 84], "deepest levels sent for list, set, key, value");
 }
 
 #[test]
-fn a_property_or_forwarded_call_provider_receives_a_php_sharp_receiver_with_its_maps_and_a_php_receiver_with_its_arrays() {
+fn a_property_or_forwarded_call_provider_receives_a_php_sharp_receiver_with_its_maps_and_a_php_receiver_with_its_arrays()
+ {
     let library = (
         "src/Lib/Shelf.php",
         "<?php\n\nnamespace Lib;\n\n/** @template T */\nclass Shelf\n{\n    /** @var T */\n    public mixed $stock;\n}\n\n/** @template T */\nclass Magic\n{\n    public function __get(string $name): mixed\n    {\n        return null;\n    }\n}\n",
@@ -901,4 +930,17 @@ fn an_edit_of_a_class_a_worker_compared_only_inside_an_intersection_a_class_stri
 
         assert!(second.lines().any(|line| line == "src/Probe.php"), "an edit of `{edited}`: {second:?}");
     }
+}
+
+#[test]
+fn a_call_checked_again_in_a_loop_sends_each_argument_as_php_gets_it_on_every_check() {
+    let probe = (
+        "src/Probe.sharp",
+        "namespace Demo;\n\nimport Tools;\n\nextern Tools.echo_type uses none;\n\npublic class Probe\n{\n    public static string run(Map<string, int> map)\n    {\n        int count = 0;\n\n        while (count < 3)\n        {\n            Tools.echo_type(map);\n            count = count + 1;\n        }\n\n        return \"\";\n    }\n}\n",
+    );
+    let observation = run_files(&[ECHO_FUNCTION, ECHO_NAMESPACE, ECHO_EXTERNS, probe], &[], "analyzer-echo-worker.php")
+        .expect("the analysis completes");
+
+    assert!(!observation.audit.is_empty(), "{:?}", observation.issues);
+    assert!(observation.audit.iter().all(|line| line == "array<string, int>"), "{:?}", observation.audit);
 }

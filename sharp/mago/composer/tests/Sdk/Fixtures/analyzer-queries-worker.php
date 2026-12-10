@@ -19,9 +19,9 @@ use Mago\Sdk\Extension;
 use Mago\Sdk\Worker;
 
 use function array_map;
-use function count;
 use function array_unique;
 use function array_values;
+use function count;
 use function dirname;
 use function explode;
 use function file_put_contents;
@@ -109,8 +109,9 @@ final class QueriesHook implements AfterFileAnalysisHook
         ];
 
         if (getenv('MAGO_QUERIES_EXTRA') === '1') {
-            $value = $codebase->getClass('App\Crate')?->attributes[0]->arguments[0]->value;
-            $answers = ['attribute' => $value?->value];
+            $attribute = $codebase->getClass('App\Crate')?->attributes[0] ?? null;
+            $argument = $attribute?->arguments[0] ?? null;
+            $answers = ['attribute' => $argument?->value?->value];
         }
 
         file_put_contents(
@@ -129,9 +130,18 @@ final class ReferencesHook implements AfterAnalysisHook
         $count = static fn(array $found): int => count($found);
         $answers = [
             'from sharp' => $count($references->getReferencesFrom(new MemberIdentifier('App\Shelf', 'counts'))),
-            'from sharp in another case' => $count($references->getReferencesFrom(new MemberIdentifier('APP\SHELF', 'COUNTS'))),
-            'from plain in another case' => $count($references->getReferencesFrom(new MemberIdentifier('LIB\CALLER', 'RUN'))),
-            'to plain in another case' => $count($references->getReferencesTo(new MemberIdentifier('lib\sink', 'TAKE'))),
+            'from sharp in another case' => $count($references->getReferencesFrom(new MemberIdentifier(
+                'APP\SHELF',
+                'COUNTS',
+            ))),
+            'from plain in another case' => $count($references->getReferencesFrom(new MemberIdentifier(
+                'LIB\CALLER',
+                'RUN',
+            ))),
+            'to plain in another case' => $count($references->getReferencesTo(new MemberIdentifier(
+                'lib\sink',
+                'TAKE',
+            ))),
             'to sharp' => $count($references->getReferencesTo(new MemberIdentifier('App\Shelf', '$stock'))),
         ];
         file_put_contents(

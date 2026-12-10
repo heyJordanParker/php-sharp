@@ -43,9 +43,9 @@ use RuntimeException;
 
 use function array_map;
 use function dirname;
-use function implode;
 use function file_put_contents;
 use function getenv;
+use function implode;
 
 use const FILE_APPEND;
 use const LOCK_EX;
@@ -113,7 +113,9 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
             return Type::namedObject('Sharp\\Map');
         }
         if ($kind === 'make_iterable') {
-            return Type::fromAtomic(new IterableType(Type::mixed(), Type::fromAtomic(new ScalarType(ScalarTypeKind::Scalar)), null));
+            return Type::fromAtomic(
+                new IterableType(Type::mixed(), Type::fromAtomic(new ScalarType(ScalarTypeKind::Scalar)), null),
+            );
         }
 
         $argument = $context->invocation->arguments[0]->type ?? throw new RuntimeException(
@@ -177,7 +179,11 @@ final class EchoPropertyProvider implements PropertyTypeProvider
     {
         file_put_contents(
             (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
-            'property ' . $context->access->class . ' ' . describe_receiver($context->access->receiverType) . "\n",
+            'property '
+            . $context->access->class
+            . ' '
+            . \Mago\Tests\Sdk\Fixtures\describe_receiver($context->access->receiverType)
+            . "\n",
             FILE_APPEND | LOCK_EX,
         );
 
@@ -196,7 +202,14 @@ final class EchoForwardProvider implements CallForwardingProvider
     {
         file_put_contents(
             (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
-            'forward ' . $context->class . ' ' . ($context->property ? 'property ' : 'call ') . $context->member . ' ' . describe_receiver($context->receiverType) . "\n",
+            'forward '
+            . $context->class
+            . ' '
+            . ($context->property ? 'property ' : 'call ')
+            . $context->member
+            . ' '
+            . \Mago\Tests\Sdk\Fixtures\describe_receiver($context->receiverType)
+            . "\n",
             FILE_APPEND | LOCK_EX,
         );
 
