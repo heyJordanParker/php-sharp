@@ -421,18 +421,21 @@ fn assert_compiles(file: &File, program: &Program<'_>, names: &ResolvedNames<'_>
     assert!(refused.is_empty(), "`mago compile` refuses {}: {refused:?}", String::from_utf8_lossy(&file.name));
 }
 
-/// The prelude with the standard library's files added as a package's files, which [`analyze_package`] and
-/// [`summarized`] clone, scanned and populated once per test process.
-static PACKAGE_LIBRARY: LazyLock<Prelude> = LazyLock::new(|| {
+/// The prelude with the standard library `files` added as a package's files, scanned and populated.
+fn package_library(files: &[(&'static str, &'static str)]) -> Prelude {
     let Prelude { mut database, mut metadata, mut symbol_references } = PRELUDE.clone();
-    let file_ids: Vec<_> = EFFECT_CLASSES.iter().map(|(name, code)| database.add(fixture_file(name, code))).collect();
+    let file_ids: Vec<_> = files.iter().map(|(name, code)| database.add(fixture_file(name, code))).collect();
 
     let arena = LocalArena::new();
     scan_package(&arena, &database, &file_ids, &mut metadata);
     populate_on_prelude(&mut metadata, &mut symbol_references);
 
     Prelude { database, metadata, symbol_references }
-});
+}
+
+/// [`package_library`] of the whole standard library, which [`analyze_package`] and [`summarized`] clone, scanned and
+/// populated once per test process.
+static PACKAGE_LIBRARY: LazyLock<Prelude> = LazyLock::new(|| package_library(&EFFECT_CLASSES));
 
 /// Parses each file of `file_ids`, resolves its names on their own, checks that `mago compile` accepts it, and scans
 /// it into `metadata`. Returns each file with its program and names.
@@ -657,16 +660,16 @@ fn a_class_with_an_exported_method_is_used() {
 /// method's class is. Its other public members are as wide as their uses.
 #[test]
 fn a_program_class_is_used_and_neither_it_nor_its_main_is_too_wide() {
-    let import = (
-        "src/App/Console/Import.sharp",
-        "namespace App.Console;\n\npublic class Import\n{\n    public void main() { }\n\n    public int size() => 1;\n}\n",
+    let loader = (
+        "src/App/Console/Loader.sharp",
+        "namespace App.Console;\n\npublic class Loader\n{\n    public void main() { }\n\n    public int size() => 1;\n}\n",
     );
 
-    assert_eq!(unused_classes(&[import]), Vec::<String>::new());
+    assert_eq!(unused_classes(&[loader]), Vec::<String>::new());
     assert_eq!(
-        too_wide(&[import]),
+        too_wide(&[loader]),
         [
-            "src/App/Console/Import.sharp 7:16 `Import.size` is public, and nothing outside `Import` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
+            "src/App/Console/Loader.sharp 7:16 `Loader.size` is public, and nothing outside `Loader` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
         ]
     );
 }
@@ -1940,7 +1943,7 @@ fn null_safe_access_skips_the_rest_of_its_chain_through_an_index() {
 /// null again, whatever the skipped part tested or wrote. Plain PHP keeps mago's own reading.
 #[test]
 fn a_null_safe_receiver_is_not_null_in_the_rest_of_its_chain() {
-    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\nimport Lib.Magic;\n\nclass Flow\n{\n    private Step? current = null;\n\n    public void start(Step step) { this.current = step; }\n    public string reset() { this.current = null; return \"\"; }\n\n    public string? call(Step? step) => step?.route(step.label());\n    public string? chain(Step? step) => step?.child.route(step.label());\n    public string? index(Step? step) => step?.items[step.index()];\n    public string? field() => this.current?.route(this.current.label());\n    public string? fieldIndex() => this.current?.items[this.current.index()];\n    public string? reread() => this.current?.join(this.reset(), this.current.label());\n    public string? spareChild(Step? step) => step?.spare?.route(step.spare.label());\n    public string? extension(string? title) => title?.slug(title);\n    public void magic(Magic? magic) { magic?.anything(magic.name()); }\n\n    public int? classValue(bool flag)\n    {\n        const type = flag ? typeof(Step) : null;\n        return type?.twice(type.MAX);\n    }\n\n    public void writes(Step? step)\n    {\n        step?.title = step.label();\n        step?.items[step.index()] = \"x\";\n        step?.note ??= step.label();\n    }\n\n    public string? redundant(Step? step) => step?.route(step?.label() ?? \"\");\n\n    public void known(Step known)\n    {\n        known?.note ??= known.label();\n        known?.title += known.label();\n        known?.items[known.index()] = \"x\";\n        known?.count++;\n        --known?.count;\n    }\n\n    public string after(Step? step)\n    {\n        step?.route(\"x\");\n        return step.label();\n    }\n\n    public string afterTypeTest(Shape? shape)\n    {\n        shape?.draw(shape is Square ? \"square\" : \"other\");\n        return shape.name();\n    }\n\n    public string afterMatch(Shape? given, bool flag)\n    {\n        let shape = given;\n        shape?.draw(match (flag) { true => (shape = new Square()).name(), default => \"other\" });\n        return shape.name();\n    }\n\n    public string afterOr(Shape? shape, bool a, bool b, bool c, bool d)\n    {\n        shape?.check(a || b || c || d || shape is Square);\n        return shape.name();\n    }\n\n    public string afterLambda(Step? given)\n    {\n        let step = given;\n        step?.run(() => { step = new Step(); });\n        return step.label();\n    }\n\n    public string afterReference(Step? step)\n    {\n        step?.route(Magic.clear(step));\n        return step.label();\n    }\n\n    public string afterProperty(Step? step)\n    {\n        step?.route(step.title);\n        return step.title;\n    }\n\n    public string afterField()\n    {\n        this.current?.route(this.current.title);\n        return this.current.title;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\nimport Lib.Magic;\n\nclass Flow\n{\n    private Step? current = null;\n\n    public void start(Step step) { this.current = step; }\n    public string reset() { this.current = null; return \"\"; }\n\n    public string? call(Step? step) => step?.route(step.label());\n    public string? chain(Step? step) => step?.child.route(step.label());\n    public string? index(Step? step) => step?.items[step.index()];\n    public string? field() => this.current?.route(this.current.label());\n    public string? fieldIndex() => this.current?.items[this.current.index()];\n    public string? reread() => this.current?.join(this.reset(), this.current.label());\n    public string? spareChild(Step? step) => step?.spare?.route(step.spare.label());\n    public string? extension(string? title) => title?.dash(title);\n    public void magic(Magic? magic) { magic?.anything(magic.name()); }\n\n    public int? classValue(bool flag)\n    {\n        const type = flag ? typeof(Step) : null;\n        return type?.twice(type.MAX);\n    }\n\n    public void writes(Step? step)\n    {\n        step?.title = step.label();\n        step?.items[step.index()] = \"x\";\n        step?.note ??= step.label();\n    }\n\n    public string? redundant(Step? step) => step?.route(step?.label() ?? \"\");\n\n    public void known(Step known)\n    {\n        known?.note ??= known.label();\n        known?.title += known.label();\n        known?.items[known.index()] = \"x\";\n        known?.count++;\n        --known?.count;\n    }\n\n    public string after(Step? step)\n    {\n        step?.route(\"x\");\n        return step.label();\n    }\n\n    public string afterTypeTest(Shape? shape)\n    {\n        shape?.draw(shape is Square ? \"square\" : \"other\");\n        return shape.name();\n    }\n\n    public string afterMatch(Shape? given, bool flag)\n    {\n        let shape = given;\n        shape?.draw(match (flag) { true => (shape = new Square()).name(), default => \"other\" });\n        return shape.name();\n    }\n\n    public string afterOr(Shape? shape, bool a, bool b, bool c, bool d)\n    {\n        shape?.check(a || b || c || d || shape is Square);\n        return shape.name();\n    }\n\n    public string afterLambda(Step? given)\n    {\n        let step = given;\n        step?.run(() => { step = new Step(); });\n        return step.label();\n    }\n\n    public string afterReference(Step? step)\n    {\n        step?.route(Magic.clear(step));\n        return step.label();\n    }\n\n    public string afterProperty(Step? step)\n    {\n        step?.route(step.title);\n        return step.title;\n    }\n\n    public string afterField()\n    {\n        this.current?.route(this.current.title);\n        return this.current.title;\n    }\n}\n";
     let router = "namespace Demo;\n\nclass Router\n{\n    public string route(string label) => label;\n    public string label() => \"router\";\n}\n";
     let shape = "namespace Demo;\n\npublic abstract class Shape\n{\n    public string draw(string kind) => kind;\n    public string name() => \"shape\";\n    public string check(bool flag) => \"\";\n}\n";
     let square = "namespace Demo;\n\npublic class Square : Shape\n{\n}\n";
@@ -4194,17 +4197,17 @@ fn returning_a_value_that_failed_to_parse_adds_no_issue() {
 /// PHP's `$type::MAX` keeps its meaning.
 #[test]
 fn a_class_value_reflects_and_reaches_no_static() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public const int MAX = 3;\n    private static int count = 0;\n\n    public static string tag() => \"div\";\n\n    public void use(bool flag)\n    {\n        const type = typeof(Report);\n        const max = type.MAX;\n        type.count += 1;\n        type.tag();\n        const maybe = flag ? type : null;\n        maybe?.tag();\n        type.attributes<Report>();\n        Report.count = Report.count + max;\n    }\n\n    public static string made<TItem : Report>() => typeof(TItem).tag();\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public const int MAX = 3;\n    private static int count = 0;\n\n    public static string render() => \"div\";\n\n    public void use(bool flag)\n    {\n        const type = typeof(Report);\n        const max = type.MAX;\n        type.count += 1;\n        type.render();\n        const maybe = flag ? type : null;\n        maybe?.render();\n        type.attributes<Report>();\n        Report.count = Report.count + max;\n    }\n\n    public static string made<TItem : Report>() => typeof(TItem).render();\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public const int MAX = 3;\n\n    public function total(): int\n    {\n        $type = Report::class;\n        return $type::MAX;\n    }\n}\n";
 
     assert_eq!(
-        messages(("src/Demo/Report.sharp", sharp), &[CLASS_MEMBERS]),
+        messages(("src/Demo/Report.sharp", sharp), &[]),
         [
             "A class value reflects, and reads no static. Read `Report.MAX` by its class's name, or through a type parameter.",
             "A class value reflects, and reads no static. Read `Report.count` by its class's name, or through a type parameter.",
-            "A class value reflects, and calls no static. Call `Report.tag` by its class's name, or through a type parameter.",
-            "A class value reflects, and calls no static. Call `Report.tag` by its class's name, or through a type parameter.",
-            "A class value reflects, and calls no static. Call `TItem.tag` by its class's name, or through a type parameter.",
+            "A class value reflects, and calls no static. Call `Report.render` by its class's name, or through a type parameter.",
+            "A class value reflects, and calls no static. Call `Report.render` by its class's name, or through a type parameter.",
+            "A class value reflects, and calls no static. Call `TItem.render` by its class's name, or through a type parameter.",
         ]
     );
     assert_eq!(issues(("src/Demo/Report.php", php), &[]), Vec::<String>::new());
@@ -6408,15 +6411,13 @@ fn a_method_value_passed_to_a_collection_method_types_its_result() {
 /// an `extern namespace` line gives it. Each value has its method's function type without the receiver.
 #[test]
 fn a_method_value_of_a_collection_an_extension_or_a_plain_php_function_has_its_function_type() {
-    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\nimport Vendor.Strings;\n\nclass Report\n{\n    public int run(List<int> numbers, List<int> allowed, Map<string, int> prices, Set<int> seen, List<string> names, string title)\n    {\n        List<int> kept = numbers.filter(allowed.contains);\n        List<string> priced = names.filter(prices.has);\n        List<int> met = numbers.filter(seen.contains);\n        Function<int()> size = allowed.count;\n        Function<string()> tidy = title.trim;\n        Function<string(string)> slug = title.slug;\n        List<string> capitalized = names.map(Strings.capitalize);\n        Function<int(string)> length = Strings.measure;\n        Function<int(int)> wrongList = allowed.contains;\n        Function<int()> wrongExtension = title.trim;\n        Function<string(int)> wrongImported = title.slug;\n        Function<string(string)> wrongFunction = Strings.measure;\n        const trimmed = title.trim;\n        const slugged = title.slug;\n        string wrongCall = slugged(1);\n        return kept.count() + priced.count() + met.count() + size() + Strings.measure(tidy()) + Strings.measure(slug(\"-\")) + capitalized.count() + length(\"x\") + Strings.measure(trimmed()) + Strings.measure(slugged(\"-\")) + Strings.measure(wrongCall);\n    }\n\n    public int more(List<int> numbers, List<string> names, List<int>? maybe, Iterable<int> feed, string title)\n    {\n        Function<int(int)> firstOr = numbers.firstOr;\n        Function<string(string)> wrongFirst = numbers.firstOr;\n        Function<int(int)> same = Strings.same_value;\n        Function<string(int)> wrongSame = Strings.same_value;\n        Function<Iterable<int>(int)> take = feed.take;\n        const maybeHas = maybe.contains;\n        const total = names.total;\n        title.slug = \"x\";\n        const nope = numbers.missing;\n        return firstOr(1) + same(1) + take(1).toList().count();\n    }\n}\n";
-    let text = "namespace Sharp.Text;\n\npublic static class Text\n{\n    extension(string text)\n    {\n        public string trim() => global.trim(text);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\nimport Vendor.Strings;\n\nclass Report\n{\n    public int run(List<int> numbers, List<int> allowed, Map<string, int> prices, Set<int> seen, List<string> names, string title)\n    {\n        List<int> kept = numbers.filter(allowed.contains);\n        List<string> priced = names.filter(prices.has);\n        List<int> met = numbers.filter(seen.contains);\n        Function<int()> size = allowed.count;\n        Function<string()> tidy = title.trim;\n        Function<string(string)> dash = title.dash;\n        List<string> capitalized = names.map(Strings.capitalize);\n        Function<int(string)> length = Strings.measure;\n        Function<int(int)> wrongList = allowed.contains;\n        Function<int()> wrongExtension = title.trim;\n        Function<string(int)> wrongImported = title.dash;\n        Function<string(string)> wrongFunction = Strings.measure;\n        const trimmed = title.trim;\n        const slugged = title.dash;\n        string wrongCall = slugged(1);\n        return kept.count() + priced.count() + met.count() + size() + Strings.measure(tidy()) + Strings.measure(dash(\"-\")) + capitalized.count() + length(\"x\") + Strings.measure(trimmed()) + Strings.measure(slugged(\"-\")) + Strings.measure(wrongCall);\n    }\n\n    public int more(List<int> numbers, List<string> names, List<int>? maybe, Iterable<int> feed, string title)\n    {\n        Function<int(int)> firstOr = numbers.firstOr;\n        Function<string(string)> wrongFirst = numbers.firstOr;\n        Function<int(int)> same = Strings.same_value;\n        Function<string(int)> wrongSame = Strings.same_value;\n        Function<Iterable<int>(int)> take = feed.take;\n        const maybeHas = maybe.contains;\n        const total = names.total;\n        title.dash = \"x\";\n        const nope = numbers.missing;\n        return firstOr(1) + same(1) + take(1).toList().count();\n    }\n}\n";
     let rows = "namespace Demo;\n\npublic static class Rows\n{\n    extension<T>(List<T> items)\n    {\n        public T firstOr(T fallback) => items.count() > 0 ? items[0] : fallback;\n    }\n\n    extension<T : Order>(List<T> orders)\n    {\n        public int total() => orders.count();\n    }\n}\n";
     let same = "<?php\n\n/**\n * @template T\n *\n * @param T $value\n *\n * @return T\n */\nfunction same_value(mixed $value): mixed\n{\n    return $value;\n}\n";
     let strings = "<?php\n\nnamespace Vendor\\Strings;\n\nfunction capitalize(string $text): string\n{\n    return ucfirst($text);\n}\n\nfunction measure(string $text): int\n{\n    return strlen($text);\n}\n";
     let buffer = "<?php\n\nnamespace Vendor\\Strings;\n\nfinal class Buffer\n{\n}\n";
     let extensions = [
         ("src/App/Shared/Text/TextExtensions.sharp", TEXT_EXTENSIONS),
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Text.sharp", text),
         ("src/Demo/Rows.sharp", rows),
         ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
         ("src/Vendor/Strings/same.php", same),
@@ -6449,7 +6450,7 @@ fn a_method_value_of_a_collection_an_extension_or_a_plain_php_function_has_its_f
     assert_eq!(messages[8], "`string` is outside `T`'s bound `Order`, so `List<string>` has no `total`.");
     assert_eq!(
         messages[9],
-        "`slug` is a method an extension adds: it is called or read as a function value, never written."
+        "`dash` is a method an extension adds: it is called or read as a function value, never written."
     );
 }
 
@@ -8901,13 +8902,13 @@ fn php_calls_a_named_constructor_as_the_static_method_it_runs_as() {
 }
 
 /// The extensions of spec section 26, as `TextExtensions` declares them.
-const TEXT_EXTENSIONS: &str = "namespace App.Shared.Text;\n\npublic static class TextExtensions\n{\n    extension(string value)\n    {\n        public string slug(string separator) => value + separator;\n        public bool isBlank => value == \"\";\n    }\n}\n";
+const TEXT_EXTENSIONS: &str = "namespace App.Shared.Text;\n\npublic static class TextExtensions\n{\n    extension(string value)\n    {\n        public string dash(string separator) => value + separator;\n        public bool isBlank => value == \"\";\n    }\n}\n";
 
 /// Spec section 26: an extension member runs as a public static method of its static class that takes the receiver
 /// first, a computed property as one that takes only the receiver, so PHP calls each as that method.
 #[test]
 fn php_calls_an_extension_member_as_the_static_method_it_runs_as() {
-    let caller = "<?php\n\nnamespace App;\n\nuse App\\Shared\\Text\\TextExtensions;\n\nfunction run(): string\n{\n    return TextExtensions::slug('Spring Sale', '-') . TextExtensions::slug('Sale') . (TextExtensions::isBlank('') ? 'blank' : '');\n}\n";
+    let caller = "<?php\n\nnamespace App;\n\nuse App\\Shared\\Text\\TextExtensions;\n\nfunction run(): string\n{\n    return TextExtensions::dash('Spring Sale', '-') . TextExtensions::dash('Sale') . (TextExtensions::isBlank('') ? 'blank' : '');\n}\n";
 
     assert_eq!(
         issues(("src/App/run.php", caller), &[("src/App/Shared/Text/TextExtensions.sharp", TEXT_EXTENSIONS)]),
@@ -8920,18 +8921,18 @@ fn php_calls_an_extension_member_as_the_static_method_it_runs_as() {
 /// function value, spec section 14.3, and a computed property is read, never written.
 #[test]
 fn an_imported_extension_is_a_member_of_its_receiver() {
-    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\n\npublic class Catalog\n{\n    public string handle(string title) => title.slug(\"-\");\n    public bool empty(string title) => title.isBlank;\n    public int count(string title) => title.slug(\"-\");\n    public string wrong(string title) => title.slug(1);\n    public bool none(string title) => title.isBlank(\"-\");\n    public string bare(string title) => title.slug;\n    public void write(string title)\n    {\n        title.isBlank = true;\n    }\n    public string few(string title) => title.slug();\n}\n";
+    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\n\npublic class Catalog\n{\n    public string handle(string title) => title.dash(\"-\");\n    public bool empty(string title) => title.isBlank;\n    public int count(string title) => title.dash(\"-\");\n    public string wrong(string title) => title.dash(1);\n    public bool none(string title) => title.isBlank(\"-\");\n    public string bare(string title) => title.dash;\n    public void write(string title)\n    {\n        title.isBlank = true;\n    }\n    public string few(string title) => title.dash();\n}\n";
 
     assert_messages(
         ("src/Demo/Catalog.sharp", sharp),
         &[("src/App/Shared/Text/TextExtensions.sharp", TEXT_EXTENSIONS)],
         &[
             "9:39 invalid-return-statement: Invalid return type for method `Catalog.count`: expected `int`, but found `string`.",
-            "10:53 invalid-argument: Invalid argument type for argument #1 of `string.slug`: expected `string`, but found `int`.",
+            "10:53 invalid-argument: Invalid argument type for argument #1 of `string.dash`: expected `string`, but found `int`.",
             "11:45 non-existent-method: `isBlank` is a computed property of `string`, not a method: read it without `(…)`.",
             "12:41 invalid-return-statement: Invalid return type for method `Catalog.bare`: expected `string`, but found `Function<string(string)>`.",
             "15:15 invalid-property-write: `isBlank` is a computed property an extension adds: it is read, never written.",
-            "17:40 too-few-arguments: Too few arguments provided for method `string.slug`.",
+            "17:40 too-few-arguments: Too few arguments provided for method `string.dash`.",
         ],
     );
 }
@@ -8940,7 +8941,7 @@ fn an_imported_extension_is_a_member_of_its_receiver() {
 /// so the member's type gains `null`. Plain `.` on a receiver that may be `null` is refused.
 #[test]
 fn a_null_safe_extension_access_skips_a_null_receiver() {
-    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\n\npublic class Catalog\n{\n    public string? handle(string? title) => title?.slug(\"-\");\n    public bool? empty(string? title) => title?.isBlank;\n    public string sure(string? title) => title?.slug(\"-\");\n    public string plain(string? title) => title.slug(\"-\");\n    public bool read(string? title) => title.isBlank;\n    public bool chained(string? title) => title?.slug(\"-\").isBlank;\n}\n";
+    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\n\npublic class Catalog\n{\n    public string? handle(string? title) => title?.dash(\"-\");\n    public bool? empty(string? title) => title?.isBlank;\n    public string sure(string? title) => title?.dash(\"-\");\n    public string plain(string? title) => title.dash(\"-\");\n    public bool read(string? title) => title.isBlank;\n    public bool chained(string? title) => title?.dash(\"-\").isBlank;\n}\n";
 
     assert_messages(
         ("src/Demo/Catalog.sharp", sharp),
@@ -8961,9 +8962,9 @@ fn a_null_safe_extension_access_skips_a_null_receiver() {
 /// which import line to add.
 #[test]
 fn an_extension_applies_where_its_class_is_imported_or_in_its_namespace() {
-    let sharp = "namespace Demo;\n\npublic class Catalog\n{\n    public string handle(string title) => title.slug(\"-\");\n    public bool empty(string title) => title.isBlank;\n}\n";
-    let neighbor = "namespace App.Shared.Text;\n\npublic class Catalog\n{\n    public string handle(string title) => title.slug(\"-\");\n}\n";
-    let own = "namespace App.Shared.Text;\n\npublic static class TextExtensions\n{\n    extension(string value)\n    {\n        public string slug(string separator) => value + separator;\n        public string dashed() => value.slug(\"-\");\n    }\n}\n";
+    let sharp = "namespace Demo;\n\npublic class Catalog\n{\n    public string handle(string title) => title.dash(\"-\");\n    public bool empty(string title) => title.isBlank;\n}\n";
+    let neighbor = "namespace App.Shared.Text;\n\npublic class Catalog\n{\n    public string handle(string title) => title.dash(\"-\");\n}\n";
+    let own = "namespace App.Shared.Text;\n\npublic static class TextExtensions\n{\n    extension(string value)\n    {\n        public string dash(string separator) => value + separator;\n        public string dashed() => value.dash(\"-\");\n    }\n}\n";
 
     assert_messages(("src/App/Shared/Text/TextExtensions.sharp", own), &[], &[]);
 
@@ -8971,7 +8972,7 @@ fn an_extension_applies_where_its_class_is_imported_or_in_its_namespace() {
         ("src/Demo/Catalog.sharp", sharp),
         &[("src/App/Shared/Text/TextExtensions.sharp", TEXT_EXTENSIONS)],
         &[
-            "5:49 non-existent-method: `slug` is an extension this file does not import. Add `import App.Shared.Text.TextExtensions;` to the file.",
+            "5:49 non-existent-method: `dash` is an extension this file does not import. Add `import App.Shared.Text.TextExtensions;` to the file.",
             "6:46 non-existent-property: `isBlank` is an extension this file does not import. Add `import App.Shared.Text.TextExtensions;` to the file.",
         ],
     );
@@ -9039,20 +9040,16 @@ fn an_extension_the_file_imports_or_its_namespace_declares_shadows_a_default_one
 /// writes inside `(…)`, so the receiver, which runs as the first argument, counts none.
 #[test]
 fn an_issue_on_an_extension_call_names_the_member_on_its_type_and_counts_the_arguments_written() {
-    let text = "namespace Sharp.Text;\n\npublic static class Text\n{\n    extension(string text)\n    {\n        public string trim() => global.trim(text);\n\n        public bool contains(string other) => global.str_contains(text, other);\n\n        public string replace(string old, string @new) => global.str_replace(old, @new, text);\n    }\n}\n";
     let rows = "namespace Demo;\n\npublic static class Rows\n{\n    extension<TItem>(List<TItem> items)\n    {\n        public int countFrom(int start) => start + items.count();\n    }\n\n    extension<TItem>(Set<TItem> items)\n    {\n        public int setFrom(int start) => start + items.count();\n    }\n\n    extension<TKey, TValue>(Map<TKey, TValue> entries)\n    {\n        public int mapFrom(int start) => start + entries.count();\n    }\n\n    extension<TItem>(Iterable<TItem> items)\n    {\n        public int lazyFrom(int start) => start;\n    }\n\n    extension(int|string key)\n    {\n        public int keyFrom(int start) => start;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\npublic class Entity\n{\n    public bool held(string name) => name.contains(1);\n    public string swapped(string name) => name.replace(\"a\", 2);\n    public string trimmed(string name) => name.trim(1);\n    public string half(string name) => name.replace(\"a\");\n    public int first(List<int> numbers) => numbers.countFrom(\"a\");\n    public int tagged(Set<int> tags) => tags.setFrom(\"a\");\n    public int stocked(Map<string, int> stock) => stock.mapFrom(\"a\");\n    public int lazy(Iterable<int> items) => items.lazyFrom(\"a\");\n    public int keyed(int key) => key.keyFrom(\"a\");\n}\n";
+    let sharp = "namespace Demo;\n\npublic class Entity\n{\n    public bool held(string name) => name.contains(1);\n    public string swapped(string name) => name.replace(\"a\", 2);\n    public string trimmed(string name) => name.trim(\"a\", 1);\n    public string half(string name) => name.replace(\"a\");\n    public int first(List<int> numbers) => numbers.countFrom(\"a\");\n    public int tagged(Set<int> tags) => tags.setFrom(\"a\");\n    public int stocked(Map<string, int> stock) => stock.mapFrom(\"a\");\n    public int lazy(Iterable<int> items) => items.lazyFrom(\"a\");\n    public int keyed(int key) => key.keyFrom(\"a\");\n}\n";
 
     assert_messages(
         ("src/Demo/Entity.sharp", sharp),
-        &[
-            ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Text.sharp", text),
-            ("src/Demo/Rows.sharp", rows),
-        ],
+        &[("src/Demo/Rows.sharp", rows)],
         &[
             "5:52 invalid-argument: Invalid argument type for argument #1 of `string.contains`: expected `string`, but found `int`.",
             "6:61 invalid-argument: Invalid argument type for argument #2 of `string.replace`: expected `string`, but found `int`.",
-            "7:53 too-many-arguments: Too many arguments provided for method `string.trim`.",
+            "7:58 too-many-arguments: Too many arguments provided for method `string.trim`.",
             "8:40 too-few-arguments: Too few arguments provided for method `string.replace`.",
             "9:62 invalid-argument: Invalid argument type for argument #1 of `List.countFrom`: expected `int`, but found `string`.",
             "10:54 invalid-argument: Invalid argument type for argument #1 of `Set.setFrom`: expected `int`, but found `string`.",
@@ -9732,7 +9729,7 @@ impl MethodReturnTypeProvider for ExtensionArgumentRecorder {
 /// as, as PHP passes it, and the arguments in `(…)` after it. A computed property passes only the receiver.
 #[test]
 fn a_plugin_reads_an_extension_members_receiver_as_its_first_argument() {
-    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\n\npublic class Catalog\n{\n    public string handle(string title) => title.slug(\"-\");\n    public bool empty(string title) => title.isBlank;\n}\n";
+    let sharp = "namespace Demo;\n\nimport App.Shared.Text.TextExtensions;\n\npublic class Catalog\n{\n    public string handle(string title) => title.dash(\"-\");\n    public bool empty(string title) => title.isBlank;\n}\n";
     let recorder = ExtensionArgumentRecorder::default();
     let mut registry = PluginRegistry::default();
     registry.register_method_provider(recorder.clone());
@@ -9754,7 +9751,7 @@ fn a_plugin_reads_an_extension_members_receiver_as_its_first_argument() {
         .iter()
         .map(|(method, [receiver, argument])| format!("{method} {} {}", text(*receiver), text(*argument)))
         .collect();
-    assert_eq!(seen, ["slug title \"-\"", "isBlank title none"]);
+    assert_eq!(seen, ["dash title \"-\"", "isBlank title none"]);
 }
 
 /// Records the type a throw type provider reads for the first argument of each call of `Lib\seal` and of a method of
@@ -18451,25 +18448,15 @@ fn an_override_of_a_method_returning_self_returns_self() {
     assert_eq!(each_file(explained, &sharp, &[]), vec![Vec::<String>::new(); 4]);
 }
 
-/// The standard library's `Sharp.ClassMembers`, which adds `Class`'s one member, `attributes`, to every class value.
-const CLASS_MEMBERS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
-    "namespace Sharp;\n\nimport ReflectionAttribute;\nimport ReflectionClass;\n\npublic static class ClassMembers\n{\n    extension<T>(Class<T> type)\n    {\n        public List<TAttribute> attributes<TAttribute : Object>()\n            => new ReflectionClass(type)\n                .getAttributes(typeof(TAttribute), ReflectionAttribute.IS_INSTANCEOF)\n                .map(attribute => attribute.newInstance());\n    }\n}\n",
-);
-
 /// Spec section 25: `Class`'s members take any class value, so `attributes<Provides>()` on each interface
 /// `Class.of(service).interfaces()` gives, a `Class<Any?>`, reads its attributes as it does on a `Class<Object>`.
 #[test]
 fn a_class_value_of_any_type_reads_its_attributes() {
-    let class_members = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
-        "namespace Sharp;\n\nimport ReflectionAttribute;\nimport ReflectionClass;\n\npublic static class ClassMembers\n{\n    extension<T>(Class<T> type)\n    {\n        public List<Class<Any?>> interfaces() => [];\n\n        public List<TAttribute> attributes<TAttribute : Object>()\n            => new ReflectionClass(type)\n                .getAttributes(typeof(TAttribute), ReflectionAttribute.IS_INSTANCEOF)\n                .map(attribute => attribute.newInstance());\n    }\n}\n",
-    );
     let provides =
         ("src/App/Provides.sharp", "namespace App;\n\nimport Attribute;\n\n[Attribute]\npublic class Provides\n{\n}\n");
     let registry = "namespace App;\n\npublic class Registry\n{\n    public int provided(Object service)\n    {\n        let count = 0;\n        for (const contract of Class.of(service).interfaces()) {\n            count = count + contract.attributes<Provides>().count();\n        }\n        return count;\n    }\n\n    public int declared(Class<Object> contract) => contract.attributes<Provides>().count();\n}\n";
 
-    assert_eq!(issues(("src/App/Registry.sharp", registry), &[provides, class_members]), Vec::<String>::new());
+    assert_eq!(issues(("src/App/Registry.sharp", registry), &[provides]), Vec::<String>::new());
 }
 
 /// The class files the `Equatable` tests share: a `DatabaseEntity` that declares `operator ==`, a `Cart` that declares
@@ -19543,12 +19530,12 @@ fn a_module_is_no_class_so_no_code_creates_or_extends_it() {
     for (code, message, issue) in [
         (
             "namespace App.Shop;\n\npublic class Page\n{\n    public void open() => new Module();\n}\n",
-            "`Module` is its namespace's module, not a class: it has no instances.",
+            "`App.Shop.Module` is its namespace's module, not a class: it has no instances.",
             "5:31 abstract-instantiation",
         ),
         (
             "namespace App.Shop;\n\npublic class Page : Module\n{\n}\n",
-            "`Module` is its namespace's module, not a class: no class can extend it.",
+            "`App.Shop.Module` is its namespace's module, not a class: no class can extend it.",
             "3:21 extend-final-class",
         ),
     ] {
@@ -19588,7 +19575,7 @@ fn only_the_module_of_module_sharp_is_analyzed_and_a_class_holding_its_name_make
     assert_eq!(issues(("app/Shop/Checkout.sharp", code), &[]), ["3:1 semantics"]);
     assert_eq!(
         messages(("app/Shop/Module.sharp", code), &[class]),
-        ["Module `Module` is already defined in `app/Shop/Module.php`."]
+        ["Module `App.Shop.Module` is already defined in `app/Shop/Module.php`."]
     );
 }
 
@@ -20011,13 +19998,13 @@ fn a_misplaced_or_repeated_attribute_is_named_as_sharp_writes_it() {
 /// upstream's wording.
 #[test]
 fn a_class_that_is_no_attribute_class_names_what_to_attach() {
-    let field = "namespace Demo;\n\npublic class Field\n{\n}\n";
+    let marker = "namespace Demo;\n\npublic class Marker\n{\n}\n";
     let stamp = "<?php\n\nnamespace Lib;\n\nfinal class Stamp\n{\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Stamp;\n\n[Field]\npublic class Report\n{\n    [Stamp]\n    private int count = 0;\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Stamp;\n\n[Marker]\npublic class Report\n{\n    [Stamp]\n    private int count = 0;\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\n#[\\Lib\\Stamp]\nclass Report\n{\n}\n";
 
     let attribute_issues = |analyzed| -> Vec<String> {
-        worded(analyzed, &[("src/Demo/Field.sharp", field), ("src/Lib/Stamp.php", stamp)])
+        worded(analyzed, &[("src/Demo/Marker.sharp", marker), ("src/Lib/Stamp.php", stamp)])
             .into_iter()
             .filter(|line| line.contains(" class-not-marked-as-attribute"))
             .collect()
@@ -20026,7 +20013,7 @@ fn a_class_that_is_no_attribute_class_names_what_to_attach() {
     assert_eq!(
         attribute_issues(("src/Demo/Report.sharp", sharp)),
         [
-            "5:2 class-not-marked-as-attribute `Field` is no attribute class: mark it `[Attribute]`. | Attached here. | `Field` is declared here.",
+            "5:2 class-not-marked-as-attribute `Marker` is no attribute class: mark it `[Attribute]`. | Attached here. | `Marker` is declared here.",
             "8:6 class-not-marked-as-attribute `Stamp` is no attribute class: attach an attribute class instead. | Attached here. | `Stamp` is declared here.",
         ]
     );
@@ -20765,10 +20752,18 @@ fn an_extern_namespace_line_gives_its_namespace_to_the_root_names_of_its_folder(
     );
 }
 
-/// Analyzes every file of `files` against the codebase they declare together with the effect classes, and returns the
+/// Analyzes every file of `files` against the codebase they declare together with the standard library, and returns the
 /// codebase and the effect summaries of every body `files` declare.
 fn summarized(files: &[(&'static str, &'static str)]) -> (CodebaseMetadata, Vec<EffectSummary>) {
-    let Prelude { mut database, mut metadata, mut symbol_references } = PACKAGE_LIBRARY.clone();
+    summarized_beside(&PACKAGE_LIBRARY, files)
+}
+
+/// [`summarized`], beside the `library` prelude in place of the whole standard library.
+fn summarized_beside(
+    library: &Prelude,
+    files: &[(&'static str, &'static str)],
+) -> (CodebaseMetadata, Vec<EffectSummary>) {
+    let Prelude { mut database, mut metadata, mut symbol_references } = library.clone();
     let file_ids: Vec<_> = files.iter().map(|(name, code)| database.add(fixture_file(name, code))).collect();
 
     let arena = LocalArena::new();
@@ -20791,7 +20786,12 @@ fn summarized(files: &[(&'static str, &'static str)]) -> (CodebaseMetadata, Vec<
 /// Every issue of the effect rules over `files`, as `file:line:column code: message`, then ` Help: ` and its help when
 /// it has one.
 fn effect_issues(files: &[(&'static str, &'static str)]) -> Vec<String> {
-    let (codebase, summaries) = summarized(files);
+    effect_issues_beside(&PACKAGE_LIBRARY, files)
+}
+
+/// [`effect_issues`], beside the `library` prelude in place of the whole standard library.
+fn effect_issues_beside(library: &Prelude, files: &[(&'static str, &'static str)]) -> Vec<String> {
+    let (codebase, summaries) = summarized_beside(library, files);
     let issues = Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>()).issues(&codebase);
     assert_speaks_sharp(files.iter().map(|(name, _)| *name), issues.iter());
 
@@ -22241,11 +22241,13 @@ fn creating_a_built_in_exception_is_pure() {
         "namespace Sharp.System;\n\nimport Random.RandomException;\n\npublic class Seeds\n{\n    public int seeded(int seed) => seed > 0 ? seed : throw new RandomException(\"no seed\");\n\n    law seededOfOne(Seeds seeds) => seeds.seeded(1) == 1;\n}\n",
     );
 
-    assert_eq!(issues(gauge, &[BUILTINS]), Vec::<String>::new());
-    assert_eq!(issues(seeds, &[BUILTINS]), Vec::<String>::new());
-    assert_eq!(effect_issues(&[gauge, seeds, BUILTINS]), Vec::<String>::new());
+    assert_eq!(issues(gauge, &[]), Vec::<String>::new());
+    assert_eq!(issues(seeds, &[]), Vec::<String>::new());
+    assert_eq!(effect_issues(&[gauge, seeds]), Vec::<String>::new());
+    let undeclared: Vec<(&str, &str)> =
+        EFFECT_CLASSES.iter().filter(|(path, _)| !path.ends_with("/Internal/Builtins.sharp")).copied().collect();
     assert_eq!(
-        effect_issues(&[gauge, seeds]),
+        effect_issues_beside(&package_library(&undeclared), &[gauge, seeds]),
         [
             "app/Shop/Gauge.sharp:5:82 missing-extern: `ValueError` has no `extern` line. Help: Declare it in a .sharp file, such as `extern ValueError uses any;`, and name its effects in place of `any` when you know them.",
             "app/Shop/Gauge.sharp:7:62 missing-extern: `JsonException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern JsonException uses any;`, and name its effects in place of `any` when you know them.",
@@ -25901,8 +25903,8 @@ fn an_event_or_a_class_gives_every_property_its_interfaces_state() {
         "<?php\n\nnamespace App\\Shop;\n\ninterface Named\n{\n    public int|string $id { get; set; }\n}\n",
     );
     let settable = (
-        "app/Shop/Tag.sharp",
-        "namespace App.Shop;\n\npublic class Tag : Named\n{\n    public int id { get; set; } = 0;\n}\n",
+        "app/Shop/Label.sharp",
+        "namespace App.Shop;\n\npublic class Label : Named\n{\n    public int id { get; set; } = 0;\n}\n",
     );
     let given = [
         ("app/Shop/Moved.sharp", "namespace App.Shop;\n\npublic event Moved(int id, int orderId) : OrderEvent;\n"),
@@ -26023,7 +26025,7 @@ fn an_event_or_a_class_gives_every_property_its_interfaces_state() {
     assert_eq!(
         worded(settable, &[named]),
         [
-            "5:16 incompatible-property-type `Tag` gives `id` as `int`, and `Named` states it as `int|string`. | Given here. | Stated here. | Give `id` the type `int|string`."
+            "5:16 incompatible-property-type `Label` gives `id` as `int`, and `Named` states it as `int|string`. | Given here. | Stated here. | Give `id` the type `int|string`."
         ]
     );
     assert_eq!(each_file(worded, &given, &ORDER_EVENTS), vec![Vec::<String>::new(); 4]);
@@ -26545,42 +26547,42 @@ fn json_encode_refuses_a_type_whose_parse_reads_a_parameter_no_property_holds() 
 #[test]
 fn a_family_refuses_a_variant_without_a_name_a_name_twice_and_a_field_that_reads_its_tag() {
     let family = (
-        "app/Shop/Method.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Tag;\n\n[Tag(\"type\")]\npublic sealed interface Method\n{\n}\n",
+        "app/Shop/Tender.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Tag;\n\n[Tag(\"type\")]\npublic sealed interface Tender\n{\n}\n",
     );
     let card = (
         "app/Shop/Card.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"card\")]\npublic struct Card : Method\n{\n    public Card(public string last4 { get; }) { }\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"card\")]\npublic struct Card : Tender\n{\n    public Card(public string last4 { get; }) { }\n}\n",
     );
     let unnamed = (
         "app/Shop/Cash.sharp",
-        "namespace App.Shop;\n\npublic struct Cash : Method\n{\n    public Cash(public int cents { get; }) { }\n}\n",
+        "namespace App.Shop;\n\npublic struct Cash : Tender\n{\n    public Cash(public int cents { get; }) { }\n}\n",
     );
     let twin = (
         "app/Shop/Debit.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"card\")]\npublic struct Debit : Method\n{\n    public Debit(public string bank { get; }) { }\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"card\")]\npublic struct Debit : Tender\n{\n    public Debit(public string bank { get; }) { }\n}\n",
     );
     let typed = (
         "app/Shop/Wire.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"wire\")]\npublic struct Wire : Method\n{\n    public Wire(public string type { get; }) { }\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"wire\")]\npublic struct Wire : Tender\n{\n    public Wire(public string type { get; }) { }\n}\n",
     );
 
     assert_eq!(
         refusals(unnamed, &[KEY, TAG, family, card]),
         [
-            "3:15 invalid-struct `Cash` is a variant of `Method` and gives no name for it. | Name it with `[Key(\"…\")]`, the name its input holds under the tag's key."
+            "3:15 invalid-struct `Cash` is a variant of `Tender` and gives no name for it. | Name it with `[Key(\"…\")]`, the name its input holds under the tag's key."
         ]
     );
     assert_eq!(
         refusals(twin, &[KEY, TAG, family, card]),
         [
-            "5:2 invalid-struct `Debit` and `Card` are both named `card` in `Method`. | Give `Debit` a name of its own in `[Key(\"…\")]`."
+            "5:2 invalid-struct `Debit` and `Card` are both named `card` in `Tender`. | Give `Debit` a name of its own in `[Key(\"…\")]`."
         ]
     );
     assert_eq!(
         refusals(typed, &[KEY, TAG, family, card]),
         [
-            "8:31 invalid-struct `type` is read twice: by the tag of `Method` and the main constructor parameter `type`. | Give `type` another key with `[Key(\"…\")]`."
+            "8:31 invalid-struct `type` is read twice: by the tag of `Tender` and the main constructor parameter `type`. | Give `type` another key with `[Key(\"…\")]`."
         ]
     );
 }
@@ -26680,10 +26682,8 @@ fn events_on_with_no_type_is_reported_once() {
 /// imports `Sharp.Internal`, the namespace of the engine's functions.
 #[test]
 fn only_the_standard_library_imports_sharp_internal() {
-    let importing = (
-        "app/Shop/Shortcut.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Internal;\n\nextern Internal.listen uses Events;\n\npublic class Shortcut\n{\n}\n",
-    );
+    let importing =
+        ("app/Shop/Shortcut.sharp", "namespace App.Shop;\n\nimport Sharp.Internal;\n\npublic class Shortcut\n{\n}\n");
 
     assert_eq!(
         worded(importing, &[]),
@@ -26761,7 +26761,7 @@ fn two_module_files_of_one_namespace_that_bind_one_service_are_refused() {
         refusals(lib, &with(&[shop])),
         [
             refused("app/Shop/Module.sharp"),
-            "7:1 duplicate-definition Module `Module` is already defined in `app/Shop/Module.sharp`. | Consider using namespaces to avoid naming conflicts, or remove one of the duplicate definitions.".to_owned(),
+            "7:1 duplicate-definition Module `App.Shop.Module` is already defined in `app/Shop/Module.sharp`. | Consider using namespaces to avoid naming conflicts, or remove one of the duplicate definitions.".to_owned(),
         ]
     );
     assert_eq!(refusals(shop, &with(&[targeted])), Vec::<String>::new());

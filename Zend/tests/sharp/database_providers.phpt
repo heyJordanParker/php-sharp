@@ -26,9 +26,7 @@ function watching(string $name, string $uses): void
             }
             SHARP,
     ];
-    foreach (LIBRARY_MODULE as $class) {
-        $files["$library/library/Sharp/$class.sharp"] = file_get_contents(__DIR__ . "/../../../sharp/composer/library/Sharp/$class.sharp");
-    }
+    $files += library_sources($library);
     try {
         remove_project(compile_project($name, $files));
         echo "$uses: compiled\n";

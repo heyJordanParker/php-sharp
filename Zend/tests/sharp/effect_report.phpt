@@ -90,9 +90,7 @@ $files = [
         echo $formatter->format(new App\Demo\Caller()), "\n";
         PHP,
 ];
-foreach (LIBRARY_MODULE as $class) {
-    $files["$library/library/Sharp/$class.sharp"] = file_get_contents(__DIR__ . "/../../../sharp/composer/library/Sharp/$class.sharp");
-}
+$files += library_sources($library);
 $root = compile_project('effect-report', $files);
 
 $php = escapeshellarg(getenv('TEST_PHP_EXECUTABLE'));

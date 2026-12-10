@@ -14,26 +14,18 @@ $folder = sys_get_temp_dir() . '/sharp-effect-classes-preload-' . getmypid();
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-// The standard library's effects, the class a module binds each to and its fake, the types their members take and
-// return, `Bytes` among them, the members of `string`, whose `split` `SystemHttp` runs, of a `List`, whose `map`
-// `SystemMail` runs, of a `Map` and a `Set`, and of a plain PHP date, whose `toInstant` `SystemClock` runs. Each effect
-// comes before the classes that extend it.
-// A test requires this file, and a test that preloads it finds the classes already declared, so it skips the requires.
+// Every class of the standard library, loaded by its name through the library's autoload.php, which loads each class
+// after the classes it extends.
+// A test requires this file, and a test that preloads it finds the classes already declared, so it skips the loads.
 if (!class_exists(Sharp\Time\Clock::class, false)) {
-    foreach ([
-        'Error', 'Result', 'ParseError', 'Int', 'ByteOrder', 'Bytes', 'Time/Duration', 'Time/Instant', 'Interop/PhpDates', 'Net/Url', 'Net/HttpMethod', 'Net/HttpRequest', 'Net/HttpResponse', 'Encoding/Json',
-        'Net/MailAddress', 'Net/MailMessage', 'System/ProcessResult', 'System/Environment', 'Time/Clock', 'Random',
-        'IO/Console', 'System/Process', 'System/ExitCode', 'System/ChildProcess', 'IO/Files', 'Text/StringMembers', 'Net/Http', 'Data/Cache', 'Net/Mail',
-        'Net/IpFamily', 'Net/IpAddress', 'Net/Dns', 'Interop/Superglobal', 'Interop/PhpGlobals', 'Data/Database', 'Data/Notification', 'Data/PostgresDatabase',
-        'Data/DatabaseConnection', 'ListMembers', 'MapMembers', 'SetMembers',
-        'System/SystemEnvironment', 'Time/SystemClock', 'SystemRandom', 'IO/SystemConsole', 'System/SystemProcess', 'IO/SystemFiles',
-        'Net/SystemHttp', 'Net/SystemMail', 'Net/SystemDns', 'Interop/SystemPhpGlobals', 'Data/SystemPostgresDatabase',
-        'Data/SystemMySqlDatabase', 'Data/SystemSqliteDatabase', 'Data/SystemCache',
-        'Testing/FakeEnvironment', 'Testing/FakeClock', 'Testing/FakeRandom', 'Testing/FakeConsole', 'Testing/FakeProcess',
-        'Testing/FakeFiles', 'Testing/FakeHttp', 'Testing/FakeMail', 'Testing/FakeDns', 'Testing/FakePhpGlobals',
-        'Testing/FakeAnswers', 'Testing/FakeDatabase', 'Testing/FakePostgresDatabase', 'Testing/FakeCache',
-    ] as $class) {
-        require TESTS . "/vendor/heyjordanparker/php-sharp-composer/library/Sharp/$class.sharp";
+    require TESTS . '/vendor/composer/ClassLoader.php';
+    $package = TESTS . '/vendor/heyjordanparker/php-sharp-composer';
+    $loader = new Composer\Autoload\ClassLoader(TESTS . '/vendor');
+    $loader->setPsr4('Sharp\\', "$package/library/Sharp");
+    $loader->register();
+    require "$package/autoload.php";
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/library/Sharp", FilesystemIterator::SKIP_DOTS)) as $file) {
+        class_exists('Sharp\\' . strtr(substr($file->getPathname(), strlen("$package/library/Sharp/"), -strlen('.sharp')), '/', '\\'));
     }
 }
 SCRIPT);

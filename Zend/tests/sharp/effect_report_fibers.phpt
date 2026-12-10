@@ -58,9 +58,7 @@ $files = [
         (new Acme\Jobs\Job())->run();
         PHP,
 ];
-foreach (LIBRARY_MODULE as $class) {
-    $files["$library/library/Sharp/$class.sharp"] = file_get_contents(__DIR__ . "/../../../sharp/composer/library/Sharp/$class.sharp");
-}
+$files += library_sources($library);
 $root = compile_project('effect-report-fibers', $files);
 
 $report = "$root/effects.json";

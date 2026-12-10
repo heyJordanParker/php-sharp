@@ -293,10 +293,10 @@ const WORDS: (&str, &str) = (
     "<?php final class Words { public static function of(int $number): string { return strval($number); } public static function trim(string $text): string { return trim($text); } public static function upper(string $text): string { return strtoupper($text); } public static function distance(string $from, string $to): int { return levenshtein($from, $to); } }",
 );
 
-/// `Sharp\Text` at the standard library's path, with methods each inlining rule takes or leaves.
-const TEXT: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp",
-    "namespace Sharp;\n\npublic class Text\n{\n    public static string capitalized(string text) => global.ucfirst(text);\n\n    public static string padded(string text, int width = 8) => global.str_pad(global.trim(text), width);\n\n    public static string twice(string text) => global.str_repeat(text, global.strlen(text));\n\n    public static string trimmed(string text)\n    {\n        const trimmed = global.trim(text);\n        return trimmed;\n    }\n\n    public static Text make() => new Text();\n\n    public string label() => \"text\";\n\n    public string wrapped(string format) => global.sprintf(format, this.label());\n\n    public string secret(string text) => this.hidden(text);\n\n    private string hidden(string text) => global.lcfirst(text);\n\n    public static string quiet(string text) => Text.muted(text);\n\n    protected static string muted(string text) => global.lcfirst(text);\n\n    public virtual string echoed(string text) => this.wrapped(text);\n\n    public static string again(string text) => Self.capitalized(text);\n}\n",
+/// `Sharp\Wording` at the standard library's path, with methods each inlining rule takes or leaves.
+const WORDING: (&str, &str) = (
+    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Wording.sharp",
+    "namespace Sharp;\n\npublic class Wording\n{\n    public static string capitalized(string text) => global.ucfirst(text);\n\n    public static string padded(string text, int width = 8) => global.str_pad(global.trim(text), width);\n\n    public static string twice(string text) => global.str_repeat(text, global.strlen(text));\n\n    public static string trimmed(string text)\n    {\n        const trimmed = global.trim(text);\n        return trimmed;\n    }\n\n    public static Wording make() => new Wording();\n\n    public string label() => \"text\";\n\n    public string wrapped(string format) => global.sprintf(format, this.label());\n\n    public string secret(string text) => this.hidden(text);\n\n    private string hidden(string text) => global.lcfirst(text);\n\n    public static string quiet(string text) => Wording.muted(text);\n\n    protected static string muted(string text) => global.lcfirst(text);\n\n    public virtual string echoed(string text) => this.wrapped(text);\n\n    public static string again(string text) => Self.capitalized(text);\n}\n",
 );
 
 /// The standard library's `Behavior<T>`, which a property behavior implements.
@@ -327,13 +327,13 @@ const LOUD_EXTERNS: (&str, &str) =
     ("src/Lib/Externs.sharp", "namespace Lib;\n\nextern namespace Lib for capitalize;\n");
 
 /// The statements of `run`, declared with `signature` and holding `statements` in a class that imports `Sharp.Text`
-/// and `Lib.Loud`, lowered with the inline forms of `TEXT`.
+/// and `Lib.Loud`, lowered with the inline forms of `WORDING`.
 fn inlined_body(signature: &str, statements: &str) -> String {
     let code = format!(
-        "namespace App.Tenant;\n\nimport Lib.Loud;\nimport Sharp.Text;\n\nclass Report\n{{\n    public {signature}\n    {{\n{statements}    }}\n}}\n"
+        "namespace App.Tenant;\n\nimport Lib.Loud;\nimport Sharp.Wording;\n\nclass Report\n{{\n    public {signature}\n    {{\n{statements}    }}\n}}\n"
     );
 
-    Lowered::inlining(&code, &[LOUD, LOUD_HELPERS, LOUD_EXTERNS], &[TEXT]).body()
+    Lowered::inlining(&code, &[LOUD, LOUD_HELPERS, LOUD_EXTERNS], &[WORDING]).body()
 }
 
 /// A standard library class whose `swapped` compares a parameter a call passes with a literal, as
@@ -989,7 +989,7 @@ fn a_constructor_parameter_whose_php_type_drops_its_service_names_the_service() 
 /// <?php
 /// declare(strict_types=1);
 /// namespace App\Tenant;
-/// use Sharp\Text\Regex as Rx;
+/// use Lib\Pattern as Rx;
 /// class Report
 /// {
 ///     public function run(string $text): bool
@@ -999,21 +999,21 @@ fn a_constructor_parameter_whose_php_type_drops_its_service_names_the_service() 
 /// }
 /// ```
 ///
-/// php-src parses the `use` into `USE [ZEND_SYMBOL_CLASS]` holding `USE_ELEM`, `ZVAL "Sharp\Text\Regex"` and
+/// php-src parses the `use` into `USE [ZEND_SYMBOL_CLASS]` holding `USE_ELEM`, `ZVAL "Lib\Pattern"` and
 /// `ZVAL "Rx"`, and compiles `Rx` to the class it names. The `use` is not lowered: the call names
-/// `Sharp\Text\Regex` in full, as `Regex.parse(…)` under a plain import does.
+/// `Lib\Pattern` in full, as `Pattern.parse(…)` under a plain import does.
 #[test]
 fn a_call_through_a_renamed_import_lowers_to_the_call_through_the_plain_import() {
     let library = [(
-        "src/Sharp/Text/Regex.php",
-        "<?php namespace Sharp\\Text; final class Regex { public static function parse(string $pattern): self { return new self(); } public function matches(string $text): bool { return true; } }",
+        "src/Lib/Pattern.php",
+        "<?php namespace Lib; final class Pattern { public static function parse(string $pattern): self { return new self(); } public function matches(string $text): bool { return true; } }",
     )];
     let renamed = Lowered::with(
-        "namespace App.Tenant;\n\nimport Sharp.Text.Regex as Rx;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        return Rx.parse(\"/a/\").matches(text);\n    }\n}\n",
+        "namespace App.Tenant;\n\nimport Lib.Pattern as Rx;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        return Rx.parse(\"/a/\").matches(text);\n    }\n}\n",
         &library,
     );
     let plain = Lowered::with(
-        "namespace App.Tenant;\n\nimport Sharp.Text.Regex;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        return Regex.parse(\"/a/\").matches(text);\n    }\n}\n",
+        "namespace App.Tenant;\n\nimport Lib.Pattern;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        return Pattern.parse(\"/a/\").matches(text);\n    }\n}\n",
         &library,
     );
 
@@ -1024,7 +1024,7 @@ fn a_call_through_a_renamed_import_lowers_to_the_call_through_the_plain_import()
               RETURN
                 METHOD_CALL
                   STATIC_CALL
-                    ZVAL "Sharp\\Text\\Regex"
+                    ZVAL "Lib\\Pattern"
                     ZVAL "parse"
                     ARG_LIST
                       ZVAL "/a/"
@@ -11105,14 +11105,14 @@ const MAGIC_ORDER: (&str, &str) = (
 fn a_static_call_beside_a_get_is_the_static_method_a_tag_declares() {
     let order = MAGIC_ORDER.1.replacen("final class", "/** @method static mixed where(int $id) */ final class", 1);
     let tagged = (MAGIC_ORDER.0, order.as_str());
-    let library = "namespace Sharp;\n\nimport Lib.Order;\n\npublic class Text\n{\n    public static Any? found(int id) => Order.where(id);\n}\n";
-    let forms: Vec<String> = common::checked(TEXT.0, library, &[tagged], inline_forms)
+    let library = "namespace Sharp;\n\nimport Lib.Order;\n\npublic class Wording\n{\n    public static Any? found(int id) => Order.where(id);\n}\n";
+    let forms: Vec<String> = common::checked(WORDING.0, library, &[tagged], inline_forms)
         .expect("the library file is checked")
         .into_iter()
         .map(|(name, _)| String::from_utf8_lossy(&name).into_owned())
         .collect();
 
-    assert_eq!(forms, ["Sharp\\Text::found"]);
+    assert_eq!(forms, ["Sharp\\Wording::found"]);
     assert_eq!(
         Lowered::with(
             "namespace App.Tenant;\n\nimport Lib.Order;\n\nclass Report\n{\n    public void run(int extra)\n    {\n        Order.where(extra);\n    }\n}\n",
@@ -18644,7 +18644,10 @@ fn an_inline_form_gives_the_plain_php_call_its_body_makes() {
 /// `again` calls `Self`, which names the caller's class once copied there. `hidden` and `muted` are not public.
 #[test]
 fn a_method_whose_body_is_one_call_reading_each_slot_once_gives_an_inline_form() {
-    assert_eq!(form_names(TEXT), ["Sharp\\Text::capitalized", "Sharp\\Text::padded", "Sharp\\Text::wrapped"]);
+    assert_eq!(
+        form_names(WORDING),
+        ["Sharp\\Wording::capitalized", "Sharp\\Wording::padded", "Sharp\\Wording::wrapped"]
+    );
 }
 
 /// ```php
@@ -18705,7 +18708,7 @@ fn a_method_that_runs_position_current_gives_no_inline_form() {
 #[test]
 fn a_form_that_reads_its_slots_in_order_first_inlines_with_any_arguments() {
     assert_eq!(
-        inlined_body("string run(Text text)", "        return Text.capitalized(text.label());\n"),
+        inlined_body("string run(Wording text)", "        return Wording.capitalized(text.label());\n"),
         indoc! {r#"
             STMT_LIST
               RETURN
@@ -18852,7 +18855,7 @@ fn a_constant_the_caller_passes_keeps_its_short_name_beside_the_forms_full_name(
 #[test]
 fn a_form_that_calls_before_its_last_slot_read_inlines_with_pure_arguments() {
     assert_eq!(
-        inlined_body("string run(string name)", "        return Text.padded(name, 4);\n"),
+        inlined_body("string run(string name)", "        return Wording.padded(name, 4);\n"),
         indoc! {r#"
             STMT_LIST
               RETURN
@@ -18878,7 +18881,7 @@ fn a_form_that_calls_before_its_last_slot_read_inlines_with_pure_arguments() {
 #[test]
 fn a_call_that_leaves_out_a_literal_default_inlines_with_the_default() {
     assert_eq!(
-        inlined_body("string run(string name)", "        return Text.padded(name);\n"),
+        inlined_body("string run(string name)", "        return Wording.padded(name);\n"),
         indoc! {r#"
             STMT_LIST
               RETURN
@@ -18896,7 +18899,7 @@ fn a_call_that_leaves_out_a_literal_default_inlines_with_the_default() {
 }
 
 /// ```php
-/// return \Sharp\Text::padded($name, \count($widths));
+/// return \Sharp\Wording::padded($name, \count($widths));
 /// ```
 ///
 /// Inlined, `trim` would run before `widths.count()`. The call runs it first, so it stays a call.
@@ -18905,13 +18908,13 @@ fn a_form_that_calls_before_its_last_slot_read_keeps_the_call_with_an_impure_arg
     assert_eq!(
         inlined_body(
             "string run(string name, List<int> widths)",
-            "        return Text.padded(name, widths.count());\n"
+            "        return Wording.padded(name, widths.count());\n"
         ),
         indoc! {r#"
             STMT_LIST
               RETURN
                 STATIC_CALL
-                  ZVAL "Sharp\\Text"
+                  ZVAL "Sharp\\Wording"
                   ZVAL "padded"
                   ARG_LIST
                     VAR
@@ -18933,7 +18936,7 @@ fn a_form_that_calls_before_its_last_slot_read_keeps_the_call_with_an_impure_arg
 #[test]
 fn a_form_inlines_an_impure_argument_in_a_slot_it_reads_before_any_call() {
     assert_eq!(
-        inlined_body("string run(Text text)", "        return Text.padded(text.label(), 4);\n"),
+        inlined_body("string run(Wording text)", "        return Wording.padded(text.label(), 4);\n"),
         indoc! {r#"
             STMT_LIST
               RETURN
@@ -18954,17 +18957,17 @@ fn a_form_inlines_an_impure_argument_in_a_slot_it_reads_before_any_call() {
 }
 
 /// ```php
-/// return \sprintf($name, $text->label()) . \Sharp\Text::make()->wrapped($name);
+/// return \sprintf($name, $text->label()) . \Sharp\Wording::make()->wrapped($name);
 /// ```
 ///
 /// `wrapped` reads `format` before its receiver. With a receiver that does nothing when read it inlines, and with
-/// `Text.make()` as its receiver it stays a call, because inlined, `make()` would run after `name` is read.
+/// `Wording.make()` as its receiver it stays a call, because inlined, `make()` would run after `name` is read.
 #[test]
 fn a_form_that_reads_its_slots_out_of_order_keeps_the_call_with_an_impure_receiver() {
     assert_eq!(
         inlined_body(
-            "string run(Text text, string name)",
-            "        return text.wrapped(name) + Text.make().wrapped(name);\n"
+            "string run(Wording text, string name)",
+            "        return text.wrapped(name) + Wording.make().wrapped(name);\n"
         ),
         indoc! {r#"
             STMT_LIST
@@ -18982,7 +18985,7 @@ fn a_form_that_reads_its_slots_out_of_order_keeps_the_call_with_an_impure_receiv
                         ARG_LIST
                   METHOD_CALL
                     STATIC_CALL
-                      ZVAL "Sharp\\Text"
+                      ZVAL "Sharp\\Wording"
                       ZVAL "make"
                       ARG_LIST
                     ZVAL "wrapped"
@@ -19010,19 +19013,19 @@ fn a_call_the_inlining_rule_does_not_take_keeps_its_call() {
     let name = "        VAR\n          ZVAL \"name\"\n";
     let named = "        NAMED_ARG\n          ZVAL \"text\"\n          VAR\n            ZVAL \"name\"\n";
     let cases = [
-        ("Text.capitalized(text: name)", static_call("Sharp\\\\Text", "capitalized", named)),
-        ("Text.twice(name)", static_call("Sharp\\\\Text", "twice", name)),
-        ("Text.trimmed(name)", static_call("Sharp\\\\Text", "trimmed", name)),
+        ("Wording.capitalized(text: name)", static_call("Sharp\\\\Wording", "capitalized", named)),
+        ("Wording.twice(name)", static_call("Sharp\\\\Wording", "twice", name)),
+        ("Wording.trimmed(name)", static_call("Sharp\\\\Wording", "trimmed", name)),
         ("Loud.capitalized(name)", static_call("Lib\\\\Loud", "capitalized", name)),
-        ("Text.quiet(name)", static_call("Sharp\\\\Text", "quiet", name)),
-        ("Text.again(name)", static_call("Sharp\\\\Text", "again", name)),
+        ("Wording.quiet(name)", static_call("Sharp\\\\Wording", "quiet", name)),
+        ("Wording.again(name)", static_call("Sharp\\\\Wording", "again", name)),
         ("text.secret(name)", method_call("secret")),
         ("text.echoed(name)", method_call("echoed")),
     ];
 
     for (call, tree) in cases {
         assert_eq!(
-            inlined_body("string run(Text text, string name)", &format!("        return {call};\n")),
+            inlined_body("string run(Wording text, string name)", &format!("        return {call};\n")),
             tree,
             "{call}"
         );
@@ -19051,11 +19054,11 @@ fn a_call_names_the_lean_function_its_method_is_marked_with() {
 /// The unit names each form it inlines once, with the form's fingerprint, which `Reads::inlined` takes.
 #[test]
 fn the_unit_names_each_form_it_inlines_with_its_fingerprint() {
-    let forms = common::checked(TEXT.0, TEXT.1, &[], inline_forms).expect("the library file is checked");
+    let forms = common::checked(WORDING.0, WORDING.1, &[], inline_forms).expect("the library file is checked");
     let (_, capitalized) =
-        forms.iter().find(|(name, _)| name == b"Sharp\\Text::capitalized").expect("capitalized has a form");
-    let code = "namespace App.Tenant;\n\nimport Sharp.Text;\n\nclass Report\n{\n    public string run(string name) => Text.capitalized(name) + Text.capitalized(name);\n}\n";
-    let lowered = Lowered::inlining(code, &[], &[TEXT]);
+        forms.iter().find(|(name, _)| name == b"Sharp\\Wording::capitalized").expect("capitalized has a form");
+    let code = "namespace App.Tenant;\n\nimport Sharp.Wording;\n\nclass Report\n{\n    public string run(string name) => Wording.capitalized(name) + Wording.capitalized(name);\n}\n";
+    let lowered = Lowered::inlining(code, &[], &[WORDING]);
     let inlined: Vec<(String, u64)> = lowered
         .unit()
         .expect("the source lowers")
@@ -19064,7 +19067,7 @@ fn the_unit_names_each_form_it_inlines_with_its_fingerprint() {
         .map(|read| (String::from_utf8_lossy(read.name.as_bytes()).into_owned(), read.fingerprint))
         .collect();
 
-    assert_eq!(inlined, [("Sharp\\Text::capitalized".to_owned(), capitalized.fingerprint())]);
+    assert_eq!(inlined, [("Sharp\\Wording::capitalized".to_owned(), capitalized.fingerprint())]);
 }
 
 /// The fingerprint `function_type_fingerprint` gives a function type whose effects are `effects`, sorted: the xxh3-64
@@ -19174,8 +19177,8 @@ fn the_fingerprint_of_each_function_type_s_name_is_the_one_its_lowering_gave() {
 /// its own line.
 #[test]
 fn an_inlined_form_runs_on_the_line_of_its_call() {
-    let code = "namespace App.Tenant;\n\nimport Sharp.Text;\n\nclass Report\n{\n    public string run(string name)\n    {\n        return Text.padded(\n            name,\n            4\n        );\n    }\n}\n";
-    let lowered = Lowered::inlining(code, &[], &[TEXT]);
+    let code = "namespace App.Tenant;\n\nimport Sharp.Wording;\n\nclass Report\n{\n    public string run(string name)\n    {\n        return Wording.padded(\n            name,\n            4\n        );\n    }\n}\n";
+    let lowered = Lowered::inlining(code, &[], &[WORDING]);
     let unit = lowered.unit().expect("the source lowers");
     let lines: Vec<(String, u32)> = unit
         .nodes()
@@ -19205,16 +19208,16 @@ fn an_inlined_form_runs_on_the_line_of_its_call() {
 #[test]
 fn a_form_fingerprint_follows_its_body_and_not_its_lines() {
     let fingerprint = |code: &str| {
-        common::checked(TEXT.0, code, &[], inline_forms)
+        common::checked(WORDING.0, code, &[], inline_forms)
             .expect("the library file is checked")
             .into_iter()
-            .find(|(name, _)| name == b"Sharp\\Text::capitalized")
+            .find(|(name, _)| name == b"Sharp\\Wording::capitalized")
             .map(|(_, form)| form.fingerprint())
             .expect("capitalized has a form")
     };
 
-    assert_eq!(fingerprint(&TEXT.1.replacen("{\n", "{\n\n\n", 1)), fingerprint(TEXT.1));
-    assert_ne!(fingerprint(&TEXT.1.replace("ucfirst", "lcfirst")), fingerprint(TEXT.1));
+    assert_eq!(fingerprint(&WORDING.1.replacen("{\n", "{\n\n\n", 1)), fingerprint(WORDING.1));
+    assert_ne!(fingerprint(&WORDING.1.replace("ucfirst", "lcfirst")), fingerprint(WORDING.1));
 }
 
 /// `Money`, which declares `==`, `+`, unary `-` and `<=>` on lines 7, 9, 11 and 13.
@@ -20661,18 +20664,18 @@ fn an_extension_member_passes_a_named_argument_by_its_name() {
 /// `trim` with a method, `strlen` with a computed property and `mb_strtoupper` with a method whose block returns it.
 const TEXT_EXTENSIONS: (&str, &str) = (
     "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/TextExtensions.sharp",
-    "namespace Sharp.Text;\n\npublic static class TextExtensions\n{\n    public const int LIMIT = 80;\n\n    extension(string text)\n    {\n        public string trim() => global.trim(text);\n\n        public int length => global.strlen(text);\n\n        public string uppercase()\n        {\n            return global.mb_strtoupper(text, \"UTF-8\");\n        }\n    }\n}\n",
+    "namespace Sharp.Text;\n\npublic static class TextExtensions\n{\n    public const int LIMIT = 80;\n\n    extension(string text)\n    {\n        public string tidy() => global.trim(text);\n\n        public int length => global.strlen(text);\n\n        public string shout()\n        {\n            return global.mb_strtoupper(text, \"UTF-8\");\n        }\n    }\n}\n",
 );
 
 /// ```php
 /// return trim($name) . strlen(trim($name)) . mb_strtoupper($name, 'UTF-8');
 /// ```
 ///
-/// Spec section 8: a standard library extension member whose body is one call inlines as that call, so `name.trim()`
+/// Spec section 8: a standard library extension member whose body is one call inlines as that call, so `name.tidy()`
 /// runs as `trim($name)`, with no call of the library's method. Every file has the library's extensions.
 #[test]
 fn a_standard_library_extension_member_inlines_as_the_call_its_body_makes() {
-    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public string run(string name)\n    {\n        return name.trim() + (string) name.trim().length + name.uppercase();\n    }\n}\n";
+    let code = "namespace App.Tenant;\n\nclass Report\n{\n    public string run(string name)\n    {\n        return name.tidy() + (string) name.tidy().length + name.shout();\n    }\n}\n";
 
     assert_eq!(
         Lowered::inlining(code, &[], &[TEXT_EXTENSIONS]).body(),
