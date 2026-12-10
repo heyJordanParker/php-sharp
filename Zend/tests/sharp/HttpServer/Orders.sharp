@@ -1,0 +1,12 @@
+namespace Served;
+
+import Sharp.Net.HttpContext;
+
+// A route's handlers in the routed front controller.
+public class Orders
+{
+    public void show(HttpContext context, OrderRoute route)
+    {
+        context.response.write(`order ${route.id}`);
+    }
+}
