@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
+use Mago\Sdk\Analyzer\CallForwardingProvider;
+use Mago\Sdk\Analyzer\CallForwardingProviderContext;
+use Mago\Sdk\Analyzer\ForwardedCall;
 use Mago\Sdk\Analyzer\FunctionReturnTypeProvider;
 use Mago\Sdk\Analyzer\FunctionTarget;
 use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
@@ -17,12 +20,16 @@ use Mago\Sdk\Analyzer\PropertyTypeProvider;
 use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
 use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
 use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\Type\IterableType;
+use Mago\Sdk\Analyzer\Type\ScalarType;
+use Mago\Sdk\Analyzer\Type\ScalarTypeKind;
 use Mago\Sdk\Extension;
 use Mago\Sdk\Worker;
 use RuntimeException;
 
 use function array_map;
 use function dirname;
+use function implode;
 use function file_put_contents;
 use function getenv;
 
@@ -30,6 +37,24 @@ use const FILE_APPEND;
 use const LOCK_EX;
 
 require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
+
+/**
+ * The receiver of a request as the worker reads it: its class and each type argument as the code that wrote it names it.
+ */
+function describe_receiver(Type $receiver): string
+{
+    $atomic = $receiver->atomicTypes[0];
+    if (!$atomic instanceof \Mago\Sdk\Analyzer\Type\NamedObjectType) {
+        return (string) $receiver;
+    }
+
+    $arguments = [];
+    foreach ($atomic->parameters ?? [] as $parameter) {
+        $arguments[] = (string) $parameter;
+    }
+
+    return $atomic->name . ($arguments === [] ? '' : '<' . implode(', ', $arguments) . '>');
+}
 
 final class EchoTypeProvider implements FunctionReturnTypeProvider
 {
@@ -45,6 +70,7 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
             'make_map',
             'make_set',
             'make_bare_map',
+            'make_iterable',
         ]);
     }
 
@@ -71,6 +97,9 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
         }
         if ($kind === 'make_bare_map') {
             return Type::namedObject('Sharp\\Map');
+        }
+        if ($kind === 'make_iterable') {
+            return Type::fromAtomic(new IterableType(Type::mixed(), Type::fromAtomic(new ScalarType(ScalarTypeKind::Scalar)), null));
         }
 
         $argument = $context->invocation->arguments[0]->type ?? throw new RuntimeException(
@@ -117,7 +146,26 @@ final class EchoPropertyProvider implements PropertyTypeProvider
     {
         file_put_contents(
             (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
-            'property ' . $context->access->class . ' ' . $context->access->receiverType . "\n",
+            'property ' . $context->access->class . ' ' . describe_receiver($context->access->receiverType) . "\n",
+            FILE_APPEND | LOCK_EX,
+        );
+
+        return null;
+    }
+}
+
+final class EchoForwardProvider implements CallForwardingProvider
+{
+    public function getTargets(): array
+    {
+        return [MethodTarget::allMethods('Lib\\Magic')];
+    }
+
+    public function getForwardedCall(CallForwardingProviderContext $context): ?ForwardedCall
+    {
+        file_put_contents(
+            (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+            'forward ' . $context->class . ' ' . ($context->property ? 'property ' : 'call ') . $context->member . ' ' . describe_receiver($context->receiverType) . "\n",
             FILE_APPEND | LOCK_EX,
         );
 
@@ -143,6 +191,7 @@ final class EchoPlugin implements Plugin
         $registry->registerFunctionReturnTypeProvider(new EchoTypeProvider());
         $registry->registerMethodReturnTypeProvider(new EchoMethodProvider());
         $registry->registerPropertyTypeProvider(new EchoPropertyProvider());
+        $registry->registerCallForwardingProvider(new EchoForwardProvider());
     }
 }
 

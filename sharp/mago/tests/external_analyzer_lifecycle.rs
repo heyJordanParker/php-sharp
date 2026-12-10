@@ -885,3 +885,57 @@ fn a_hook_parses_a_text_into_the_source_file_the_analysis_gives_a_loaded_file() 
         ]
     );
 }
+
+/// An analysis that takes in a class's edit tells each extension host, not one, so every worker that looked the class
+/// up starts again before its next request.
+#[test]
+fn an_edit_of_a_class_a_worker_looked_up_starts_the_worker_of_every_host_again() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
+    let worker = repository.join("composer/tests/Sdk/Fixtures/analyzer-class-lookup-worker.php");
+    let logs = ["a", "b"].map(|tag| temporary.path().join(format!("{tag}.txt")));
+    let hosts = ["a", "b"]
+        .iter()
+        .zip(&logs)
+        .map(|(tag, log)| {
+            std::fs::write(log, []).expect("the start log should be written");
+
+            common::host(
+                &worker,
+                DEADLINE,
+                UNREACHED_BACKSTOP,
+                &[("MAGO_HOST_TAG", tag), ("MAGO_INVOCATION_AUDIT_LOG", log.to_str().expect("a UTF-8 path"))],
+            )
+        })
+        .collect::<Vec<_>>();
+    let analyzer = ExternalAnalyzer::initialize(hosts, PHPVersion::PHP85, &[], false)
+        .expect("the extension hosts should initialize");
+    let mut registry = PluginRegistry::with_library_providers();
+    registry.set_external_analyzer(Arc::new(ExternalAnalyzerHandle::ready(analyzer)));
+    let mut database = deadline_database();
+    let mut service = IncrementalAnalysisService::new(
+        database.read_only(),
+        Default::default,
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+    service.analyze().expect("the analysis should succeed");
+    let order = database.add(File::new(
+        Cow::Borrowed(b"src/Order.php"),
+        FileType::Host,
+        None,
+        Cow::Borrowed(b"<?php\n\nfinal class Order {}\n"),
+    ));
+    service.update_database(database.read_only());
+    service.analyze_incremental(Some(&[order])).expect("the analysis of the new file should succeed");
+    let starts = || logs.clone().map(|log| std::fs::read_to_string(log).expect("the start log").lines().count());
+    let before = starts();
+
+    let files = service.reload_classes(&[word(b"app\\order")].into_iter().collect()).expect("the workers reload");
+    service.analyze_incremental(Some(&files)).expect("the analysis after the reload should succeed");
+
+    assert_eq!(starts(), before.map(|count| count + 1));
+}

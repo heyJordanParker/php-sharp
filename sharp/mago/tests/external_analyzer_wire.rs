@@ -525,6 +525,8 @@ function make_text(): mixed {}
 
 function make_texts(): mixed {}
 
+function make_iterable(): mixed {}
+
 function make_same(mixed $value): mixed {}
 
 function probe(): void
@@ -533,6 +535,7 @@ function probe(): void
     echo_type(make_count());
     echo_type(make_text());
     echo_type(make_texts());
+    echo_type(make_iterable());
     echo_type(make_same('hello'));
 }
 ";
@@ -544,7 +547,7 @@ fn an_external_analyzer_reads_each_type_a_worker_returns_as_the_worker_means_it(
 
     assert_eq!(
         observation.audit,
-        ["Demo\\Service", "non-negative-int", "non-empty-string", "list<non-empty-string>", "string('hello')"]
+        ["Demo\\Service", "non-negative-int", "non-empty-string", "list<non-empty-string>", "iterable<mixed, scalar>", "string('hello')"]
     );
 }
 
@@ -560,8 +563,8 @@ fn a_default_plugin_runs_once_disabled_defaults_are_re_enabled_by_the_alias_of_t
     };
 
     assert_eq!(run(&[], true), Vec::<String>::new());
-    assert_eq!(run(&["EXAMPLE"], true).len(), 5);
-    assert_eq!(run(&[], false).len(), 5);
+    assert_eq!(run(&["EXAMPLE"], true).len(), 6);
+    assert_eq!(run(&[], false).len(), 6);
 }
 
 const MODEL: (&str, &str) = (
@@ -663,5 +666,93 @@ fn an_external_analyzer_is_not_sent_a_type_nested_past_the_maximum_depth() {
     assert_eq!(
         run_files(&[("src/Probe.php", &source)], &[], "analyzer-echo-worker.php").map(|o| o.audit),
         Ok(Vec::new())
+    );
+}
+
+const ORDER_SOURCE: (&str, &str) = ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order {}\n");
+
+const CLASS_VALUE_SOURCE: (&str, &str) = (
+    "src/Demo/Probe.sharp",
+    "namespace Demo;\n\nimport Tools;\n\nextern Tools.echo_type uses none;\n\npublic class Probe\n{\n    public static string run(Class<Order> one, Class<int | string> several)\n    {\n        Tools.echo_type(one);\n        Tools.echo_type(several);\n\n        return \"\";\n    }\n}\n",
+);
+
+#[test]
+fn an_external_analyzer_receives_a_class_value_of_one_type_as_that_class_and_of_several_as_a_class_string() {
+    let observation = run_files(
+        &[ECHO_FUNCTION, ECHO_NAMESPACE, ECHO_EXTERNS, ORDER_SOURCE, CLASS_VALUE_SOURCE],
+        &[],
+        "analyzer-echo-worker.php",
+    )
+    .expect("the analysis completes");
+
+    assert_eq!(observation.audit, ["class-string<Demo\\Order>", "class-string<int|string>"], "{:?}", observation.issues);
+}
+
+fn nested_probe(kind: &str, levels: usize) -> String {
+    let (open, close) = match kind {
+        "list" => ("List<".repeat(levels), ">".repeat(levels)),
+        "set" => ("Set<".repeat(levels), ">".repeat(levels)),
+        "key" => ("Map<".repeat(levels), ", int>".repeat(levels)),
+        _ => ("Map<int, ".repeat(levels), ">".repeat(levels)),
+    };
+    let ty = match kind {
+        "key" | "value" => format!("{open}int{close}"),
+        _ => format!("{open}int{close}"),
+    };
+
+    format!(
+        "namespace Demo;\n\nimport Tools;\n\nextern Tools.echo_type uses none;\n\npublic class Probe\n{{\n    public static string run({ty} nested)\n    {{\n        Tools.echo_type(nested);\n\n        return \"\";\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn an_external_analyzer_is_not_sent_a_list_a_map_key_a_map_value_or_a_set_element_nested_past_the_maximum_depth() {
+    let audit = |kind: &str, levels: usize| {
+        let source = nested_probe(kind, levels);
+        let observation = run_files(
+            &[ECHO_FUNCTION, ECHO_NAMESPACE, ECHO_EXTERNS, ("src/Demo/Probe.sharp", &source)],
+            &[],
+            "analyzer-echo-worker.php",
+        )
+        .expect("the analysis completes");
+
+        (observation.audit.len(), observation.issues)
+    };
+
+    for kind in ["list", "set", "key", "value"] {
+        assert_eq!(audit(kind, 3).0, 1, "{kind} nested 3 levels: {:?}", audit(kind, 3).1);
+        assert_eq!(audit(kind, 86).0, 0, "{kind} nested 86 levels");
+    }
+}
+
+#[test]
+fn a_property_or_forwarded_call_provider_receives_a_php_sharp_receiver_with_its_maps_and_a_php_receiver_with_its_arrays() {
+    let library = (
+        "src/Lib/Shelf.php",
+        "<?php\n\nnamespace Lib;\n\n/** @template T */\nclass Shelf\n{\n    /** @var T */\n    public mixed $stock;\n}\n\n/** @template T */\nclass Magic\n{\n    public function __get(string $name): mixed\n    {\n        return null;\n    }\n}\n",
+    );
+    let sharp = (
+        "src/App/Report.sharp",
+        "namespace App;\n\nimport Lib.Shelf;\nimport Lib.Magic;\n\nextern Shelf uses none;\nextern Magic uses none;\n\npublic class Report\n{\n    public static void run(Shelf<Map<string, int>> shelf, Magic<Map<string, int>> magic)\n    {\n        var stock = shelf.stock;\n        var other = magic.anything;\n    }\n}\n",
+    );
+    let php = (
+        "src/Report.php",
+        "<?php\n\ndeclare(strict_types=1);\n\nuse Lib\\Magic;\nuse Lib\\Shelf;\n\n/**\n * @param Shelf<array<string, int>> $shelf\n * @param Magic<array<string, int>> $magic\n */\nfunction report(Shelf $shelf, Magic $magic): void\n{\n    $stock = $shelf->stock;\n    $other = $magic->anything;\n}\n",
+    );
+    let observation = run_files(&[library, sharp, php], &[], "analyzer-echo-worker.php").expect("completes");
+
+    let mut audit = observation.audit;
+    audit.sort();
+
+    assert_eq!(
+        audit,
+        [
+            "forward Lib\\Magic property anything Lib\\Magic<Sharp\\Map>",
+            "forward Lib\\Magic property anything Lib\\Magic<array>",
+            "property Lib\\Shelf Lib\\Shelf<Sharp\\Map>",
+            "property Lib\\Shelf Lib\\Shelf<array>",
+        ],
+        "{:?}",
+        observation.issues
     );
 }
