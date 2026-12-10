@@ -1197,27 +1197,29 @@ messages_to_file() {
 # third-party units that mode's build reads. It takes none of the arguments build-mago passes on to cargo, so every
 # build of one mode installs one package, whatever it passes, as --timings or --quiet: the package holds the mode's
 # whole graph, and a target selection such as --test syntax builds a subset of those units. The package's name
-# holds a hash of what their build reads beside their sources, that command, each workspace manifest, Cargo.lock,
-# rust-toolchain.toml, each cargo configuration file cargo reads from the folder it runs in and from CARGO_HOME, and
-# RUSTFLAGS, and the platform, with the macOS it targets on a Mac and the system it was built on on Linux. A run that
+# holds a hash of what their build reads beside their sources, that command, the workspace's Cargo.toml, which holds the
+# profiles, each third-party package with its version, its source and the features the workspace enables on it, as
+# cargo tree prints them, Cargo.lock, rust-toolchain.toml, each cargo configuration file cargo reads from the folder it
+# runs in and from CARGO_HOME, and RUSTFLAGS, and the platform, with the macOS it targets on a Mac and the system it was built on on Linux. A run that
 # finds no install of it installs it from the prerelease of the same name, and builds the crates alone when no such
 # release exists: a RUSTC_WORKSPACE_WRAPPER refuses each workspace member's compile, and --keep-going builds every unit
 # that needs none of them. The mode's own RUSTC_WORKSPACE_WRAPPER, clippy-driver in tests, applies only to workspace
 # members, so it changes no third-party unit. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the package it
 # built. The package holds the profile folder, which extracts into the target folder, its files keeping the times the
 # build gave them, so cargo finds every third-party unit fresh: a copy whose files were all touched to one time rebuilt
-# 223 of the 391 (#2041).
+# 223 of the 391 (#2041). A member's [lib], [[test]], [[bin]] or [package] table changes none of those units, so it
+# changes no name: 15 of the 21 merges of 7 days that changed a manifest left Cargo.lock as it was, and each built the
+# package again (#1800). A name that stays while a unit changes costs build time alone, since cargo's fingerprints
+# rebuild each stale unit after the package is installed.
 third_party_crates() {
   local profile=$1
   shift
   local -a command=("$@")
   local built="$target/$profile/third-party-crates.built" folder name path recipe target_name built_for
-  local -a manifests=() members=() configs=()
-  local metadata
+  local -a members=() configs=()
+  local metadata packages
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
     --manifest-path "$root/sharp/mago/Cargo.toml")"
-  mapfile -t manifests < <(grep -oE '"manifest_path":"[^"]+"' <<< "$metadata" | sed -E 's/^"manifest_path":"(.*)"$/\1/' \
-    | LC_ALL=C sort)
   mapfile -t members < <(grep -oE '"name":"[^"]+","version"' <<< "$metadata" | sed -E 's/^"name":"([^"]+)".*/\1/')
   folder=$PWD
   while :; do
@@ -1230,10 +1232,16 @@ third_party_crates() {
   for name in config config.toml; do
     [[ -f ${CARGO_HOME:-$HOME/.cargo}/$name ]] && configs+=("${CARGO_HOME:-$HOME/.cargo}/$name")
   done
+  # Every package of the workspace's graph with the features it enables, one line each, less the lines of the members,
+  # which cargo prints with their paths and which hold no third-party unit. A package that cargo prints again below
+  # another is marked (*), and every line is sorted and kept once, so where cargo meets a package first changes nothing.
+  packages="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" tree --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
+    --workspace --target all --edges normal,build,dev --prefix none --format '{p} {f}' | sed -E 's/ \(\*\)$//' \
+    | { grep -vE "^($(IFS='|'; echo "${members[*]}")) v" || true; } | LC_ALL=C sort -u)"
   # Each file goes into the hash under its path in the repository, or as CARGO_HOME's, so every machine hashes one
   # build's inputs alike.
   recipe="$({
-      for path in "${manifests[@]}" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}"; do
+      for path in "$root/sharp/mago/Cargo.toml" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}"; do
         if [[ $path == "${CARGO_HOME:-$HOME/.cargo}"/* ]]; then
           name=CARGO_HOME/${path#"${CARGO_HOME:-$HOME/.cargo}"/}
         else
@@ -1242,6 +1250,7 @@ third_party_crates() {
         printf '%s\n' "$name"
         cat "$path"
       done
+      printf '%s\n' "$packages"
       printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
       printf 'cargo %s\n' "${command[*]}"
     } | shasum -a 256 | cut -c1-12)"
