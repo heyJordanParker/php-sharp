@@ -43,7 +43,7 @@ RUN set -eux; \
 	scripts/dev/genfiles; \
 	rm -rf autom4te.cache; \
 	cd /usr/src; \
-	tar -cJf php.tar.xz --owner=0 --group=0 --numeric-owner --sort=name php
+	XZ_OPT=-0 tar -cJf php.tar.xz --owner=0 --group=0 --numeric-owner --sort=name php
 
 # PHP#: the images' layers go from the ones whose input is fixed across releases to the ones each release's build
 # writes. Docker's default store keys a layer by every layer beneath it, so a version raise downloads every layer above

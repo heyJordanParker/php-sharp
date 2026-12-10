@@ -827,12 +827,8 @@ def report(measured=None, lane_rows=None):
 
 def state(session):
     """The tick's state, which .claude/loop/tick.py prints and .claude/loop/hook.py puts into each tick: the report, then
-    the lanes, the targets and every ACT FIRST line."""
-    try:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
-            bench = fh.read().strip()
-    except OSError as error:
-        bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
+    the lanes, the targets and every ACT FIRST line. How a lane measures speed lives in /implement step 2, so the state
+    holds none of it: its 1,952 characters put the state past hook.py's 9,000 on 12-10 06:3xZ."""
     # Each part waits on GitHub, git, cmod or the disk on its own, so they run at once: one after another they took
     # 44 to 49 s at 16:3xZ on 12-03, past Claude Code's 60 s hook limit under load, and ticks ran with no status (the
     # language owner: "your maintain ticks are timing out. not acceptable."). backlog() and archive_finished() rewrite
@@ -854,7 +850,7 @@ def state(session):
         held = unowned_f.result()
         speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
-        context = f"{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        context = f"{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
