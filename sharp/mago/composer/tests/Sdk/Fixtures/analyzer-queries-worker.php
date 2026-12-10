@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
+use Mago\Sdk\Analyzer\AfterAnalysisContext;
+use Mago\Sdk\Analyzer\AfterAnalysisHook;
 use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
 use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
 use Mago\Sdk\Analyzer\FileAnalysisRequirement;
+use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
 use Mago\Sdk\Analyzer\Metadata\MethodFields;
 use Mago\Sdk\Analyzer\Metadata\MethodMetadataProjection;
 use Mago\Sdk\Analyzer\Plugin;
@@ -18,6 +21,7 @@ use Mago\Sdk\Worker;
 use function array_map;
 use function array_unique;
 use function array_values;
+use function count;
 use function dirname;
 use function explode;
 use function file_put_contents;
@@ -104,9 +108,45 @@ final class QueriesHook implements AfterFileAnalysisHook
             $codebase->constantExists('Lib\LIMIT'),
         ];
 
+        if (getenv('MAGO_QUERIES_EXTRA') === '1') {
+            $attribute = $codebase->getClass('App\Crate')?->attributes[0] ?? null;
+            $argument = $attribute?->arguments[0] ?? null;
+            $answers = ['attribute' => $argument?->value?->value];
+        }
+
         file_put_contents(
             (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
             json_encode($answers) . "\n",
+            FILE_APPEND | LOCK_EX,
+        );
+    }
+}
+
+final class ReferencesHook implements AfterAnalysisHook
+{
+    public function afterAnalysis(AfterAnalysisContext $context): void
+    {
+        $references = $context->analysis->references;
+        $count = static fn(array $found): int => count($found);
+        $answers = [
+            'from sharp' => $count($references->getReferencesFrom(new MemberIdentifier('App\Shelf', 'counts'))),
+            'from sharp in another case' => $count($references->getReferencesFrom(new MemberIdentifier(
+                'APP\SHELF',
+                'COUNTS',
+            ))),
+            'from plain in another case' => $count($references->getReferencesFrom(new MemberIdentifier(
+                'LIB\CALLER',
+                'RUN',
+            ))),
+            'to plain in another case' => $count($references->getReferencesTo(new MemberIdentifier(
+                'lib\sink',
+                'TAKE',
+            ))),
+            'to sharp' => $count($references->getReferencesTo(new MemberIdentifier('App\Shelf', '$stock'))),
+        ];
+        file_put_contents(
+            (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+            'references ' . json_encode($answers) . "\n",
             FILE_APPEND | LOCK_EX,
         );
     }
@@ -122,6 +162,9 @@ final class QueriesPlugin implements Plugin
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook(new QueriesHook());
+        if (getenv('MAGO_QUERIES_REFERENCES') === '1') {
+            $registry->registerAfterAnalysisHook(new ReferencesHook());
+        }
     }
 }
 

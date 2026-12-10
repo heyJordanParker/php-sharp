@@ -4,8 +4,24 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
+use Mago\Sdk\Analyzer\Assertion\TypeAssertion;
+use Mago\Sdk\Analyzer\Assertion\TypeAssertionKind;
+use Mago\Sdk\Analyzer\AssertionProviderContext;
+use Mago\Sdk\Analyzer\CallableSignatureOverride;
+use Mago\Sdk\Analyzer\CallableSignatureProviderContext;
+use Mago\Sdk\Analyzer\CallForwardingProvider;
+use Mago\Sdk\Analyzer\CallForwardingProviderContext;
+use Mago\Sdk\Analyzer\ClassInitializerProvider;
+use Mago\Sdk\Analyzer\ClassInitializerProviderContext;
+use Mago\Sdk\Analyzer\ClassTarget;
+use Mago\Sdk\Analyzer\EffectiveCallableSignature;
+use Mago\Sdk\Analyzer\ForwardedCall;
+use Mago\Sdk\Analyzer\FunctionAssertionProvider;
 use Mago\Sdk\Analyzer\FunctionReturnTypeProvider;
 use Mago\Sdk\Analyzer\FunctionTarget;
+use Mago\Sdk\Analyzer\InitializationContext;
+use Mago\Sdk\Analyzer\InitializationHook;
+use Mago\Sdk\Analyzer\InvocationAssertions;
 use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
 use Mago\Sdk\Analyzer\MethodTarget;
 use Mago\Sdk\Analyzer\Plugin;
@@ -17,6 +33,10 @@ use Mago\Sdk\Analyzer\PropertyTypeProvider;
 use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
 use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
 use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\Type\CallableParameter;
+use Mago\Sdk\Analyzer\Type\IterableType;
+use Mago\Sdk\Analyzer\Type\ScalarType;
+use Mago\Sdk\Analyzer\Type\ScalarTypeKind;
 use Mago\Sdk\Extension;
 use Mago\Sdk\Worker;
 use RuntimeException;
@@ -25,11 +45,30 @@ use function array_map;
 use function dirname;
 use function file_put_contents;
 use function getenv;
+use function implode;
 
 use const FILE_APPEND;
 use const LOCK_EX;
 
 require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
+
+/**
+ * The receiver of a request as the worker reads it: its class and each type argument as the code that wrote it names it.
+ */
+function describe_receiver(Type $receiver): string
+{
+    $atomic = $receiver->atomicTypes[0];
+    if (!$atomic instanceof \Mago\Sdk\Analyzer\Type\NamedObjectType) {
+        return (string) $receiver;
+    }
+
+    $arguments = [];
+    foreach ($atomic->parameters ?? [] as $parameter) {
+        $arguments[] = (string) $parameter;
+    }
+
+    return $atomic->name . ($arguments === [] ? '' : '<' . implode(', ', $arguments) . '>');
+}
 
 final class EchoTypeProvider implements FunctionReturnTypeProvider
 {
@@ -45,6 +84,7 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
             'make_map',
             'make_set',
             'make_bare_map',
+            'make_iterable',
         ]);
     }
 
@@ -72,6 +112,11 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
         if ($kind === 'make_bare_map') {
             return Type::namedObject('Sharp\\Map');
         }
+        if ($kind === 'make_iterable') {
+            return Type::fromAtomic(
+                new IterableType(Type::mixed(), Type::fromAtomic(new ScalarType(ScalarTypeKind::Scalar)), null),
+            );
+        }
 
         $argument = $context->invocation->arguments[0]->type ?? throw new RuntimeException(
             'echo_type received no type.',
@@ -86,11 +131,28 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
     }
 }
 
-final class EchoMethodProvider implements MethodReturnTypeProvider
+final class EchoMethodProvider implements MethodReturnTypeProvider, CallableSignatureOverride
 {
     public function getTargets(): array
     {
-        return [MethodTarget::exact('Lib\\Model', 'find'), MethodTarget::anyClass('get*')];
+        return [
+            MethodTarget::exact('Lib\\Model', 'find'),
+            MethodTarget::exact('Lib\\Model', 'pick'),
+            MethodTarget::anyClass('get*'),
+        ];
+    }
+
+    public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
+    {
+        $receiver = $context->invocation->receiverType;
+        if ($receiver === null || $context->invocation->name !== 'pick') {
+            return null;
+        }
+
+        return new EffectiveCallableSignature([
+            new CallableParameter('$value', $receiver),
+            new CallableParameter('$taker', Type::namedObject('Closure'), closureThisType: $receiver),
+        ]);
     }
 
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
@@ -117,11 +179,81 @@ final class EchoPropertyProvider implements PropertyTypeProvider
     {
         file_put_contents(
             (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
-            'property ' . $context->access->class . ' ' . $context->access->receiverType . "\n",
+            'property '
+            . $context->access->class
+            . ' '
+            . \Mago\Tests\Sdk\Fixtures\describe_receiver($context->access->receiverType)
+            . "\n",
             FILE_APPEND | LOCK_EX,
         );
 
         return null;
+    }
+}
+
+final class EchoForwardProvider implements CallForwardingProvider
+{
+    public function getTargets(): array
+    {
+        return [MethodTarget::allMethods('Lib\\Magic')];
+    }
+
+    public function getForwardedCall(CallForwardingProviderContext $context): ?ForwardedCall
+    {
+        file_put_contents(
+            (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+            'forward '
+            . $context->class
+            . ' '
+            . ($context->property ? 'property ' : 'call ')
+            . $context->member
+            . ' '
+            . \Mago\Tests\Sdk\Fixtures\describe_receiver($context->receiverType)
+            . "\n",
+            FILE_APPEND | LOCK_EX,
+        );
+
+        return null;
+    }
+}
+
+final class EchoAssertionProvider implements FunctionAssertionProvider
+{
+    public function getTargets(): array
+    {
+        return [FunctionTarget::exact('assert_as')];
+    }
+
+    public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
+    {
+        $model = $context->invocation->arguments[1]->type ?? throw new RuntimeException('assert_as received no type.');
+
+        return new InvocationAssertions(assertions: [
+            '$value' => [new TypeAssertion(TypeAssertionKind::IsType, $model)],
+        ]);
+    }
+}
+
+final class EchoClassInitializerProvider implements ClassInitializerProvider
+{
+    public function getTargets(): array
+    {
+        return [ClassTarget::exact('Lib\\Setup')];
+    }
+
+    public function getClassInitializers(ClassInitializerProviderContext $context): array
+    {
+        return getenv('MAGO_ECHO_NO_INITIALIZERS') === '1' ? [] : ['SETUP', 'initialize', 'setUp'];
+    }
+}
+
+final class EchoInitializationHook implements InitializationHook
+{
+    public function initialize(InitializationContext $context): void
+    {
+        if (getenv('MAGO_ECHO_LOG_INITIALIZATION') === '1') {
+            file_put_contents((string) getenv('MAGO_INVOCATION_AUDIT_LOG'), "initialized\n", FILE_APPEND | LOCK_EX);
+        }
     }
 }
 
@@ -143,6 +275,10 @@ final class EchoPlugin implements Plugin
         $registry->registerFunctionReturnTypeProvider(new EchoTypeProvider());
         $registry->registerMethodReturnTypeProvider(new EchoMethodProvider());
         $registry->registerPropertyTypeProvider(new EchoPropertyProvider());
+        $registry->registerCallForwardingProvider(new EchoForwardProvider());
+        $registry->registerFunctionAssertionProvider(new EchoAssertionProvider());
+        $registry->registerClassInitializerProvider(new EchoClassInitializerProvider());
+        $registry->registerInitializationHook(new EchoInitializationHook());
     }
 }
 
