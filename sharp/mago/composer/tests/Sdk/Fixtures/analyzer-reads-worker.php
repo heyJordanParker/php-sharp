@@ -11,6 +11,8 @@ use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
 use Mago\Sdk\Analyzer\Codebase;
 use Mago\Sdk\Analyzer\Metadata\MethodFields;
 use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\TypeComparison;
 use Mago\Sdk\Analyzer\PluginDefinition;
 use Mago\Sdk\Analyzer\PluginRegistry;
 use Mago\Sdk\Extension;
@@ -22,6 +24,7 @@ use function array_map;
 use function array_slice;
 use function dirname;
 use function file_put_contents;
+use function json_encode;
 use function getenv;
 
 use const FILE_APPEND;
@@ -44,6 +47,32 @@ final class OwnerListingHook implements AfterFileAnalysisHook
         if (getenv('MAGO_READS_STALE') === '1') {
             self::$first ??= $codebase;
             $codebase = self::$first;
+        }
+
+        if (getenv('MAGO_READS_COMPARE') === '1') {
+            if ($context->analysis->file === 'src/Probe.php') {
+                $types = $context->types;
+                $results = [
+                    $types->isContainedBy(Type::true(), Type::bool()),
+                    $types->compareMultiple([
+                        TypeComparison::equal(Type::int(), Type::int()),
+                        TypeComparison::containedBy(Type::true(), Type::bool()),
+                        TypeComparison::canBeIdentical(Type::int(), Type::string()),
+                    ]),
+                    $types->isContainedBy(
+                        Type::union(Type::namedObject('Collection', Type::namedObject('Order')), Type::null()),
+                        Type::namedObject('Model'),
+                    ),
+                ];
+                file_put_contents(
+                    (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+                    'compare ' . json_encode($results) . "\n",
+                    FILE_APPEND | LOCK_EX,
+                );
+            }
+            file_put_contents((string) getenv('MAGO_INVOCATION_AUDIT_LOG'), $context->analysis->file . "\n", FILE_APPEND | LOCK_EX);
+
+            return;
         }
 
         $codebase->findMethods(name: getenv('MAGO_READS_STALE') === '1' ? 'm' . ++self::$queries : '*', withAnyAttribute: ['owner'], fields: MethodFields::NAMES);

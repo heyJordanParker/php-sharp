@@ -600,3 +600,58 @@ fn the_reads_of_a_response_cut_short_or_naming_a_file_mago_did_not_analyze_are_r
     assert!(analyze("MAGO_READS_SHORT").is_err());
     assert!(analyze("MAGO_READS_UNKNOWN").is_err());
 }
+
+#[test]
+fn an_edit_of_a_class_a_worker_compared_a_type_of_analyzes_its_file_again() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let audit = temporary.path().join("analyzed.txt");
+    let registry = reads_registry(&audit, &["MAGO_READS_COMPARE"]);
+    let sources = |order: &[(&str, bool)]| {
+        [
+            ("src/Probe.php", "<?php\n".to_owned()),
+            ("src/Order.php", owners_source("Order", order)),
+            ("src/Unrelated.php", owners_source("Unrelated", &[("run", false)])),
+        ]
+    };
+    let mut service = IncrementalAnalysisService::new(
+        owners_database(&sources(&[("total", false)])).read_only(),
+        Default::default,
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+    service.analyze().expect("the first analysis completes");
+    let analyzed = || {
+        let log = std::fs::read_to_string(&audit).expect("the audit log");
+        std::fs::write(&audit, []).expect("the audit log clears");
+
+        log.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let first = analyzed();
+    assert!(first.contains(&"compare [true,[true,true,false],false]".to_owned()), "{first:?}");
+
+    service.update_database(owners_database(&sources(&[("total", false), ("subtotal", false)])).read_only());
+    service.analyze_incremental(Some(&[FileId::new(b"src/Order.php")])).expect("the second analysis completes");
+    let second = analyzed();
+    assert!(second.contains(&"src/Probe.php".to_owned()), "an edit of `Order`, which a comparison named: {second:?}");
+
+    let unrelated = |methods: &[(&str, bool)]| {
+        let mut files = sources(&[("total", false), ("subtotal", false)]);
+        files[2] = ("src/Unrelated.php", owners_source("Unrelated", methods));
+        owners_database(&files).read_only()
+    };
+    service.update_database(unrelated(&[("run", false), ("stop", false)]));
+    service.analyze_incremental(Some(&[FileId::new(b"src/Unrelated.php")])).expect("the third analysis completes");
+    let third = analyzed();
+    assert!(!third.contains(&"src/Probe.php".to_owned()), "an edit of a class no comparison named: {third:?}");
+}
+
+#[test]
+fn an_external_analyzer_is_not_sent_a_type_nested_past_the_maximum_depth() {
+    let nesting = "$v = [$v];\n    ".repeat(300);
+    let source = format!(
+        "<?php\n\ndeclare(strict_types=1);\n\nfunction echo_type(mixed $value): string {{}}\n\nfunction deep(): void\n{{\n    $v = 1;\n    {nesting}echo_type($v);\n}}\n"
+    );
+
+    assert_eq!(run_files(&[("src/Probe.php", &source)], &[], "analyzer-echo-worker.php").map(|o| o.audit), Ok(Vec::new()));
+}
