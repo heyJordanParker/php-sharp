@@ -406,6 +406,13 @@ fn part_name(file_id: FileId) -> Vec<u8> {
     format!("{:016x}", file_id.as_u64()).into_bytes()
 }
 
+/// The file id [`part_name`] wrote into `name`, or none for the name of a part that holds no file.
+fn part_file(name: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(name).ok().filter(|text| text.len() == 16)?;
+
+    u64::from_str_radix(text, 16).ok()
+}
+
 /// What each PHP# call of a file runs, by the call's range, in order of the range, with no spare capacity.
 type CallTargets = Box<[((u32, u32), Box<[CallTarget]>)]>;
 
@@ -1792,12 +1799,14 @@ impl IncrementalAnalysisService {
         }
         let root = batch.write_tree(&tree).map_err(not_stored)?;
         batch.finish().map_err(not_stored)?;
-        let file_parts: HashMap<Vec<u8>, FileId> =
-            owners.iter().map(|(file_id, _)| (part_name(**file_id), **file_id)).collect();
         self.counted().encoded_parts = stored
             .iter()
             .filter(|(.., encoded)| *encoded)
-            .map(|(name, ..)| file_parts.get(name).map_or(Part::Shared, |file_id| Part::File(*file_id)))
+            .map(|(name, ..)| {
+                part_file(name)
+                    .and_then(|named| owners.iter().map(|(file_id, _)| **file_id).find(|id| id.as_u64() == named))
+                    .map_or(Part::Shared, Part::File)
+            })
             .chain([Part::State])
             .chain((!references_held).then_some(Part::References))
             .chain((hosted_bytes > 0).then_some(Part::Hosted))
