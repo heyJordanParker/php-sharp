@@ -980,6 +980,14 @@ def main():
                 if line.startswith(("RETRO, ACT FIRST: the last retro started", "RETRO, ACT FIRST: no retro has run"))]
         if late:
             held = late[0].replace("RETRO, ACT FIRST", "RETRO LATE", 1) + "\n" + held
+        # Nor while the main checkout sits behind origin/master: on 12-10 it was 34 commits behind, so the retro read the
+        # skill #2264 had deleted and `retro-window` printed nothing (retro 12-10 05:1xZ, last retro's finding 6).
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        behind = subprocess.run(["git", "-C", root, "rev-list", "--count", "HEAD..origin/master"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        if behind.isdigit() and int(behind):
+            held = (f"MAIN BEHIND: the checkout at {root} is {behind} commits behind origin/master. Run "
+                    f"`git -C {root} merge --ff-only origin/master`.\n" + held)
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).

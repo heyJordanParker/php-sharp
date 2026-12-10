@@ -126,6 +126,26 @@ class LogFreshness(unittest.TestCase):
                     os.environ["HOME"] = kept
 
 
+class LinuxCriterion(unittest.TestCase):
+    def test_a_build_script_brief_needs_a_criterion_in_the_linux_image(self):
+        # 12-10: #1800's cut 7 passed two Mac clones, and staging failed it on Linux (retro 05:1xZ, finding 3).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        brief = ("## Agent Brief\n\n**Files it changes:**\n- `{file}`: the change\n\n**Acceptance criteria:**\n"
+                 "- [ ] {criterion}\n\n**Out of scope:**\n- nothing\n")
+        for file, criterion, refused in (
+                ("sharp/bin/build-mago", "two Studio clones install the package", True),
+                ("sharp/bin/build-mago", "`sharp/docker/run sharp/bin/build-mago` installs the package", False),
+                ("sharp/bin/builtins", "two Studio clones agree", False)):
+            text = brief.format(file=file, criterion=criterion)
+            try:
+                gate["require_linux_criterion"]("1", text)
+                self.assertFalse(refused, text)
+            except gate["Refused"]:
+                self.assertTrue(refused, text)
+
+
 class ToolNames(unittest.TestCase):
     def test_a_post_names_a_tool_only_as_a_whole_path(self):
         # 12-10: #1801's brief was refused twice for asking a run of sharp/docker/run, since it named
