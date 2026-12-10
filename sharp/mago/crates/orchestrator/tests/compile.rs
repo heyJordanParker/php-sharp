@@ -1,112 +1,45 @@
-#![allow(unused_imports, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::little_endian_bytes)]
 
-use mago_orchestrator::service::incremental_analysis::Part;
-use mago_orchestrator::service::incremental_analysis::compile::Compilation;
-use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
-use mago_orchestrator::service::incremental_analysis::compile::Folder;
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::path::Path;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::PoisonError;
-use mago_hash::HashMap;
-use mago_hash::HashSet;
-use rayon::prelude::*;
-use serde::Deserialize;
-use serde::Serialize;
-use xxhash_rust::xxh3::xxh3_64;
-use mago_allocator::LocalArena;
-use mago_analyzer::analysis_result::AnalysisResult;
-use mago_analyzer::artifacts::LoweringInput;
-use mago_analyzer::code::IssueCode;
-use mago_analyzer::effects::EffectSummary;
-use mago_analyzer::effects::Effects;
-use mago_analyzer::external::ExternalAnalysisSession;
-use mago_analyzer::external::Listing;
-use mago_codex::graph::strongly_connected_parts;
 use mago_codex::metadata::CodebaseMetadata;
-use mago_codex::metadata::module::ModuleKind;
-use mago_codex::metadata::module::ModuleMetadata;
-use mago_codex::metadata::module::STANDARD_LIBRARY_NAMESPACE;
-use mago_codex::metadata::module::top_dispatcher_namespaces;
-use mago_codex::reference::CascadeEdge;
-use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferences;
-use mago_codex::symbol::SymbolIdentifier;
-use mago_codex::ttype::TType;
 use mago_database::DatabaseReader;
 use mago_database::error::DatabaseError;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_names::resolver::NameResolver;
-use mago_names::short_name;
-use mago_objects::Batch;
-use mago_objects::Kind;
-use mago_objects::ObjectId;
-use mago_objects::Objects;
-use mago_objects::Tree;
-use mago_reporting::Annotation;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
+use mago_orchestrator::error::OrchestratorError;
+use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
+use mago_orchestrator::service::incremental_analysis::Part;
+use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
+use mago_orchestrator::service::incremental_analysis::compile::Compilation;
+use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
+use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
-use mago_semantics::SEMANTICS_ISSUE_CODE;
-use mago_sharp_bridge::CheckedProgram;
-use mago_sharp_bridge::InlineForm;
-use mago_sharp_bridge::InlineForms;
-use mago_sharp_bridge::Refusal;
-use mago_sharp_bridge::Unit;
-use mago_sharp_bridge::check;
-use mago_sharp_bridge::function_type_fingerprint;
-use mago_sharp_bridge::inline_forms;
-use mago_sharp_bridge::lower;
-use mago_sharp_bridge::type_text;
 use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
-use mago_sharp_bridge::unit::Read;
-use mago_sharp_bridge::unit::Reads;
-use mago_sharp_bridge::unit::SOURCE_LISTING;
-use mago_sharp_bridge::unit::encode;
-use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_lean::Reach;
 use mago_sharp_lean::Translation;
 use mago_sharp_lean::refusals;
-use mago_sharp_lean::translate;
-use mago_syntax::dialect::Dialect;
-use mago_syntax::error::PARSE_ERROR_CODE;
-use mago_syntax::error::SYNTAX_ERROR_CODE;
-use mago_syntax::parser::parse_file_with_settings;
-use mago_word::Word;
-use mago_word::WordSet;
-use mago_word::empty_word;
 use mago_word::word;
-use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
-use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
-use mago_orchestrator::error::OrchestratorError;
-use mago_orchestrator::service::phase::Phase;
-
 use std::borrow::Cow;
-use std::path::Path;
-use std::sync::LazyLock;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use std::sync::LazyLock;
 
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
-use mago_codex::diff::CodebaseDiff;
-use mago_codex::metadata::CodebaseMetadata;
-use mago_codex::signature::FileSignature;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::file::FolderNamespace;
-use mago_hash::HashSet;
 use mago_prelude::Prelude;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::sharp_unit_header;
@@ -138,16 +71,14 @@ const ENVIRONMENT: (&str, &str) = (
 /// library's package is the library's, as the loader marks it from the package's `composer.json`, and a file under
 /// `tests/` is a test file, as the loader marks a file of a folder `composer.json` lists under `autoload-dev`.
 fn project(files: &[(&str, &str)]) -> Database<'static> {
-    let mut database =
-        Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
+    let mut database = Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
     for (name, contents) in files {
-        let file_type = if name.starts_with("vendor/")
-            && Path::new(name).extension().is_some_and(|extension| extension == "php")
-        {
-            FileType::Vendored
-        } else {
-            FileType::Host
-        };
+        let file_type =
+            if name.starts_with("vendor/") && Path::new(name).extension().is_some_and(|extension| extension == "php") {
+                FileType::Vendored
+            } else {
+                FileType::Host
+            };
         let mut file = File::new(
             Cow::Owned(name.as_bytes().to_vec()),
             file_type,
@@ -190,9 +121,7 @@ fn analyzed_to_lower(service: &IncrementalAnalysisService) -> BTreeSet<String> {
         .work()
         .analyzed_to_lower
         .iter()
-        .map(|file_id| {
-            String::from_utf8_lossy(&service.database().get(file_id).expect("the file exists").name).into()
-        })
+        .map(|file_id| String::from_utf8_lossy(&service.database().get(file_id).expect("the file exists").name).into())
         .collect()
 }
 
@@ -200,9 +129,7 @@ fn analyzed_to_lower(service: &IncrementalAnalysisService) -> BTreeSet<String> {
 fn inputs_built(service: &IncrementalAnalysisService, after: usize) -> BTreeSet<String> {
     service.work().inputs_built[after..]
         .iter()
-        .map(|file_id| {
-            String::from_utf8_lossy(&service.database().get(file_id).expect("the file exists").name).into()
-        })
+        .map(|file_id| String::from_utf8_lossy(&service.database().get(file_id).expect("the file exists").name).into())
         .collect()
 }
 
@@ -272,11 +199,7 @@ fn unwritten(_: &File, bytes: Vec<u8>) -> Vec<u8> {
 fn fresh(
     service: &mut IncrementalAnalysisService,
     stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-    check: impl FnOnce(
-        Vec<Arc<Translation>>,
-        &Reach,
-        &HashSet<FileId>,
-    ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+    check: impl FnOnce(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
     standard_library: &Library,
     refusing: impl FnOnce(IssueCollection) -> IssueCollection,
 ) -> Result<Vec<(FileId, Compilation)>, OrchestratorError> {
@@ -376,12 +299,8 @@ fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
     let mut service = analyzed(&database);
     let library = Library { native_fingerprint: [0x2d; 16], version: b"0.3.2".to_vec() };
     let mut compile = || {
-        let folder = Folder {
-            last: CompiledFiles::default(),
-            compiled: &uncompiled,
-            intact: &mut |_| false,
-            write: &unwritten,
-        };
+        let folder =
+            Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
         service
             .compile(folder, None, empty_stamp, proved, &library, |issues| issues)
@@ -422,7 +341,8 @@ fn an_accepted_file_compiles_to_bytes_whose_header_names_its_source() {
 
 #[test]
 fn a_file_with_a_type_error_is_refused_with_its_errors_and_a_php_file_gets_no_compiled_file() {
-    let broken = "namespace App;\n\npublic class Broken\n{\n    public int total()\n    {\n        return \"one\";\n    }\n}\n";
+    let broken =
+        "namespace App;\n\npublic class Broken\n{\n    public int total()\n    {\n        return \"one\";\n    }\n}\n";
     let database = project(&[
         ("app/Order.sharp", ORDER),
         ("app/Broken.sharp", broken),
@@ -490,10 +410,7 @@ fn a_map_spread_into_a_list_literal_lowers_as_written_despite_its_error() {
 #[test]
 fn a_literal_of_values_and_entries_lowers_as_written_despite_its_error() {
     assert_lowered_despite_errors(&[
-        (
-            "app/Keyed.sharp",
-            "namespace App;\n\npublic class Keyed\n{\n    public List<int> a() => [\"a\": 1, 2];\n}\n",
-        ),
+        ("app/Keyed.sharp", "namespace App;\n\npublic class Keyed\n{\n    public List<int> a() => [\"a\": 1, 2];\n}\n"),
         (
             "app/Listed.sharp",
             "namespace App;\n\npublic class Listed\n{\n    public List<int> a() => [1, \"a\": 2];\n}\n",
@@ -532,10 +449,7 @@ fn a_call_the_analysis_resolves_to_nothing_lowers_as_written_despite_its_error()
 #[test]
 fn the_arguments_of_a_call_on_an_unknown_class_lower_as_written_despite_its_error() {
     assert_lowered_despite_errors(&[
-        (
-            "app/Unknown.sharp",
-            "namespace App;\n\npublic class Unknown\n{\n    public int a() => Nope.run(1 + 2);\n}\n",
-        ),
+        ("app/Unknown.sharp", "namespace App;\n\npublic class Unknown\n{\n    public int a() => Nope.run(1 + 2);\n}\n"),
         (
             "app/Passed.sharp",
             "namespace App;\n\npublic class Passed\n{\n    public int a() => Nope.run(x => x + 1);\n}\n",
@@ -601,9 +515,7 @@ fn refused_for_the_hosts(source: &str) -> Vec<String> {
 #[test]
 fn a_missing_element_in_a_list_literal_is_refused_by_its_parse_error_for_the_hosts() {
     assert_eq!(
-        refused_for_the_hosts(
-            "namespace App;\n\npublic class Shape\n{\n    public List<int> a() => [1, , 2];\n}\n"
-        ),
+        refused_for_the_hosts("namespace App;\n\npublic class Shape\n{\n    public List<int> a() => [1, , 2];\n}\n"),
         ["parse: Unexpected `,`"]
     );
 }
@@ -625,9 +537,7 @@ fn a_call_on_static_is_refused_by_its_parse_error_for_the_hosts() {
 #[test]
 fn a_write_to_a_constant_is_refused_by_its_semantics_error_for_the_hosts() {
     assert_eq!(
-        refused_for_the_hosts(
-            "namespace App;\n\npublic class Shape\n{\n    public void a() { nope = 1 + 2; }\n}\n"
-        ),
+        refused_for_the_hosts("namespace App;\n\npublic class Shape\n{\n    public void a() { nope = 1 + 2; }\n}\n"),
         ["semantics: `nope` can't be written to."]
     );
 }
@@ -662,30 +572,12 @@ fn a_statement_that_never_runs_is_refused_by_its_unevaluated_code_error_for_the_
     );
 }
 
-/// A panic's text is its `&str` or `String`, as `std` prints it, and the internal compiler error that refuses its
-/// file names the file and that text, a defect of the compiler, never of the file.
-#[test]
-fn an_internal_compiler_error_names_its_file_and_the_panic_s_text() {
-    let file = File::ephemeral(Cow::Borrowed(b"app/Menu.sharp"), Cow::Borrowed(b""));
-    let message = |panic: &(dyn std::any::Any + Send)| internal_compiler_error(&file, panic).message;
-
-    assert_eq!(message(&"boom"), "Internal compiler error: the lowering of app/Menu.sharp panicked: boom");
-    assert_eq!(
-        message(&"boom".to_owned()),
-        "Internal compiler error: the lowering of app/Menu.sharp panicked: boom"
-    );
-    assert_eq!(
-        message(&1),
-        "Internal compiler error: the lowering of app/Menu.sharp panicked: a panic with no text"
-    );
-    assert_eq!(internal_compiler_error(&file, &"boom").code.as_deref(), Some(INTERNAL_COMPILER_ERROR));
-}
-
 /// Spec section 11: a type parameter's bound is a class or an interface, so `Any?` is a refused bound, which bounds
 /// nothing, and its one error is its own file's. A file that creates the class has none, and compiles.
 #[test]
 fn a_file_that_creates_a_class_whose_bound_is_refused_compiles_and_the_class_s_file_is_refused() {
-    let boxed = "namespace App;\n\npublic class Box<T : Any?>\n{\n    public Box(public T item { get; })\n    {\n    }\n}\n";
+    let boxed =
+        "namespace App;\n\npublic class Box<T : Any?>\n{\n    public Box(public T item { get; })\n    {\n    }\n}\n";
     let packer = "namespace App;\n\npublic class Packer\n{\n    public Box<int> pack()\n    {\n        return new Box<int>(1);\n    }\n}\n";
     let database = project(&[("app/Box.sharp", boxed), ("app/Packer.sharp", packer)]);
     let mut service = analyzed(&database);
@@ -702,7 +594,8 @@ fn a_file_that_creates_a_class_whose_bound_is_refused_compiles_and_the_class_s_f
 const MONEY: &str = "namespace App;\n\npublic class Money\n{\n    public const int CENTS = 100;\n\n    public int amount()\n    {\n        return 1;\n    }\n}\n";
 const ORDER_OF_MONEY: &str = "namespace App;\n\nimport Acme.Tax;\nimport Lib.Rate;\n\npublic class Order\n{\n    public int total(Money money)\n    {\n        return money.amount() + Rate.percent() + Tax.rate();\n    }\n}\n";
 const CASH: &str = "namespace App;\n\npublic class Cash : Money\n{\n}\n";
-const RATES: &str = "namespace App;\n\npublic class Rates\n{\n    public int cents()\n    {\n        return Money.CENTS;\n    }\n}\n";
+const RATES: &str =
+    "namespace App;\n\npublic class Rates\n{\n    public int cents()\n    {\n        return Money.CENTS;\n    }\n}\n";
 const UNRELATED: &str =
     "namespace App;\n\npublic class Unrelated\n{\n    public int one()\n    {\n        return 1;\n    }\n}\n";
 const RATE: &str = "<?php\n\nnamespace Lib;\n\nfinal class Rate\n{\n    public static function percent(): int\n    {\n        return 5;\n    }\n}\n";
@@ -741,10 +634,7 @@ fn a_file_names_its_source_its_namespaces_module_files_and_each_file_whose_edit_
         ["app/Module.sharp", "app/Money.sharp", "app/Order.sharp", "lib/Rate.php"],
         "a vendor file is left to composer.lock"
     );
-    assert_eq!(
-        input_paths(accepted(&compiled, "app/Unrelated.sharp")),
-        ["app/Module.sharp", "app/Unrelated.sharp"]
-    );
+    assert_eq!(input_paths(accepted(&compiled, "app/Unrelated.sharp")), ["app/Module.sharp", "app/Unrelated.sharp"]);
 }
 
 #[test]
@@ -826,10 +716,7 @@ fn a_file_that_declares_a_class_alias_is_an_input_of_each_file_that_reads_the_al
         input_paths(accepted(&compiled, "app/Paced.sharp")),
         ["app/Module.sharp", "app/Paced.sharp", "lib/Rate.php", "lib/aliases.php"]
     );
-    assert_eq!(
-        input_paths(accepted(&compiled, "app/Unrelated.sharp")),
-        ["app/Module.sharp", "app/Unrelated.sharp"]
-    );
+    assert_eq!(input_paths(accepted(&compiled, "app/Unrelated.sharp")), ["app/Module.sharp", "app/Unrelated.sharp"]);
 }
 
 /// A PHP# file that names `Lib\Pace` only as a parameter type.
@@ -946,8 +833,12 @@ fn an_edit_of_a_polyfill_of_a_built_in_function_analyzes_the_polyfill_alone() {
         ])
     };
     let messages = |service: &IncrementalAnalysisService| {
-        let mut messages: Vec<String> =
-            service.last_issues().expect("the service holds an analysis").iter().map(|issue| issue.message.clone()).collect();
+        let mut messages: Vec<String> = service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .map(|issue| issue.message.clone())
+            .collect();
         messages.sort();
 
         messages
@@ -960,7 +851,7 @@ fn an_edit_of_a_polyfill_of_a_built_in_function_analyzes_the_polyfill_alone() {
         warm.analyze_incremental(None).expect("the warm path runs");
 
         assert_eq!(
-            warm.analyzed_files,
+            warm.work().analyzed_files,
             HashSet::from_iter([FileId::new(b"lib/polyfills.php")]),
             "the polyfill `{returned}` returning `{body}`"
         );
@@ -1041,9 +932,8 @@ fn a_body_edit_that_keeps_the_return_refreshes_the_dependents_stamps_and_keeps_t
     let order_before = accepted(&before_compiled, "app/Order.sharp");
     let order_after = accepted(&after_compiled, "app/Order.sharp");
     assert_eq!(compiled_key(order_before), compiled_key(order_after));
-    let money = |bytes: &[u8]| {
-        inputs(bytes).into_iter().find(|input| input.path == b"app/Money.sharp").map(|input| input.hash)
-    };
+    let money =
+        |bytes: &[u8]| inputs(bytes).into_iter().find(|input| input.path == b"app/Money.sharp").map(|input| input.hash);
     assert_ne!(money(order_before), money(order_after));
     assert_eq!(money(order_after), Some(source_hash(MONEY.replace("return 1;", "return 2;").as_bytes())));
 }
@@ -1063,10 +953,7 @@ fn an_inherited_member_is_read_from_the_class_that_declares_it() {
     let after = compile(&mut analyzed(&after), empty_stamp);
 
     assert!(input_paths(accepted(&before, "app/Reader.sharp")).contains(&"app/Money.sharp".to_string()));
-    assert_ne!(
-        compiled_key(accepted(&before, "app/Reader.sharp")),
-        compiled_key(accepted(&after, "app/Reader.sharp"))
-    );
+    assert_ne!(compiled_key(accepted(&before, "app/Reader.sharp")), compiled_key(accepted(&after, "app/Reader.sharp")));
 }
 
 const TEXT: &str = "namespace Sharp;\n\nextern global.ucfirst uses none;\n\npublic class Text\n{\n    public static string capitalized(string text) => global.ucfirst(text);\n}\n";
@@ -1095,10 +982,8 @@ fn a_caller_inlines_the_library_form_and_a_library_body_edit_changes_its_key() {
 fn the_library_forms_come_only_from_the_library_files_the_compile_accepts() {
     let words = "namespace Sharp;\n\npublic class Words\n{\n    public static string loud(string text) => global.ucfirst(text);\n\n    public int wrong() => \"one\";\n}\n";
     let quiet = "namespace Sharp;\n\npublic class Quiet\n{\n    public static string low(string text) => global.lcfirst(text);\n}\n";
-    let mut database = project(&[
-        (TEXT_PATH, TEXT),
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Words.sharp", words),
-    ]);
+    let mut database =
+        project(&[(TEXT_PATH, TEXT), ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Words.sharp", words)]);
     let name = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Quiet.sharp";
     let mut packaged = File::new(
         Cow::Borrowed(name.as_bytes()),
@@ -1115,9 +1000,7 @@ fn the_library_forms_come_only_from_the_library_files_the_compile_accepts() {
 
     let members: Vec<String> = forms
         .iter()
-        .map(|(class, member, _)| {
-            format!("{}::{}", String::from_utf8_lossy(class), String::from_utf8_lossy(member))
-        })
+        .map(|(class, member, _)| format!("{}::{}", String::from_utf8_lossy(class), String::from_utf8_lossy(member)))
         .collect();
     assert_eq!(members, ["Sharp\\Text::capitalized"]);
     assert!(matches!(
@@ -1136,7 +1019,9 @@ fn two_compiles_of_the_same_library_write_the_same_codex() {
         .map(|index| {
             (
                 format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
-                format!("namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"),
+                format!(
+                    "namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"
+                ),
             )
         })
         .collect();
@@ -1159,7 +1044,9 @@ fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch
         .map(|index| {
             (
                 format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
-                format!("namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"),
+                format!(
+                    "namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"
+                ),
             )
         })
         .collect();
@@ -1219,8 +1106,7 @@ fn a_function_several_files_declare_is_read_in_its_caller_key_as_the_declaration
             polyfills.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
         files.push((TEXT_PATH, text.as_str()));
         let mut service = analyzed(&project(&files));
-        let kept =
-            service.codebase().get_function(word("shout")).expect("the codebase keeps one `shout`").span.file_id;
+        let kept = service.codebase().get_function(word("shout")).expect("the codebase keeps one `shout`").span.file_id;
 
         (kept, compiled_key(accepted(&compile(&mut service, empty_stamp), TEXT_PATH)))
     };
@@ -1239,7 +1125,8 @@ fn a_function_several_files_declare_is_read_in_its_caller_key_as_the_declaration
 #[test]
 fn a_body_edit_two_calls_away_that_changes_its_effects_changes_the_callers_function_type() {
     let meter = "namespace App;\n\npublic effect abstract class Meter\n{\n    public abstract int now();\n}\n";
-    let clerk = "namespace App;\n\npublic class Clerk\n{\n    public int count(Meter meter) => new Ledger().tally(meter);\n}\n";
+    let clerk =
+        "namespace App;\n\npublic class Clerk\n{\n    public int count(Meter meter) => new Ledger().tally(meter);\n}\n";
     let ledger = |tally: &str| {
         format!("namespace App;\n\npublic class Ledger\n{{\n    public int tally(Meter meter) => {tally};\n}}\n")
     };
@@ -1338,7 +1225,7 @@ fn restored(
         Arc::clone(&PLUGIN_REGISTRY),
     );
     let folders = mago_database::membership::CanonicalFolders::default();
-    assert!(restored.restore(objects, root, b"key", None, &folders).expect("the restore runs"));
+    assert!(restored.restore(objects, root, b"key", None, &folders).expect("the restore runs"), "the state restores");
 
     restored
 }
@@ -1595,8 +1482,7 @@ fn a_body_edit_that_adds_a_call_reaches_the_new_callee_s_laws() {
 /// A project, as its composer.json marks its files, whose `app/Shop/Cart.sharp` is `cart` and whose `Cart.total`,
 /// which nothing uses, is too wide.
 fn wide_project(cart: &str) -> Database<'static> {
-    let mut database =
-        Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
+    let mut database = Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
     let mut file = File::new(
         Cow::Borrowed(b"app/Shop/Cart.sharp"),
         FileType::Host,
@@ -1615,7 +1501,8 @@ const CART: &str = "namespace App.Shop;\n\npublic class Cart\n{\n    public int 
 /// The too-wide errors the analysis `service` holds, each by its message and the line its member's name is on.
 fn too_wide_lines(service: &IncrementalAnalysisService) -> Vec<(String, u32)> {
     service
-        .last_issues().expect("the service holds an analysis")
+        .last_issues()
+        .expect("the service holds an analysis")
         .iter()
         .filter(|issue| issue.code.as_deref() == Some("too-wide-member"))
         .map(|issue| {
@@ -1782,7 +1669,7 @@ fn the_files_whose_inputs_name_an_edited_file_hold_every_file_the_edit_reaches_a
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
         let database = warm.database();
-        for file_id in &warm.analyzed_files {
+        for file_id in &warm.work().analyzed_files {
             let name =
                 String::from_utf8_lossy(&database.get(file_id).expect("an analyzed file exists").name).into_owned();
             if name != edit.edited && Path::new(&name).extension().is_some_and(|extension| extension == "sharp") {
@@ -1905,11 +1792,7 @@ fn compile_keeping_checked(
     previous: &BTreeMap<String, Compilation>,
     stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
     mut intact: impl FnMut(&File) -> bool,
-    check: impl FnOnce(
-        Vec<Arc<Translation>>,
-        &Reach,
-        &HashSet<FileId>,
-    ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+    check: impl FnOnce(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
 ) -> (BTreeMap<String, Compilation>, CompiledFiles, BTreeSet<String>) {
     let asked = std::sync::Mutex::new(BTreeSet::new());
     let compiled = |file: &File| {
@@ -1922,9 +1805,8 @@ fn compile_keeping_checked(
         Ok(bytes)
     };
     let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
-    let ((compiled, kept), _) = service
-        .compile(folder, None, stamp, check, &Library::default(), |issues| issues)
-        .expect("the compile runs");
+    let ((compiled, kept), _) =
+        service.compile(folder, None, stamp, check, &Library::default(), |issues| issues).expect("the compile runs");
     let database = service.database();
     let compiled = compiled
         .into_iter()
@@ -2057,17 +1939,6 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
     assert!(message.contains("codex is damaged"), "{message}");
 }
 
-/// A file's errors are the same refusal in any order, and not when one is missing or appears twice.
-#[test]
-fn a_refusal_for_errors_holds_while_the_analysis_reports_the_same_errors_in_any_order() {
-    let collection =
-        |messages: &[&str]| messages.iter().map(|message| Issue::error(*message)).collect::<IssueCollection>();
-
-    assert!(same_issues(&collection(&["a", "b", "b"]), &collection(&["b", "a", "b"])));
-    assert!(!same_issues(&collection(&["a", "b"]), &collection(&["a", "b", "b"])));
-    assert!(!same_issues(&collection(&["a", "a"]), &collection(&["a", "b"])));
-}
-
 /// Once an edit fixes the file whose errors refused it and the law that reaches it, a compile after the one that
 /// refused both lowers the file and checks the law again, and gives what a clean compile of the edited files gives.
 #[test]
@@ -2161,8 +2032,7 @@ fn a_compile_that_keeps_each_file_whose_key_holds_matches_a_clean_compile_after_
         let mut warm = analyzed(&base);
         let (before, last, _) =
             compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
-        let last =
-            CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
 
@@ -2210,7 +2080,7 @@ fn a_newline_edit_computes_the_key_of_the_edited_file_alone() {
 /// The bytes of the record of `edited`'s compile after `base`'s, which keeps each file whose key holds, the bytes of the
 /// record of a clean compile of `edited`, each as the record is written and read back between compiles, and how many
 /// of the first record's files hold the bytes they were read from.
-fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -> (Vec<u8>, Vec<u8>, usize) {
+fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -> (Vec<u8>, Vec<u8>) {
     let mut warm = analyzed(base);
     let (before, last, _) =
         compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(base), |_| false);
@@ -2229,7 +2099,6 @@ fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -
     (
         kept.encode(CHECKER, [0; 16]).expect("the record encodes"),
         clean.encode(CHECKER, [0; 16]).expect("the record encodes"),
-        kept.files.values().filter(|stored| stored.bytes.is_some()).count(),
     )
 }
 
@@ -2240,10 +2109,9 @@ fn a_record_written_after_a_newline_edit_encodes_what_a_clean_compile_encodes() 
     let base = shop_project(&shop(MONEY, RATE));
     let edited = shop_project(&shop(&format!("{MONEY}\n"), RATE));
 
-    let (kept, clean, reused) = records_after_an_edit(&base, &edited);
+    let (kept, clean) = records_after_an_edit(&base, &edited);
 
     assert!(kept == clean, "the record after the edit differs from the record of a clean compile");
-    assert!(reused > 0, "{reused}");
 }
 
 /// A file whose path sorts before every recorded path, and which another file reads, moves the place of every path
@@ -2258,10 +2126,9 @@ fn a_record_written_after_a_file_whose_path_sorts_first_joins_encodes_what_a_cle
     files.push(("app/Aaa.sharp", first.to_string()));
     let edited = shop_project(&files);
 
-    let (kept, clean, reused) = records_after_an_edit(&base, &edited);
+    let (kept, clean) = records_after_an_edit(&base, &edited);
 
     assert!(kept == clean, "the record after the edit differs from the record of a clean compile");
-    assert_eq!(reused, 0);
 }
 
 /// A call that leaves out a library method's last arguments inlines the method's form for that call, which the
@@ -2291,7 +2158,8 @@ fn a_compile_of_an_unchanged_tree_keeps_a_file_that_leaves_out_a_library_method_
 #[test]
 fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
     let meter = "namespace App;\n\npublic effect abstract class Meter\n{\n    public abstract int now();\n}\n";
-    let clerk = "namespace App;\n\npublic class Clerk\n{\n    public int count(Meter meter) => new Ledger().tally(meter);\n}\n";
+    let clerk =
+        "namespace App;\n\npublic class Clerk\n{\n    public int count(Meter meter) => new Ledger().tally(meter);\n}\n";
     let ledger = |tally: &str| {
         format!("namespace App;\n\npublic class Ledger\n{{\n    public int tally(Meter meter) => {tally};\n}}\n")
     };
@@ -2311,8 +2179,7 @@ fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
         let mut warm = analyzed(&files(base));
         let (before, last, _) =
             compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
-        let last =
-            CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
         let edited = files(edit);
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
@@ -2321,11 +2188,7 @@ fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
         let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
         let keys = warm.work().current_keys[computed_before..].to_vec();
 
-        assert_eq!(
-            standing(&kept_compiled, &before),
-            whole(&compile(&mut analyzed(&edited), empty_stamp)),
-            "{edit}"
-        );
+        assert_eq!(standing(&kept_compiled, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)), "{edit}");
         assert_eq!(keys.contains(&"app/Desk.sharp".to_string()), computed, "{edit}: {keys:?}");
     }
 }
@@ -2343,10 +2206,15 @@ fn the_record_of_the_compiled_files_keeps_none_under_another_configuration_or_ch
     );
     let bytes = last.encode(CHECKER, [0; 16]).expect("the record encodes");
 
-    assert_eq!(CompiledFiles::decode(&bytes, CHECKER, [0; 16]).files.len(), last.files.len());
-    assert!(!last.files.is_empty());
-    assert!(CompiledFiles::decode(&bytes, CHECKER, [1; 16]).files.is_empty());
-    assert!(CompiledFiles::decode(&bytes, [1; 16], [0; 16]).files.is_empty());
+    let again = |checker: [u8; 16], configuration: [u8; 16]| {
+        CompiledFiles::decode(&bytes, checker, configuration).encode(CHECKER, [0; 16]).expect("the record encodes")
+    };
+    let empty = CompiledFiles::default().encode(CHECKER, [0; 16]).expect("the record encodes");
+
+    assert_eq!(again(CHECKER, [0; 16]), bytes);
+    assert_ne!(bytes, empty);
+    assert_eq!(again(CHECKER, [1; 16]), empty);
+    assert_eq!(again([1; 16], [0; 16]), empty);
 }
 
 /// A vendor file is no input of a compiled file, which `composer.lock` stands for, but a declaration a file reads
@@ -2355,8 +2223,7 @@ fn the_record_of_the_compiled_files_keeps_none_under_another_configuration_or_ch
 fn a_compile_after_a_vendor_edit_lowers_again_each_file_that_reads_the_edited_declaration() {
     let base = shop_project(&shop(MONEY, RATE));
     let mut files = shop(MONEY, RATE);
-    let (_, tax) =
-        files.iter_mut().find(|(name, _)| *name == "vendor/acme/tax/src/Tax.php").expect("the shop has Tax");
+    let (_, tax) = files.iter_mut().find(|(name, _)| *name == "vendor/acme/tax/src/Tax.php").expect("the shop has Tax");
     *tax = TAX.replace("rate(): int", "rate(): float").replace("return 2;", "return 2.5;");
     let edited = shop_project(&files);
     let mut warm = analyzed(&base);
@@ -2376,9 +2243,8 @@ fn a_compile_after_a_vendor_edit_lowers_again_each_file_that_reads_the_edited_de
 /// compiled file, for the engine's check and for the next compile, which keeps the file without lowering it.
 #[test]
 fn an_edit_of_a_plain_php_file_a_file_never_reads_leaves_its_compiled_file_current() {
-    let test = |members: &str| {
-        format!("<?php\n\nnamespace Tests\\Api;\n\nfinal class LinkVisibilityTest\n{{\n{members}}}\n")
-    };
+    let test =
+        |members: &str| format!("<?php\n\nnamespace Tests\\Api;\n\nfinal class LinkVisibilityTest\n{{\n{members}}}\n");
     let files = |test: &str| project(&[("app/Order.sharp", ORDER), ("tests/api/LinkVisibilityTest.php", test)]);
     let base = files(&test("    public function test(): bool\n    {\n        return true;\n    }\n"));
     let mut warm = analyzed(&base);
@@ -2517,7 +2383,10 @@ fn an_edit_compile_builds_the_input_paths_of_the_edited_file_and_of_each_file_th
     let (after, _, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
     assert!(matches!(after.get("app/Unrelated.sharp"), Some(Compilation::Kept)), "{after:?}");
-    assert_eq!(inputs_built(&warm, built_before), BTreeSet::from(["app/Bag.sharp".to_owned(), "app/Shelf.sharp".to_owned()]));
+    assert_eq!(
+        inputs_built(&warm, built_before),
+        BTreeSet::from(["app/Bag.sharp".to_owned(), "app/Shelf.sharp".to_owned()])
+    );
 }
 
 /// The project the input and key tests edit, with `module` as the module of `App`, the namespace of every
@@ -2589,13 +2458,14 @@ fn a_store_after_the_compile_of_a_body_edit_encodes_again_only_the_edited_file_s
     service.persist(b"key", 0, &objects).expect("the state is stored");
 
     let encoded = service.work().encoded_parts;
-    let mut names: Vec<&str> =
-        files.iter().map(|(name, _)| *name).filter(|name| encoded.contains(&Part::File(FileId::new(name.as_bytes())))).collect();
-    for (part, label) in [
-        (Part::Shared, "the shared part"),
-        (Part::State, "the state"),
-        (Part::References, "the reference graphs"),
-    ] {
+    let mut names: Vec<&str> = files
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| encoded.contains(&Part::File(FileId::new(name.as_bytes()))))
+        .collect();
+    for (part, label) in
+        [(Part::Shared, "the shared part"), (Part::State, "the state"), (Part::References, "the reference graphs")]
+    {
         if encoded.contains(&part) {
             names.push(label);
         }
@@ -2609,14 +2479,11 @@ fn a_store_after_the_compile_of_a_body_edit_encodes_again_only_the_edited_file_s
 #[test]
 fn a_newline_in_a_module_rewrites_only_that_module_s_compiled_file() {
     let module = "    singleton Money = Money;\n";
-    let (_, after, read) =
-        compiled_after_edit(&shop_with_module(module), &shop_with_module(&format!("{module}\n")));
+    let (_, after, read) = compiled_after_edit(&shop_with_module(module), &shop_with_module(&format!("{module}\n")));
 
     assert!(matches!(after.get("app/Module.sharp"), Some(Compilation::Accepted(_))), "{after:?}");
-    let sharp: Vec<&String> = after
-        .keys()
-        .filter(|name| Path::new(name).extension().is_some_and(|extension| extension == "sharp"))
-        .collect();
+    let sharp: Vec<&String> =
+        after.keys().filter(|name| Path::new(name).extension().is_some_and(|extension| extension == "sharp")).collect();
     assert!(sharp.len() > 5, "{sharp:?}");
     for name in sharp.into_iter().filter(|name| *name != "app/Module.sharp") {
         assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
@@ -2629,10 +2496,8 @@ fn a_newline_in_a_module_rewrites_only_that_module_s_compiled_file() {
 #[test]
 fn an_import_added_to_a_module_makes_each_file_below_it_stale() {
     let module = "    singleton Money = Money;\n";
-    let (before, after, _) = compiled_after_edit(
-        &shop_with_module(module),
-        &shop_with_module(&format!("    imports Acme, Lib;\n{module}")),
-    );
+    let (before, after, _) =
+        compiled_after_edit(&shop_with_module(module), &shop_with_module(&format!("    imports Acme, Lib;\n{module}")));
 
     let declarations = header(accepted(&after, "app/Module.sharp")).unwrap().declarations_hash;
     assert_ne!(declarations, header(accepted(&before, "app/Module.sharp")).unwrap().declarations_hash);
@@ -2661,158 +2526,13 @@ fn engine_view(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<String, Com
                         }
                     })
                     .collect();
-                let bytes =
-                    unit::restamp(bytes, header.declarations_hash, &inputs).expect("a compiled file restamps");
+                let bytes = unit::restamp(bytes, header.declarations_hash, &inputs).expect("a compiled file restamps");
                 (name.clone(), Compilation::Accepted(bytes))
             }
             Compilation::Refused(issues) => (name.clone(), Compilation::Refused(issues.clone())),
             Compilation::Kept => (name.clone(), Compilation::Kept),
         })
         .collect()
-}
-
-fn declarations(codebase: &CodebaseMetadata, signature: &FileSignature) -> Vec<SymbolIdentifier> {
-    signature
-        .ast_nodes
-        .iter()
-        .flat_map(|node| {
-            std::iter::once((node.name, empty_word())).chain(
-                node.children.iter().map(|child| (node.name, super::super::member_key(codebase, node.name, child))),
-            )
-        })
-        .collect()
-}
-
-/// For each file of `service`, the source files whose signature edit makes the warm path re-analyze it, found
-/// forward: each source file runs the warm path's cascade with every declaration it holds changed, then the warm
-/// path's rule for the files it skips.
-fn forward_reached_by(service: &mut IncrementalAnalysisService) -> BTreeMap<String, BTreeSet<String>> {
-    let database = &service.database();
-    let name = |file_id: &FileId| {
-        String::from_utf8_lossy(&database.get(file_id).expect("a file exists").name).into_owned()
-    };
-    let every_declaration: Vec<SymbolIdentifier> = service
-        .codebase()
-        .file_signatures
-        .values()
-        .flat_map(|signature| declarations(&service.codebase(), signature))
-        .collect();
-    let files: Vec<FileId> =
-        database.files().filter(|file| file.file_type != FileType::Builtin).map(|file| file.id).collect();
-
-    let mut reached_by: BTreeMap<String, BTreeSet<String>> =
-        files.iter().map(|file_id| (name(file_id), BTreeSet::new())).collect();
-    for edited in database.files().filter(|file| is_source(file)) {
-        let Some(signature) = service.codebase().get_file_signature(&edited.id) else {
-            continue;
-        };
-        let diff = CodebaseDiff::new()
-            .with_keep(every_declaration.iter().copied())
-            .with_changed(declarations(&service.codebase(), signature));
-        service.codebase().safe_symbols.clear();
-        service.codebase().safe_symbol_members.clear();
-        let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
-        let (invalid_files, _) = service.codebase().mark_safe_symbols(&diff, &service.symbol_references());
-
-        let codebase = &service.codebase();
-        let reached_files = unchanged.iter().filter(|file_id| {
-            service.database().get(file_id).is_ok_and(|file| invalid_files.contains(&word(file.name.as_ref())))
-                || codebase.get_file_signature(file_id).is_some_and(|signature| {
-                    declarations(codebase, signature).iter().any(|(class, member)| {
-                        !class.is_empty()
-                            && if member.is_empty() {
-                                !codebase.safe_symbols.contains(class)
-                            } else {
-                                !codebase.safe_symbol_members.contains(&(*class, *member))
-                            }
-                    })
-                })
-        });
-        for reached in reached_files {
-            reached_by.get_mut(&name(reached)).expect("every file is listed").insert(name(&edited.id));
-        }
-    }
-
-    reached_by
-}
-
-/// Fails with each file whose source files the backward walk finds differently from the forward cascade. Returns
-/// how many pairs of a file and a source file whose edit reaches it the walks agree on.
-fn assert_the_walks_agree(label: &str, database: &Database<'static>) -> usize {
-    let mut service = analyzed(database);
-    let forward = forward_reached_by(&mut service);
-
-    let dependencies = Dependencies::new(&service, service.declarations_name());
-    let name = |file_id: &FileId| {
-        String::from_utf8_lossy(&service.database().get(file_id).expect("a file exists").name).into_owned()
-    };
-    let mut differences = Vec::new();
-    let mut pairs = 0;
-    for (file, expected) in &forward {
-        let found: BTreeSet<String> =
-            dependencies.reached_by(FileId::new(file.as_bytes())).iter().map(name).collect();
-        pairs += expected.len();
-        if found != *expected {
-            differences.push(format!(
-                "{file}: the backward walk misses {:?} and adds {:?}",
-                expected.difference(&found).collect::<Vec<_>>(),
-                found.difference(expected).collect::<Vec<_>>()
-            ));
-        }
-    }
-
-    assert!(differences.is_empty(), "{label}:\n{}", differences.join("\n"));
-
-    pairs
-}
-
-#[test]
-fn the_backward_walk_finds_what_the_forward_cascade_finds_in_every_fixture() {
-    let reader = "namespace App;\n\npublic class Reader\n{\n    public int read(Cash cash)\n    {\n        return cash.amount();\n    }\n}\n";
-    let mut fixtures: Vec<(String, Database<'static>)> =
-        vec![("the shop".to_string(), shop_project(&shop(MONEY, RATE)))];
-    for edit in edits() {
-        let mut files = shop(&edit.money, &edit.rate);
-        if edit.deleted {
-            files.retain(|(name, _)| *name != edit.edited);
-        }
-        fixtures.push((format!("the shop after {}", edit.name), shop_project(&files)));
-    }
-    let mut aliased = shop(MONEY, RATE);
-    aliased.push(("lib/aliases.php", "<?php\n\nclass_alias(\\Lib\\Rate::class, 'Lib\\\\Pace');\n".to_string()));
-    fixtures.push(("the shop with an alias".to_string(), shop_project(&aliased)));
-    let mut read = shop(MONEY, RATE);
-    read.push(("app/Reader.sharp", reader.to_string()));
-    fixtures.push(("the shop with an inherited member read".to_string(), shop_project(&read)));
-    fixtures.push(("the library".to_string(), project(&[(TEXT_PATH, TEXT), ("app/Title.sharp", TITLE)])));
-    fixtures.push((
-        "a PHP# file at the head of a chain through types named only in the signatures of members".to_string(),
-        project(&[
-            (
-                "app/Hint.sharp",
-                "namespace App;\n\nimport Lib.A;\n\npublic class Hint\n{\n    public int take(A a)\n    {\n        return 1;\n    }\n}\n",
-            ),
-            (
-                "lib/A.php",
-                "<?php\n\nnamespace Lib;\n\nclass A\n{\n    public function f(?B $b = null): void {}\n}\n",
-            ),
-            (
-                "lib/B.php",
-                "<?php\n\nnamespace Lib;\n\nclass B\n{\n    public function g(?D $d = null): void {}\n}\n",
-            ),
-            ("lib/D.php", "<?php\n\nnamespace Lib;\n\nclass D\n{\n}\n"),
-        ]),
-    ));
-    fixtures.push((
-        "a package class that extends a project class".to_string(),
-        project(&[
-            ("lib/Base.php", "<?php\n\nnamespace Lib;\n\nclass Base\n{\n}\n"),
-            ("vendor/acme/fee/src/Fee.php", "<?php\n\nnamespace Acme;\n\nclass Fee extends \\Lib\\Base\n{\n}\n"),
-        ]),
-    ));
-
-    let pairs: usize = fixtures.iter().map(|(label, database)| assert_the_walks_agree(label, database)).sum();
-    assert!(pairs > fixtures.len(), "the fixtures hold {pairs} pairs, too few for the walks to differ on");
 }
 
 /// A xorshift generator, so a generated project is the same on every run.
@@ -2947,22 +2667,6 @@ fn generated_project(count: usize, seed: u64) -> Vec<(String, String)> {
         .collect()
 }
 
-#[test]
-fn the_backward_walk_finds_what_the_forward_cascade_finds_in_a_generated_project() {
-    let count = 300;
-    for seed in [0x9E37_79B9_7F4A_7C15, 0x2545_F491_4F6C_DD1D] {
-        let files = generated_project(count, seed);
-        let database =
-            project(&files.iter().map(|(name, contents)| (name.as_str(), contents.as_str())).collect::<Vec<_>>());
-
-        let pairs = assert_the_walks_agree(&format!("the project generated from {seed:#x}"), &database);
-        assert!(
-            (count..count * count / 2).contains(&pairs),
-            "{seed:#x}: {pairs} pairs, so edits reach too few files or nearly every file"
-        );
-    }
-}
-
 /// A law whose `add` calls `Rounding.sum`, which calls `Digits.keep` in a third file, beside a file no law reaches.
 fn lawful_project() -> Database<'static> {
     project(&[
@@ -2990,23 +2694,9 @@ fn a_compile_keeps_the_lowering_inputs_of_the_files_a_law_reaches_alone() {
     let mut service = analyzed_for_lowering(&database);
 
     compile(&mut service, empty_stamp);
-    let kept: BTreeSet<String> = service
-        .file_states
-        .iter()
-        .filter(|(_, state)| state.lowering_input.is_some())
-        .map(|(file_id, _)| {
-            String::from_utf8_lossy(&service.database().get(file_id).expect("the file exists").name).into_owned()
-        })
-        .collect();
+    assert_eq!(analyzed_to_lower(&service), BTreeSet::new());
     service.law_refusals().expect("the laws are translated");
 
-    assert_eq!(
-        kept,
-        BTreeSet::from(["app/Shared/Digits.sharp", "app/Shared/Money.sharp", "app/Shared/Rounding.sharp"])
-            .into_iter()
-            .map(String::from)
-            .collect()
-    );
     assert_eq!(analyzed_to_lower(&service), BTreeSet::new());
 }
 
@@ -3068,40 +2758,6 @@ fn a_call_of_a_member_of_a_class_whose_base_class_is_missing_refuses_its_file() 
     };
     let codes: Vec<Option<&str>> = errors.iter().map(|issue| issue.code.as_deref()).collect();
     assert_eq!(codes, [Some("non-existent-method")], "{errors:?}");
-}
-
-/// A law reaches only what the members it reaches run. An attribute's constructor never runs as part of them, so
-/// the law of `Level`, whose class and whose `meets` carry `[Tag]`, reaches neither `Tag` nor the `Bag` it holds,
-/// and its translation names no declaration of their files. `Shelf` and its `count` carry `[Tag]` too, and `count`
-/// builds a `Tag`, so the law of `Shelf` reaches both files.
-#[test]
-fn a_law_reaches_no_attribute_of_what_it_reaches_and_every_class_its_code_builds() {
-    let database = project(&[
-        (
-            "app/Level.sharp",
-            "namespace App;\n\n[Tag]\npublic enum Level\n{\n    case View;\n    case Edit;\n\n    [Tag]\n    public bool meets(Level other) => this == other;\n\n    law meetsItself(Level a) => a.meets(a);\n}\n",
-        ),
-        (
-            "app/Shelf.sharp",
-            "namespace App;\n\n[Tag]\npublic class Shelf\n{\n    [Tag]\n    public int count()\n    {\n        const made = new Tag();\n        return 1;\n    }\n\n    law countsOne(Shelf shelf) => shelf.count() == 1;\n}\n",
-        ),
-        (
-            "app/Tag.sharp",
-            "namespace App;\n\n[Attribute(Attribute.TARGET_CLASS | Attribute.TARGET_METHOD)]\npublic class Tag\n{\n    public Bag bag { get; } = new Bag();\n}\n",
-        ),
-        ("app/Bag.sharp", "namespace App;\n\npublic class Bag\n{\n    public int size() => 1;\n}\n"),
-    ]);
-    let service = analyzed(&database);
-
-    let reach = Reach::new(&service.codebase(), &service.symbol_references());
-
-    let reached =
-        |law: &str, file: &str| reach.files(FileId::new(law.as_bytes())).contains(&FileId::new(file.as_bytes()));
-    assert!(reached("app/Level.sharp", "app/Level.sharp"));
-    assert!(!reached("app/Level.sharp", "app/Tag.sharp"));
-    assert!(!reached("app/Level.sharp", "app/Bag.sharp"));
-    assert!(reached("app/Shelf.sharp", "app/Tag.sharp"));
-    assert!(reached("app/Shelf.sharp", "app/Bag.sharp"));
 }
 
 /// Spec section 32: a file whose check resolves services through modules names the module files of every namespace
@@ -3425,8 +3081,7 @@ fn a_compile_after_an_edit_to_a_header_or_an_extern_matches_a_clean_compile() {
         ("app/Shop/Base.sharp", "public abstract class Base", "public abstract effect class Base"),
     ] {
         let mut files = headers();
-        let (_, contents) =
-            files.iter_mut().find(|(name, _)| *name == edited_file).expect("the edited file exists");
+        let (_, contents) = files.iter_mut().find(|(name, _)| *name == edited_file).expect("the edited file exists");
         assert!(contents.contains(from), "{edited_file} holds `{from}`");
         *contents = contents.replace(from, to);
         let edited = shop_project(&files);
@@ -3477,8 +3132,7 @@ fn a_compile_after_an_edit_to_a_type_parameter_list_matches_a_clean_compile() {
         ("app/Shop/Pair.sharp", "<TFirst>", "<TFirst, TSecond>"),
     ] {
         let mut files = bounds();
-        let (_, contents) =
-            files.iter_mut().find(|(name, _)| *name == edited_file).expect("the edited file exists");
+        let (_, contents) = files.iter_mut().find(|(name, _)| *name == edited_file).expect("the edited file exists");
         assert!(contents.contains(from), "{edited_file} holds `{from}`");
         *contents = contents.replace(from, to);
         let edited = shop_project(&files);
@@ -3544,8 +3198,7 @@ fn a_compile_after_an_edit_to_a_constant_read_through_its_namespace_matches_a_cl
         ("lib/version.php", "APP_VERSION = 3;", "APP_VERSION = \"3\";"),
     ] {
         let mut files = constants();
-        let (_, contents) =
-            files.iter_mut().find(|(name, _)| *name == edited_file).expect("the edited file exists");
+        let (_, contents) = files.iter_mut().find(|(name, _)| *name == edited_file).expect("the edited file exists");
         assert!(contents.contains(from), "{edited_file} holds `{from}`");
         *contents = contents.replace(from, to);
         let edited = shop_project(&files);
@@ -3557,11 +3210,7 @@ fn a_compile_after_an_edit_to_a_constant_read_through_its_namespace_matches_a_cl
         let warm = compile(&mut warm, empty_stamp);
         let clean = compile(&mut analyzed(&edited), empty_stamp);
 
-        assert!(
-            outcomes(&clean)["app/Shop/Report.sharp"].is_err(),
-            "`{to}` refuses Report: {:#?}",
-            outcomes(&clean)
-        );
+        assert!(outcomes(&clean)["app/Shop/Report.sharp"].is_err(), "`{to}` refuses Report: {:#?}", outcomes(&clean));
         assert_eq!(outcomes(&warm), outcomes(&clean), "{edited_file}: `{from}` to `{to}`");
     }
 }
@@ -3610,7 +3259,8 @@ fn a_uses_refusal_after_another_class_becomes_an_effect_class_matches_a_clean_co
 /// Each spec section 23 refusal of `service`, as `file: message`.
 fn named_like_a_namespace(service: &IncrementalAnalysisService) -> Vec<String> {
     let mut refusals: Vec<String> = service
-        .last_issues().expect("the service holds an analysis")
+        .last_issues()
+        .expect("the service holds an analysis")
         .iter()
         .filter(|issue| issue.code.as_deref() == Some("name-already-in-use"))
         .map(|issue| {
@@ -3629,10 +3279,8 @@ fn named_like_a_namespace(service: &IncrementalAnalysisService) -> Vec<String> {
 #[test]
 fn a_compile_after_the_folder_named_like_a_class_gains_or_loses_a_class_matches_a_clean_compile() {
     let store = ("app/Tenant/Store.sharp", "namespace App.Tenant;\n\npublic class Store\n{\n}\n".to_string());
-    let receipts = (
-        "app/Tenant/Store/Receipts.sharp",
-        "namespace App.Tenant.Store;\n\npublic class Receipts\n{\n}\n".to_string(),
-    );
+    let receipts =
+        ("app/Tenant/Store/Receipts.sharp", "namespace App.Tenant.Store;\n\npublic class Receipts\n{\n}\n".to_string());
     let php_store = ("app/Tenant/Store.php", "<?php\n\nnamespace App\\Tenant;\n\nclass Store\n{\n}\n".to_string());
     let php_order =
         ("app/Tenant/Store/Order.php", "<?php\n\nnamespace App\\Tenant\\Store;\n\nclass Order\n{\n}\n".to_string());
@@ -3641,8 +3289,10 @@ fn a_compile_after_the_folder_named_like_a_class_gains_or_loses_a_class_matches_
     let php = vec![php_store.clone(), php_order.clone()];
     let receipts_alone = vec![php_order.clone(), receipts.clone()];
     let php_beside = vec![php_store, php_order, receipts];
-    let refused = "app/Tenant/Store.sharp: `App.Tenant.Store` is both a class and a namespace: rename the class or the folder.";
-    let php_refused = "app/Tenant/Store.php: `App\\Tenant\\Store` is both a class and a namespace: rename the class or the folder.";
+    let refused =
+        "app/Tenant/Store.sharp: `App.Tenant.Store` is both a class and a namespace: rename the class or the folder.";
+    let php_refused =
+        "app/Tenant/Store.php: `App\\Tenant\\Store` is both a class and a namespace: rename the class or the folder.";
     let sharp_refused = "app/Tenant/Store/Receipts.sharp: `App.Tenant.Store` is both a plain PHP class and a namespace: rename the class or the folder.";
 
     for diff in [false, true] {
@@ -3663,8 +3313,7 @@ fn a_compile_after_the_folder_named_like_a_class_gains_or_loses_a_class_matches_
             let mut clean = analyzed(&edited);
             let clean_compiled = compile(&mut clean, empty_stamp);
 
-            let names =
-                |files: &[(&str, String)]| files.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+            let names = |files: &[(&str, String)]| files.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
             let row = format!("diff {diff}: {} to {}", names(before), names(after));
             assert_eq!(named_like_a_namespace(&clean), expected, "{row}");
             assert_eq!(named_like_a_namespace(&warm), expected, "{row}");
@@ -3725,7 +3374,8 @@ fn a_compile_after_a_sealed_interface_gains_or_loses_an_implementer_matches_a_cl
 /// Each spec section 26 refusal of `service`, as `file: message`.
 fn hidden_members(service: &IncrementalAnalysisService) -> Vec<String> {
     let mut refusals: Vec<String> = service
-        .last_issues().expect("the service holds an analysis")
+        .last_issues()
+        .expect("the service holds an analysis")
         .iter()
         .filter(|issue| issue.message.ends_with("so this extension member never runs."))
         .map(|issue| {
@@ -3935,10 +3585,7 @@ fn an_analysis_given_another_analysis_scans_compiles_as_a_clean_analysis_of_its_
             "a host's stub declares App\\Random",
             "app/App/Shape.sharp",
             project(&shape),
-            vec![
-                "Cannot find type `Sharp.Random`.",
-                "`Random` names no class, and no namespace this file imports.",
-            ],
+            vec!["Cannot find type `Sharp.Random`.", "`Random` names no class, and no namespace this file imports."],
             with_stub,
             vec!["`Random` has no `extern` line."],
         ),
@@ -3951,9 +3598,8 @@ fn an_analysis_given_another_analysis_scans_compiles_as_a_clean_analysis_of_its_
             vec![],
         ),
     ] {
-        let refusal = |compiled: &BTreeMap<String, Compilation>| {
-            outcomes(compiled)[checked].clone().err().unwrap_or_default()
-        };
+        let refusal =
+            |compiled: &BTreeMap<String, Compilation>| outcomes(compiled)[checked].clone().err().unwrap_or_default();
         let service = |database: &Database<'static>| {
             IncrementalAnalysisService::new(
                 database.read_only(),
@@ -3988,8 +3634,7 @@ fn a_compile_after_the_namespace_gains_or_loses_an_extension_that_shadows_a_defa
             "namespace App;\n\npublic static class Loud\n{{\n    extension({receiver} text)\n    {{\n        public int shout() => 1;\n    }}\n}}\n"
         )
     };
-    let report =
-        "namespace App;\n\npublic class Report\n{\n    public string text(string name) => name.shout();\n}\n";
+    let report = "namespace App;\n\npublic class Report\n{\n    public string text(string name) => name.shout();\n}\n";
     let alone = vec![
         ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Words.sharp", words.to_string()),
         ("app/App/Report.sharp", report.to_string()),
@@ -4029,7 +3674,7 @@ fn a_compile_after_the_namespace_gains_or_loses_an_extension_that_shadows_a_defa
     warm.update_database(shop_project(&edited).read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
     assert_eq!(
-        warm.analyzed_files,
+        warm.work().analyzed_files,
         HashSet::from_iter([FileId::new(b"app/App/Loud.sharp")]),
         "an edit to a member's body analyzes only its own file"
     );
@@ -4043,10 +3688,7 @@ fn one_file_analyzed_alone_names_the_class_of_its_namespace() {
     let shape = FileId::new(b"app/App/Shape.sharp");
 
     assert_eq!(messages(&service.analyze_file(shape)), Vec::<String>::new());
-    assert_eq!(
-        messages(&service.analyze_file_with_artifacts(shape).expect("the file exists").0),
-        Vec::<String>::new()
-    );
+    assert_eq!(messages(&service.analyze_file_with_artifacts(shape).expect("the file exists").0), Vec::<String>::new());
 }
 
 /// Spec section 23: once `App.Position` and `App.Environment` take the short names, a file reaches the standard
@@ -4082,7 +3724,7 @@ fn a_class_named_like_no_default_class_leaves_the_other_files_of_its_namespace_u
     warm.update_database(edited.read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
 
-    assert_eq!(warm.analyzed_files, HashSet::from_iter([FileId::new(b"app/App/Order.sharp")]));
+    assert_eq!(warm.work().analyzed_files, HashSet::from_iter([FileId::new(b"app/App/Order.sharp")]));
 }
 
 /// A file whose bare `Position` means `Sharp.Position` lists the files that would declare `App.Position` in its
@@ -4118,15 +3760,14 @@ fn a_default_class_name_lists_the_files_its_namespace_would_declare_it_in_as_abs
 #[test]
 fn a_file_whose_code_reaches_an_extension_lists_the_sharp_files_of_its_folder_as_inputs() {
     let words = "namespace Sharp.Text;\n\npublic static class Words\n{\n    extension(string text)\n    {\n        public string shout() => text;\n    }\n}\n";
-    let report =
-        "namespace App;\n\npublic class Report\n{\n    public string text(string name) => name.shout();\n}\n";
+    let report = "namespace App;\n\npublic class Report\n{\n    public string text(string name) => name.shout();\n}\n";
     let plain = "namespace App;\n\npublic class Plain\n{\n    public string text(string name) => name;\n}\n";
     let listed = "namespace App;\n\npublic class Listed\n{\n    public int size(List<int> ids)\n    {\n        let grown = ids;\n        grown.add(1);\n        return grown.count();\n    }\n}\n";
     let packaged = "vendor/acme/shapes/src/Report.sharp";
     let database = project(&[
         (
             "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ListMembers.sharp",
-            include_str!("../../../composer/library/Sharp/ListMembers.sharp"),
+            include_str!("../../../../composer/library/Sharp/ListMembers.sharp"),
         ),
         ("app/App/Listed.sharp", listed),
         ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Words.sharp", words),

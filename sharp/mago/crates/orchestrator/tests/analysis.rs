@@ -1,43 +1,10 @@
-#![allow(unused_imports, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use mago_orchestrator::service::analysis::AnalysisService;
-use std::sync::Arc;
-use mago_allocator::LocalArena;
-use mago_analyzer::Analyzer;
-use mago_analyzer::analysis_result::AnalysisResult;
-use mago_analyzer::analysis_result::LateSymbolReferenceIssueReconciler;
-use mago_analyzer::effects::EffectSummary;
-use mago_analyzer::effects::Effects;
-use mago_analyzer::error::AnalysisError;
-use mago_analyzer::external::FileAnalysisSnapshot;
-use mago_analyzer::external::apply_refinements;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
-use mago_analyzer::too_wide_members;
-use mago_analyzer::unused_classes;
-use mago_codex::metadata::CodebaseMetadata;
-use mago_codex::metadata::r#extern::extern_namespace_classes;
-use mago_codex::populator::populate_codebase;
-use mago_codex::reference::SymbolReferences;
-use mago_codex::scanner::scan_program;
-use mago_database::DatabaseReader;
-use mago_database::ReadDatabase;
-use mago_database::file::FileId;
-use mago_database::file::FileType;
-use mago_database::file::FolderNamespace;
-use mago_hash::HashSet;
-use mago_names::resolver::ChangingMembers;
-use mago_names::resolver::ExternNamespaces;
-use mago_names::resolver::NameResolver;
-use mago_names::resolver::NamespaceClasses;
-use mago_reporting::Issue;
-use mago_reporting::IssueCollection;
-use mago_semantics::SemanticsChecker;
-use mago_semantics::drop_follow_on_issues;
-use mago_syntax::parser::parse_file_with_settings;
+use mago_orchestrator::service::analysis::AnalysisService;
 use mago_syntax::settings::ParserSettings;
-use mago_word::WordSet;
-use mago_orchestrator::error::OrchestratorError;
+use std::sync::Arc;
 
 use std::borrow::Cow;
 

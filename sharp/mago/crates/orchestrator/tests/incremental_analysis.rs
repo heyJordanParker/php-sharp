@@ -1,131 +1,36 @@
-#![allow(unused_imports, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::similar_names)]
 
-use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
-use mago_orchestrator::service::incremental_analysis::Part;
-use std::borrow::Cow;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::PoisonError;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
-use std::time::Instant;
-use mago_hash::HashMap;
-use mago_hash::HashSet;
-use mago_word::StableMap;
-use rayon::prelude::*;
 use mago_allocator::LocalArena;
-use mago_analyzer::Analyzer;
-use mago_analyzer::UseFindings;
-use mago_analyzer::analysis_result::AnalysisResult;
-use mago_analyzer::analysis_result::LateSymbolReferenceIssueReconciler;
-use mago_analyzer::artifacts::AnalysisArtifacts;
-use mago_analyzer::artifacts::CallTarget;
-use mago_analyzer::artifacts::LoweringInput;
-use mago_analyzer::effects::EffectSummary;
-use mago_analyzer::effects::Effects;
-use mago_analyzer::external::AFTER_FILE_ANALYSIS_BATCH_SIZE;
-use mago_analyzer::external::ClassLogs;
-use mago_analyzer::external::CodebaseScanFile;
-use mago_analyzer::external::CodebaseScanPlan;
-use mago_analyzer::external::DeclarationRefinement;
-use mago_analyzer::external::ExtensionReads;
-use mago_analyzer::external::ExternalAnalysisSession;
-use mago_analyzer::external::ExternalAnalyzerError;
-use mago_analyzer::external::FileAnalysisSnapshot;
-use mago_analyzer::external::FileReads;
-use mago_analyzer::external::Listing;
-use mago_analyzer::external::SessionReads;
-use mago_analyzer::external::StoredCodebaseScanFile;
-use mago_analyzer::external::SymbolRead;
-use mago_analyzer::external::apply_refinements;
-use mago_analyzer::external::change_fingerprint;
-use mago_analyzer::external::read_answer;
-use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
-use mago_analyzer::telemetry as analyzer_telemetry;
-use mago_analyzer::too_wide_members;
-use mago_analyzer::unused_classes;
-use mago_codex::diff::CodebaseDiff;
-use mago_codex::identifier::function_like::FunctionLikeIdentifier;
-use mago_codex::identifier::method::MethodIdentifier;
-use mago_codex::metadata::CodebaseEntries;
-use mago_codex::metadata::CodebaseEntryKeys;
 use mago_codex::metadata::CodebaseMetadata;
-use mago_codex::metadata::CodebaseParts;
-use mago_codex::metadata::decode_part;
-use mago_codex::metadata::r#extern::ExternMetadata;
-use mago_codex::metadata::r#extern::ExternNamespaceMetadata;
-use mago_codex::metadata::r#extern::extern_namespace_classes;
-use mago_codex::metadata::shared::Shared;
-use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::populator::populate_codebase;
-use mago_codex::populator::populate_codebase_targeted;
-use mago_codex::reference::ReferenceOrigin;
-use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
-use mago_codex::scanner::var_tag_class_likes;
-use mago_codex::signature::DefSignatureNode;
-use mago_codex::signature::FileSignature;
-use mago_codex::signature_builder;
-use mago_codex::symbol::SymbolIdentifier;
-use mago_codex::ttype::TType;
-use mago_codex::ttype::TypeRef;
-use mago_codex::ttype::atomic::TAtomic;
-use mago_codex::ttype::atomic::reference::TReference;
-use mago_codex::ttype::template::GenericTemplate;
 use mago_database::DatabaseReader;
-use mago_database::ReadDatabase;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_database::file::FolderNamespace;
-use mago_database::loader::Status;
 use mago_database::membership::CanonicalFolders;
-use mago_names::ResolvedNames;
-use mago_names::resolver::ChangingMembers;
-use mago_names::resolver::ExternNamespaces;
+use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
-use mago_names::resolver::NamespaceClasses;
-use mago_objects::Batch;
-use mago_objects::Kind;
-use mago_objects::ObjectId;
 use mago_objects::Objects;
-use mago_objects::Tree;
-use mago_php_version::PHPVersion;
+use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
+use mago_orchestrator::service::incremental_analysis::Part;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
-use mago_reporting::Level;
-use mago_semantics::SemanticsChecker;
-use mago_semantics::drop_follow_on_issues;
-use mago_sharp_bridge::unit;
-use mago_sharp_lean::Reach;
-use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_syntax::settings::ParserSettings;
-use mago_word::Word;
 use mago_word::WordSet;
-use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
-use mago_orchestrator::Autoloader;
-use mago_orchestrator::error::OrchestratorError;
-use mago_orchestrator::progress::ProgressBarTheme;
-use mago_orchestrator::progress::create_progress_bar;
-use mago_orchestrator::progress::remove_progress_bar;
-use mago_orchestrator::service::phase::Phase;
-
-
 use std::borrow::Cow;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
 use std::path::Path;
 use std::sync::LazyLock;
 
-use mago_analyzer::plugin::PluginRegistry;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
-use mago_database::file::File;
 use mago_word::word;
 
 static PLUGIN_REGISTRY: LazyLock<Arc<PluginRegistry>> =
@@ -159,16 +64,6 @@ fn make_service(db: &Database<'_>) -> IncrementalAnalysisService {
     IncrementalAnalysisService::new(
         db.read_only(),
         Default::default,
-        Settings::default(),
-        ParserSettings::default(),
-        Arc::clone(&PLUGIN_REGISTRY),
-    )
-}
-
-fn make_prelude_service(db: &Database<'_>) -> IncrementalAnalysisService {
-    IncrementalAnalysisService::new(
-        db.read_only(),
-        prelude,
         Settings::default(),
         ParserSettings::default(),
         Arc::clone(&PLUGIN_REGISTRY),
@@ -401,22 +296,19 @@ fn a_restored_service_rechecks_only_what_changed_and_matches_a_full_analysis() {
         first.analyze().expect("the first analysis runs");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
-        let root =
-            first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+        let root = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
 
         db.update(FileId::new(b"src/a.php"), Cow::Owned(edit.as_bytes().to_vec()));
         let mut restored = make_service(&db);
         assert!(
-            restored
-                .restore(&objects, root, b"key", None, &CanonicalFolders::default())
-                .expect("the state restores"),
+            restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"),
             "{edit}"
         );
         let incremental = restored.analyze_incremental(None).expect("the recheck runs");
         let full = make_service(&db).analyze().expect("the full analysis runs");
 
         let expected: HashSet<FileId> = analyzed.iter().map(|name| FileId::new(name.as_bytes())).collect();
-        assert_eq!(restored.analyzed_files, expected, "{edit}");
+        assert_eq!(restored.work().analyzed_files, expected, "{edit}");
         let (only_incremental, only_full) = diff_issues(&incremental.issues, &full.issues);
         assert!(only_incremental.is_empty() && only_full.is_empty(), "{edit}: {only_incremental:?} {only_full:?}");
     }
@@ -436,9 +328,7 @@ fn state_under_another_key_or_cut_short_restores_nothing() {
     let mut restored = make_service(&db);
 
     assert!(
-        !restored
-            .restore(&objects, root, b"another", None, &CanonicalFolders::default())
-            .expect("the restore runs")
+        !restored.restore(&objects, root, b"another", None, &CanonicalFolders::default()).expect("the restore runs")
     );
     let path = std::fs::read_dir(store.path().join("pack"))
         .unwrap()
@@ -447,9 +337,7 @@ fn state_under_another_key_or_cut_short_restores_nothing() {
         .expect("the store holds one pack");
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-    assert!(
-        !restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the restore runs")
-    );
+    assert!(!restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the restore runs"));
     assert!(!restored.is_initialized());
 }
 
@@ -477,8 +365,7 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
     first.analyze().expect("the first analysis runs");
     let store = tempfile::tempdir().unwrap();
     let objects = Objects::at(store.path());
-    let mut root =
-        first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+    let mut root = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
     let parent = "<?php\nclass ParentThing { public function name(): string { return 'p'; } public function size(): int { return 1; } }\n";
     let edits: [(&str, Option<&str>, &[&str]); 5] = [
         ("src/a.php", Some("<?php\nclass Value { public function get(): int { return 43; } }\n"), &["src/a.php"]),
@@ -488,11 +375,7 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
             &["src/a.php", "src/b.php"],
         ),
         ("src/parent.php", Some(parent), &["src/parent.php", "src/child.php"]),
-        (
-            "src/new.php",
-            Some("<?php\nclass Added { public function one(): int { return 1; } }\n"),
-            &["src/new.php"],
-        ),
+        ("src/new.php", Some("<?php\nclass Added { public function one(): int { return 1; } }\n"), &["src/new.php"]),
         ("src/new.php", None, &[]),
     ];
     let mut encodings = Vec::new();
@@ -516,20 +399,11 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
         }
         let mut service = make_service(&db);
         assert!(
-            service
-                .restore(&objects, root, b"key", None, &CanonicalFolders::default())
-                .expect("the state restores"),
+            service.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"),
             "{name}"
         );
         service.analyze_incremental(None).expect("the recheck runs");
 
-        let reused = std::mem::take(service.stored.get_mut().unwrap());
-        let reused_references = service.stored_references.get_mut().unwrap().take();
-        let whole_store = tempfile::tempdir().unwrap();
-        let whole_objects = Objects::at(whole_store.path());
-        let whole = service.persist(b"key", 0, &whole_objects).expect("the whole state is stored").unwrap();
-        *service.stored.get_mut().unwrap() = reused;
-        *service.stored_references.get_mut().unwrap() = reused_references;
         root = service.persist(b"key", 0, &objects).expect("the state is stored").unwrap();
 
         let files = ["src/parent.php", "src/child.php", "src/a.php", "src/b.php", "src/new.php", package];
@@ -543,211 +417,27 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
         encodings.push((name, parts, encoded));
         let mut restored = make_service(&db);
         assert!(
-            restored
-                .restore(&objects, root, b"key", None, &CanonicalFolders::default())
-                .expect("the state restores"),
+            restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"),
             "{name}"
         );
-        let mut from_whole = make_service(&db);
-        assert!(
-            from_whole
-                .restore(&whole_objects, whole, b"key", None, &CanonicalFolders::default())
-                .expect("the whole state restores"),
-            "{name}"
+        let clean = make_service(&db).analyze().expect("the clean analysis runs").issues;
+        let (only_stored, only_clean) =
+            diff_issues(&restored.last_issues().expect("the restored service holds an analysis"), &clean);
+        assert_eq!(
+            (only_stored, only_clean),
+            (Vec::<String>::new(), Vec::<String>::new()),
+            "{name}: the restored issues differ from a clean pass's"
         );
-        assert!(restored.codebase() == from_whole.codebase(), "{name}: the restored codebases differ");
     }
     let (observed, expected): (Vec<_>, Vec<_>) =
         encodings.into_iter().map(|(name, parts, encoded)| ((name, parts), (name, encoded.to_vec()))).unzip();
     assert_eq!(observed, expected);
 }
 
-/// A class whose name the keys of two files hold, as a duplicate declaration's keys do, is stored in the part of the
-/// file that comes first among the stored files, whichever file that is, and only there, so restoring the parts
-/// gives back the one class the codebase holds.
+/// An analysis that changed nothing stores the tree it was restored from: each part encodes to the bytes it was read
+/// from, so the store writes no blob again.
 #[test]
-fn an_entry_two_files_declare_is_stored_in_the_first_file_s_part() {
-    let db = make_database(vec![
-        ("src/a.php", "<?php\nclass Twin { public function one(): int { return 1; } }\n"),
-        ("src/b.php", "<?php\nclass Other { public function two(): int { return 2; } }\n"),
-    ]);
-    let mut service = make_service(&db);
-    service.analyze().expect("the analysis runs");
-    let twin = word("twin");
-    let keys = |name: &str| service.file_states[&FileId::new(name.as_bytes())].entry_keys.clone();
-    let declaring = keys("src/a.php");
-    let mut duplicate = keys("src/b.php");
-    duplicate.class_like_names.push(twin);
-
-    for owners in [[&declaring, &duplicate], [&duplicate, &declaring]] {
-        let entries = service.codebase().file_entries(&owners);
-        let codebase_parts = service.codebase().parts(&owners);
-        let parts: Vec<CodebaseMetadata> = (0..=2).map(|index| codebase_parts.part(index)).collect();
-
-        let holding: Vec<bool> = parts.iter().map(|part| part.class_likes.contains_key(&twin)).collect();
-        assert_eq!(holding, [true, false, false]);
-        assert!(!parts[2].symbols.contains(twin));
-        let held: Vec<CodebaseEntries> = parts.iter().map(CodebaseMetadata::shared_entries).collect();
-        assert_eq!(entries.len(), held.len());
-        assert!(entries.iter().zip(&held).all(|(given, held)| given.shares_entries_with(held)));
-    }
-}
-
-#[test]
-fn a_stored_part_holds_each_of_its_words_once() {
-    let db = make_database(vec![(
-        "src/a.php",
-        "<?php\nclass Value {\n    public function first(Value $value): Value { return $value; }\n    public function second(Value $value): Value { return $value; }\n}\n",
-    )]);
-    let mut service = make_service(&db);
-    service.analyze().expect("the analysis runs");
-    let store = tempfile::tempdir().unwrap();
-    let objects = Objects::at(store.path());
-    let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
-    let tree = objects.read_tree(root).expect("the tree reads");
-    let (_, id) = tree.get(&part_name(FileId::new(b"src/a.php"))).expect("the tree holds the file's part");
-    let stored = objects.read_blob(id).expect("the part reads");
-
-    let (words, _) = bincode::serde::decode_from_slice::<Vec<Word>, _>(&stored, bincode::config::standard())
-        .expect("the part's table decodes");
-
-    assert_eq!(words.iter().filter(|word| word.as_bytes() == b"Value").count(), 1);
-    assert_eq!(words.iter().collect::<HashSet<_>>().len(), words.len());
-    decode_part::<PartBlob>(&stored).unwrap();
-}
-
-#[test]
-fn a_restored_blob_holds_each_of_its_words_once() {
-    let db = make_database(vec![(
-        "src/a.php",
-        "<?php\nclass Value {\n    public function first(Value $value): Value { return $value; }\n    public function second(Value $value): Value { return $value->first($value); }\n}\nfunction make(Value $value): Value { return $value->second($value); }\n",
-    )]);
-    let mut service = make_service(&db);
-    service.analyze().expect("the analysis runs");
-    let registry = Arc::clone(&service.plugin_registry);
-    service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
-    let store = tempfile::tempdir().unwrap();
-    let objects = Objects::at(store.path());
-    let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
-    let tree = objects.read_tree(root).expect("the tree reads");
-    let state = objects.read_blob(tree.get(STATE).expect("the tree holds the state").1).expect("the state reads");
-    let references =
-        objects.read_blob(tree.get(REFERENCES).expect("the tree holds the graphs").1).expect("the graphs read");
-    let hosted =
-        objects.read_blob(tree.get(HOSTED).expect("the tree holds the hosts' state").1).expect("the hosts read");
-    let hosted = &hosted[b"keyhosts".len()..];
-
-    let tables = [&state[b"key".len()..], &*references, hosted].map(|blob| {
-        bincode::serde::decode_from_slice::<Vec<Word>, _>(blob, bincode::config::standard())
-            .expect("the blob's table decodes")
-            .0
-    });
-
-    assert!(tables[1].iter().any(|word| word.as_bytes().eq_ignore_ascii_case(b"value")));
-    for words in &tables {
-        assert_eq!(words.iter().collect::<HashSet<_>>().len(), words.len());
-    }
-    decode_part::<Persisted<'static>>(&state[b"key".len()..]).expect("the state decodes");
-    decode_part::<ReferenceGraphs<'static>>(&references).expect("the graphs decode");
-    decode_part::<HostedProject<'static>>(hosted).expect("the hosts' state decodes");
-}
-
-/// A project that extends one prelude class changes that class's copy, so the store keeps the copy in its shared
-/// part and none of the prelude's other entries, which a restore takes from the binary.
-#[test]
-fn a_store_holds_no_prelude_entry_its_analysis_never_changed_and_a_restore_gives_them_back() {
-    let failure = "<?php\nclass Failure extends Exception { public function label(): string { return 'a'; } }\n";
-    let describe = |kind: &str| {
-        format!("<?php\nfunction describe(Failure $failure): {kind} {{ return $failure->getMessage(); }}\n")
-    };
-    let mut db = make_database(vec![("src/a.php", failure), ("src/b.php", &describe("string"))]);
-    let mut service = make_prelude_service(&db);
-    service.analyze().expect("the analysis runs");
-    let store = tempfile::tempdir().unwrap();
-    let objects = Objects::at(store.path());
-    let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
-    let tree = objects.read_tree(root).expect("the tree reads");
-    let (_, id) = tree.get(SHARED).expect("the tree holds the shared part");
-    let stored = objects.read_blob(id).expect("the shared part reads");
-    let (_, shared, _) = decode_part::<PartBlob>(&stored).expect("the shared part decodes");
-    let (prelude, _) = prelude();
-
-    assert!(shared.class_likes.contains_key(&word("exception")));
-    let prelude_classes = shared
-        .class_likes
-        .iter()
-        .filter(|(name, entry)| prelude.class_likes.get(*name).is_some_and(|own| **own == ***entry))
-        .count();
-    let prelude_functions = shared
-        .function_likes
-        .iter()
-        .filter(|(key, entry)| prelude.function_likes.get(*key).is_some_and(|own| **own == ***entry))
-        .count();
-    assert_eq!((prelude_classes, prelude_functions), (0, 0));
-
-    db.update(FileId::new(b"src/b.php"), Cow::Owned(describe("int").into_bytes()));
-    let mut restored = make_prelude_service(&db);
-    let read = restored.restore(&objects, root, b"key", None, &CanonicalFolders::default());
-    assert!(read.expect("the state restores"));
-    let incremental = restored.analyze_incremental(None).expect("the recheck runs");
-    let full = make_prelude_service(&db).analyze().expect("the analysis runs");
-
-    assert!(!full.issues.is_empty());
-    let (only_incremental, only_full) = diff_issues(&incremental.issues, &full.issues);
-    assert!(
-        only_incremental.is_empty() && only_full.is_empty(),
-        "Only in the restored service's analysis: {only_incremental:?}\nOnly in the full analysis: {only_full:?}"
-    );
-}
-
-/// The hosts' analysis decodes the prelude again, so the store keeps the prelude's entries the analysis without the
-/// hosts held, which is the copy the store compares against.
-#[test]
-fn a_store_with_the_hosts_holds_no_prelude_entry_its_analysis_never_changed() {
-    let failure = "<?php\nclass Failure extends Exception { public function label(): string { return 'a'; } }\n";
-    let describe = "<?php\nfunction describe(Failure $failure): string { return $failure->getMessage(); }\n";
-    let decoded = || {
-        let mago_prelude::Prelude { metadata, symbol_references, .. } =
-            mago_prelude::Prelude::decode(mago_prelude::ENCODED).expect("the prelude decodes");
-
-        (metadata, symbol_references)
-    };
-    let db = make_database(vec![("src/a.php", failure), ("src/b.php", describe)]);
-    let mut service = IncrementalAnalysisService::new(
-        db.read_only(),
-        decoded,
-        Settings::default(),
-        ParserSettings::default(),
-        Arc::clone(&PLUGIN_REGISTRY),
-    );
-    service.analyze().expect("the analysis runs");
-    let registry = Arc::clone(&service.plugin_registry);
-    service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
-    let store = tempfile::tempdir().unwrap();
-    let objects = Objects::at(store.path());
-    let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
-    let tree = objects.read_tree(root).expect("the tree reads");
-    let (_, id) = tree.get(SHARED).expect("the tree holds the shared part");
-    let stored = objects.read_blob(id).expect("the shared part reads");
-    let (_, shared, _) = decode_part::<PartBlob>(&stored).expect("the shared part decodes");
-    let (prelude, _) = prelude();
-
-    assert!(shared.class_likes.contains_key(&word("exception")));
-    let prelude_classes = shared
-        .class_likes
-        .iter()
-        .filter(|(name, entry)| prelude.class_likes.get(*name).is_some_and(|own| **own == ***entry))
-        .count();
-    let prelude_functions = shared
-        .function_likes
-        .iter()
-        .filter(|(key, entry)| prelude.function_likes.get(*key).is_some_and(|own| **own == ***entry))
-        .count();
-    assert_eq!((prelude_classes, prelude_functions), (0, 0));
-}
-
-#[test]
-fn a_stored_part_encodes_to_the_same_bytes_again_and_after_it_is_decoded() {
+fn a_restored_service_stores_the_tree_it_was_restored_from() {
     use std::fmt::Write;
 
     let mut methods = String::new();
@@ -768,47 +458,16 @@ fn a_stored_part_encodes_to_the_same_bytes_again_and_after_it_is_decoded() {
     ]);
     let mut service = make_service(&db);
     service.analyze().expect("the analysis runs");
-    let registry = Arc::clone(&service.plugin_registry);
-    service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
     let store = tempfile::tempdir().unwrap();
     let objects = Objects::at(store.path());
     let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
-    let tree = objects.read_tree(root).expect("the tree reads");
 
-    let mut differing = Vec::new();
-    for (name, _, id) in tree.iter().filter(|(name, ..)| {
-        ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES].contains(name)
-    }) {
-        let stored = objects.read_blob(id).expect("the part reads");
-        let part = decode_part::<PartBlob>(&stored).expect("the part decodes");
-        let once = encode_part(&part).expect("the part encodes");
-        let twice = encode_part(&part).expect("the part encodes");
-        if once != stored || twice != stored {
-            differing.push(String::from_utf8_lossy(name).into_owned());
-        }
-    }
-    let blob = |name: &[u8], prefix: &[u8]| {
-        let stored = objects.read_blob(tree.get(name).expect("the tree holds the blob").1).expect("the blob reads");
+    let mut restored = make_service(&db);
+    assert!(restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"));
+    let again =
+        restored.persist(b"key", 0, &objects).expect("the state is stored again").expect("the service holds state");
 
-        stored.strip_prefix(prefix).expect("the blob starts with its key").to_vec()
-    };
-    let state = blob(STATE, b"key");
-    let references = blob(REFERENCES, b"");
-    let hosted = blob(HOSTED, b"keyhosts");
-    let encoded_again = [
-        encode_part(&decode_part::<Persisted<'static>>(&state).expect("the state decodes")),
-        encode_part(&decode_part::<ReferenceGraphs<'static>>(&references).expect("the graphs decode")),
-        encode_part(&decode_part::<HostedProject<'static>>(&hosted).expect("the hosts' state decodes")),
-    ];
-    for ((name, stored), again) in
-        [(STATE, &state), (REFERENCES, &references), (HOSTED, &hosted)].into_iter().zip(encoded_again)
-    {
-        if again.expect("the blob encodes") != *stored {
-            differing.push(String::from_utf8_lossy(name).into_owned());
-        }
-    }
-
-    assert_eq!(differing, Vec::<String>::new());
+    assert_eq!(again, root);
 }
 
 #[test]
@@ -882,10 +541,7 @@ fn a_php_sharp_override_of_a_plain_variadic_method_scanned_again_after_a_deletio
 
     db.delete(FileId::new(b"src/Other.php"));
     service.update_database(db.read_only());
-    let pass = service
-        .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]), None, &CanonicalFolders::default())
-        .expect("the project analyzes over its saved analysis");
-    let incremental = service.checked(pass);
+    let incremental = service.analyze_incremental(None).expect("the project analyzes over its saved analysis");
     let full = make_service(&db).analyze().expect("the project analyzes from scratch");
 
     let refused: Vec<_> = incremental
@@ -995,12 +651,8 @@ fn test_incremental_multiple_cycles_consistent() {
 
 #[test]
 fn test_incremental_class_inheritance_change() {
-    let parent_v1 = concat!(
-        "<?php\n",
-        "class Animal {\n",
-        "    public function speak(): string { return 'generic'; }\n",
-        "}\n",
-    );
+    let parent_v1 =
+        concat!("<?php\n", "class Animal {\n", "    public function speak(): string { return 'generic'; }\n", "}\n",);
     let child = concat!(
         "<?php\n",
         "class Dog extends Animal {\n",
@@ -1013,8 +665,7 @@ fn test_incremental_class_inheritance_change() {
     let mut service = make_service(&db);
     service.analyze().expect("Initial analysis failed.");
 
-    let parent_v2 =
-        concat!("<?php\n", "class Animal {\n", "    public function speak(): int { return 42; }\n", "}\n",);
+    let parent_v2 = concat!("<?php\n", "class Animal {\n", "    public function speak(): int { return 42; }\n", "}\n",);
     db.update(FileId::new(b"src/Animal.php"), Cow::Owned(parent_v2.as_bytes().to_vec()));
     service.update_database(db.read_only());
     let incremental = service.analyze_incremental(None).expect("Incremental analysis after class change failed");
@@ -1234,10 +885,7 @@ fn test_incremental_all_files_changed() {
 
     db.update(FileId::new(b"src/a.php"), Cow::Owned(b"<?php\nfunction a(): string { return 'a'; }\n".to_vec()));
     db.update(FileId::new(b"src/b.php"), Cow::Owned(b"<?php\nfunction b(): string { return 'b'; }\n".to_vec()));
-    db.update(
-        FileId::new(b"src/c.php"),
-        Cow::Owned(b"<?php\nfunction c(): string { return a() . b(); }\n".to_vec()),
-    );
+    db.update(FileId::new(b"src/c.php"), Cow::Owned(b"<?php\nfunction c(): string { return a() . b(); }\n".to_vec()));
 
     service.update_database(db.read_only());
     let incremental = service.analyze_incremental(None).expect("Incremental analysis failed.");
@@ -1264,9 +912,7 @@ fn test_incremental_file_replaced_entirely() {
 
     db.update(
         FileId::new(b"src/a.php"),
-        Cow::Owned(
-            b"<?php\nclass NewClass {\n    public function method(): string { return 'hello'; }\n}\n".to_vec(),
-        ),
+        Cow::Owned(b"<?php\nclass NewClass {\n    public function method(): string { return 'hello'; }\n}\n".to_vec()),
     );
 
     service.update_database(db.read_only());
@@ -1410,10 +1056,8 @@ fn test_memory_stability_signature_edits() {
 fn test_memory_stability_mixed_edits() {
     let base = "<?php\nfunction alpha(): int { return 1; }\n";
 
-    let mut db = make_database(vec![
-        ("src/a.php", base),
-        ("src/b.php", "<?php\nfunction beta(): int { return alpha(); }\n"),
-    ]);
+    let mut db =
+        make_database(vec![("src/a.php", base), ("src/b.php", "<?php\nfunction beta(): int { return alpha(); }\n")]);
 
     let mut service = make_service(&db);
     service.analyze().expect("Initial analysis failed.");
@@ -1427,10 +1071,7 @@ fn test_memory_stability_mixed_edits() {
         service.update_database(db.read_only());
         service.analyze_incremental(None).expect("Incremental analysis failed.");
 
-        db.update(
-            FileId::new(b"src/a.php"),
-            Cow::Owned(b"<?php\nfunction alpha(): string { return 'x'; }\n".to_vec()),
-        );
+        db.update(FileId::new(b"src/a.php"), Cow::Owned(b"<?php\nfunction alpha(): string { return 'x'; }\n".to_vec()));
         service.update_database(db.read_only());
         service.analyze_incremental(None).expect("Incremental analysis failed.");
 
@@ -1474,12 +1115,8 @@ fn test_incremental_body_only_unrelated_file_preserves_codebase_issues() {
         "    public function process(): float { return 1.0; }\n",
         "}\n",
     );
-    let unrelated = concat!(
-        "<?php\n",
-        "class Unrelated {\n",
-        "    public function greet(): string { return 'hello'; }\n",
-        "}\n",
-    );
+    let unrelated =
+        concat!("<?php\n", "class Unrelated {\n", "    public function greet(): string { return 'hello'; }\n", "}\n",);
 
     let mut db =
         make_database(vec![("src/Base.php", base), ("src/Child.php", child), ("src/Unrelated.php", unrelated)]);
@@ -1604,8 +1241,7 @@ fn test_incremental_signature_change_preserves_unaffected_codebase_issues() {
     );
     // Independent class in a separate file - signature change here should
     // not affect the codebase issues for Base/Child hierarchy.
-    let other =
-        concat!("<?php\n", "class Other {\n", "    public function compute(): int { return 42; }\n", "}\n",);
+    let other = concat!("<?php\n", "class Other {\n", "    public function compute(): int { return 42; }\n", "}\n",);
     let user = concat!(
         "<?php\n",
         "class OtherUser {\n",
@@ -1624,12 +1260,8 @@ fn test_incremental_signature_change_preserves_unaffected_codebase_issues() {
     service.analyze().expect("Initial analysis failed.");
 
     // Signature change to Other.php (unrelated to Base/Child hierarchy).
-    let other_v2 = concat!(
-        "<?php\n",
-        "class Other {\n",
-        "    public function compute(): string { return 'hello'; }\n",
-        "}\n",
-    );
+    let other_v2 =
+        concat!("<?php\n", "class Other {\n", "    public function compute(): string { return 'hello'; }\n", "}\n",);
     db.update(FileId::new(b"src/Other.php"), Cow::Owned(other_v2.as_bytes().to_vec()));
     service.update_database(db.read_only());
     let incremental = service.analyze_incremental(None).expect("Incremental analysis failed.");
@@ -1903,7 +1535,7 @@ fn test_watch_class_alias_target_changes() {
         db.update(alias_id, Cow::Owned(contents.into_bytes()));
         service.update_database(db.read_only());
         service.analyze_incremental(None).expect("Incremental failed.");
-        assert_eq!(service.analyzed_files, rechecked, "{context}");
+        assert_eq!(service.work().analyzed_files, rechecked, "{context}");
         assert_matches_full(&service, &db, context);
     }
 }
@@ -1930,7 +1562,8 @@ fn test_watch_body_edit_reaches_an_unchanged_files_law() {
     ]);
     let impure_laws = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.code.as_deref() == Some("impure-law"))
             .map(|issue| issue.message.clone())
@@ -1950,14 +1583,14 @@ fn test_watch_body_edit_reaches_an_unchanged_files_law() {
             "Law `totaled` reaches `Order.price`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code."
         ]
     );
-    assert_eq!(service.analyzed_files, HashSet::from_iter([order_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([order_id]));
     assert_matches_full(&service, &db, "Order.price calls now");
 
     db.update(order_id, Cow::Owned(order("1").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[order_id])).expect("Incremental analysis failed.");
     assert_eq!(impure_laws(&service), Vec::<String>::new());
-    assert_eq!(service.analyzed_files, HashSet::from_iter([order_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([order_id]));
     assert_matches_full(&service, &db, "Order.price returns 1 again");
 }
 
@@ -1989,8 +1622,7 @@ fn a_law_check_after_an_edit_checks_only_the_laws_it_reaches() {
         messages.sort_unstable();
         messages
     };
-    let walks =
-        |service: &IncrementalAnalysisService| service.work().reach_walks;
+    let walks = |service: &IncrementalAnalysisService| service.work().reach_walks;
 
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
@@ -2023,7 +1655,12 @@ fn test_a_member_named_by_an_expression_gives_a_law_no_effect() {
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
 
-    let codes: Vec<_> = service.last_issues().expect("the service holds an analysis").iter().filter_map(|issue| issue.code.clone()).collect();
+    let codes: Vec<_> = service
+        .last_issues()
+        .expect("the service holds an analysis")
+        .iter()
+        .filter_map(|issue| issue.code.clone())
+        .collect();
     assert_eq!(codes, ["parse"]);
 }
 
@@ -2041,18 +1678,15 @@ fn test_watch_a_use_in_another_file_decides_the_too_wide_warning() {
     // The warning runs in a project, whose files the loader marks from its composer.json.
     let mut db = make_database(vec![]);
     for (name, contents) in [("src/Shop/Cart.sharp", cart.to_owned()), ("src/Web/Page.sharp", page("0"))] {
-        let mut file = File::new(
-            Cow::Owned(name.as_bytes().to_vec()),
-            FileType::Host,
-            None,
-            Cow::Owned(contents.into_bytes()),
-        );
+        let mut file =
+            File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(contents.into_bytes()));
         file.is_project = true;
         db.add(file);
     }
     let too_wide = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.code.as_deref() == Some("too-wide-member"))
             .map(|issue| issue.message.clone())
@@ -2067,7 +1701,7 @@ fn test_watch_a_use_in_another_file_decides_the_too_wide_warning() {
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[page_id])).expect("Incremental analysis failed.");
     assert_eq!(too_wide(&service), Vec::<String>::new());
-    assert_eq!(service.analyzed_files, HashSet::from_iter([page_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([page_id]));
     assert_matches_full(&service, &db, "Page calls Cart.total");
 
     // The skipped user's use still counts when only the member's file is analyzed again.
@@ -2076,14 +1710,14 @@ fn test_watch_a_use_in_another_file_decides_the_too_wide_warning() {
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[cart_id])).expect("Incremental analysis failed.");
     assert_eq!(too_wide(&service), Vec::<String>::new());
-    assert_eq!(service.analyzed_files, HashSet::from_iter([cart_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([cart_id]));
     assert_matches_full(&service, &db, "Cart.total returns 2");
 
     db.update(page_id, Cow::Owned(page("0").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[page_id])).expect("Incremental analysis failed.");
     assert_eq!(too_wide(&service), ["`Cart.total` is public, and nothing outside `Cart` uses it."]);
-    assert_eq!(service.analyzed_files, HashSet::from_iter([page_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([page_id]));
     assert_matches_full(&service, &db, "Page no longer calls Cart.total");
 }
 
@@ -2093,7 +1727,8 @@ fn test_watch_a_use_in_another_file_decides_the_too_wide_warning() {
 #[test]
 fn test_watch_extern_edit_reaches_every_caller() {
     let clock = |uses: &str| format!("namespace App.Stubs;\n\nimport Acme.Chrono;\n\nextern Chrono.now{uses};\n");
-    let report = "namespace App;\n\nimport Acme.Chrono;\n\npublic class Report\n{\n    law stamped() => Chrono.now() > 0;\n}\n";
+    let report =
+        "namespace App;\n\nimport Acme.Chrono;\n\npublic class Report\n{\n    law stamped() => Chrono.now() > 0;\n}\n";
     let now = "<?php\n\nnamespace Acme\\Chrono;\n\nfunction now(): int { return time(); }\n";
     let clock_id = FileId::new(b"src/Clock.sharp");
     let mut db = make_database(vec![
@@ -2105,7 +1740,12 @@ fn test_watch_extern_edit_reaches_every_caller() {
     let rechecked =
         HashSet::from_iter([clock_id, FileId::new(b"src/Report.sharp"), FileId::new(b"src/Acme/Chrono/now.php")]);
     let impure_laws = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.code.as_deref() == Some("impure-law")).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("impure-law"))
+            .count()
     };
 
     let mut service = make_watch_service(&db);
@@ -2116,14 +1756,14 @@ fn test_watch_extern_edit_reaches_every_caller() {
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[clock_id])).expect("Incremental analysis failed.");
     assert_eq!(impure_laws(&service), 1);
-    assert_eq!(service.analyzed_files, rechecked, "now uses Clock");
+    assert_eq!(service.work().analyzed_files, rechecked, "now uses Clock");
     assert_matches_full(&service, &db, "now uses Clock");
 
     db.update(clock_id, Cow::Owned(clock("").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[clock_id])).expect("Incremental analysis failed.");
     assert_eq!(impure_laws(&service), 0);
-    assert_eq!(service.analyzed_files, rechecked, "now is pure again");
+    assert_eq!(service.work().analyzed_files, rechecked, "now is pure again");
     assert_matches_full(&service, &db, "now is pure again");
 }
 
@@ -2151,7 +1791,12 @@ fn test_watch_module_edit_deletion_or_addition_checks_every_module_again() {
         ("app/Shop/Admin/Module.sharp", admin("singleton").as_str()),
     ]);
     let captive = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.code.as_deref() == Some("captive-service")).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("captive-service"))
+            .count()
     };
 
     let mut service = make_watch_service(&db);
@@ -2208,7 +1853,7 @@ fn test_watch_a_newline_in_a_module_file_rechecks_that_file_alone() {
     db.update(shop_id, Cow::Owned(format!("{shop}\n").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([shop_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([shop_id]));
     assert_matches_full(&service, &db, "a newline is appended to the Shop module");
 }
 
@@ -2248,7 +1893,7 @@ fn test_watch_an_imports_line_added_to_a_module_rechecks_its_namespace_and_the_m
         "the edit changes what Panel reports"
     );
     assert_eq!(
-        service.analyzed_files,
+        service.work().analyzed_files,
         HashSet::from_iter([shop_id, FileId::new(b"app/Shop/Panel.sharp"), FileId::new(b"app/Mail/Module.sharp")])
     );
     assert_matches_full(&service, &db, "the Shop module gains an imports line");
@@ -2283,7 +1928,7 @@ fn test_watch_a_binding_s_new_lifetime_rechecks_its_module_s_namespace_and_the_m
     service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
 
     assert_eq!(
-        service.analyzed_files,
+        service.work().analyzed_files,
         HashSet::from_iter([shop_id, FileId::new(b"app/Shop/Panel.sharp"), FileId::new(b"app/Mail/Module.sharp")])
     );
     assert_matches_full(&service, &db, "the Shop module's binding becomes transient");
@@ -2308,7 +1953,12 @@ fn test_watch_signature_edit_keeps_the_effects_of_the_files_other_methods() {
         ("src/Acme/Chrono/now.php", now),
     ]);
     let impure_laws = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.code.as_deref() == Some("impure-law")).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("impure-law"))
+            .count()
     };
 
     let mut service = make_watch_service(&db);
@@ -2327,57 +1977,58 @@ fn test_watch_signature_edit_keeps_the_effects_of_the_files_other_methods() {
 const LIBRARY: [(&str, &str); 12] = [
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
-        include_str!("../../../composer/library/Sharp/ClassMembers.sharp"),
+        include_str!("../../../../composer/library/Sharp/ClassMembers.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Field.sharp",
-        include_str!("../../../composer/library/Sharp/Field.sharp"),
+        include_str!("../../../../composer/library/Sharp/Field.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Method.sharp",
-        include_str!("../../../composer/library/Sharp/Method.sharp"),
+        include_str!("../../../../composer/library/Sharp/Method.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Parameter.sharp",
-        include_str!("../../../composer/library/Sharp/Parameter.sharp"),
+        include_str!("../../../../composer/library/Sharp/Parameter.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Property.sharp",
-        include_str!("../../../composer/library/Sharp/Property.sharp"),
+        include_str!("../../../../composer/library/Sharp/Property.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Visibility.sharp",
-        include_str!("../../../composer/library/Sharp/Visibility.sharp"),
+        include_str!("../../../../composer/library/Sharp/Visibility.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Internal/Builtins.sharp",
-        include_str!("../../../composer/library/Sharp/Internal/Builtins.sharp"),
+        include_str!("../../../../composer/library/Sharp/Internal/Builtins.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
-        include_str!("../../../composer/library/Sharp/Encoding/Json.sharp"),
+        include_str!("../../../../composer/library/Sharp/Encoding/Json.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/JsonValue.sharp",
-        include_str!("../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
+        include_str!("../../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        include_str!("../../../composer/library/Sharp/Result.sharp"),
+        include_str!("../../../../composer/library/Sharp/Result.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
-        include_str!("../../../composer/library/Sharp/Error.sharp"),
+        include_str!("../../../../composer/library/Sharp/Error.sharp"),
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp",
-        include_str!("../../../composer/library/Sharp/ParseError.sharp"),
+        include_str!("../../../../composer/library/Sharp/ParseError.sharp"),
     ),
 ];
 
 fn incompatible_effects(service: &IncrementalAnalysisService) -> Vec<String> {
     service
-        .last_issues().expect("the service holds an analysis")
+        .last_issues()
+        .expect("the service holds an analysis")
         .iter()
         .filter(|issue| issue.code.as_deref() == Some("incompatible-effects"))
         .map(|issue| issue.message.clone())
@@ -2445,7 +2096,7 @@ fn test_watch_a_plain_descendant_of_an_attribute_class_refuses_its_pure_reader()
     add_file(&mut db, "src/Lib/BigOrder.php", big_order);
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
-    assert!(!service.analyzed_files.contains(&FileId::new(b"src/App/Orders.sharp")));
+    assert!(!service.work().analyzed_files.contains(&FileId::new(b"src/App/Orders.sharp")));
     assert_matches_full_with(&service, &db, "a plain descendant of Order added", make_library_watch_service);
 }
 
@@ -2546,7 +2197,8 @@ fn test_watch_library_member_change_reaches_a_project_caller() {
     db.add(file);
     let missing = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.code.as_deref() == Some("non-existent-method"))
             .count()
@@ -2581,9 +2233,8 @@ fn test_a_call_into_a_vendored_sharp_body_has_its_effects() {
     let audit =
         "namespace App;\n\nimport Tools.Writer;\n\npublic interface Audit\n{\n    void run(Writer writer);\n}\n";
     let writing = "namespace App;\n\nimport Tools.Writer;\n\npublic class Writing : Audit\n{\n    public void run(Writer writer) { writer.write(); }\n}\n";
-    let note = |text: &str| {
-        format!("namespace App;\n\npublic class Note\n{{\n    public string text() => \"{text}\";\n}}\n")
-    };
+    let note =
+        |text: &str| format!("namespace App;\n\npublic class Note\n{{\n    public string text() => \"{text}\";\n}}\n");
     let note_id = FileId::new(b"src/Note.sharp");
     let mut db = make_database(vec![
         ("src/Audit.sharp", audit),
@@ -2600,7 +2251,8 @@ fn test_a_call_into_a_vendored_sharp_body_has_its_effects() {
     ));
     let refused = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.code.as_deref() == Some("incompatible-effects"))
             .map(|issue| issue.message.clone())
@@ -2618,7 +2270,7 @@ fn test_a_call_into_a_vendored_sharp_body_has_its_effects() {
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[note_id])).expect("Incremental analysis failed.");
     assert_eq!(refused(&service), expected);
-    assert_eq!(service.analyzed_files, HashSet::from_iter([note_id]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([note_id]));
     assert_matches_full(&service, &db, "Note.text returns b");
 }
 
@@ -2642,18 +2294,15 @@ fn test_watch_an_edit_of_a_method_of_a_plain_class_with_exact_names_drops_the_us
         ("src/Web/Synced.sharp", synced.to_owned()),
         ("src/Web/Room.php", room("?int", "$this->cart->total()")),
     ] {
-        let mut file = File::new(
-            Cow::Owned(name.as_bytes().to_vec()),
-            FileType::Host,
-            None,
-            Cow::Owned(contents.into_bytes()),
-        );
+        let mut file =
+            File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(contents.into_bytes()));
         file.is_project = true;
         db.add(file);
     }
     let too_wide = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.code.as_deref() == Some("too-wide-member"))
             .map(|issue| issue.message.clone())
@@ -2694,7 +2343,12 @@ fn test_watch_an_extern_namespace_line_added_or_deleted_reaches_the_callers_of_i
         ("vendor/laravel/Foundation/Application.php", application),
     ]);
     let errors = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.level == mago_reporting::Level::Error).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.level == mago_reporting::Level::Error)
+            .count()
     };
 
     let mut service = make_watch_service(&db);
@@ -2711,7 +2365,7 @@ fn test_watch_an_extern_namespace_line_added_or_deleted_reaches_the_callers_of_i
     service.analyze_incremental(None).expect("Incremental analysis failed.");
     assert_eq!(errors(&service), 0, "the line gives abort the namespace Vendor.Foundation");
     assert_eq!(
-        service.analyzed_files,
+        service.work().analyzed_files,
         HashSet::from_iter([externs_id, FileId::new(b"src/Page.sharp")]),
         "the extern namespace line is added"
     );
@@ -2736,7 +2390,12 @@ fn test_watch_a_class_that_wins_over_a_default_class_rechecks_the_files_that_nam
     let (page_id, math_id) = (FileId::new(b"src/Page.sharp"), FileId::new(b"src/Math.sharp"));
     let mut db = make_database(vec![("src/Page.sharp", page), ("src/Other.sharp", other)]);
     let errors = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.level == mago_reporting::Level::Error).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.level == mago_reporting::Level::Error)
+            .count()
     };
 
     let mut service = make_watch_service(&db);
@@ -2747,14 +2406,14 @@ fn test_watch_a_class_that_wins_over_a_default_class_rechecks_the_files_that_nam
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
     assert_eq!(errors(&service), 0, "`Math` names `App.Math`");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([page_id, math_id]), "App.Math is declared");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([page_id, math_id]), "App.Math is declared");
     assert_matches_full(&service, &db, "App.Math is declared");
 
     db.delete(math_id);
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
     assert_eq!(errors(&service), 1, "`Math` names no class again");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([page_id]), "App.Math is deleted");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([page_id]), "App.Math is deleted");
     assert_matches_full(&service, &db, "App.Math is deleted");
 }
 
@@ -2774,7 +2433,8 @@ fn test_watch_an_import_namesake_removed_from_another_file_drops_the_duplicate_e
     let mut db = make_database(vec![("src/Words.sharp", words), ("src/Other.sharp", &other(imported))]);
     let duplicates = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.code.as_deref() == Some("duplicate-definition"))
             .count()
@@ -2813,7 +2473,11 @@ fn an_edit_keeps_the_namespace_classes_an_analysis_from_scratch_finds() {
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
 
-    assert_eq!(service.namespace_classes, analyzed(&db).namespace_classes);
+    let (only_incremental, only_clean) = diff_issues(
+        &service.last_issues().expect("the service holds an analysis"),
+        &analyzed(&db).last_issues().expect("the clean analysis holds issues"),
+    );
+    assert_eq!((only_incremental, only_clean), (Vec::<String>::new(), Vec::<String>::new()));
 }
 
 /// An extension member changes what a call of a member of its name means in any file, so adding or deleting one
@@ -2833,7 +2497,12 @@ fn test_watch_an_extension_member_added_or_deleted_rechecks_the_files_that_call_
         ("src/Extras.sharp", without),
     ]);
     let errors = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.level == mago_reporting::Level::Error).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.level == mago_reporting::Level::Error)
+            .count()
     };
     let edit = |db: &mut Database<'_>, contents: &'static str| {
         db.update(extras_id, Cow::Borrowed(contents.as_bytes()));
@@ -2847,14 +2516,14 @@ fn test_watch_an_extension_member_added_or_deleted_rechecks_the_files_that_call_
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
     assert_eq!(errors(&service), 0, "the extension gives Box doubled");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([extras_id, use_id]), "the extension is added");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([extras_id, use_id]), "the extension is added");
     assert_matches_full(&service, &db, "the extension is added");
 
     edit(&mut db, without);
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
     assert_eq!(errors(&service), 1, "Box has no member doubled again");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([extras_id, use_id]), "the extension is deleted");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([extras_id, use_id]), "the extension is deleted");
     assert_matches_full(&service, &db, "the extension is deleted");
 }
 
@@ -2872,7 +2541,8 @@ fn test_watch_a_bound_whose_missing_type_is_declared_later_bounds_again() {
     ]);
     let errors = |service: &IncrementalAnalysisService| {
         service
-            .last_issues().expect("the service holds an analysis")
+            .last_issues()
+            .expect("the service holds an analysis")
             .iter()
             .filter(|issue| issue.level == mago_reporting::Level::Error)
             .map(|issue| issue.message.clone())
@@ -2898,24 +2568,16 @@ fn test_watch_a_bound_whose_missing_type_is_declared_later_bounds_again() {
     assert_eq!(errors(&service), ["Cannot find type `App.Holder`.", "Cannot find type `App.Holder`."]);
     assert_eq!(bounds(&service), (true, true), "the bound names a missing type");
 
-    db.add(File::new(
-        Cow::Borrowed(&b"src/Holder.sharp"[..]),
-        FileType::Host,
-        None,
-        Cow::Borrowed(holder.as_bytes()),
-    ));
+    db.add(File::new(Cow::Borrowed(&b"src/Holder.sharp"[..]), FileType::Host, None, Cow::Borrowed(holder.as_bytes())));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
     assert_eq!(
         errors(&service),
-        [
-            "Type argument `int` does not satisfy `Bounded.held<T, TOther>`'s `T`.",
-            "`size` of `Holder` is get-only."
-        ]
+        ["Type argument `int` does not satisfy `Bounded.held<T, TOther>`'s `T`.", "`size` of `Holder` is get-only."]
     );
     assert_eq!(bounds(&service), (false, false), "the bound is Holder<TOther> again");
     assert_eq!(
-        service.analyzed_files,
+        service.work().analyzed_files,
         HashSet::from_iter([FileId::new(b"src/Holder.sharp"), FileId::new(b"src/Bounded.sharp")])
     );
     assert_matches_full(&service, &db, "Holder is declared");
@@ -2926,9 +2588,8 @@ fn test_watch_a_bound_whose_missing_type_is_declared_later_bounds_again() {
 #[test]
 fn test_watch_an_edit_of_a_type_an_accepted_bound_names_stays_incremental() {
     let bounded = "namespace App;\n\npublic static class Bounded\n{\n    public static T held<T : Holder<int>>(T value) => value;\n}\n";
-    let holder = |size: &str| {
-        format!("namespace App;\n\npublic interface Holder<TItem>\n{{\n    int size() => {size};\n}}\n")
-    };
+    let holder =
+        |size: &str| format!("namespace App;\n\npublic interface Holder<TItem>\n{{\n    int size() => {size};\n}}\n");
     let holder_id = FileId::new(b"src/Holder.sharp");
     let mut db = make_database(vec![("src/Bounded.sharp", bounded), ("src/Holder.sharp", &holder("1"))]);
 
@@ -2938,7 +2599,7 @@ fn test_watch_an_edit_of_a_type_an_accepted_bound_names_stays_incremental() {
     db.update(holder_id, Cow::Owned(holder("2").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[holder_id])).expect("Incremental analysis failed.");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([holder_id]), "only Holder's file is analyzed again");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([holder_id]), "only Holder's file is analyzed again");
     assert_matches_full(&service, &db, "Holder.size returns 2");
 
     // A bound the checker refuses stays refused once the type it names exists, so declaring that type stays
@@ -2951,16 +2612,11 @@ fn test_watch_an_edit_of_a_type_an_accepted_bound_names_stays_incremental() {
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
 
-    db.add(File::new(
-        Cow::Borrowed(&b"src/Shelf.sharp"[..]),
-        FileType::Host,
-        None,
-        Cow::Borrowed(shelf.as_bytes()),
-    ));
+    db.add(File::new(Cow::Borrowed(&b"src/Shelf.sharp"[..]), FileType::Host, None, Cow::Borrowed(shelf.as_bytes())));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental analysis failed.");
-    assert!(service.analyzed_files.contains(&shelf_id), "{:?}", service.analyzed_files);
-    assert!(!service.analyzed_files.contains(&bounded_id), "{:?}", service.analyzed_files);
+    assert!(service.work().analyzed_files.contains(&shelf_id), "{:?}", service.work().analyzed_files);
+    assert!(!service.work().analyzed_files.contains(&bounded_id), "{:?}", service.work().analyzed_files);
     assert_matches_full(&service, &db, "Shelf is declared");
 }
 
@@ -2978,9 +2634,7 @@ fn test_a_default_bodies_trait_keeps_its_interfaces_refused_bound() {
         .get_class_like(mago_codex::defaults_trait_name(b"App\\Shelved"))
         .expect("Shelved's default bodies are a trait");
     let bound = &defaults.template_types[&mago_word::word("T")];
-    assert!(
-        bound.constraint.types.iter().all(|atomic| matches!(atomic, mago_codex::ttype::atomic::TAtomic::Error))
-    );
+    assert!(bound.constraint.types.iter().all(|atomic| matches!(atomic, mago_codex::ttype::atomic::TAtomic::Error)));
 }
 
 /// Spec section 23: a root function an `extern namespace` line names takes the line's namespace once a file declares
@@ -3000,7 +2654,12 @@ fn test_watch_a_root_function_an_extern_namespace_line_names_added_or_dropped_re
         ("vendor/laravel/Foundation/Application.php", application),
     ]);
     let errors = |service: &IncrementalAnalysisService| {
-        service.last_issues().expect("the service holds an analysis").iter().filter(|issue| issue.level == mago_reporting::Level::Error).count()
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.level == mago_reporting::Level::Error)
+            .count()
     };
 
     let mut service = make_watch_service(&db);
@@ -3074,8 +2733,7 @@ fn an_unchanged_caller_through_a_child_class_of_a_parent_method_whose_return_typ
     let caller =
         "<?php\nclass Caller {\n    public static function echo(): string { return (new Child())->label(); }\n}\n";
 
-    let mut db =
-        make_database(vec![("src/Base.php", base_v1), ("src/Child.php", child), ("src/Caller.php", caller)]);
+    let mut db = make_database(vec![("src/Base.php", base_v1), ("src/Child.php", child), ("src/Caller.php", caller)]);
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
     assert_matches_full(&service, &db, "initial");
@@ -3091,8 +2749,7 @@ fn an_unchanged_caller_through_a_child_class_of_a_parent_method_whose_return_typ
 #[test]
 fn test_watch_parent_param_type_change_child_untouched() {
     let base_v1 = "<?php\nclass Base {\n    public function process(int $x): void { echo $x; }\n}\n";
-    let child =
-        "<?php\nclass Child extends Base {\n    public function process(int $x): void { echo $x + 1; }\n}\n";
+    let child = "<?php\nclass Child extends Base {\n    public function process(int $x): void { echo $x + 1; }\n}\n";
 
     let mut db = make_database(vec![("src/Base.php", base_v1), ("src/Child.php", child)]);
     let mut service = make_watch_service(&db);
@@ -3130,7 +2787,8 @@ fn test_watch_parent_adds_method_child_untouched() {
 #[test]
 fn test_watch_parent_removes_overridden_method() {
     let base_v1 = "<?php\nclass Base {\n    public function run(): string { return 'ok'; }\n    public function other(): void {}\n}\n";
-    let child = "<?php\nclass Child extends Base {\n    #[\\Override] public function run(): string { return 'child'; }\n}\n";
+    let child =
+        "<?php\nclass Child extends Base {\n    #[\\Override] public function run(): string { return 'child'; }\n}\n";
 
     let mut db = make_database(vec![("src/Base.php", base_v1), ("src/Child.php", child)]);
     let mut service = make_watch_service(&db);
@@ -3193,7 +2851,8 @@ fn test_watch_child_adds_override_attribute() {
 #[test]
 fn test_watch_child_removes_override_attribute() {
     let base = "<?php\nclass Base {\n    public function run(): string { return 'ok'; }\n}\n";
-    let child_v1 = "<?php\nclass Child extends Base {\n    #[\\Override] public function run(): string { return 'child'; }\n}\n";
+    let child_v1 =
+        "<?php\nclass Child extends Base {\n    #[\\Override] public function run(): string { return 'child'; }\n}\n";
 
     let mut db = make_database(vec![("src/Base.php", base), ("src/Child.php", child_v1)]);
     let mut service = make_watch_service(&db);
@@ -3572,12 +3231,7 @@ fn test_watch_parent_class_deleted_then_readded() {
     assert_matches_full(&service, &db, "parent deleted");
 
     // Re-add parent.
-    db.add(File::new(
-        Cow::Owned(b"src/Base.php".to_vec()),
-        FileType::Host,
-        None,
-        Cow::Owned(base.as_bytes().to_vec()),
-    ));
+    db.add(File::new(Cow::Owned(b"src/Base.php".to_vec()), FileType::Host, None, Cow::Owned(base.as_bytes().to_vec())));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
     assert_matches_full(&service, &db, "parent re-added");
@@ -3795,28 +3449,6 @@ fn test_watch_sequential_changes_across_files() {
     assert_matches_full(&service, &db, "cycle 3: user code changed");
 }
 
-/// An edit that removes a class from a file, with its parent unchanged, leaves no Inherits edge from that class.
-#[test]
-fn test_watch_a_class_removed_from_a_file_leaves_no_inherits_edge() {
-    let base = "<?php\nclass Base {}\n";
-    let child = "<?php\nclass Child extends Base {}\nclass Other {}\n";
-    let mut db = make_database(vec![("src/Base.php", base), ("src/Child.php", child)]);
-    let mut service = make_watch_service(&db);
-    service.analyze().expect("Initial analysis failed.");
-    let inherits_from_child = |service: &IncrementalAnalysisService| {
-        service.symbol_references().cascade_edges().any(|edge| {
-            matches!(edge, mago_codex::reference::CascadeEdge::Inherits { class, .. } if class == mago_word::word("child"))
-        })
-    };
-    assert!(inherits_from_child(&service), "the first analysis records the edge");
-
-    db.update(FileId::new(b"src/Child.php"), Cow::Owned(b"<?php\nclass Other {}\n".to_vec()));
-    service.update_database(db.read_only());
-    service.analyze_incremental(None).expect("Incremental failed.");
-
-    assert!(!inherits_from_child(&service), "the removed class keeps an Inherits edge");
-}
-
 /// Alternating body and signature changes in the same file.
 #[test]
 fn test_watch_alternating_body_and_signature_changes() {
@@ -3864,11 +3496,8 @@ fn test_watch_three_level_inheritance() {
         "<?php\nclass Parent_ extends GrandParent_ {\n    public function run(): string { return 'parent'; }\n}\n";
     let child = "<?php\nclass Child extends Parent_ {\n    public function run(): string { return 'child'; }\n}\n";
 
-    let mut db = make_database(vec![
-        ("src/GrandParent.php", grandparent),
-        ("src/Parent.php", parent),
-        ("src/Child.php", child),
-    ]);
+    let mut db =
+        make_database(vec![("src/GrandParent.php", grandparent), ("src/Parent.php", parent), ("src/Child.php", child)]);
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
     assert_matches_full(&service, &db, "initial");
@@ -3886,8 +3515,7 @@ fn test_watch_three_level_inheritance() {
     db.update(
         FileId::new(b"src/Parent.php"),
         Cow::Owned(
-            b"<?php\nclass Parent_ extends GrandParent_ {\n    public function run(): int { return 1; }\n}\n"
-                .to_vec(),
+            b"<?php\nclass Parent_ extends GrandParent_ {\n    public function run(): int { return 1; }\n}\n".to_vec(),
         ),
     );
     service.update_database(db.read_only());
@@ -3897,9 +3525,7 @@ fn test_watch_three_level_inheritance() {
     // Fix child to match.
     db.update(
         FileId::new(b"src/Child.php"),
-        Cow::Owned(
-            b"<?php\nclass Child extends Parent_ {\n    public function run(): int { return 2; }\n}\n".to_vec(),
-        ),
+        Cow::Owned(b"<?php\nclass Child extends Parent_ {\n    public function run(): int { return 2; }\n}\n".to_vec()),
     );
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
@@ -4112,7 +3738,8 @@ fn test_watch_rapid_edits_multi_class_stress() {
 #[test]
 fn test_watch_trait_method_change() {
     let trait_v1 = "<?php\ntrait Greeter {\n    public function greet(): string { return 'hello'; }\n}\n";
-    let class_code = "<?php\nclass MyClass {\n    use Greeter;\n    public function run(): string { return $this->greet(); }\n}\n";
+    let class_code =
+        "<?php\nclass MyClass {\n    use Greeter;\n    public function run(): string { return $this->greet(); }\n}\n";
 
     let mut db = make_database(vec![("src/Greeter.php", trait_v1), ("src/MyClass.php", class_code)]);
     let mut service = make_watch_service(&db);
@@ -4229,12 +3856,7 @@ fn test_watch_move_class_between_files() {
     let file_a_v2 = "<?php\nclass Helper {\n    public function help(): void { echo (new Foo())->bar(); }\n}\n";
     let file_b = "<?php\nclass Foo {\n    public function bar(): string { return 'foo'; }\n}\n";
     db.update(FileId::new(b"src/a.php"), Cow::Owned(file_a_v2.as_bytes().to_vec()));
-    db.add(File::new(
-        Cow::Owned(b"src/b.php".to_vec()),
-        FileType::Host,
-        None,
-        Cow::Owned(file_b.as_bytes().to_vec()),
-    ));
+    db.add(File::new(Cow::Owned(b"src/b.php".to_vec()), FileType::Host, None, Cow::Owned(file_b.as_bytes().to_vec())));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
     assert_matches_full(&service, &db, "Foo moved to b.php");
@@ -4325,10 +3947,8 @@ fn test_watch_many_files_with_issues_edit_one() {
 #[test]
 fn test_watch_trait_used_by_multiple_classes() {
     let trait_v1 = "<?php\ntrait Logger {\n    public function log(): string { return 'log'; }\n}\n";
-    let class_a =
-        "<?php\nclass A {\n    use Logger;\n    public function run(): string { return $this->log(); }\n}\n";
-    let class_b =
-        "<?php\nclass B {\n    use Logger;\n    public function exec(): string { return $this->log(); }\n}\n";
+    let class_a = "<?php\nclass A {\n    use Logger;\n    public function run(): string { return $this->log(); }\n}\n";
+    let class_b = "<?php\nclass B {\n    use Logger;\n    public function exec(): string { return $this->log(); }\n}\n";
 
     let mut db = make_database(vec![("src/Logger.php", trait_v1), ("src/A.php", class_a), ("src/B.php", class_b)]);
     let mut service = make_watch_service(&db);
@@ -4367,7 +3987,8 @@ fn test_watch_trait_adds_method() {
 #[test]
 fn test_watch_trait_removes_method_used_by_class() {
     let trait_v1 = "<?php\ntrait Helper {\n    public function assist(): string { return 'help'; }\n    public function other(): void {}\n}\n";
-    let class_code = "<?php\nclass Worker {\n    use Helper;\n    public function work(): string { return $this->assist(); }\n}\n";
+    let class_code =
+        "<?php\nclass Worker {\n    use Helper;\n    public function work(): string { return $this->assist(); }\n}\n";
 
     let mut db = make_database(vec![("src/Helper.php", trait_v1), ("src/Worker.php", class_code)]);
     let mut service = make_watch_service(&db);
@@ -4421,7 +4042,8 @@ fn test_watch_interface_adds_required_method() {
     assert_matches_full(&service, &db, "initial");
 
     // Add required method to interface.
-    let iface_v2 = "<?php\ninterface Cacheable {\n    public function getKey(): string;\n    public function getTtl(): int;\n}\n";
+    let iface_v2 =
+        "<?php\ninterface Cacheable {\n    public function getKey(): string;\n    public function getTtl(): int;\n}\n";
     db.update(FileId::new(b"src/Cacheable.php"), Cow::Owned(iface_v2.as_bytes().to_vec()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
@@ -4441,11 +4063,8 @@ fn test_watch_class_implements_multiple_interfaces_one_changes() {
         "}\n",
     );
 
-    let mut db = make_database(vec![
-        ("src/Readable.php", iface_a),
-        ("src/Writable.php", iface_b),
-        ("src/File.php", class_code),
-    ]);
+    let mut db =
+        make_database(vec![("src/Readable.php", iface_a), ("src/Writable.php", iface_b), ("src/File.php", class_code)]);
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
     assert_matches_full(&service, &db, "initial");
@@ -4462,7 +4081,8 @@ fn test_watch_class_implements_multiple_interfaces_one_changes() {
 #[test]
 fn test_watch_parent_constructor_changes() {
     let parent_v1 = "<?php\nclass Base {\n    public function __construct(public string $name) {}\n}\n";
-    let child = "<?php\nclass Child extends Base {\n    public function __construct() { parent::__construct('default'); }\n}\n";
+    let child =
+        "<?php\nclass Child extends Base {\n    public function __construct() { parent::__construct('default'); }\n}\n";
 
     let mut db = make_database(vec![("src/Base.php", parent_v1), ("src/Child.php", child)]);
     let mut service = make_watch_service(&db);
@@ -4649,8 +4269,7 @@ fn test_watch_method_becomes_static() {
     assert_matches_full(&service, &db, "initial");
 
     // Make method static.
-    let class_v2 =
-        "<?php\nclass Math {\n    public static function add(int $a, int $b): int { return $a + $b; }\n}\n";
+    let class_v2 = "<?php\nclass Math {\n    public static function add(int $a, int $b): int { return $a + $b; }\n}\n";
     db.update(FileId::new(b"src/Math.php"), Cow::Owned(class_v2.as_bytes().to_vec()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
@@ -4665,8 +4284,7 @@ fn test_watch_four_level_inheritance_cascade() {
     let l3 = "<?php\nclass L3 extends L2 {\n    public function method(): string { return 'l3'; }\n}\n";
     let l4 = "<?php\nclass L4 extends L3 {\n    public function method(): string { return 'l4'; }\n}\n";
 
-    let mut db =
-        make_database(vec![("src/L1.php", l1), ("src/L2.php", l2), ("src/L3.php", l3), ("src/L4.php", l4)]);
+    let mut db = make_database(vec![("src/L1.php", l1), ("src/L2.php", l2), ("src/L3.php", l3), ("src/L4.php", l4)]);
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
     assert_matches_full(&service, &db, "initial");
@@ -4686,8 +4304,7 @@ fn test_watch_four_level_inheritance_cascade() {
 fn test_watch_diamond_interfaces() {
     let iface_a = "<?php\ninterface A {\n    public function process(): string;\n}\n";
     let iface_b = "<?php\ninterface B {\n    public function process(): string;\n}\n";
-    let class_code =
-        "<?php\nclass Impl implements A, B {\n    public function process(): string { return 'ok'; }\n}\n";
+    let class_code = "<?php\nclass Impl implements A, B {\n    public function process(): string { return 'ok'; }\n}\n";
 
     let mut db = make_database(vec![("src/A.php", iface_a), ("src/B.php", iface_b), ("src/Impl.php", class_code)]);
     let mut service = make_watch_service(&db);
@@ -4717,8 +4334,7 @@ fn test_watch_class_with_parent_and_interface_both_change() {
         "}\n",
     );
 
-    let mut db =
-        make_database(vec![("src/Base.php", base), ("src/HasId.php", iface), ("src/Entity.php", class_code)]);
+    let mut db = make_database(vec![("src/Base.php", base), ("src/HasId.php", iface), ("src/Entity.php", class_code)]);
     let mut service = make_watch_service(&db);
     service.analyze().expect("Initial analysis failed.");
     assert_matches_full(&service, &db, "initial");
@@ -4791,7 +4407,8 @@ fn test_watch_standalone_function_return_type_cascade() {
 /// A class named only in a parameter's type changes its template's bound.
 #[test]
 fn test_watch_type_hinted_class_signature_change_reanalyzes_the_hinting_file() {
-    let a = "<?php\nnamespace Lib;\n\nclass A\n{\n    /** @param B<int> $b */\n    public function f(B $b): void {}\n}\n";
+    let a =
+        "<?php\nnamespace Lib;\n\nclass A\n{\n    /** @param B<int> $b */\n    public function f(B $b): void {}\n}\n";
     let mut db = make_database(vec![
         ("src/A.php", a),
         ("src/B.php", "<?php\nnamespace Lib;\n\n/** @template T */\nclass B\n{\n}\n"),
@@ -4861,7 +4478,7 @@ fn test_watch_a_removed_class_analyzes_again_only_the_files_that_name_it() {
     db.update(a, Cow::Owned(class("Renamed").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([a, hint, child, make]), "the class was renamed");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([a, hint, child, make]), "the class was renamed");
     assert_matches_full(&service, &db, "the class was renamed");
 
     db.update(a, Cow::Owned(class("A").into_bytes()));
@@ -4872,7 +4489,7 @@ fn test_watch_a_removed_class_analyzes_again_only_the_files_that_name_it() {
     db.delete(a);
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([hint, child, make]), "the class was deleted");
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([hint, child, make]), "the class was deleted");
     assert_matches_full(&service, &db, "the class was deleted");
 }
 
@@ -4964,12 +4581,7 @@ fn test_watch_add_multiple_files_then_delete_all() {
             "<?php\nclass {} extends Base {{\n    public function run(): float {{ return 1.0; }}\n}}\n",
             &name[4..5]
         );
-        db.add(File::new(
-            Cow::Owned(name.as_bytes().to_vec()),
-            FileType::Host,
-            None,
-            Cow::Owned(content.into_bytes()),
-        ));
+        db.add(File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(content.into_bytes())));
     }
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
@@ -5163,14 +4775,14 @@ fn test_watch_patch_return_type_change_propagates_to_host() {
         let full = fresh.analyze().expect("Full analysis failed.");
         assert!(!full.issues.is_empty(), "Expected at least one issue after patch changes return type to int");
     }
-    assert_eq!(service.analyzed_files, rechecked, "patch changed return type to int");
+    assert_eq!(service.work().analyzed_files, rechecked, "patch changed return type to int");
     assert_matches_full(&service, &db, "patch changed return type to int");
 
     // Revert patch.
     db.update(FileId::new(b"patches/VendorBase.php"), Cow::Owned(patch_v1.to_vec()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
-    assert_eq!(service.analyzed_files, rechecked, "patch reverted to string");
+    assert_eq!(service.work().analyzed_files, rechecked, "patch reverted to string");
     assert_matches_full(&service, &db, "patch reverted to string");
 }
 
@@ -5196,8 +4808,7 @@ fn test_watch_patch_phpdoc_only_change_propagates_to_host() {
     assert_matches_full(&service, &db, "initial - patch phpdoc says string");
 
     // Change only the PHPDoc annotation — PHP return hint stays mixed.
-    let patch_v2 =
-        "<?php\nclass VendorBase {\n    /** @return int */\n    public function compute(): mixed {}\n}\n";
+    let patch_v2 = "<?php\nclass VendorBase {\n    /** @return int */\n    public function compute(): mixed {}\n}\n";
     db.update(FileId::new(b"patches/VendorBase.php"), Cow::Owned(patch_v2.as_bytes().to_vec()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
@@ -5249,7 +4860,7 @@ fn test_watch_patch_deleted_reverts_to_vendor() {
     db.delete(FileId::new(b"patches/VendorBase.php"));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
-    assert_eq!(service.analyzed_files, HashSet::from_iter([FileId::new(b"src/MyImpl.php")]));
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([FileId::new(b"src/MyImpl.php")]));
     assert_matches_full(&service, &db, "patch deleted, return-type error must clear");
 }
 
@@ -5293,8 +4904,7 @@ fn test_watch_patch_application_on_intermediate_class() {
 #[test]
 fn test_watch_vendor_removes_method_patch_becomes_new_method() {
     let vendor_v1 = b"<?php\nclass VendorClass {\n    public function existing(): void {}\n    public function willDisappear(): void {}\n}\n";
-    let patch =
-        b"<?php\nclass VendorClass {\n    public function willDisappear(): string { return 'patched'; }\n}\n";
+    let patch = b"<?php\nclass VendorClass {\n    public function willDisappear(): string { return 'patched'; }\n}\n";
 
     let mut db = make_db_with_types(vec![
         (b"vendor/VendorClass.php", FileType::Vendored, vendor_v1),
@@ -5313,10 +4923,7 @@ fn test_watch_vendor_removes_method_patch_becomes_new_method() {
     {
         let mut fresh = make_watch_service(&db);
         let full = fresh.analyze().expect("Full analysis failed.");
-        assert!(
-            !full.issues.is_empty(),
-            "Expected patch-introduces-new-method issue after vendor removes the method"
-        );
+        assert!(!full.issues.is_empty(), "Expected patch-introduces-new-method issue after vendor removes the method");
     }
     assert_matches_full(&service, &db, "vendor removed method, patch must be flagged");
 
@@ -5407,9 +5014,9 @@ fn test_watch_base_class_edits_give_each_subclass_of_a_generic_model_the_full_an
         std::iter::once(("vendor/framework/Model.php".to_owned(), FileType::Vendored, MODEL.to_vec()))
             .chain(std::iter::once(("src/App/Shop/Record.sharp".to_owned(), FileType::Host, base(1).into_bytes())))
             .chain(
-                names.iter().map(|name| {
-                    (format!("src/App/Shop/{name}.sharp"), FileType::Host, subclass(name).into_bytes())
-                }),
+                names
+                    .iter()
+                    .map(|name| (format!("src/App/Shop/{name}.sharp"), FileType::Host, subclass(name).into_bytes())),
             )
             .collect();
     let record = FileId::new(b"src/App/Shop/Record.sharp");

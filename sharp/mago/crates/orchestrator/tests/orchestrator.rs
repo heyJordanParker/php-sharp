@@ -1,49 +1,18 @@
-#![allow(unused_imports, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use mago_orchestrator::Orchestrator;
-use std::borrow::Cow;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::PoisonError;
-use mago_allocator::LocalArena;
-use mago_analyzer::external::ExternalAnalyzer;
-use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginRegistry;
-use mago_analyzer::plugin::create_registry_with_plugins;
-use mago_codex::metadata::CodebaseMetadata;
-use mago_composer::autoload::Autoload;
-use mago_composer::autoload::vendor_folder;
-use mago_database::Database;
-use mago_database::DatabaseConfiguration;
 use mago_database::ReadDatabase;
-use mago_database::error::DatabaseError;
-use mago_database::error::IOAction;
-use mago_database::exclusion::Exclusion;
 use mago_database::file::File;
 use mago_database::file::FileId;
-use mago_database::file::FileType;
-use mago_database::loader::DatabaseLoader;
 use mago_database::loader::Filesystems;
-use mago_database::loader::ListedFolders;
-use mago_database::loader::Listing;
 use mago_database::loader::Status;
-use mago_database::loader::mark_sharp_file;
-use mago_database::loader::plain_php_package_folders;
-use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
-use mago_database::membership::WorkspaceMatcher;
-use mago_hash::HashMap;
 use mago_hash::HashSet;
-use mago_sharp_bridge::unit::COMPILED_FOLDER;
-use mago_orchestrator::service::format::FileFormatStatus;
-use mago_orchestrator::service::format::FormatService;
-use mago_orchestrator::service::guard::GuardService;
-use mago_orchestrator::service::lint::LintService;
+use mago_orchestrator::Orchestrator;
+use mago_orchestrator::OrchestratorConfiguration;
+use std::path::Path;
+use std::sync::Arc;
 
-use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings as AnalyzerSettings;
 use mago_database::DatabaseReader;
 use mago_database::GlobSettings;
@@ -159,10 +128,8 @@ fn service(root: &Path) -> (ReadDatabase, IncrementalAnalysisService) {
 
 /// Each issue's code and message, in order.
 fn issues(issues: &IssueCollection) -> Vec<String> {
-    let mut issues: Vec<String> = issues
-        .iter()
-        .map(|issue| format!("{} {}", issue.code.clone().unwrap_or_default(), issue.message))
-        .collect();
+    let mut issues: Vec<String> =
+        issues.iter().map(|issue| format!("{} {}", issue.code.clone().unwrap_or_default(), issue.message)).collect();
     issues.sort();
     issues
 }
@@ -278,7 +245,7 @@ fn a_vendor_package_lists_its_sharp_files_only_when_it_is_or_requires_the_standa
 }
 
 #[test]
-fn a_standard_library_file_the_autoloader_reads_is_the_file_the_loader_lists() {
+fn a_standard_library_file_the_loader_lists_is_not_read_again_by_the_autoloader() {
     let root = project();
     let library = "vendor/heyjordanparker/php-sharp-composer";
     write(root.path(), &format!("{library}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
@@ -299,19 +266,23 @@ fn a_standard_library_file_the_autoloader_reads_is_the_file_the_loader_lists() {
             "{HEADER}    'Acme\\\\' => array($vendorDir . '/acme/money/src'),\n    'Sharp\\\\' => array($vendorDir . '/heyjordanparker/php-sharp-composer/library/Sharp'),\n);\n"
         ),
     );
-    let mut orchestrator = orchestrator();
-    orchestrator.autoload_vendor(root.path()).unwrap();
-    let database = orchestrator.load_database(root.path(), true, None, None).unwrap();
-    let listed: Vec<_> = database
-        .files()
-        .filter(|file| file.name.ends_with(b"library/Sharp/Result.sharp"))
-        .map(|file| file.id)
-        .collect();
+    write(
+        root.path(),
+        "src/Uses.php",
+        "<?php\n\nfunction uses(\\Sharp\\Result $result): \\Sharp\\Result { return $result; }\n",
+    );
+    let (database, mut service) = service(root.path());
+    let found = issues(&service.analyze().unwrap().issues);
 
-    let read =
-        orchestrator.autoloader().unwrap().load(b"Sharp\\Result", &CanonicalFolders::default(), |_| None).unwrap();
-
-    assert_eq!(read.as_ref().map(|file| (file.is_standard_library, file.id)), listed.first().map(|id| (true, *id)));
+    assert!(
+        database.files().any(|file| file.name.ends_with(b"library/Sharp/Result.sharp") && file.is_standard_library),
+        "the loader lists the standard library's file"
+    );
+    assert!(!found.iter().any(|issue| issue.contains("Result")), "{found:?}");
+    assert!(
+        !vendor_names(service.autoloaded().to_vec()).iter().any(|name| name.ends_with("library/Sharp/Result.sharp")),
+        "the autoloader reads no standard library file the loader lists"
+    );
 }
 
 #[test]
@@ -344,7 +315,7 @@ fn an_edit_that_reaches_a_vendor_class_the_last_run_did_not_read_reads_it() {
     let after = issues(&warm.analyze_incremental(None).unwrap().issues);
 
     assert!(vendor_names(warm.autoloaded().to_vec()).contains(&"vendor/acme/money/src/Ledger.php".to_owned()));
-    assert_eq!(warm.analyzed_files, HashSet::from_iter([FileId::new(b"src/Ledger.php")]));
+    assert_eq!(warm.work().analyzed_files, HashSet::from_iter([FileId::new(b"src/Ledger.php")]));
     assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
     assert_eq!(after, analyzed(root.path()).2);
 }
@@ -460,7 +431,5 @@ fn a_restore_in_a_moved_project_reads_the_vendor_files_served_there() {
 
     let served = moved.path().canonicalize().unwrap();
     assert!(!service.autoloaded().is_empty());
-    assert!(
-        service.autoloaded().iter().all(|file| file.path.as_deref().is_some_and(|path| path.starts_with(&served)))
-    );
+    assert!(service.autoloaded().iter().all(|file| file.path.as_deref().is_some_and(|path| path.starts_with(&served))));
 }

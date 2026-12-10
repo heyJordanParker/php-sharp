@@ -1036,9 +1036,10 @@ pub enum Part {
     Hosted,
 }
 
-/// What an [`IncrementalAnalysisService`] did, which [`IncrementalAnalysisService::work`] reads, as a database's
-/// recomputation events do: what an edit's analysis, compile and store recomputed, so the tests of an edit check that it
-/// recomputed only what the edit changed.
+/// What an [`IncrementalAnalysisService`] did, which [`IncrementalAnalysisService::work`] reads.
+///
+/// It is what an edit's analysis, compile and store recomputed, as a database's recomputation events are, so a test of
+/// an edit checks that it recomputed only what the edit changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     /// The files a compile analyzed again to lower them.
@@ -1061,6 +1062,8 @@ pub struct Work {
     pub declarations_names: usize,
     /// The name of each file whose compiled key a compile computed again, in the order it computed them.
     pub current_keys: Vec<String>,
+    /// The files the last pass analyzed again.
+    pub analyzed_files: HashSet<FileId>,
 }
 
 /// A self-contained incremental analysis service.
@@ -1252,7 +1255,8 @@ impl std::fmt::Debug for IncrementalAnalysisService {
                     .map(|store| (store.effects, store.reach, store.use_findings, store.reached_files)),
             )
             .field("library_summaries", &self.library_summaries.get())
-            .field("library_declarations", &self.library_declarations.get());
+            .field("library_declarations", &self.library_declarations.get())
+            .field("work", &*self.counted());
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1290,7 +1294,7 @@ impl IncrementalAnalysisService {
     /// What the service did since it was made.
     #[must_use]
     pub fn work(&self) -> Work {
-        self.counted().clone()
+        Work { analyzed_files: self.analyzed_files.clone(), ..self.counted().clone() }
     }
 
     fn counted(&self) -> std::sync::MutexGuard<'_, Work> {
@@ -1786,7 +1790,8 @@ impl IncrementalAnalysisService {
         }
         let root = batch.write_tree(&tree).map_err(not_stored)?;
         batch.finish().map_err(not_stored)?;
-        let file_parts: HashMap<Vec<u8>, FileId> = owners.iter().map(|(file_id, _)| (part_name(**file_id), **file_id)).collect();
+        let file_parts: HashMap<Vec<u8>, FileId> =
+            owners.iter().map(|(file_id, _)| (part_name(**file_id), **file_id)).collect();
         self.counted().encoded_parts = stored
             .iter()
             .filter(|(.., encoded)| *encoded)
