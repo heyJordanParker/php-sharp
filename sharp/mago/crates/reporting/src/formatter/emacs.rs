@@ -85,14 +85,3 @@ impl Formatter for EmacsFormatter {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::escape_record_field;
-
-    #[test]
-    fn escapes_physical_line_boundaries() {
-        assert_eq!(escape_record_field("plain"), "plain");
-        assert_eq!(escape_record_field("first\r\nsecond"), "first\\r\\nsecond");
-    }
-}

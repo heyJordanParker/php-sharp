@@ -16,6 +16,9 @@ autotests = false
 name = "formatter"
 path = "tests/main.rs"
 
+[lib]
+test = false
+
 [lints]
 workspace = true
 

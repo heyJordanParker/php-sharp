@@ -4,5 +4,7 @@ mod corpus;
 mod error_kinds;
 mod errors;
 mod inherit_doc;
+mod lexer;
 mod structural;
 mod trivia;
+mod types;
