@@ -20817,13 +20817,27 @@ fn an_extern_namespace_line_reaches_an_extension_the_standard_library_leaves_alo
     assert_eq!(refusals(thumbnail, &[stubs]), Vec::<String>::new());
 }
 
+/// Spec section 23: the prelude declares excimer's profiler, so a line that names it reaches it as it reaches imagick's.
+#[test]
+fn an_extern_namespace_line_reaches_excimer() {
+    let stubs =
+        ("app/Stubs/Profiling.sharp", "namespace App.Stubs;\n\nextern namespace Profiling for ExcimerProfiler;\n");
+    let sampler = (
+        "app/Media/Sampler.sharp",
+        "namespace App.Media;\n\nimport Profiling.ExcimerProfiler;\n\npublic class Sampler\n{\n    public static void sample()\n    {\n        new ExcimerProfiler().start();\n    }\n}\n",
+    );
+
+    assert_eq!(refusals(stubs, &[sampler]), Vec::<String>::new());
+    assert_eq!(refusals(sampler, &[stubs]), Vec::<String>::new());
+}
+
 /// Spec section 23: a root name the standard library's files reach, as `PDO` and `strlen`, stays the error a name nothing
 /// declares gets, in the line that names it and in a use through the namespace of a line that names a name beside it.
 #[test]
 fn an_extern_namespace_line_refuses_a_name_the_standard_library_uses() {
     let wrong = (
         "app/Stubs/Wrong.sharp",
-        "namespace App.Stubs;\n\nextern namespace Db for PDO;\nextern namespace Text for strlen;\nextern namespace Profiler for ExcimerProfiler;\n",
+        "namespace App.Stubs;\n\nextern namespace Db for PDO;\nextern namespace Text for strlen;\n",
     );
     let stubs = ("app/Stubs/Distance.sharp", "namespace App.Stubs;\n\nextern namespace Std for levenshtein;\n");
     let distance = (
@@ -20836,10 +20850,7 @@ fn an_extern_namespace_line_refuses_a_name_the_standard_library_uses() {
         )
     };
 
-    assert_eq!(
-        refusals(wrong, &[]),
-        [missing("3:25", "PDO"), missing("4:27", "strlen"), missing("5:31", "ExcimerProfiler")]
-    );
+    assert_eq!(refusals(wrong, &[]), [missing("3:25", "PDO"), missing("4:27", "strlen")]);
     assert_eq!(
         refusals(distance, &[stubs]),
         [
