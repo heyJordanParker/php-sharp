@@ -116,7 +116,7 @@ package_build_notice() {
 # Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
 # only after a clean copy of this checkout installs them, as brew test-bot pours a bottle into a clean prefix before it
 # uploads it. The run that packs a package builds from its own tree, which holds every file, so a package that misses
-# one passes that run and fails each later build that installs it (#2128). `kind` is libraries, objects or crates, and
+# one passes that run and fails each later build that installs it (#2128). `kind` is libraries, objects, configured or crates, and
 # each package follows as its name, its file and its release notes. The copy is a detached worktree of this checkout's
 # HEAD in a temporary folder outside every checkout, as release.yml's sits in RUNNER_TEMP, since Cargo reads each
 # config above its folder, so a copy inside this checkout would read this checkout's own, and the build reads its
@@ -174,6 +174,12 @@ publish_packages() {
             done
             first="$(cd "$clean/${engine#"$root"/}" && find "${existing[@]}" -name '*.lo' -newer upstream-objects -print -quit)"
             [[ -z $first ]] || problem="$package: a clean copy of this checkout installed it and still compiled $first"
+          fi
+          ;;
+        configured)
+          if ! grep -qF "configure installed from its package $package" "$log"; then
+            grep -F "package" "$log" >&2 || true
+            problem="$package: a clean copy of this checkout didn't install it"
           fi
           ;;
         crates)
@@ -519,14 +525,93 @@ build_engine() {
   configured="$configured_settings"$'\n'"$configured_files"
   stamp="$engine/configured-from"
   upstream_marker="$engine/upstream-objects"
+  # A target names each package built for it: the macOS an object declares on a Mac, the system on Linux.
+  local system
+  if [[ "$(uname -s)" == Darwin ]]; then
+    upstream_target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
+    upstream_built_for="$platform, macOS $MACOSX_DEPLOYMENT_TARGET"
+  else
+    # shellcheck source=/dev/null # The system's own os-release, which names its distribution and release.
+    system="$(. /etc/os-release && printf '%s%s' "$ID" "$VERSION_ID")"
+    upstream_target="$platform-$system"
+    upstream_built_for="$platform, $system"
+  fi
+  # What buildconf and configure write is a package, deps-configured-<recipe>-<target>, as the objects and generated files
+  # are: a CI checkout is fresh, so each of the staging run's five engine builds ran both, 68.7 of MAC_TESTS's engine
+  # build's 173.7 CPU-s (#1800). The recipe hashes what the stamp holds, with the checkout's folder taken out of its
+  # settings and not of its file names, where /src is also ext/uri/uriparser/src, and the versions of the two tools and
+  # the machine that write the files: autoconf, the compiler and config.guess's triplet.
+  # source/ holds buildconf's configure and main/php_config.h.in, engine/ every file and folder configure wrote in the
+  # engine's folder but config.log, which holds the hostname, the kernel and the time of the run. Each names the checkout's
+  # folder as @@ROOT@@, which the install writes back, and takes one time, the first of the install. A build that finds
+  # the package runs neither buildconf nor configure, and one that doesn't runs both and packs it, and a staging run,
+  # whose MAGO_DEPS_PUBLISH is set, publishes it once the objects it was built for are.
+  configured_pending=()
   # configure and the libtool it writes run under dash, as Debian's /bin/sh is, where macOS's /bin/sh is bash: libtool's
   # own shell around each object cost more CPU than the compile it wraps. On the Studio, an empty-folder debug engine
   # took libtool 450.1 CPU-s under bash and 325.4 under dash, make 629.4 CPU-s in 100.2 s against 487.8 in 77.4 s, and
   # configure 69.2 s against 56.1 (#1751). The stamp names the shell, so a tree configured under bash configures again.
   if [[ ! -f "$root/configure" || ! -f "$status" || ! -f "$stamp" || "$(< "$stamp")" != "$configured" ]]; then
-    (cd "$root" && "$record" buildconf -- ./buildconf --force)
-    mkdir -p "$engine"
-    (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}" "PHP_UNAME=$php_uname")
+    local configured_recipe configured_package configured_file configured_url configured_found configured_stage
+    local configured_reference configured_marker configured_list configured_wall configured_cpu
+    configured_recipe="$({
+        printf '%s\n' "${configured_settings//"$root"/@@ROOT@@}" "$configured_files"
+        autoconf --version | sed -n 1p
+        "${CC:-cc}" --version
+        /bin/sh "$root/build/config.guess"
+      } | shasum -a 256 | cut -c1-12)"
+    configured_package="deps-configured-$configured_recipe-$upstream_target"
+    configured_file="$deps/packages/$configured_package.tar.gz"
+    configured_url="https://github.com/$repository/releases/download/$configured_package/$configured_package.tar.gz"
+    mkdir -p "$deps/packages" "$engine"
+    if [[ ! -f $configured_file ]]; then
+      configured_found="$(package_status "$configured_url")"
+      if [[ $configured_found == 200 ]]; then
+        temporaries+=("$configured_file.part.$$")
+        "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$configured_file.part.$$" "$configured_url"
+        mv "$configured_file.part.$$" "$configured_file"
+      elif [[ $configured_found != 404 ]]; then
+        echo "$configured_url answered HTTP $configured_found, so the engine's configure package can't be read" >&2
+        exit 1
+      fi
+    fi
+    configured_stage="$deps/configured-stage"
+    rm -rf "$configured_stage"
+    if [[ -f $configured_file ]]; then
+      configured_reference="$deps/configured-installed"
+      temporaries+=("$configured_reference" "$configured_stage")
+      : > "$configured_reference"
+      mkdir -p "$configured_stage"
+      tar -xzf "$configured_file" -C "$configured_stage"
+      "$root/sharp/bin/relocate" in @@ROOT@@ "$root" "$configured_stage"
+      (cd "$configured_stage/source" && tar -cf - .) | tar -xf - -C "$root"
+      (cd "$configured_stage/engine" && tar -cf - .) | tar -xf - -C "$engine"
+      (cd "$configured_stage/source" && find . \( -type f -o -type l \) -print0) | (cd "$root" && xargs -0 -r touch -r "$configured_reference")
+      (cd "$configured_stage/engine" && find . \( -type f -o -type l \) -print0) | (cd "$engine" && xargs -0 -r touch -r "$configured_reference")
+      rm -rf "$configured_stage"
+      echo "The engine's configure installed from its package $configured_package"
+    else
+      package_clock
+      configured_wall=$clock_wall configured_cpu=$clock_cpu
+      configured_marker="$deps/configured-started"
+      configured_list="$deps/configured-files"
+      temporaries+=("$configured_marker" "$configured_list" "$configured_stage" "$configured_file.part.$$")
+      : > "$configured_marker"
+      (cd "$root" && "$record" buildconf -- ./buildconf --force)
+      (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}" "PHP_UNAME=$php_uname")
+      mkdir -p "$configured_stage/source" "$configured_stage/engine"
+      (cd "$root" && tar -cf - configure main/php_config.h.in) | tar -xf - -C "$configured_stage/source"
+      (cd "$engine" && find . ! -path . ! -path ./config.log \( -type f -o -type l -o -type d \) -newer "$configured_marker" -print0) > "$configured_list"
+      (cd "$engine" && tar --null --no-recursion -T "$configured_list" -cf -) | tar -xf - -C "$configured_stage/engine"
+      "$root/sharp/bin/relocate" out @@ROOT@@ "$root" "$configured_stage"
+      tar -czf "$configured_file.part.$$" -C "$configured_stage" .
+      mv "$configured_file.part.$$" "$configured_file"
+      rm -rf "$configured_stage"
+      echo "The engine's configure built and packed into its package $configured_package"
+      package_build_notice "$configured_package" "$configured_wall" "$configured_cpu"
+      configured_pending=("$configured_package" "$configured_file"
+        "The files PHP 8.5.13's buildconf and configure write, built by sharp/bin/build-mago for $upstream_built_for.")
+    fi
     printf '%s\n' "$configured" > "$stamp"
     rm -f "$upstream_marker"
   fi
@@ -649,16 +734,7 @@ build_engine() {
     fi
   done
   if [[ ! -f $upstream_marker ]]; then
-    local recipe system found='' generator_versions folder_targets folder_inputs input kind noun
-    if [[ "$(uname -s)" == Darwin ]]; then
-      upstream_target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
-      upstream_built_for="$platform, macOS $MACOSX_DEPLOYMENT_TARGET"
-    else
-      # shellcheck source=/dev/null # The system's own os-release, which names its distribution and release.
-      system="$(. /etc/os-release && printf '%s%s' "$ID" "$VERSION_ID")"
-      upstream_target="$platform-$system"
-      upstream_built_for="$platform, $system"
-    fi
+    local recipe found='' generator_versions folder_targets folder_inputs input kind noun
     # shellcheck disable=SC2016 # The variables are make's, which make expands.
     generator_versions="$(make -s -C "$engine" -f Makefile -f - print-generator-versions <<< 'print-generator-versions: ; @$(YACC) --version; $(RE2C) --version')"
     for folder in "${generated_folders[@]}"; do
@@ -894,6 +970,7 @@ build_engine() {
     publish_packages objects "${published[@]}"
     printf '%s\n' "${upstream_packages[@]}" > "$upstream_marker"
   fi
+  publish_packages configured ${configured_pending[@]+"${configured_pending[@]}"}
   # The install copies the headers, php-config, phpize and the build files phpize reads, which change only with a
   # configure or a header, never with an object, so it runs only when one of those is newer than the last install.
   installed="$install/installed"
