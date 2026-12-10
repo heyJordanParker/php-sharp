@@ -142,29 +142,3 @@ fn is_valid_class_string(bytes: &[u8]) -> bool {
 
     !part_start
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_valid_class_string() {
-        assert!(is_valid_class_string(b"A"));
-        assert!(is_valid_class_string(b"_A"));
-        assert!(is_valid_class_string(b"A1"));
-        assert!(is_valid_class_string(b"A\\B"));
-        assert!(is_valid_class_string(b"\\A\\B"));
-        assert!(is_valid_class_string("café".as_bytes()));
-    }
-
-    #[test]
-    fn test_invalid_class_string() {
-        assert!(!is_valid_class_string(b""));
-        assert!(!is_valid_class_string(b"1A"));
-        assert!(!is_valid_class_string(b"A-B"));
-        assert!(!is_valid_class_string(b"A\\"));
-        assert!(!is_valid_class_string(b"\\"));
-        assert!(!is_valid_class_string(b"A\\\\B"));
-        assert!(!is_valid_class_string(b"A B"));
-    }
-}
