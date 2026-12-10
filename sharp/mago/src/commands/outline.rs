@@ -89,7 +89,6 @@ use mago_syntax::parser::parse_file;
 use mago_syntax::walker::MutWalker;
 use mago_syntax::walker::walk_program_mut;
 
-use crate::commands::compile::hosts_folder_of;
 use crate::commands::compile::objects;
 use crate::commands::compile::stored_analysis;
 use crate::commands::stdin_input::resolve_stdin_override;
@@ -144,7 +143,7 @@ impl OutlineCommand {
     }
 
     fn outline_all(&self, configuration: &Configuration, threads: Option<usize>) -> Result<ExitCode, Error> {
-        let saved = SavedAnalysis::of(configuration)?;
+        let saved = SavedAnalysis::of(configuration);
         let outlined = |path: &Path, name: String, contents: Vec<u8>| {
             let targets = match &saved {
                 Some(saved) => saved.call_targets(path, &contents)?,
@@ -199,7 +198,7 @@ impl OutlineCommand {
 struct SavedAnalysis {
     /// The project's root, which each file's name in the analysis is relative to.
     root: PathBuf,
-    /// The project's store in its hosts' folder.
+    /// The project's store in its `.sharp` folder.
     objects: Objects,
     /// The analysis's tree in `objects`, which the compiled folder's analysis ref names.
     tree: ObjectId,
@@ -207,19 +206,12 @@ struct SavedAnalysis {
 
 impl SavedAnalysis {
     /// The analysis the last compile of `configuration`'s project saved, or none when no compile saved one.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of finding mago's cache.
-    fn of(configuration: &Configuration) -> Result<Option<Self>, Error> {
-        let Ok(root) = configuration.source.workspace.canonicalize() else {
-            return Ok(None);
-        };
-        let Some(tree) = stored_analysis(&root.join(unit::COMPILED_FOLDER)) else {
-            return Ok(None);
-        };
+    fn of(configuration: &Configuration) -> Option<Self> {
+        let root = configuration.source.workspace.canonicalize().ok()?;
+        let compiled_folder = root.join(unit::COMPILED_FOLDER);
+        let tree = stored_analysis(&compiled_folder)?;
 
-        Ok(Some(Self { objects: objects(&hosts_folder_of(configuration, &root)?), root, tree }))
+        Some(Self { objects: objects(&compiled_folder), root, tree })
     }
 
     /// What each PHP# call of the file at `path`, whose bytes are `contents`, runs, as the analysis resolved it, or none

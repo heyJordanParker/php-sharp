@@ -3197,12 +3197,17 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let directory = lawful_project(&files);
     let root = directory.path();
     compile_succeeds(root);
-    let before = files_under(&root.join(".sharp"));
+    let generations = || {
+        let mut files = files_under(&root.join(".sharp"));
+        files.retain(|file| !file.starts_with("analysis-objects"));
+        files
+    };
+    let before = generations();
 
     write(root, "app/Shop/Item7.sharp", &item(7, 8));
     compile_succeeds(root);
 
-    let after = files_under(&root.join(".sharp"));
+    let after = generations();
     let added: Vec<&PathBuf> = after.iter().filter(|file| !before.contains(file)).collect();
     let deleted: Vec<&PathBuf> = before.iter().filter(|file| !after.contains(file)).collect();
     let newest = newest_generation(root);
@@ -3500,6 +3505,29 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
     assert_eq!(in_the_copy.stdout, full.stdout);
     assert_eq!(phases(&in_the_copy), 0, "the compile in the copy ran its phases: {}", printed(&in_the_copy));
     assert_eq!(compiled_bytes(copy.path(), "app/Order.sharp"), written, "the compile wrote nothing");
+}
+
+/// A project copied with its `.sharp` folder restores its analysis on its first edit in the new folder, as it does in
+/// place, since the analysis's objects are in the `.sharp` folder beside the ref that names them.
+#[cfg(unix)]
+#[test]
+fn a_copied_project_s_first_edit_restores_its_analysis() {
+    let directory = project(ORDER, MONEY);
+    compile_succeeds(directory.path());
+    let copy = tempfile::tempdir().unwrap();
+    let copied =
+        process::output(Command::new("cp").arg("-a").arg(directory.path().join(".")).arg(copy.path())).unwrap();
+    assert!(copied.status.success(), "{}", printed(&copied));
+    drop(directory);
+    let mut edited = std::fs::read(copy.path().join("app/Order.sharp")).unwrap();
+    edited.push(b'\n');
+    std::fs::write(copy.path().join("app/Order.sharp"), edited).unwrap();
+
+    let in_the_copy = process::output(command(copy.path(), "never").env("MAGO_LOG", "debug")).unwrap();
+
+    assert!(in_the_copy.status.success(), "{}", printed(&in_the_copy));
+    let log = String::from_utf8_lossy(&in_the_copy.stderr);
+    assert!(log.contains("Restored the analysis of 3 files"), "the edit in the copy analyzed from scratch: {log}");
 }
 
 /// The number of threads changes nothing a compile writes, so runs with their own `--threads`, as an editor's and a
@@ -5526,10 +5554,7 @@ fn a_compile_after_a_file_is_added_or_deleted_gives_what_a_full_compile_gives() 
 fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
     assert_a_compile_after_an_edit_matches_a_full_compile(
         |root| {
-            let root = std::fs::canonicalize(root).unwrap();
-            let project: String =
-                source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-            let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/hosts").join(project).join("analysis");
+            let store = root.join(".sharp/analysis-objects");
             let objects = files_under(&store);
             assert!(!objects.is_empty(), "the analysis is in {}", store.display());
             for object in objects {
