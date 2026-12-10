@@ -1,0 +1,20 @@
+namespace Tests;
+
+import EmptyArrays.Reads;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+// An empty list is a list, so as and is take it as a List<T> and never as a Map<string, V>, while a non-empty map passes
+// only as a Map; and Json.parse gives an empty Map for {}, which is no List, and an empty List for [], which is no Map.
+public class EmptyPlainArrays
+{
+    public EmptyPlainArrays(private Console console) { }
+
+    public void main()
+    {
+        List<Any?> empty = [];
+        this.console.writeLine(Json.encode(Reads.of(empty)));
+        this.console.writeLine(Json.encode(Reads.of(["page": 2])));
+        this.console.writeLine(Json.encode(Reads.parsed()));
+    }
+}
