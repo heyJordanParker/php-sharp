@@ -943,6 +943,12 @@ def require_backlog_read(issue: str) -> None:
              "Brief update, a close or a whole brief, before a new brief goes out (loop.md section 2).")
 
 
+def names(text: str, tool: str) -> bool:
+    """Whether a post names a tool as a whole word or path: on 12-10 #1801's brief was refused twice for asking a run of
+    `sharp/docker/run`, since `sharp/docker/runtime/runtime.Dockerfile` holds it."""
+    return re.search(re.escape(tool) + r"(?![\w/-]|\.\w)", text) is not None
+
+
 def require_ran_brief(issue: str, text: str) -> None:
     """Refuses a brief or Brief update holding code or a command, a backticked span with a space, `(` or `;`, until the
     newest ruling of its entry holds `ran: \\`<command>\\`` that compiled that code or ran that command, which
@@ -978,7 +984,7 @@ def require_ran_brief(issue: str, text: str) -> None:
     # strace too: on 12-09 #2126 part 29 named it in the dev image, which has none (retro 23:2xZ, finding 3).
     for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply",
                  "strace"):
-        if tool in text and tool not in ran:
+        if names(text, tool) and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
     # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
@@ -999,8 +1005,8 @@ def require_ran_brief(issue: str, text: str) -> None:
         deny(f"#{issue}'s post asks for a speed.php count, and its ruling's speed.php run printed only its usage. Run it "
              "as the brief names it: with no `--project` for c2ks, as SPEED does, or with `--project "
              "/Volumes/PHPSharpScratch/frozen` and its `--scenarios`.")
-    if any(tool in text for tool in ("speed.php", "cachegrind", "callgrind", "dhat")) and not any(
-            image in text for image in ("sharp/docker/run", "php-sharp-linux")):
+    if any(names(text, tool) for tool in ("speed.php", "cachegrind", "callgrind", "dhat")) and not any(
+            names(text, image) for image in ("sharp/docker/run", "php-sharp-linux")):
         deny(f"#{issue}'s post asks for a count and names neither `sharp/docker/run` nor the `php-sharp-linux` image. "
              "Name the Linux image the count runs in, as bench.md's counts do.")
 

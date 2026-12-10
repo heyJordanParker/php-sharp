@@ -126,6 +126,21 @@ class LogFreshness(unittest.TestCase):
                     os.environ["HOME"] = kept
 
 
+class ToolNames(unittest.TestCase):
+    def test_a_post_names_a_tool_only_as_a_whole_path(self):
+        # 12-10: #1801's brief was refused twice for asking a run of sharp/docker/run, since it named
+        # sharp/docker/runtime/runtime.Dockerfile.
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        for text, named in (("edit `sharp/docker/runtime/runtime.Dockerfile`", False),
+                            ("run `sharp/docker/run php benchmark/speed.php`", True),
+                            ("run sharp/docker/run.", True),
+                            ("the speed.php.bak copy", False)):
+            tool = "speed.php" if "speed.php.bak" in text else "sharp/docker/run"
+            self.assertEqual(gate["names"](text, tool), named, text)
+
+
 class StudioOutage(unittest.TestCase):
     def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):
         # 12-09: every idle lane was excused through the outage while CI could build #2154, and when none was, the Stop
