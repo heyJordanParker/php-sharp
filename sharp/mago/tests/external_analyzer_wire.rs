@@ -10,6 +10,7 @@ use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
 use mago_database::Database;
 use mago_database::file::File;
+use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_php_version::PHPVersion;
@@ -310,3 +311,153 @@ fn an_external_analyzer_receives_a_map_and_a_set_a_php_function_takes_as_php_giv
     assert_eq!(observation.issues, Vec::<String>::new());
     assert_eq!(observation.audit, ["array<string, int>", "list<int>", "list<int>"]);
 }
+
+fn owners_source(class: &str, methods: &[(&str, bool)]) -> String {
+    let mut source = format!("<?php\n\ndeclare(strict_types=1);\n\nfinal class {class}\n{{\n");
+    for (method, owned) in methods {
+        if *owned {
+            source.push_str("    #[Owner]\n");
+        }
+        source.push_str(&format!("    public function {method}(): void {{}}\n"));
+    }
+    source.push_str("}\n");
+
+    source
+}
+
+fn owners_database(sources: &[(&'static str, String)]) -> Database<'static> {
+    let mut database = Database::new(common::database_configuration("/reads-proof", vec![Cow::Borrowed(b"src")]));
+    database.add(File::new(
+        Cow::Borrowed(b"src/Owner.php".as_slice()),
+        FileType::Host,
+        None,
+        Cow::Borrowed(b"<?php\n\nfinal class Owner {}\n".as_slice()),
+    ));
+    for (file, source) in sources {
+        database.add(File::new(
+            Cow::Borrowed(file.as_bytes()),
+            FileType::Host,
+            None,
+            Cow::Owned(source.as_bytes().to_vec()),
+        ));
+    }
+
+    database
+}
+
+/// An edit that changes what a worker's metadata query answers analyzes the files whose hooks asked it again, and an
+/// edit that leaves the answer alike analyzes only the file it edited.
+#[test]
+fn an_edit_analyzes_the_files_of_a_worker_again_only_when_its_metadata_query_answers_differently() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let audit = temporary.path().join("analyzed.txt");
+    let registry = reads_registry(&audit, &[]);
+
+    let owned = |extra: &[(&'static str, bool)]| {
+        let mut methods = vec![("run", true)];
+        methods.extend_from_slice(extra);
+        owners_source("Owned", &methods)
+    };
+    let sources = |edited: String| {
+        [
+            ("src/Edited.php", edited),
+            ("src/Owned.php", owned(&[])),
+            ("src/Other.php", owners_source("Other", &[("total", false)])),
+        ]
+    };
+    let compile = |sources: &[(&'static str, String)]| owners_database(sources);
+
+    let mut service = IncrementalAnalysisService::new(
+        compile(&sources(owners_source("Edited", &[("total", false)]))).read_only(),
+        Default::default,
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+    service.analyze().expect("the first analysis completes");
+    let analyzed = || {
+        let mut files = std::fs::read_to_string(&audit)
+            .expect("the audit log")
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        std::fs::write(&audit, []).expect("the audit log clears");
+        files.sort();
+        files
+    };
+    let first = analyzed();
+    assert_eq!(first.len(), 4, "{first:?}");
+
+    let edited = FileId::new(b"src/Edited.php");
+    service.update_database(
+        compile(&sources(owners_source("Edited", &[("total", false), ("subtotal", false)]))).read_only(),
+    );
+    service.analyze_incremental(Some(&[edited])).expect("the second analysis completes");
+    assert_eq!(analyzed(), ["src/Edited.php"], "a method with no `#[Owner]` leaves the answer alike");
+
+    service.update_database(compile(&sources(owners_source("Edited", &[("total", true)]))).read_only());
+    service.analyze_incremental(Some(&[edited])).expect("the third analysis completes");
+    let third = analyzed();
+    assert!(third.len() > 1, "a method that gains `#[Owner]` changes the answer, so the files that asked it run again: {third:?}");
+}
+
+fn reads_registry(audit: &Path, switches: &[&str]) -> PluginRegistry {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    std::fs::write(audit, []).expect("audit file");
+    let mut environment = vec![("MAGO_INVOCATION_AUDIT_LOG", audit.to_str().expect("a UTF-8 path"))];
+    environment.extend(switches.iter().map(|switch| (*switch, "1")));
+    let host = common::host(
+        &repository.join("composer/tests/Sdk/Fixtures/analyzer-reads-worker.php"),
+        common::NO_DEADLINE,
+        common::NO_DEADLINE,
+        &environment,
+    );
+    let external = ExternalAnalyzer::initialize([host], PHPVersion::PHP85, &[], false).expect("the worker registers");
+    let mut registry = PluginRegistry::with_library_providers();
+    registry.set_external_analyzer(Arc::new(ExternalAnalyzerHandle::ready(external)));
+
+    registry
+}
+
+/// A worker that asks a metadata query of a codebase from an earlier analysis is refused, as it is for any message
+/// mago can't read.
+#[test]
+fn a_metadata_query_of_an_earlier_analysis_is_refused() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let audit = temporary.path().join("analyzed.txt");
+    let registry = reads_registry(&audit, &["MAGO_READS_STALE"]);
+    let files = |extra: &[(&'static str, bool)]| {
+        let mut methods = vec![("total", false)];
+        methods.extend_from_slice(extra);
+        STALE_FILES.map(|file| (file, owners_source("Subject", &methods))).to_vec()
+    };
+    let mut service = IncrementalAnalysisService::new(
+        owners_database(&files(&[])).read_only(),
+        Default::default,
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+    service.analyze().expect("the first analysis completes");
+
+    service.update_database(owners_database(&files(&[("subtotal", false)])).read_only());
+    let error = service.analyze();
+
+    assert!(error.is_err(), "the worker's query names an analysis that ended");
+}
+
+const STALE_FILES: [&str; 12] = [
+    "src/F0.php",
+    "src/F1.php",
+    "src/F2.php",
+    "src/F3.php",
+    "src/F4.php",
+    "src/F5.php",
+    "src/F6.php",
+    "src/F7.php",
+    "src/F8.php",
+    "src/F9.php",
+    "src/F10.php",
+    "src/F11.php",
+];
