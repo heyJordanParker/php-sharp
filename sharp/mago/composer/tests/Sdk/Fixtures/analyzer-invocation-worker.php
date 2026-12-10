@@ -50,6 +50,8 @@ use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
 use Mago\Sdk\Analyzer\Type\NamedObjectType;
 use Mago\Sdk\Analyzer\TypeComparison;
 use Mago\Sdk\Extension;
+use Mago\Sdk\Internal\HostClient;
+use Mago\Sdk\Internal\Hosts;
 use Mago\Sdk\Reporting\Level;
 use Mago\Sdk\Syntax\CallExpression;
 use Mago\Sdk\Syntax\NodeKind;
@@ -57,6 +59,8 @@ use Mago\Sdk\Worker;
 use RuntimeException;
 
 use function count;
+use ReflectionMethod;
+
 use function dirname;
 use function file_put_contents;
 use function getenv;
@@ -1194,11 +1198,55 @@ if (getenv('MAGO_INVOCATION_CASE_NAMES') === '1') {
     $nodeAnalysisHooks[] = new InvocationCaseNamesHook();
 }
 
-(new Worker(new Extension(
+$worker = new Worker(new Extension(
     identifier: 'mago/invocation-proof',
     name: 'Mago invocation proof',
     version: '1.0.0',
     analyzerPlugins: [
         new InvocationPlugin($methodProviders, $registerIssueFilter, $nodeAnalysisHooks, $methodCallHooks),
     ],
-)))->run();
+));
+
+/**
+ * The corruption a wire switch asks for: what it makes of the response the worker gave to a request, as a worker
+ * whose message mago can't read answers, or null for the worker as it is. Each switch keeps the worker's own answer
+ * except for the one field it names.
+ *
+ * @return null|callable(list<mixed>, list<mixed>): list<mixed>
+ */
+$corruption = match (true) {
+    getenv('MAGO_INVOCATION_WIRE_SIGNATURE_NAME') === '1' => static function (array $request, array $response): array {
+        if (($response[1] ?? null) === 0x800C) {
+            $response = array_map(static fn(mixed $value): mixed => $value === '$value' ? '$' : $value, $response);
+        }
+
+        return $response;
+    },
+    getenv('MAGO_INVOCATION_WIRE_EMPTY_ASSERTION') === '1' => static function (array $request, array $response): array {
+        return ($response[1] ?? null) === 0x8012 ? [$response[0], 0x8012, true, 0, 0, 0] : $response;
+    },
+    getenv('MAGO_INVOCATION_WIRE_INITIALIZER_NAME') === '1' => static function (array $request, array $response): array {
+        return ($response[1] ?? null) === 0x8011 ? [$response[0], 0x8011, 1, 'not-a-method'] : $response;
+    },
+    getenv('MAGO_INVOCATION_WIRE_FILTER_ORDER') === '1' => static function (array $request, array $response): array {
+        return ($response[1] ?? null) === 0x800F ? [...array_slice($response, 0, -3), 2, 2, 1, 1] : $response;
+    },
+    getenv('MAGO_INVOCATION_WIRE_FOREIGN_PROTOCOL') === '1' => static function (array $request, array $response): array {
+        return ($response[1] ?? null) === 0x8002 ? ['linter', ...array_slice($response, 1)] : $response;
+    },
+    getenv('MAGO_INVOCATION_WIRE_EMPTY_COMPARISON') === '1' => static function (array $request, array $response): array {
+        if (($response[1] ?? null) === 0x8002) {
+            (new HostClient())->request([$response[0], 16, 0]);
+        }
+
+        return $response;
+    },
+    default => null,
+};
+
+if ($corruption === null) {
+    $worker->run();
+} else {
+    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
+    Hosts::register(static fn(array $payload): array => $corruption($payload, $handle($payload)));
+}
