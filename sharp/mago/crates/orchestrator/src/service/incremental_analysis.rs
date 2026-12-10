@@ -801,12 +801,16 @@ struct HostedFile {
     named_namespace_classes: Option<Vec<Word>>,
     declared_class_likes: Option<Vec<(Word, bool)>>,
     named_in_bounds: Option<Vec<Word>>,
+    /// The file's analysis result as the hosts' run left it, which the after-analysis hooks of a later run read beside
+    /// the result of each file it analyzes again.
+    snapshot: Option<Arc<FileAnalysisSnapshot>>,
 }
 
 impl HostedFile {
     /// What `hosted`, a file's state from the analysis with the hosts, holds apart from `plain`, its state from the
-    /// analysis without them, or none when the two agree.
-    fn between(plain: &FileState, hosted: &FileState) -> Option<Self> {
+    /// analysis without them, with `snapshot`, the file's analysis result from the hosts' run, or none when the two
+    /// agree and the file has no result.
+    fn between(plain: &FileState, hosted: &FileState, snapshot: Option<&Arc<FileAnalysisSnapshot>>) -> Option<Self> {
         fn differing<T>(plain: &T, hosted: &T) -> Option<T>
         where
             T: PartialEq + Clone,
@@ -831,6 +835,7 @@ impl HostedFile {
             named_namespace_classes: differing(&plain.named_namespace_classes, &hosted.named_namespace_classes),
             declared_class_likes: differing(&plain.declared_class_likes, &hosted.declared_class_likes),
             named_in_bounds: differing(&plain.named_in_bounds, &hosted.named_in_bounds),
+            snapshot: snapshot.cloned(),
         };
 
         (file != Self::default()).then_some(file)
@@ -1868,7 +1873,7 @@ impl IncrementalAnalysisService {
             .map(|(file_id, plain_state)| match self.file_states.get(file_id) {
                 Some(state) if !Shared::ptr_eq(state, plain_state) => match plain.overlaid.get(file_id) {
                     Some((overlay, file)) if Shared::ptr_eq(overlay, state) => Some(Shared::clone(file)),
-                    _ => HostedFile::between(plain_state, state).map(Shared::new),
+                    _ => HostedFile::between(plain_state, state, self.analysis_snapshots.get(file_id)).map(Shared::new),
                 },
                 _ => None,
             })
@@ -2012,6 +2017,14 @@ impl IncrementalAnalysisService {
             };
             stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
             joined.push(part);
+        }
+        if project.is_some() {
+            self.analysis_snapshots = hosted_files
+                .iter()
+                .filter_map(|(file_id, file): (&FileId, &Shared<HostedFile>)| {
+                    file.snapshot.as_ref().map(|snapshot| (*file_id, Arc::clone(snapshot)))
+                })
+                .collect();
         }
         self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
         self.plain = None;
