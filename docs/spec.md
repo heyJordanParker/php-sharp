@@ -5729,11 +5729,40 @@ public class CartsController
 }
 ```
 
-- **The line names a class, function or constant a library declares outside any namespace,** or it is a compile error. One of PHP's built-ins is no library's.
+- **The line names a class, function or constant a library declares outside any namespace,** or it is a compile error. One of PHP's built-ins is no library's, except one of a PHP extension the standard library has no type for: `extern namespace ImageMagick for Imagick;` gives `ImageMagick` to every root class, function and constant of the extension that declares `Imagick`, as it gives a library's folder, and a name the standard library's own files reach, as `PDO` and `strlen`, stays the error a misspelled name gets, in the line and in a use through the namespace of a line that names another name of its extension.
 - **A namespace a class already has is one only a folder that holds a class of it takes,** as `helpers.php` sits beside the classes of `Illuminate\Foundation`, and giving it to another folder is a compile error.
 - **Without a line, a function of PHP's root namespace belongs to no namespace PHP# code imports,** whatever classes sit beside it, so `Foundation.abort(404)` is the error a missing function gets, as PHP's own built-ins are never named.
 - **An import of that namespace is an import like any other,** so a module's `imports` list holds it to the list (section 32).
 - **`global` is an ordinary name.** `global.levenshtein(a, b)` is a compile error that says `global` names no class, and no namespace the file imports, as `gadget.levenshtein(a, b)` is.
+
+<!-- example extension-root-names -->
+```csharp
+// app/Stubs/ImageMagick.sharp
+namespace App.Stubs;
+
+import ImageMagick.Imagick;
+
+extern namespace ImageMagick for Imagick;      // compiles: no standard library type does this job
+extern Imagick uses none;
+extern namespace Db for PDO;                   // compile error: Cannot find the plain PHP class, function or constant `PDO` outside any namespace.
+extern namespace Profiler for ExcimerProfiler; // compile error: no stub declares ExcimerProfiler
+```
+
+<!-- example extension-root-names -->
+```csharp
+// app/Media/Thumbnail.sharp
+namespace App.Media;
+
+import ImageMagick.Imagick;
+
+public class Thumbnail
+{
+    public static void make(string path)
+    {
+        new Imagick(path).thumbnailImage(200, 0);   // compiles: runs PHP's \Imagick
+    }
+}
+```
 
 **`extern namespace WordPress for WP_Post;` gives a library whose classes have no namespace the PHP# namespace `WordPress`.** The line stands in a `.sharp` file of `extern` declarations, and names a class of the library, which must be a plain PHP class outside any namespace, or it is a compile error. Its folder's namespace-less classes and functions are then `import WordPress;` and `WordPress.add_action(…)`, `import WordPress.WP_Post;` and `WP_Post`, and run PHP's `\add_action` and `\WP_Post`. A root class of another folder of the library takes no namespace from it. `extern WordPress.get_post uses Database;` declares an effect as any `extern` does (section 29), after `import WordPress;`. Two lines that name one folder and one namespace given to two folders are compile errors:
 

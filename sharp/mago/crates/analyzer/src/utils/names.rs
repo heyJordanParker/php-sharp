@@ -290,8 +290,9 @@ pub(crate) fn is_sharp_namespace(namespace: &[u8]) -> bool {
 /// Whether the class-like `name` is one PHP builds in that the `.sharp` file `context` analyzes cannot name, decision
 /// 83: PHP is reached only through the standard library, so outside the standard library's own files only the class-likes
 /// of `Sharp` and the [standard classes](STANDARD_ROOT_CLASSES) the standard library names are reached, a root one by
-/// its bare name and one of a namespace, as `Dom\HTMLDocument`, through its import. The file then names it as it names
-/// a class no code declares.
+/// its bare name and one of a namespace, as `Dom\HTMLDocument`, through its import, and each root class of an extension
+/// an `extern namespace` line gives a namespace, as `Imagick` after `extern namespace ImageMagick for Imagick;`. The
+/// file then names it as it names a class no code declares.
 pub(crate) fn is_hidden_php_class(context: &Context<'_, '_>, name: &[u8]) -> bool {
     let name = mago_bytes::trim_start_byte(name, b'\\');
 
@@ -300,6 +301,7 @@ pub(crate) fn is_hidden_php_class(context: &Context<'_, '_>, name: &[u8]) -> boo
         && context.codebase.get_class_like(word(name)).is_some_and(|class| class.flags.is_built_in())
         && !name.iter().rposition(|byte| *byte == b'\\').is_some_and(|end| is_sharp_namespace(&name[..end]))
         && !STANDARD_ROOT_CLASSES.iter().any(|class| class.as_bytes().eq_ignore_ascii_case(name))
+        && context.codebase.extern_namespace_of(word(name)).is_none()
 }
 
 /// The first class-like `union` holds, at any depth, that the `.sharp` file `context` analyzes cannot name, as

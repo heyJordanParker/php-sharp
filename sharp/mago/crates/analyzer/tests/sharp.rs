@@ -287,7 +287,9 @@ impl Resolution {
                 })
                 .map(|member| member.original_name)
         }));
-        let extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scans.collect::<Vec<_>>()));
+        let extern_namespaces = ExternNamespaces::new(extern_namespace_classes(
+            &scans.chain(std::iter::once(&PRELUDE.metadata)).collect::<Vec<_>>(),
+        ));
 
         Self { namespace_classes, changing_members, extern_namespaces }
     }
@@ -20797,6 +20799,52 @@ fn an_extern_namespace_line_gives_its_namespace_to_the_root_names_of_its_folder(
     assert_eq!(
         ["blog_title", "BLOG_VERSION", "Blog_Post", "Blog_Screen", "blog_admin", "strlen"].map(of),
         [Some("Blog".to_owned()), Some("Blog".to_owned()), Some("Blog".to_owned()), None, None, None]
+    );
+}
+
+/// Spec section 23: an `extern namespace` line names a class, function or constant of PHP's root namespace that one
+/// extension of the prelude declares, and no standard library type does the job of, so `Imagick` is reached through the
+/// line's namespace as a plain PHP library's class is.
+#[test]
+fn an_extern_namespace_line_reaches_an_extension_the_standard_library_leaves_alone() {
+    let stubs = ("app/Stubs/ImageMagick.sharp", "namespace App.Stubs;\n\nextern namespace ImageMagick for Imagick;\n");
+    let thumbnail = (
+        "app/Media/Thumbnail.sharp",
+        "namespace App.Media;\n\nimport ImageMagick.Imagick;\n\npublic class Thumbnail\n{\n    public static void make(string path)\n    {\n        new Imagick(path).thumbnailImage(200, 0);\n    }\n}\n",
+    );
+
+    assert_eq!(refusals(stubs, &[thumbnail]), Vec::<String>::new());
+    assert_eq!(refusals(thumbnail, &[stubs]), Vec::<String>::new());
+}
+
+/// Spec section 23: a root name the standard library's files reach, as `PDO` and `strlen`, stays the error a name nothing
+/// declares gets, in the line that names it and in a use through the namespace of a line that names a name beside it.
+#[test]
+fn an_extern_namespace_line_refuses_a_name_the_standard_library_uses() {
+    let wrong = (
+        "app/Stubs/Wrong.sharp",
+        "namespace App.Stubs;\n\nextern namespace Db for PDO;\nextern namespace Text for strlen;\nextern namespace Profiler for ExcimerProfiler;\n",
+    );
+    let stubs = ("app/Stubs/Distance.sharp", "namespace App.Stubs;\n\nextern namespace Std for levenshtein;\n");
+    let distance = (
+        "app/Text/Distance.sharp",
+        "namespace App.Text;\n\nimport Std;\n\npublic class Distance\n{\n    public static int between(string a, string b) => Std.levenshtein(a, b);\n\n    public static Any? length(string a) => Std.strlen(a);\n}\n",
+    );
+    let missing = |at: &str, name: &str| {
+        format!(
+            "{at} non-existent-class-like Cannot find the plain PHP class, function or constant `{name}` outside any namespace. | `extern namespace` names a class, function or constant a library declares outside any namespace, as `extern namespace WordPress for WP_Post;` or `extern namespace Illuminate.Foundation for abort;`."
+        )
+    };
+
+    assert_eq!(
+        refusals(wrong, &[]),
+        [missing("3:25", "PDO"), missing("4:27", "strlen"), missing("5:31", "ExcimerProfiler")]
+    );
+    assert_eq!(
+        refusals(distance, &[stubs]),
+        [
+            "9:48 non-existent-function Function `Std.strlen` does not exist. | Check the spelling of `Std.strlen`, or declare `function strlen()` in a `.php` file of the namespace `Std`."
+        ]
     );
 }
 

@@ -106,10 +106,10 @@ pub fn extern_namespace_classes(scans: &[&CodebaseMetadata]) -> Vec<(Word, Vec<W
                 .iter()
                 .flat_map(|scan| {
                     scan.class_likes.values().filter(move |class_like| {
-                        !class_like.flags.is_sharp()
-                            && !class_like.flags.is_module()
-                            && !class_like.original_name.as_bytes().contains(&b'\\')
-                            && scan.folder(class_like.span.file_id) == Some(folder)
+                        !class_like.original_name.as_bytes().contains(&b'\\')
+                            && scan
+                                .root_class(class_like.original_name)
+                                .is_some_and(|(span, built_in)| scan.root_folder(span, built_in) == Some(folder))
                     })
                 })
                 .map(|class_like| class_like.original_name)
