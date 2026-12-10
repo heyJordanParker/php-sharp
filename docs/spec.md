@@ -8019,6 +8019,55 @@ public class Load
 public int main() { return 0; }          // compile error: main returns void, ExitCode or Result<ExitCode, TError>
 ```
 
+A program maps its console commands with `Sharp.System.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `php app.php orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 1.
+
+<!-- example program-commands -->
+```csharp
+// app/Console/PruneOptions.sharp
+namespace App.Console;
+
+internal struct PruneOptions
+{
+    public PruneOptions(public int days { get; } = 30, public bool dryRun { get; } = false) { }
+}
+```
+
+<!-- example program-commands -->
+```csharp
+// app/Console/OrderPruner.sharp
+namespace App.Console;
+
+import Sharp.System.ExitCode;
+
+internal class OrderPruner
+{
+    public ExitCode prune(PruneOptions options) => options.dryRun ? ExitCode.success : ExitCode.failure;
+}
+```
+
+<!-- example program-commands -->
+```csharp
+// app/Console/OrdersCommands.sharp
+namespace App.Console;
+
+import Sharp.IO.Console;
+import Sharp.System.Commands;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class OrdersCommands
+{
+    private OrderPruner orders = new OrderPruner();
+
+    public OrdersCommands(private Environment environment, private Console console) { }
+
+    public ExitCode main()
+        => new Commands(this.environment, this.console)
+            .add("orders:prune", "Deletes orders older than --days days.", this.orders.prune)
+            .run();
+}
+```
+
 - A file that `include` or the autoloader loads only declares its class.
 - A `#!` line is allowed as a `.sharp` file's first line only, and is skipped. A `#!` anywhere else is a compile error.
 - The program reads its arguments from `Environment.arguments()`, and exits from elsewhere with `Process.exit`.
