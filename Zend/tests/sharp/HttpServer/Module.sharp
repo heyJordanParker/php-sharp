@@ -2,8 +2,10 @@ namespace Served;
 
 module
 {
+    singleton Authorize = Authorize;
     scoped Visit = Visit;
     singleton Counter = Counter;
     singleton Failing = Failing.make();
+    singleton Orders = Orders;
     transient Page = Page;
 }

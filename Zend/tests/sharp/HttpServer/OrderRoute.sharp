@@ -1,0 +1,7 @@
+namespace Served;
+
+// What `Routes` reads from the path `/orders/{id}`.
+public struct OrderRoute
+{
+    public OrderRoute(public int id { get; }) { }
+}

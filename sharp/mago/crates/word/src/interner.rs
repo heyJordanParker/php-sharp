@@ -73,10 +73,11 @@ struct Table {
 
 impl Table {
     fn new(capacity: usize) -> Table {
-        Table {
-            slots: std::iter::repeat_with(|| AtomicPtr::new(std::ptr::null_mut())).take(capacity).collect(),
-            mask: capacity - 1,
-        }
+        // SAFETY: an `AtomicPtr<Entry>` has the representation of a raw pointer, and the all-zero pointer is null, the
+        // empty-slot sentinel `find` and `grow` test for, so the zeroed slots are initialized empty slots.
+        let slots = unsafe { Box::<[AtomicPtr<Entry>]>::new_zeroed_slice(capacity).assume_init() };
+
+        Table { slots, mask: capacity - 1 }
     }
 
     /// Finds the entry of `bytes` in this table, or the empty slot a new entry of them goes in.

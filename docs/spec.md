@@ -8970,6 +8970,51 @@ public Routes group(string prefix, Function<void(HttpContext, Function<void(Http
 }
 ```
 
+The standard library's `Routes` maps a web app's routes this way, in its front's `main`:
+
+<!-- example routes-in-main: members in Front
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Routes;
+module
+{
+    singleton Authorize = Authorize;
+    singleton Orders = Orders;
+}
+public class Authorize
+{
+    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => (context.request.headers["Authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
+}
+public class Orders
+{
+    public HttpResponse show(HttpContext context, OrderRoute route) => HttpResponse.json(new OrderSummary(route.id, "widget"));
+}
+public struct OrderSummary
+{
+    public OrderSummary(public int id { get; }, public string name { get; }) { }
+}
+public struct HealthRoute
+{
+    public HealthRoute() { }
+}
+public Front(private Authorize authorize, private Orders orders) { }
+-->
+```csharp
+public void main(HttpContext context)
+{
+    new Routes(context)
+        .group("/orders", this.authorize.check, (Routes orders) => orders
+            .get("/{id}", this.orders.show))
+        .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
+}
+
+public struct OrderRoute
+{
+    public OrderRoute(public int id { get; }) { }
+}
+```
+
 <!-- example function-effects: statements in Carts<T>
 List<Cart> carts = [new Cart()];
 private PaymentGateway gateway = new StripeGateway();
