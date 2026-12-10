@@ -995,6 +995,19 @@ def main():
         if behind.isdigit() and int(behind):
             held = (f"MAIN BEHIND: the checkout at {root} is {behind} commits behind origin/master. Run "
                     f"`git -C {root} merge --ff-only origin/master`.\n" + held)
+        # Nor while an issue that left the language owner's queue sits in triage past 30 minutes: on 12-08 #2154 waited
+        # 11.8 h from his ruling to its brief, and #590 waited in needs-triage from 11-27, when it left his queue, to 12-10
+        # (proposals/target-issue-filed-to-shipped-median.md).
+        left = subprocess.run(
+            ["gh", "api", "graphql", "-f", "query=query { repository(owner: \"heyJordanParker\", name: \"php-sharp\") { "
+             "issues(states: OPEN, first: 100, labels: [\"needs-triage\"]) { nodes { number timelineItems(itemTypes: "
+             "[UNLABELED_EVENT], last: 10) { nodes { ... on UnlabeledEvent { createdAt label { name } } } } } } } }",
+             "--jq", ".data.repository.issues.nodes[] | select([.timelineItems.nodes[] | select(.label.name == "
+             "\"ready-for-human\") | .createdAt | fromdate] | max // now | now - . > 1800) | .number"],
+            capture_output=True, text=True, timeout=30).stdout.split()
+        if left:
+            held = (f"RULED, NOT BRIEFED: #{', #'.join(left)} left the language owner's queue over 30 minutes ago and has "
+                    "no triage outcome. Post its brief or its close this turn.\n" + held)
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).
