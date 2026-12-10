@@ -8988,11 +8988,11 @@ public class Authorize
 }
 public class Orders
 {
-    public HttpResponse show(HttpContext context, OrderRoute route) => HttpResponse.json(new Order(route.id, "widget"));
+    public HttpResponse show(HttpContext context, OrderRoute route) => HttpResponse.json(new OrderSummary(route.id, "widget"));
 }
-public struct Order
+public struct OrderSummary
 {
-    public Order(public int id { get; }, public string name { get; }) { }
+    public OrderSummary(public int id { get; }, public string name { get; }) { }
 }
 public struct HealthRoute
 {
