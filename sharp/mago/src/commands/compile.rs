@@ -2301,6 +2301,12 @@ fn read_in_generation(generation: &Path, path: &Path) -> Result<Option<Vec<u8>>,
         .map_err(|error| DatabaseError::io(IOAction::ReadFile, path, error))
 }
 
+/// Whether the generation whose ref is `generation` holds the file at `path`, as [`read_in_generation`] finds it, with no
+/// read of its bytes.
+fn has_in_generation(generation: &Path, path: &Path) -> bool {
+    sharp::generation_has_file(generation, bytes_under(generation, path).map_or(path, path_of)).unwrap_or(false)
+}
+
 /// The bytes of `path` after `folder` and the `/` that follows it, or none when `path` names no file under `folder`.
 fn bytes_under<'path>(folder: &Path, path: &'path Path) -> Option<&'path [u8]> {
     path.as_os_str().as_encoded_bytes().strip_prefix(folder.as_os_str().as_encoded_bytes())?.strip_prefix(b"/")
@@ -3968,8 +3974,11 @@ impl Record {
     /// they hash as this record holds.
     fn reused(&self, root: &Path, name: &str, found: &Found, verdicts: &Verdicts) -> Option<Reused> {
         let (recorded, hash) = self.files.get(name)?;
+        if recorded == found && found.0.is_older_than(self.marker) {
+            return Some(Reused::Hash(*hash));
+        }
         if found.0.sees_writes() {
-            return (recorded == found && found.0.is_older_than(self.marker)).then_some(Reused::Hash(*hash));
+            return None;
         }
         let path = root.join(name);
         if !verdicts.reads_as(&path, hash) {
@@ -4218,6 +4227,9 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Ver
     )
 }
 
+/// The hash a file's bytes were checked against, and whether they hashed as it.
+type Checked = ([u8; 16], bool);
+
 /// The run's verdict on each source file and each output a compile recorded, taken the first time the run checks it, as
 /// [`unit::Stamps`] takes each input's stamp once in the run: whether its status was the recorded one, where the
 /// filesystem's status change time records every write, and whether its bytes hashed as recorded, where it doesn't or
@@ -4228,8 +4240,9 @@ struct Verdicts {
     filesystems: Mutex<Filesystems>,
     /// Whether the status of each output the run checked was the recorded one, by the bytes of its status path.
     held: Mutex<HashMap<Vec<u8>, bool>>,
-    /// Whether the bytes of each file the run hashed hash as recorded, by the bytes of its path and the recorded hash.
-    hashed: Mutex<HashMap<Vec<u8>, bool>>,
+    /// The hash each file the run hashed was checked against, and whether its bytes hashed as that, by the bytes of its
+    /// path.
+    hashed: Mutex<HashMap<Vec<u8>, Checked>>,
     /// The bytes of each source the run read that hash as recorded, by the bytes of its path, until [`Record::reused`]
     /// takes them for the database.
     kept: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
@@ -4264,9 +4277,10 @@ impl Verdicts {
     }
 
     fn verdict(&self, path: &Path, hash: &[u8; 16], keep: bool) -> bool {
-        let mut key = path.as_os_str().as_encoded_bytes().to_vec();
-        key.extend(hash);
-        if let Some(hashed) = self.hashed.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        let key = path.as_os_str().as_encoded_bytes();
+        if let Some((checked, hashed)) = self.hashed.lock().unwrap_or_else(PoisonError::into_inner).get(key)
+            && checked == hash
+        {
             return *hashed;
         }
         #[cfg(test)]
@@ -4277,12 +4291,9 @@ impl Verdicts {
             && hashed
             && let Some(bytes) = bytes
         {
-            self.kept
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(path.as_os_str().as_encoded_bytes().to_vec(), bytes);
+            self.kept.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_vec(), bytes);
         }
-        self.hashed.lock().unwrap_or_else(PoisonError::into_inner).insert(key, hashed);
+        self.hashed.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_vec(), (*hash, hashed));
 
         hashed
     }
@@ -4582,7 +4593,7 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         };
         moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
         let compiled = generation.join(relative).with_extension("sharpc");
-        if !matches!(read_in_generation(&generation, &compiled), Ok(Some(_))) {
+        if !has_in_generation(&generation, &compiled) {
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
         }
     }
