@@ -297,5 +297,23 @@ class Dispatches(unittest.TestCase):
         self.assertEqual(self.context("tdd", "#2126@15:12"), "")
 
 
+class ReviewStatus(unittest.TestCase):
+    def refusal(self, command: str) -> str:
+        with tempfile.TemporaryDirectory() as home:
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                                 timeout=60, env={**os.environ, "HOME": home}).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def test_a_review_posted_as_a_pull_request_comment_is_refused(self):
+        # 12-10 02:0x: REVIEW comments on PR #2263, #2266 and #2267 left each out of the queue for 20 minutes.
+        told = self.refusal("gh pr comment 2266 --repo heyJordanParker/php-sharp --body \"REVIEW "
+                            "5fa7ec5e516acda1f2898fd6950d5e81d4cff70b\"")
+        self.assertIn("REVIEW is a commit status", told)
+
+    def test_another_pull_request_comment_passes(self):
+        self.assertEqual(self.refusal("gh pr comment 2266 --repo heyJordanParker/php-sharp --body \"Counts read.\""), "")
+
+
 if __name__ == "__main__":
     unittest.main()

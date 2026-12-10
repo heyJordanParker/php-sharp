@@ -492,6 +492,11 @@ def main(event: dict) -> None:
                  f"`source: <session>, mail {mail}` and its triage boxes (loop.md section 2), then send the answer.")
     # A REVIEW status admits a pull request's head to the queue (#1328, bors-ng's r+), so it follows my reading of that
     # head's diff against its brief, each call the brief didn't make ruled: #1297 shipped three unruled calls (11-29).
+    # The queue reads REVIEW only as a commit status: on 12-10 three REVIEWs posted as pull request comments left PR #2263,
+    # #2266 and #2267 out of the queue for 20 minutes.
+    if re.search(r"\bgh pr comment\b", command) and re.search(r"\bREVIEW\b", body_of(command)):
+        deny("REVIEW is a commit status, which the queue reads, never a comment: `gh api repos/heyJordanParker/php-sharp/"
+             "statuses/<full head sha> -f state=success -f context=REVIEW` (loop.md section 7).")
     heads = re.findall(r"\bstatuses/([0-9a-f]{7,40})\b(?=[^\n]*\bcontext=REVIEW\b)", command)
     if re.search(r"\bcontext=REVIEW\b", command) and len(heads) != len(re.findall(r"\bcontext=REVIEW\b", command)):
         deny("Post each REVIEW on a head written out in full in the command, so this gate can match it to its diff box: "
