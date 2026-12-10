@@ -552,19 +552,28 @@ fn an_external_analyzer_reads_each_type_a_worker_returns_as_the_worker_means_it(
 }
 
 #[test]
-fn a_default_plugin_runs_once_disabled_defaults_are_re_enabled_by_the_alias_of_the_plugin() {
+fn a_default_plugin_is_initialized_and_runs_once_disabled_defaults_are_re_enabled_by_the_alias_of_the_plugin() {
     let files = [("src/Probe.php", CONSTRUCTED_SOURCE)];
     let run = |enabled: &[&str], disable_defaults| {
         let enabled = enabled.iter().map(|alias| (*alias).to_owned()).collect::<Vec<_>>();
 
-        run_files_with_plugins(&files, &[], "analyzer-echo-worker.php", &enabled, disable_defaults)
-            .expect("the analysis completes")
-            .audit
+        let audit = run_files_with_plugins(
+            &files,
+            &["MAGO_ECHO_LOG_INITIALIZATION"],
+            "analyzer-echo-worker.php",
+            &enabled,
+            disable_defaults,
+        )
+        .expect("the analysis completes")
+        .audit;
+        let initialized = audit.iter().any(|line| line == "initialized");
+
+        (initialized, audit.len() - usize::from(initialized) * audit.iter().filter(|line| *line == "initialized").count())
     };
 
-    assert_eq!(run(&[], true), Vec::<String>::new());
-    assert_eq!(run(&["EXAMPLE"], true).len(), 6);
-    assert_eq!(run(&[], false).len(), 6);
+    assert_eq!(run(&[], true), (false, 0));
+    assert_eq!(run(&["EXAMPLE"], true), (true, 6));
+    assert_eq!(run(&[], false), (true, 6));
 }
 
 const MODEL: (&str, &str) = (
@@ -755,4 +764,141 @@ fn a_property_or_forwarded_call_provider_receives_a_php_sharp_receiver_with_its_
         "{:?}",
         observation.issues
     );
+}
+
+const REQUEST_TYPES_SOURCE: &str = "<?php
+
+declare(strict_types=1);
+
+namespace Lib {
+    final class Model
+    {
+        public function pick(int $value, \\Closure $taker): void {}
+    }
+}
+
+namespace {
+    function assert_as(mixed $value, mixed $model): void {}
+
+    function echo_type(mixed $value): string
+    {
+        return '';
+    }
+
+    function probe(Lib\\Model $model, mixed $value): void
+    {
+        $model->pick(1, static fn(): int => 1);
+        assert_as($value, 'hello');
+        echo_type($value);
+    }
+}
+";
+
+#[test]
+fn a_worker_answers_a_signature_and_an_assertion_with_the_types_of_its_request() {
+    let observation = run_files(&[("src/Probe.php", REQUEST_TYPES_SOURCE)], &[], "analyzer-echo-worker.php")
+        .expect("the analysis completes");
+
+    assert_eq!(observation.audit, ["method Lib\\Model::pick", "string('hello')"], "{:?}", observation.issues);
+    assert_eq!(observation.issues.len(), 1, "{:?}", observation.issues);
+    assert!(
+        observation.issues[0].contains("`Lib\\Model::pick`: expected `Lib\\Model`, but found"),
+        "{:?}",
+        observation.issues
+    );
+}
+
+const SETUP_SOURCE: (&str, &str) = (
+    "src/Lib/Setup.php",
+    "<?php\n\ndeclare(strict_types=1);\n\nnamespace Lib;\n\nclass Setup\n{\n    protected int $first;\n\n    protected int $second;\n\n    public function setUp(): void\n    {\n        $this->first = 1;\n    }\n\n    public function initialize(): void\n    {\n        $this->second = 2;\n    }\n}\n",
+);
+
+#[test]
+fn a_worker_naming_the_same_class_initializer_in_two_cases_initializes_it_once() {
+    let issues = |switches: &[&str]| {
+        run_files(&[SETUP_SOURCE], switches, "analyzer-echo-worker.php").expect("the analysis completes").issues
+    };
+
+    assert_eq!(issues(&[]), Vec::<String>::new());
+    assert!(!issues(&["MAGO_ECHO_NO_INITIALIZERS"]).is_empty());
+}
+
+const CRATE: (&str, &str) = (
+    "src/App/Crate.sharp",
+    "namespace App;\n\nimport Vendor.Pdf;\n\n[Badge(Pdf.DEFAULT_DPI)]\npublic class Crate {}\n",
+);
+const BADGE: (&str, &str) = (
+    "src/App/Badge.php",
+    "<?php\n\nnamespace App;\n\n#[\\Attribute]\nfinal class Badge\n{\n    public function __construct(public int $dpi) {}\n}\n",
+);
+const PDF: (&str, &str) = ("src/Vendor/pdf.php", "<?php\n\nnamespace Vendor\\Pdf;\n\nconst DEFAULT_DPI = 300;\n");
+const CALLER: (&str, &str) = (
+    "src/Lib/Caller.php",
+    "<?php\n\nnamespace Lib;\n\nfinal class Caller\n{\n    public function run(): int\n    {\n        return Sink::take([]);\n    }\n}\n",
+);
+
+#[test]
+fn a_worker_reads_an_attribute_and_the_references_of_a_php_sharp_class_as_its_file_keys_them() {
+    let observation = run_files(
+        &[CRATE, BADGE, PDF, SHELF, SINK, CALLER, ("src/Probe.php", "<?php\n")],
+        &["MAGO_QUERIES_EXTRA", "MAGO_QUERIES_REFERENCES"],
+        "analyzer-queries-worker.php",
+    )
+    .expect("the analysis completes");
+    let mut audit = observation.audit;
+    audit.sort();
+
+    assert_eq!(
+        audit,
+        [
+            r#"file {"expressions":["Sharp\\Map","App\\Shelf"],"returns":[]}"#,
+            r#"references {"from sharp":2,"from sharp in another case":0,"from plain in another case":2,"to plain in another case":1,"to sharp":2}"#,
+            r#"{"attribute":"Vendor\\Pdf\\DEFAULT_DPI"}"#,
+        ],
+        "{:?}",
+        observation.issues
+    );
+}
+
+const NESTED_CLASSES: [(&str, &str); 5] = [
+    ("Taxable", "src/Taxable.php"),
+    ("Invoice", "src/Invoice.php"),
+    ("Shipment", "src/Shipment.php"),
+    ("Status", "src/Status.php"),
+    ("Customer", "src/Customer.php"),
+];
+
+#[test]
+fn an_edit_of_a_class_a_worker_compared_only_inside_an_intersection_a_class_string_an_enum_or_an_object_shape_analyzes_its_file_again()
+ {
+    for (edited, _) in NESTED_CLASSES {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let audit = temporary.path().join("analyzed.txt");
+        let registry = reads_registry(&audit, &["MAGO_READS_COMPARE"]);
+        let sources = |edited_methods: &[(&str, bool)]| {
+            let mut files = vec![("src/Probe.php", "<?php\n".to_owned())];
+            for (class, file) in NESTED_CLASSES {
+                let methods: &[(&str, bool)] = if class == edited { edited_methods } else { &[("run", false)] };
+                files.push((file, owners_source(class, methods)));
+            }
+
+            files
+        };
+        let mut service = IncrementalAnalysisService::new(
+            owners_database(&sources(&[("run", false)])).read_only(),
+            Default::default,
+            Settings::new(PHPVersion::PHP85),
+            ParserSettings::default(),
+            Arc::new(registry),
+        );
+        service.analyze().expect("the first analysis completes");
+        std::fs::write(&audit, []).expect("the audit log clears");
+
+        service.update_database(owners_database(&sources(&[("run", false), ("stop", false)])).read_only());
+        let file = NESTED_CLASSES.iter().find(|(class, _)| *class == edited).expect("a class of the list").1;
+        service.analyze_incremental(Some(&[FileId::new(file.as_bytes())])).expect("the second analysis completes");
+        let second = std::fs::read_to_string(&audit).expect("the audit log");
+
+        assert!(second.lines().any(|line| line == "src/Probe.php"), "an edit of `{edited}`: {second:?}");
+    }
 }

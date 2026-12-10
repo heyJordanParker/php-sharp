@@ -4,11 +4,24 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
+use Mago\Sdk\Analyzer\Assertion\TypeAssertion;
+use Mago\Sdk\Analyzer\Assertion\TypeAssertionKind;
+use Mago\Sdk\Analyzer\AssertionProviderContext;
+use Mago\Sdk\Analyzer\CallableSignatureOverride;
+use Mago\Sdk\Analyzer\CallableSignatureProviderContext;
 use Mago\Sdk\Analyzer\CallForwardingProvider;
 use Mago\Sdk\Analyzer\CallForwardingProviderContext;
+use Mago\Sdk\Analyzer\ClassInitializerProvider;
+use Mago\Sdk\Analyzer\ClassInitializerProviderContext;
+use Mago\Sdk\Analyzer\ClassTarget;
+use Mago\Sdk\Analyzer\EffectiveCallableSignature;
 use Mago\Sdk\Analyzer\ForwardedCall;
+use Mago\Sdk\Analyzer\FunctionAssertionProvider;
 use Mago\Sdk\Analyzer\FunctionReturnTypeProvider;
 use Mago\Sdk\Analyzer\FunctionTarget;
+use Mago\Sdk\Analyzer\InitializationContext;
+use Mago\Sdk\Analyzer\InitializationHook;
+use Mago\Sdk\Analyzer\InvocationAssertions;
 use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
 use Mago\Sdk\Analyzer\MethodTarget;
 use Mago\Sdk\Analyzer\Plugin;
@@ -20,6 +33,7 @@ use Mago\Sdk\Analyzer\PropertyTypeProvider;
 use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
 use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
 use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\Type\CallableParameter;
 use Mago\Sdk\Analyzer\Type\IterableType;
 use Mago\Sdk\Analyzer\Type\ScalarType;
 use Mago\Sdk\Analyzer\Type\ScalarTypeKind;
@@ -115,11 +129,28 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
     }
 }
 
-final class EchoMethodProvider implements MethodReturnTypeProvider
+final class EchoMethodProvider implements MethodReturnTypeProvider, CallableSignatureOverride
 {
     public function getTargets(): array
     {
-        return [MethodTarget::exact('Lib\\Model', 'find'), MethodTarget::anyClass('get*')];
+        return [
+            MethodTarget::exact('Lib\\Model', 'find'),
+            MethodTarget::exact('Lib\\Model', 'pick'),
+            MethodTarget::anyClass('get*'),
+        ];
+    }
+
+    public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
+    {
+        $receiver = $context->invocation->receiverType;
+        if ($receiver === null || $context->invocation->name !== 'pick') {
+            return null;
+        }
+
+        return new EffectiveCallableSignature([
+            new CallableParameter('$value', $receiver),
+            new CallableParameter('$taker', Type::namedObject('Closure'), closureThisType: $receiver),
+        ]);
     }
 
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
@@ -173,6 +204,46 @@ final class EchoForwardProvider implements CallForwardingProvider
     }
 }
 
+final class EchoAssertionProvider implements FunctionAssertionProvider
+{
+    public function getTargets(): array
+    {
+        return [FunctionTarget::exact('assert_as')];
+    }
+
+    public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
+    {
+        $model = $context->invocation->arguments[1]->type ?? throw new RuntimeException('assert_as received no type.');
+
+        return new InvocationAssertions(assertions: [
+            '$value' => [new TypeAssertion(TypeAssertionKind::IsType, $model)],
+        ]);
+    }
+}
+
+final class EchoClassInitializerProvider implements ClassInitializerProvider
+{
+    public function getTargets(): array
+    {
+        return [ClassTarget::exact('Lib\\Setup')];
+    }
+
+    public function getClassInitializers(ClassInitializerProviderContext $context): array
+    {
+        return getenv('MAGO_ECHO_NO_INITIALIZERS') === '1' ? [] : ['SETUP', 'initialize', 'setUp'];
+    }
+}
+
+final class EchoInitializationHook implements InitializationHook
+{
+    public function initialize(InitializationContext $context): void
+    {
+        if (getenv('MAGO_ECHO_LOG_INITIALIZATION') === '1') {
+            file_put_contents((string) getenv('MAGO_INVOCATION_AUDIT_LOG'), "initialized\n", FILE_APPEND | LOCK_EX);
+        }
+    }
+}
+
 final class EchoPlugin implements Plugin
 {
     public function getDefinition(): PluginDefinition
@@ -192,6 +263,9 @@ final class EchoPlugin implements Plugin
         $registry->registerMethodReturnTypeProvider(new EchoMethodProvider());
         $registry->registerPropertyTypeProvider(new EchoPropertyProvider());
         $registry->registerCallForwardingProvider(new EchoForwardProvider());
+        $registry->registerFunctionAssertionProvider(new EchoAssertionProvider());
+        $registry->registerClassInitializerProvider(new EchoClassInitializerProvider());
+        $registry->registerInitializationHook(new EchoInitializationHook());
     }
 }
 
