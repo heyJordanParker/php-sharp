@@ -1708,48 +1708,77 @@ impl CodebaseMetadata {
 
     /// The folder whose classes, functions and constants of PHP's root namespace `declaration` gives its namespace, spec
     /// section 23: the folder of the plain PHP library's class, function or constant it names, as Laravel's
-    /// `Illuminate/Foundation` for `abort`. None when it names none, as for a class PHP# declares, a name in a
-    /// namespace, one of PHP's built-ins, which has no folder, and a name nothing has.
+    /// `Illuminate/Foundation` for `abort`, or for one of PHP's built-ins the extension that builds it in, as the
+    /// prelude's `imagick` stub for `Imagick`. None when it names none, as for a class PHP# declares, a name in a
+    /// namespace, a built-in the standard library's files reach, and a name nothing has.
     #[must_use]
     pub fn extern_namespace_folder(&self, declaration: &ExternNamespaceMetadata) -> Option<Word> {
         let name = declaration.name;
         if name.as_bytes().contains(&b'\\') {
             return None;
         }
-        let class = self
-            .get_class_like(name)
-            .filter(|class_like| !class_like.flags.is_sharp() && !class_like.flags.is_module())
-            .map(|class_like| class_like.span);
-        let span = class
-            .or_else(|| self.get_function(name).map(|function| function.span))
-            .or_else(|| self.get_constant(name).map(|constant| constant.span))?;
+        let (span, built_in) =
+            self.root_class(name).or_else(|| self.root_function(name)).or_else(|| self.root_constant(name))?;
 
-        self.folder(span.file_id)
+        self.root_folder(span, built_in)
     }
 
     /// The namespace an `extern namespace` line gives the library's function, constant or class `name` of PHP's root
     /// namespace, spec section 23: the line's that names a class, function or constant of the same folder, as
     /// `Illuminate\Foundation` for `abort` after `extern namespace Illuminate.Foundation for abort;`, and for `now`
     /// beside it. A function's name reads first, then a constant's, then a class's. None for a name a line gives no
-    /// namespace, and for one of PHP's built-ins, which has no folder.
+    /// namespace, and for a built-in the standard library's files reach.
     #[must_use]
     pub fn extern_namespace_of(&self, name: Word) -> Option<Word> {
-        let span = self
-            .get_function(name)
-            .map(|function| function.span)
-            .or_else(|| self.get_constant(name).map(|constant| constant.span))
-            .or_else(|| {
-                self.get_class_like(name)
-                    .filter(|class_like| !class_like.flags.is_sharp() && !class_like.flags.is_module())
-                    .map(|class_like| class_like.span)
-            })
-            .filter(|_| !name.as_bytes().contains(&b'\\'))?;
-        let folder = self.folder(span.file_id)?;
+        if name.as_bytes().contains(&b'\\') {
+            return None;
+        }
+        let (span, built_in) =
+            self.root_function(name).or_else(|| self.root_constant(name)).or_else(|| self.root_class(name))?;
+        let folder = self.root_folder(span, built_in)?;
 
         self.extern_namespaces
             .iter()
             .find(|declaration| self.extern_namespace_folder(declaration) == Some(folder))
             .map(|declaration| declaration.namespace)
+    }
+
+    /// The folder of the root declaration at `span`: its file's folder, or for one of PHP's built-ins, which has no file
+    /// name, the stub of its extension, which declares every root name of that extension.
+    #[must_use]
+    pub fn root_folder(&self, span: Span, built_in: bool) -> Option<Word> {
+        self.folder(span.file_id).or_else(|| built_in.then(|| word(format!("built-in {}", span.file_id).as_bytes())))
+    }
+
+    /// Where the plain PHP class `name` of PHP's root namespace is declared, and whether PHP builds it in. None for a
+    /// class PHP# declares, and for a built-in the standard library's files reach, which no `extern namespace` line
+    /// gives a namespace.
+    pub(crate) fn root_class(&self, name: Word) -> Option<(Span, bool)> {
+        let class_like = self
+            .get_class_like(name)
+            .filter(|class_like| !class_like.flags.is_sharp() && !class_like.flags.is_module())?;
+        let built_in = class_like.flags.is_built_in();
+        let reached = built_in && mago_names::standard_library_reaches_class(name.as_bytes());
+
+        (!reached).then_some((class_like.span, built_in))
+    }
+
+    /// [`Self::root_class`] for a function.
+    fn root_function(&self, name: Word) -> Option<(Span, bool)> {
+        let function = self.get_function(name)?;
+        let built_in = function.flags.is_built_in();
+        let reached = built_in && mago_names::standard_library_reaches_function(name.as_bytes());
+
+        (!reached).then_some((function.span, built_in))
+    }
+
+    /// [`Self::root_class`] for a constant.
+    fn root_constant(&self, name: Word) -> Option<(Span, bool)> {
+        let constant = self.get_constant(name)?;
+        let built_in = constant.flags.is_built_in();
+        let reached = built_in && mago_names::standard_library_reaches_constant(name.as_bytes());
+
+        (!reached).then_some((constant.span, built_in))
     }
 
     /// The `extern` declaration a use of `member` (empty for a function's own name) that `class` (empty for a function)

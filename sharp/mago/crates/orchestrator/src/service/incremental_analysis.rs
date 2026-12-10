@@ -3087,8 +3087,14 @@ impl IncrementalAnalysisService {
         // An extension changes only as a whole analysis runs again, so the members that change their receiver stay.
         self.changing_members = ChangingMembers::new(scanned().flat_map(receiver_changing_members));
         // A namespace a `.sharp` file gives a library's classes, spec section 23, changes what a class name means in
-        // every PHP# file, so each is scanned again against them.
-        self.extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scanned().collect::<Vec<_>>()));
+        // every PHP# file, so each is scanned again against them. The merged codebase holds the prelude's built-ins, whose
+        // extension a line can name, and the standard library.
+        let extern_scans: Vec<&CodebaseMetadata> = per_file_results
+            .iter()
+            .map(|(_, _, metadata, _, _)| metadata)
+            .chain(std::iter::once(&merged_codebase))
+            .collect();
+        self.extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&extern_scans));
         self.rescan(&mut per_file_results)?;
 
         self.codebase_scan_files = per_file_results

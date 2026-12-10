@@ -153,6 +153,29 @@ pub fn default_root_classes() -> impl Iterator<Item = &'static str> {
     STANDARD_ROOT_CLASSES.into_iter().filter(|class| !class.contains('\\'))
 }
 
+/// Whether the standard library's files reach the root class `name` of PHP, in any case, which no `extern namespace` line
+/// gives a namespace, spec section 23.
+#[must_use]
+pub fn standard_library_reaches_class(name: &[u8]) -> bool {
+    sharp_classes::STANDARD_REACHED_CLASSES.iter().any(|class| class.as_bytes().eq_ignore_ascii_case(name))
+}
+
+/// Whether the standard library's files call the function `name` of PHP's root namespace, in any case, which no `extern
+/// namespace` line gives a namespace, spec section 23.
+#[must_use]
+pub fn standard_library_reaches_function(name: &[u8]) -> bool {
+    let lowercase = name.to_ascii_lowercase();
+
+    sharp_classes::STANDARD_REACHED_FUNCTIONS.binary_search_by(|function| function.as_bytes().cmp(&lowercase)).is_ok()
+}
+
+/// Whether the standard library's files read the constant `name` of PHP's root namespace, which no `extern namespace`
+/// line gives a namespace, spec section 23.
+#[must_use]
+pub fn standard_library_reaches_constant(name: &[u8]) -> bool {
+    sharp_classes::STANDARD_REACHED_CONSTANTS.binary_search_by(|constant| constant.as_bytes().cmp(name)).is_ok()
+}
+
 /// Each [default class-like](default_classes) by its short name, the first of them for a name two share.
 static DEFAULT_CLASSES: LazyLock<HashMap<&'static [u8], &'static [u8]>> = LazyLock::new(|| {
     let mut classes = HashMap::default();

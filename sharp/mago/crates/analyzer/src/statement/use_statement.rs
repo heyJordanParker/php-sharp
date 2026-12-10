@@ -188,9 +188,9 @@ pub(crate) fn holds_function_or_constant(codebase: &CodebaseMetadata, namespace:
         .filter(|declaration| declaration.namespace.as_bytes().eq_ignore_ascii_case(namespace))
         .filter_map(|declaration| codebase.extern_namespace_folder(declaration))
         .collect();
-    let in_namespace = |name: &[u8], span: Span| {
+    let in_namespace = |name: &[u8], span: Span, built_in: bool| {
         if !name.contains(&b'\\') {
-            return codebase.folder(span.file_id).is_some_and(|folder| given.contains(&folder));
+            return codebase.root_folder(span, built_in).is_some_and(|folder| given.contains(&folder));
         }
 
         name.len() > namespace.len()
@@ -200,8 +200,13 @@ pub(crate) fn holds_function_or_constant(codebase: &CodebaseMetadata, namespace:
     };
 
     codebase.function_likes.iter().any(|((class, function), metadata)| {
-        class.is_empty() && metadata.kind.is_function() && in_namespace(function.as_bytes(), metadata.span)
-    }) || codebase.constants.iter().any(|(constant, metadata)| in_namespace(constant.as_bytes(), metadata.span))
+        class.is_empty()
+            && metadata.kind.is_function()
+            && in_namespace(function.as_bytes(), metadata.span, metadata.flags.is_built_in())
+    }) || codebase
+        .constants
+        .iter()
+        .any(|(constant, metadata)| in_namespace(constant.as_bytes(), metadata.span, metadata.flags.is_built_in()))
 }
 
 /// The imports of the class-likes directly in the namespace `namespace` that a file imports to name, as
