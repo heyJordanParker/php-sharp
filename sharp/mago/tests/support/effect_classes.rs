@@ -1,8 +1,13 @@
-//! The standard library's effects, spec section 29, the class a module binds each to and its fake, the types their
-//! members take and return, the library classes their code calls, and the members of a `List`, spec section 12, each
-//! as the path a project reads it from in
-//! `vendor/` and its code from `sharp/composer/library/`. Every project holds them, so the tests that check `.sharp`
-//! files include this module and add the files to every project they build.
+//! The standard library, each file as the path a project reads it from in `vendor/` and its code from
+//! `sharp/composer/library/`. Every project holds it, so the tests that check `.sharp` files include this module and add
+//! the files to every project they build.
+
+// Each test file uses only some of the items below. A library folder or file that does not read is a broken test, so
+// it panics with what failed.
+#![allow(dead_code, clippy::expect_used)]
+
+use std::path::Path;
+use std::sync::LazyLock;
 
 /// A file of the standard library at `path` under `sharp/composer/library/`, named as a project reads it from
 /// `vendor/`.
@@ -27,82 +32,41 @@ pub const SET_MEMBERS: (&str, &str) = library_file!("Sharp/SetMembers.sharp");
 /// The lazy operations of an `Iterable`, as `LIST_MEMBERS` are a `List`'s members.
 pub const ITERABLE_MEMBERS: (&str, &str) = library_file!("Sharp/IterableMembers.sharp");
 
-pub const EFFECT_CLASSES: [(&str, &str); 77] = [
-    LIST_MEMBERS,
-    library_file!("Sharp/Error.sharp"),
-    library_file!("Sharp/Result.sharp"),
-    library_file!("Sharp/ParseError.sharp"),
-    MAP_MEMBERS,
-    SET_MEMBERS,
-    ITERABLE_MEMBERS,
-    library_file!("Sharp/System/Environment.sharp"),
-    library_file!("Sharp/Time/Clock.sharp"),
-    library_file!("Sharp/Random.sharp"),
-    library_file!("Sharp/IO/Console.sharp"),
-    library_file!("Sharp/System/Process.sharp"),
-    library_file!("Sharp/System/ExitCode.sharp"),
-    library_file!("Sharp/System/ProcessResult.sharp"),
-    library_file!("Sharp/System/ChildProcess.sharp"),
-    library_file!("Sharp/IO/Files.sharp"),
-    library_file!("Sharp/Net/Http.sharp"),
-    library_file!("Sharp/Data/Cache.sharp"),
-    library_file!("Sharp/Net/Mail.sharp"),
-    library_file!("Sharp/Net/Dns.sharp"),
-    library_file!("Sharp/Net/IpAddress.sharp"),
-    library_file!("Sharp/Net/IpFamily.sharp"),
-    library_file!("Sharp/Interop/PhpGlobals.sharp"),
-    library_file!("Sharp/Interop/Superglobal.sharp"),
-    library_file!("Sharp/Data/Database.sharp"),
-    library_file!("Sharp/Data/Notification.sharp"),
-    library_file!("Sharp/Data/PostgresDatabase.sharp"),
-    library_file!("Sharp/Data/DatabaseConnection.sharp"),
-    library_file!("Sharp/Time/Duration.sharp"),
-    library_file!("Sharp/Time/Instant.sharp"),
-    library_file!("Sharp/Time/DateTime.sharp"),
-    library_file!("Sharp/Time/Date.sharp"),
-    library_file!("Sharp/Time/TimeOfDay.sharp"),
-    library_file!("Sharp/Time/TimeZone.sharp"),
-    library_file!("Sharp/Interop/PhpDates.sharp"),
-    library_file!("Sharp/Time/Weekday.sharp"),
-    library_file!("Sharp/Time/Month.sharp"),
-    library_file!("Sharp/Int.sharp"),
-    library_file!("Sharp/ByteOrder.sharp"),
-    library_file!("Sharp/Bytes.sharp"),
-    library_file!("Sharp/Math.sharp"),
-    library_file!("Sharp/Net/HttpMethod.sharp"),
-    library_file!("Sharp/Net/HttpRequest.sharp"),
-    library_file!("Sharp/Net/HttpResponse.sharp"),
-    library_file!("Sharp/Encoding/Json.sharp"),
-    library_file!("Sharp/Net/MailAddress.sharp"),
-    library_file!("Sharp/Net/MailMessage.sharp"),
-    library_file!("Sharp/Net/Url.sharp"),
-    library_file!("Sharp/Encoding/Query.sharp"),
-    library_file!("Sharp/System/SystemEnvironment.sharp"),
-    library_file!("Sharp/Time/SystemClock.sharp"),
-    library_file!("Sharp/SystemRandom.sharp"),
-    library_file!("Sharp/IO/SystemConsole.sharp"),
-    library_file!("Sharp/System/SystemProcess.sharp"),
-    library_file!("Sharp/IO/SystemFiles.sharp"),
-    library_file!("Sharp/Net/SystemHttp.sharp"),
-    library_file!("Sharp/Net/SystemMail.sharp"),
-    library_file!("Sharp/Net/SystemDns.sharp"),
-    library_file!("Sharp/Interop/SystemPhpGlobals.sharp"),
-    library_file!("Sharp/Data/SystemPostgresDatabase.sharp"),
-    library_file!("Sharp/Data/SystemMySqlDatabase.sharp"),
-    library_file!("Sharp/Data/SystemSqliteDatabase.sharp"),
-    library_file!("Sharp/Data/SystemCache.sharp"),
-    library_file!("Sharp/Testing/FakeEnvironment.sharp"),
-    library_file!("Sharp/Testing/FakeClock.sharp"),
-    library_file!("Sharp/Testing/FakeRandom.sharp"),
-    library_file!("Sharp/Testing/FakeConsole.sharp"),
-    library_file!("Sharp/Testing/FakeProcess.sharp"),
-    library_file!("Sharp/Testing/FakeFiles.sharp"),
-    library_file!("Sharp/Testing/FakeHttp.sharp"),
-    library_file!("Sharp/Testing/FakeMail.sharp"),
-    library_file!("Sharp/Testing/FakeDns.sharp"),
-    library_file!("Sharp/Testing/FakePhpGlobals.sharp"),
-    library_file!("Sharp/Testing/FakeAnswers.sharp"),
-    library_file!("Sharp/Testing/FakeDatabase.sharp"),
-    library_file!("Sharp/Testing/FakePostgresDatabase.sharp"),
-    library_file!("Sharp/Testing/FakeCache.sharp"),
-];
+/// Every `.sharp` file under `sharp/composer/library/` in path order, each named as a project reads it from `vendor/`,
+/// read from disk once per test process.
+pub static EFFECT_CLASSES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    let library = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|folder| folder.join("composer/library"))
+        .find(|folder| folder.is_dir())
+        .expect("a folder above the crate holds composer/library");
+    let mut files = Vec::new();
+    let mut folders = vec![library.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("the library folder reads") {
+            let path = entry.expect("the library folder lists its entries").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "sharp") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+
+    files
+        .into_iter()
+        .map(|path| {
+            let relative: Vec<_> = path
+                .strip_prefix(&library)
+                .expect("a library file is under the library")
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect();
+            let name = format!("vendor/heyjordanparker/php-sharp-composer/library/{}", relative.join("/"));
+            let code = std::fs::read_to_string(&path).expect("a library file reads");
+
+            (&*Box::leak(name.into_boxed_str()), &*Box::leak(code.into_boxed_str()))
+        })
+        .collect()
+});

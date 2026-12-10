@@ -1,25 +1,23 @@
 <?php
 
-// The standard library's module, each effect it binds and the class it binds the effect to, the fake of each effect a
-// test module binds, the classes and types their members take, return and call, the `extern` lines of the PHP built-ins
-// they call, and the effects those lines name, by their paths under the library's Sharp folder. A project that holds
-// the library's module holds these.
-const LIBRARY_MODULE = [
-    'Module', 'Dispatcher', 'ImmediateDispatcher', 'System/Environment', 'Time/Clock', 'Random', 'IO/Console',
-    'System/SystemEnvironment', 'Time/SystemClock', 'SystemRandom', 'IO/SystemConsole', 'System/SystemProcess', 'IO/SystemFiles',
-    'Net/SystemHttp', 'Net/SystemMail', 'Net/SystemDns', 'Interop/SystemPhpGlobals', 'Data/SystemPostgresDatabase',
-    'Data/SystemMySqlDatabase', 'Data/SystemSqliteDatabase', 'Data/SystemCache',
-    'Testing/FakeEnvironment', 'Testing/FakeClock', 'Testing/FakeRandom', 'Testing/FakeConsole', 'Testing/FakeProcess',
-    'Testing/FakeFiles', 'Testing/FakeHttp', 'Testing/FakeMail', 'Testing/FakeDns', 'Testing/FakePhpGlobals',
-    'Testing/FakeAnswers', 'Testing/FakeDatabase', 'Testing/FakePostgresDatabase', 'Testing/FakeCache',
-    'System/Process', 'System/ExitCode', 'System/ProcessResult', 'System/ChildProcess', 'IO/Files', 'Net/Http', 'Net/Mail', 'Net/Dns', 'Net/IpAddress',
-    'Net/IpFamily', 'Interop/PhpGlobals', 'Interop/Superglobal', 'Time/Duration', 'Time/Instant',
-    'Time/DateTime', 'Time/Date', 'Time/TimeOfDay', 'Time/TimeZone', 'Interop/PhpDates', 'Time/Weekday', 'Time/Month', 'Error', 'Result', 'ParseError', 'Int', 'ByteOrder', 'Bytes', 'Math', 'Net/HttpMethod', 'Net/HttpRequest',
-    'Net/HttpResponse', 'Encoding/Json', 'Net/MailAddress', 'Net/MailMessage', 'Net/Url', 'Encoding/Query', 'Text/StringMembers', 'Text/NormalizationForm', 'ListMembers',
-    'MapMembers', 'SetMembers', 'ClassMembers', 'Field', 'Method', 'Parameter', 'Property', 'Visibility',
-    'AttributeData', 'Constant', 'Constructor', 'EnumCase', 'Key', 'Tag', 'TupleElement', 'TypeKind', 'IterableMembers', 'Internal/Builtins', 'Data/Database', 'Data/Cache',
-    'Data/Notification', 'Data/PostgresDatabase', 'Data/DatabaseConnection',
-];
+// Every file under $folder of the PHP# package at sharp/composer, by path under the package folder $library.
+function package_files(string $library, string $folder): array
+{
+    $package = dirname(__DIR__, 3) . '/sharp/composer';
+    $files = [];
+    $found = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/$folder", FilesystemIterator::SKIP_DOTS));
+    foreach ($found as $file) {
+        $files["$library/" . substr($file->getPathname(), strlen("$package/"))] = file_get_contents($file->getPathname());
+    }
+
+    return $files;
+}
+
+// The standard library's sources, every .sharp file of sharp/composer/library, by path under the package folder $library.
+function library_sources(string $library): array
+{
+    return package_files($library, 'library');
+}
 
 // The standard library as a release installs it in the package folder $library, by path: its sources, and the codex,
 // the store and the newest generation, as the first, that sharp/bin/build-mago compiles into sharp/composer/.sharp,
@@ -27,18 +25,11 @@ const LIBRARY_MODULE = [
 function standard_library(string $library): array
 {
     $package = dirname(__DIR__, 3) . '/sharp/composer';
-    $files = [
+
+    return [
         "$library/.sharp/library.codex" => file_get_contents("$package/.sharp/library.codex"),
         "$library/.sharp/generations/1" => file_get_contents(newest_generation($package)),
-    ];
-    foreach (['library', '.sharp/objects'] as $folder) {
-        $found = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/$folder", FilesystemIterator::SKIP_DOTS));
-        foreach ($found as $file) {
-            $files["$library/" . substr($file->getPathname(), strlen("$package/"))] = file_get_contents($file->getPathname());
-        }
-    }
-
-    return $files;
+    ] + library_sources($library) + package_files($library, '.sharp/objects');
 }
 
 // The PHP# package installed in the Composer vendor folder $vendor as a project installs it: the standard library from

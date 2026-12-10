@@ -261,24 +261,20 @@ pub fn checked_with_effects<R>(
     checked_file_with_effects(&fixture_file(path, code), library, &COLLECTION_MEMBER_FORMS, then)
 }
 
-/// [`checked_file`], which also passes `then` the codebase and the effects the check solved.
-fn checked_file_with_effects<R>(
-    file: &File,
-    library: &[(&str, &str)],
-    forms: &InlineForms,
-    then: impl FnOnce(&CheckedProgram<'_>, &CodebaseMetadata, &Effects) -> R,
-) -> Result<R, Vec<String>> {
-    let Prelude { mut metadata, mut symbol_references, .. } = PRELUDE.clone();
+/// A standard library file as every check holds it, scanned once per test process: its first scan, whose class-likes and
+/// members a check's names resolve against, and its scan with its own names resolved against the library's.
+struct LibraryFile {
+    path: &'static str,
+    first: CodebaseMetadata,
+    scan: CodebaseMetadata,
+}
+
+/// Every standard library file, which each check holds beside the files it is given.
+static LIBRARY_FILES: LazyLock<Vec<LibraryFile>> = LazyLock::new(|| {
     let settings = Settings::default();
     let arena = LocalArena::new();
-    // A standard library file checked as `file` is not its own library.
-    let library: Vec<File> = library
-        .iter()
-        .chain(&effect_classes::EFFECT_CLASSES)
-        .filter(|(path, _)| path.as_bytes() != &*file.name)
-        .map(|(path, code)| fixture_file(path, code))
-        .collect();
-    let library: Vec<(&File, &Program)> = library
+    let files: Vec<File> = effect_classes::EFFECT_CLASSES.iter().map(|(path, code)| fixture_file(path, code)).collect();
+    let parsed: Vec<(&File, &Program)> = files
         .iter()
         .map(|library_file| {
             let program = parse_file(&arena, library_file);
@@ -292,24 +288,42 @@ fn checked_file_with_effects<R>(
             (library_file, program)
         })
         .collect();
-    let code = String::from_utf8_lossy(file.contents());
-    let program = parse_file_with_dialect(&arena, file, Dialect::Sharp, ParserSettings::default());
-
-    // A class-like's name never depends on how names resolve, so a first scan finds each class-like that wins over a
-    // default class-like in its namespace, and each member that changes its receiver, as `mago compile` finds them
-    // across the project's files.
-    let scanned: Vec<_> = library
+    let firsts: Vec<CodebaseMetadata> = parsed
         .iter()
-        .chain([&(file, program)])
-        .map(|(file, program)| {
+        .map(|(library_file, program)| {
             let names = NameResolver::new(&arena).resolve(program);
-            scan_program(&arena, file, program, &names, settings.version)
+            scan_program(&arena, library_file, program, &names, settings.version)
         })
         .collect();
-    let namespace_classes = NamespaceClasses::new(scanned.iter().flat_map(|scan| {
+    let (namespace_classes, changing_members, extern_namespaces) = resolution(firsts.iter());
+
+    parsed
+        .iter()
+        .zip(firsts)
+        .zip(effect_classes::EFFECT_CLASSES.iter())
+        .map(|(((library_file, program), first), (path, _))| {
+            let names = NameResolver::new(&arena).resolve_in(
+                program,
+                &namespace_classes,
+                &changing_members,
+                &extern_namespaces,
+            );
+
+            LibraryFile { path, first, scan: scan_program(&arena, library_file, program, &names, settings.version) }
+        })
+        .collect()
+});
+
+/// What names resolve against beyond each file's own, found from the first scan of every file, as `mago compile` finds
+/// them: each class-like that wins over a default class-like in its namespace, each member that changes its receiver,
+/// and each namespace an `extern` line gives.
+fn resolution<'scan>(
+    scans: impl Iterator<Item = &'scan CodebaseMetadata> + Clone,
+) -> (NamespaceClasses, ChangingMembers, ExternNamespaces) {
+    let namespace_classes = NamespaceClasses::new(scans.clone().flat_map(|scan| {
         scan.class_likes.values().map(|class_like| (class_like.original_name, class_like.flags.is_sharp()))
     }));
-    let changing_members = ChangingMembers::new(scanned.iter().flat_map(|scan| {
+    let changing_members = ChangingMembers::new(scans.clone().flat_map(|scan| {
         scan.function_likes
             .values()
             .filter(|member| {
@@ -318,15 +332,72 @@ fn checked_file_with_effects<R>(
             })
             .map(|member| member.original_name)
     }));
-    let extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scanned.iter().collect::<Vec<_>>()));
-    for (library_file, library_program) in &library {
+    let extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scans.collect::<Vec<_>>()));
+
+    (namespace_classes, changing_members, extern_namespaces)
+}
+
+/// [`checked_file`], which also passes `then` the codebase and the effects the check solved.
+fn checked_file_with_effects<R>(
+    file: &File,
+    library: &[(&str, &str)],
+    forms: &InlineForms,
+    then: impl FnOnce(&CheckedProgram<'_>, &CodebaseMetadata, &Effects) -> R,
+) -> Result<R, Vec<String>> {
+    let Prelude { mut metadata, mut symbol_references, .. } = PRELUDE.clone();
+    let settings = Settings::default();
+    let arena = LocalArena::new();
+    // A standard library file checked as `file`, or given in `library`, is not its own library.
+    let given: Vec<File> = library
+        .iter()
+        .filter(|(path, _)| path.as_bytes() != &*file.name)
+        .map(|(path, code)| fixture_file(path, code))
+        .collect();
+    let given: Vec<(&File, &Program)> = given
+        .iter()
+        .map(|given_file| {
+            let program = parse_file(&arena, given_file);
+            assert!(
+                program.errors.is_empty(),
+                "{} parses: {:?}",
+                String::from_utf8_lossy(&given_file.name),
+                program.errors
+            );
+
+            (given_file, program)
+        })
+        .collect();
+    let held: Vec<&LibraryFile> = LIBRARY_FILES
+        .iter()
+        .filter(|held| held.path.as_bytes() != &*file.name && library.iter().all(|(path, _)| *path != held.path))
+        .collect();
+    let code = String::from_utf8_lossy(file.contents());
+    let program = parse_file_with_dialect(&arena, file, Dialect::Sharp, ParserSettings::default());
+
+    // A class-like's name never depends on how names resolve, so a first scan finds each class-like that wins over a
+    // default class-like in its namespace, and each member that changes its receiver, as `mago compile` finds them
+    // across the project's files.
+    let scanned: Vec<_> = given
+        .iter()
+        .chain([&(file, program)])
+        .map(|(file, program)| {
+            let names = NameResolver::new(&arena).resolve(program);
+            scan_program(&arena, file, program, &names, settings.version)
+        })
+        .collect();
+    let (namespace_classes, changing_members, extern_namespaces) =
+        resolution(held.iter().map(|held| &held.first).chain(&scanned));
+    for held in held {
+        metadata.extend(held.scan.clone());
+    }
+    for (given_file, given_program) in &given {
         let names = NameResolver::new(&arena).resolve_in(
-            library_program,
+            given_program,
             &namespace_classes,
             &changing_members,
             &extern_namespaces,
         );
-        metadata.extend(scan_program(&arena, library_file, library_program, &names, settings.version));
+        metadata.extend(scan_program(&arena, given_file, given_program, &names, settings.version));
     }
 
     let names =

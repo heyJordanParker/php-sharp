@@ -9,10 +9,7 @@ $files = [
     // The fixtures sort Lists and read Maps, whose members the standard library declares, a List's members call an
     // int's, and an int's take a ByteOrder.
     'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
-];
-foreach (LIBRARY_MODULE as $members) {
-    $files["vendor/heyjordanparker/php-sharp-composer/library/Sharp/$members.sharp"] = file_get_contents(__DIR__ . "/../../../sharp/composer/library/Sharp/$members.sharp");
-}
+] + library_sources('vendor/heyjordanparker/php-sharp-composer');
 foreach (glob(__DIR__ . '/Operators/*.sharp') as $file) {
     $files['Operators/' . basename($file)] = file_get_contents($file);
 }

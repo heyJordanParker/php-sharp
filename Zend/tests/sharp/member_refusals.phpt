@@ -8,10 +8,7 @@ const LIBRARY = 'vendor/heyjordanparker/php-sharp-composer';
 
 // A string's members call a List's, a List's call an int's, an int's take a ByteOrder, and the code calls a Map's,
 // which the library declares with the `extern` lines of the PHP built-ins they call.
-$files = [LIBRARY . '/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}'];
-foreach (LIBRARY_MODULE as $member) {
-    $files[LIBRARY . "/library/Sharp/$member.sharp"] = file_get_contents(__DIR__ . "/../../../sharp/composer/library/Sharp/$member.sharp");
-}
+$files = [LIBRARY . '/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}'] + library_sources(LIBRARY);
 $root = compile_project('member-refusals', $files);
 file_put_contents("$root/Refusals.sharp", <<<'SHARP'
 namespace Demo;

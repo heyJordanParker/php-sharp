@@ -539,19 +539,6 @@ fn fix_adds_the_missing_extern_lines_to_the_declarations_file() {
     assert!(compiles, "{printed}");
 }
 
-/// The standard library's `Float` and `Bool`, spec section 24, with the library's signatures. Their names are
-/// reserved, and only the standard library declares them. `Int` is among the effect classes, whose code calls it.
-const TYPE_CLASSES: [(&str, &str); 2] = [
-    (
-        "Float",
-        "namespace Sharp;\n\npublic static class Float\n{\n    public static Result<float, ParseError> parse(string text)\n    {\n        const number = global.is_numeric(text) ? global.floatval(text) : null;\n        return (number is float) && global.is_finite(number) ? Result.Ok(number) : Result.Err(new ParseError([\"\": `Float.parse: \"${text}\" is not a float`]));\n    }\n}\n",
-    ),
-    (
-        "Bool",
-        "namespace Sharp;\n\npublic static class Bool\n{\n    public static Result<bool, ParseError> parse(Any? value)\n        => global.filter_var(value, global.FILTER_VALIDATE_BOOLEAN, global.FILTER_NULL_ON_FAILURE) is bool read\n            ? Result.Ok(read)\n            : Result.Err(new ParseError([\"\": \"Bool.parse: the value is not a bool\"]));\n}\n",
-    ),
-];
-
 /// The `composer.json` of the standard library's package.
 const LIBRARY_PACKAGE: &str = "{\n    \"name\": \"heyjordanparker/php-sharp-composer\"\n}\n";
 
@@ -666,17 +653,6 @@ fn effects_passes_a_report_whose_lines_list_every_effect_their_calls_ran() {
     );
 }
 
-/// The standard library's members of `string`, with a native body, spec section 29, and the `split` `Http` calls.
-const STRING_MEMBERS: &str = include_str!("../../composer/library/Sharp/Text/StringMembers.sharp");
-
-/// The standard library's forms of Unicode normalization, which a member of `string` takes.
-const NORMALIZATION_FORM: &str = include_str!("../../composer/library/Sharp/Text/NormalizationForm.sharp");
-
-/// The standard library's `extern` lines of the PHP built-ins its code calls, spec section 29.
-const BUILTINS: &str = include_str!("../../composer/library/Sharp/Internal/Builtins.sharp");
-
-/// The standard library's package under `root`: its `composer.json`, its members of `string` and the enum they take,
-/// its `Float` and `Bool`, its effect classes, and the `extern` lines of the built-ins they call.
 /// Installs the standard library [`write_library`] writes in `vendor/` of the project at `root`, compiled in its package
 /// as PHP# compiles the library at its release, so the project's compile reads its compiled files and codex.
 fn install_library(root: &Path) {
@@ -692,39 +668,10 @@ fn install_library(root: &Path) {
     );
 }
 
-/// `Class<T>`'s members and the reflection classes they read, which each collection's static `parse` calls through
-/// `typeof(List<T>).parse`, spec sections 12 and 25.
-const CLASS_MEMBERS: [&str; 14] = [
-    "ClassMembers",
-    "Field",
-    "Method",
-    "Parameter",
-    "Property",
-    "Visibility",
-    "AttributeData",
-    "Constant",
-    "Constructor",
-    "EnumCase",
-    "Key",
-    "Tag",
-    "TupleElement",
-    "TypeKind",
-];
-
+/// The standard library's package under `root`: its `composer.json` and every `.sharp` file of its library.
 fn write_library(root: &Path) {
     write(root, "composer.json", LIBRARY_PACKAGE);
-    write(root, "library/Sharp/Text/StringMembers.sharp", STRING_MEMBERS);
-    write(root, "library/Sharp/Text/NormalizationForm.sharp", NORMALIZATION_FORM);
-    write(root, "library/Sharp/Internal/Builtins.sharp", BUILTINS);
-    for (class, source) in TYPE_CLASSES {
-        write(root, &format!("library/Sharp/{class}.sharp"), source);
-    }
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer/library/Sharp");
-    for class in CLASS_MEMBERS {
-        let source = std::fs::read_to_string(library.join(format!("{class}.sharp"))).unwrap();
-        write(root, &format!("library/Sharp/{class}.sharp"), &source);
-    }
-    for (path, source) in EFFECT_CLASSES {
+    for (path, source) in EFFECT_CLASSES.iter() {
         write(root, path.strip_prefix("vendor/heyjordanparker/php-sharp-composer/").unwrap(), source);
     }
 }
@@ -789,7 +736,11 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "mago.toml", "php-version = \"8.4\"\n");
-    write(root, "library/Sharp/Text/StringMembers.sharp", STRING_MEMBERS);
+    write(
+        root,
+        "library/Sharp/Text/StringMembers.sharp",
+        include_str!("../../composer/library/Sharp/Text/StringMembers.sharp"),
+    );
 
     let output = run(root, "compile", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
