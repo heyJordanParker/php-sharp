@@ -4,26 +4,26 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
+use Closure;
 use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
 use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
 use Mago\Sdk\Analyzer\Codebase;
 use Mago\Sdk\Analyzer\Metadata\MethodFields;
 use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\TypeComparison;
 use Mago\Sdk\Analyzer\PluginDefinition;
 use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\TypeComparison;
 use Mago\Sdk\Extension;
 use Mago\Sdk\Internal\Hosts;
 use Mago\Sdk\Worker;
 use ReflectionMethod;
 
-use function array_map;
 use function array_slice;
 use function dirname;
 use function file_put_contents;
-use function json_encode;
 use function getenv;
+use function json_encode;
 
 use const FILE_APPEND;
 use const LOCK_EX;
@@ -70,13 +70,25 @@ final class OwnerListingHook implements AfterFileAnalysisHook
                     FILE_APPEND | LOCK_EX,
                 );
             }
-            file_put_contents((string) getenv('MAGO_INVOCATION_AUDIT_LOG'), $context->analysis->file . "\n", FILE_APPEND | LOCK_EX);
+            file_put_contents(
+                (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+                $context->analysis->file . "\n",
+                FILE_APPEND | LOCK_EX,
+            );
 
             return;
         }
 
-        $codebase->findMethods(name: getenv('MAGO_READS_STALE') === '1' ? 'm' . ++self::$queries : '*', withAnyAttribute: ['owner'], fields: MethodFields::NAMES);
-        file_put_contents((string) getenv('MAGO_INVOCATION_AUDIT_LOG'), $context->analysis->file . "\n", FILE_APPEND | LOCK_EX);
+        $codebase->findMethods(
+            name: getenv('MAGO_READS_STALE') === '1' ? 'm' . ++self::$queries : '*',
+            withAnyAttribute: ['owner'],
+            fields: MethodFields::NAMES,
+        );
+        file_put_contents(
+            (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+            $context->analysis->file . "\n",
+            FILE_APPEND | LOCK_EX,
+        );
     }
 }
 
@@ -84,7 +96,11 @@ final class OwnerListingPlugin implements Plugin
 {
     public function getDefinition(): PluginDefinition
     {
-        return new PluginDefinition('reads-proof', 'Reads proof', 'Lists every method that carries #[Owner] after each file.');
+        return new PluginDefinition(
+            'reads-proof',
+            'Reads proof',
+            'Lists every method that carries #[Owner] after each file.',
+        );
     }
 
     public function register(PluginRegistry $registry): void
@@ -100,25 +116,40 @@ $worker = new Worker(new Extension(
     analyzerPlugins: [new OwnerListingPlugin()],
 ));
 
-$corrupt = match (true) {
-    getenv('MAGO_READS_SHORT') === '1' => 'short',
-    getenv('MAGO_READS_UNKNOWN') === '1' => 'unknown',
-    default => null,
-};
-if ($corrupt === null) {
-    $worker->run();
-} else {
-    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
-    Hosts::register(static function (array $payload) use ($handle, $corrupt): array {
-        $response = $handle($payload);
-        if (($response[1] ?? null) !== 0x8009) {
-            return $response;
-        }
+/**
+ * The worker's response to a request, cut short or naming a file mago did not analyze when the environment asks.
+ *
+ * @param list<null|bool|int|float|string|list<mixed>> $response
+ *
+ * @return list<null|bool|int|float|string|list<mixed>>
+ */
+function corrupt_reads_response(array $response): array
+{
+    if (($response[1] ?? null) !== 0x8009) {
+        return $response;
+    }
 
-        return match ($corrupt) {
-            'short' => array_slice($response, 0, -1),
-            'unknown' => array_map(static fn(mixed $value): mixed => $value === 'src/A.php' ? 'src/b.php' : $value, $response),
-            default => $response,
-        };
-    });
+    if (getenv('MAGO_READS_SHORT') === '1') {
+        return array_slice($response, 0, -1);
+    }
+
+    $corrupted = [];
+    foreach ($response as $value) {
+        $corrupted[] = $value === 'src/A.php' ? 'src/b.php' : $value;
+    }
+
+    return $corrupted;
+}
+
+$corrupt_reads = getenv('MAGO_READS_SHORT') === '1' || getenv('MAGO_READS_UNKNOWN') === '1';
+if ($corrupt_reads) {
+    /** @var Closure(list<null|bool|int|float|string|list<mixed>>): list<null|bool|int|float|string|list<mixed>> $handle */
+    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
+    Hosts::register(static fn(array $payload): array => \Mago\Tests\Sdk\Fixtures\corrupt_reads_response($handle(
+        $payload,
+    )));
+}
+
+if (!$corrupt_reads) {
+    $worker->run();
 }

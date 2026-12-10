@@ -35,7 +35,17 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
 {
     public function getTargets(): array
     {
-        return array_map(FunctionTarget::exact(...), ['echo_type', 'make_service', 'make_count', 'make_text', 'make_texts', 'make_same', 'make_map', 'make_set', 'make_bare_map']);
+        return array_map(FunctionTarget::exact(...), [
+            'echo_type',
+            'make_service',
+            'make_count',
+            'make_text',
+            'make_texts',
+            'make_same',
+            'make_map',
+            'make_set',
+            'make_bare_map',
+        ]);
     }
 
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
@@ -63,7 +73,9 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
             return Type::namedObject('Sharp\\Map');
         }
 
-        $argument = $context->invocation->arguments[0]->type ?? throw new RuntimeException('echo_type received no type.');
+        $argument = $context->invocation->arguments[0]->type ?? throw new RuntimeException(
+            'echo_type received no type.',
+        );
         if ($kind === 'make_same') {
             return $argument;
         }

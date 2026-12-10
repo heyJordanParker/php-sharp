@@ -8,6 +8,7 @@ use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
 use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
 use Mago\Sdk\Analyzer\FileAnalysisRequirement;
 use Mago\Sdk\Analyzer\Metadata\MethodFields;
+use Mago\Sdk\Analyzer\Metadata\MethodMetadataProjection;
 use Mago\Sdk\Analyzer\Plugin;
 use Mago\Sdk\Analyzer\PluginDefinition;
 use Mago\Sdk\Analyzer\PluginRegistry;
@@ -38,13 +39,18 @@ final class QueriesHook implements AfterFileAnalysisHook
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         if ($context->analysis->file === 'src/App/Shelf.sharp') {
-            $strings = static fn(array $types): array => array_values(array_unique(array_map(static fn($type): string => (string) ($type->type ?? $type), $types)));
+            $strings = static fn(array $types): array => array_values(array_unique(array_map(
+                static fn($type): string => (string) ($type->type ?? $type),
+                $types,
+            )));
             file_put_contents(
                 (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
-                'file ' . json_encode([
+                'file '
+                . json_encode([
                     'expressions' => $strings($context->analysis->getAllExpressionTypes()),
                     'returns' => $strings($context->analysis->getInferredReturnTypes()),
-                ]) . "\n",
+                ])
+                . "\n",
                 FILE_APPEND | LOCK_EX,
             );
         }
@@ -54,8 +60,15 @@ final class QueriesHook implements AfterFileAnalysisHook
         }
 
         $codebase = $context->codebase;
+        /**
+         * @param list<MethodMetadataProjection> $methods
+         *
+         * @return list<string>
+         */
         $names = static fn(array $methods): array => array_map(
-            static fn($method): string => $method->method->class . '::' . $method->method->member,
+            static fn(MethodMetadataProjection $method): string => (
+                $method->method->class . '::' . $method->method->member
+            ),
             $methods,
         );
         $answers = [];
@@ -65,14 +78,24 @@ final class QueriesHook implements AfterFileAnalysisHook
             $found = $codebase->findMethods(class: $class, name: $name, fields: MethodFields::ALL);
             $answers[$method] = [
                 'return' => (string) $metadata?->returnType?->type,
-                'parameters' => array_map(static fn($parameter): string => (string) $parameter->type?->type, $metadata?->parameters ?? []),
+                'parameters' => array_map(
+                    static fn($parameter): string => (string) $parameter->type?->type,
+                    $metadata->parameters ?? [],
+                ),
                 'found' => array_map(static fn($method): string => (string) $method->returnType?->type, $found),
             ];
         }
         $answers['property'] = (string) $codebase->getProperty('App\Shelf', '$stock')?->type?->type;
         $answers['missing'] = $codebase->checkMultipleClassLikesExist(['MissingB', 'App\Shelf', 'MissingA']);
-        $answers['descendants'] = $names($codebase->findMethods(descendantsOf: 'Base', name: '*', fields: MethodFields::NAMES));
-        $answers['nothing'] = $codebase->findMethods(name: 'set*', fields: MethodFields::NAMES | MethodFields::ATTRIBUTES);
+        $answers['descendants'] = $names($codebase->findMethods(
+            descendantsOf: 'Base',
+            name: '*',
+            fields: MethodFields::NAMES,
+        ));
+        $answers['nothing'] = $codebase->findMethods(
+            name: 'set*',
+            fields: MethodFields::NAMES | MethodFields::ATTRIBUTES,
+        );
         $answers['sink'] = [
             $codebase->classExists('Lib\Sink'),
             $codebase->enumExists('App\Level'),
@@ -81,7 +104,11 @@ final class QueriesHook implements AfterFileAnalysisHook
             $codebase->constantExists('Lib\LIMIT'),
         ];
 
-        file_put_contents((string) getenv('MAGO_INVOCATION_AUDIT_LOG'), json_encode($answers) . "\n", FILE_APPEND | LOCK_EX);
+        file_put_contents(
+            (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
+            json_encode($answers) . "\n",
+            FILE_APPEND | LOCK_EX,
+        );
     }
 }
 
