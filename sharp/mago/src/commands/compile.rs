@@ -3972,13 +3972,11 @@ impl Record {
     /// recorded while its bytes hash as recorded, as the run's `verdicts` take once.
     fn source_hash(&self, root: &Path, name: &str, found: &Found, verdicts: &Verdicts) -> Option<[u8; 16]> {
         let (recorded, hash) = self.files.get(name)?;
-        let held = if found.0.sees_writes() {
-            recorded == found && found.0.is_older_than(self.marker)
-        } else {
-            verdicts.hashes_as(&root.join(name), hash)
-        };
+        if recorded == found && found.0.is_older_than(self.marker) {
+            return Some(*hash);
+        }
 
-        held.then_some(*hash)
+        (!found.0.sees_writes() && verdicts.hashes_as(&root.join(name), hash)).then_some(*hash)
     }
 
     fn marker_path(&self) -> Option<PathBuf> {
@@ -4220,6 +4218,9 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Ver
     )
 }
 
+/// The hash a file's bytes were checked against, and whether they hashed as it.
+type Checked = ([u8; 16], bool);
+
 /// The run's verdict on each source file and each output a compile recorded, taken the first time the run checks it, as
 /// [`unit::Stamps`] takes each input's stamp once in the run: whether its status was the recorded one, where the
 /// filesystem's status change time records every write, and whether its bytes hashed as recorded, where it doesn't or
@@ -4230,8 +4231,9 @@ struct Verdicts {
     filesystems: Mutex<Filesystems>,
     /// Whether the status of each output the run checked was the recorded one, by the bytes of its status path.
     held: Mutex<HashMap<Vec<u8>, bool>>,
-    /// Whether the bytes of each file the run hashed hash as recorded, by the bytes of its path and the recorded hash.
-    hashed: Mutex<HashMap<Vec<u8>, bool>>,
+    /// The hash each file the run hashed was checked against, and whether its bytes hashed as that, by the bytes of its
+    /// path.
+    hashed: Mutex<HashMap<Vec<u8>, Checked>>,
 }
 
 impl Verdicts {
@@ -4243,15 +4245,16 @@ impl Verdicts {
     /// Whether the bytes of the file at `path` hash to `hash`, as `unit::source_hash` hashes them, read once in the run
     /// for each path and hash.
     fn hashes_as(&self, path: &Path, hash: &[u8; 16]) -> bool {
-        let mut key = path.as_os_str().as_encoded_bytes().to_vec();
-        key.extend(hash);
-        if let Some(hashed) = self.hashed.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        let key = path.as_os_str().as_encoded_bytes();
+        if let Some((checked, hashed)) = self.hashed.lock().unwrap_or_else(PoisonError::into_inner).get(key)
+            && checked == hash
+        {
             return *hashed;
         }
         #[cfg(test)]
         HASHED.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_path_buf());
         let hashed = read_output(path).is_some_and(|bytes| unit::source_hash(&bytes) == *hash);
-        self.hashed.lock().unwrap_or_else(PoisonError::into_inner).insert(key, hashed);
+        self.hashed.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_vec(), (*hash, hashed));
 
         hashed
     }
