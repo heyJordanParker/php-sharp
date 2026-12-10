@@ -661,12 +661,13 @@ ci_cost_package_builds() {
     return 1
   }
 }
-# sharp/bin/relocate writes a placeholder for a folder only where a path begins with it, so a package that names the
-# packing checkout's folder installs in another: sharp/bin/fixtures/relocate/source holds a .dep file with the folder
-# /src at the start of a path, after `-I` and a quote, at the end of one, inside the path ext/bcmath/libbcmath/src,
-# where it stays, and in /srcfoo/x, where it stays. `packed` holds what `relocate out @@ROOT@@ /src` writes for it, and
-# `installed` what `relocate in @@ROOT@@ /work` writes for `packed`. Run c6878c0b24f's clean copy found
-# `@@ROOT@@/ext/bcmath/libbcmath@@ROOT@@/bcmath.h` in a package, which no pull request check had caught.
+# sharp/bin/relocate writes a placeholder for a folder only where no letter, digit, `_`, `.`, `-` or `/` comes right
+# before it, or right after `-I` or `-L`, and no letter, digit, `_`, `.` or `-` comes right after it, so a package that
+# names the packing checkout's folder installs in another: sharp/bin/fixtures/relocate/source holds a .dep file with the
+# folder /src at the start of a path, after `-I` and a quote, at the end of one, inside the path
+# ext/bcmath/libbcmath/src, where it stays, and in /srcfoo/x, where it stays. `packed` holds what `relocate out @@ROOT@@
+# /src` writes for it, and `installed` what `relocate in @@ROOT@@ /work` writes for `packed`. Run c6878c0b24f's clean
+# copy found `@@ROOT@@/ext/bcmath/libbcmath@@ROOT@@/bcmath.h` in a package, which no pull request check had caught.
 relocation() {
   local fixtures="$root/sharp/bin/fixtures/relocate" tree="$TMPDIR/relocate" differences
   mkdir -p "$tree"
