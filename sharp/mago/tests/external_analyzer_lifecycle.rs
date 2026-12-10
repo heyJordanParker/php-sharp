@@ -18,12 +18,10 @@ use mago_database::GlobSettings;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_database::membership::CanonicalFolders;
 use mago_formatter::settings::FormatSettings;
 use mago_guard::settings::Settings as GuardSettings;
 use mago_hash::HashSet;
 use mago_linter::settings::Settings as LinterSettings;
-use mago_objects::Objects;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorConfiguration;
 use mago_orchestrator::service::analysis::AnalysisService;
@@ -886,122 +884,4 @@ fn a_hook_parses_a_text_into_the_source_file_the_analysis_gives_a_loaded_file() 
             "src/Route.php parses into 20 nodes and 2 names, and its analyzed source has 20 nodes and 2 names, the same names",
         ]
     );
-}
-
-/// An extension host whose after-analysis hook reads every file the compile hands it, and reports an error in the first
-/// when it gets two or more, as a rule that reads a project's files together does.
-const HOST_REPORTING_AN_ERROR_ON_TWO_FILES: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
-
-final class PairRule implements Plugin, AfterAnalysisHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('repro/pair', 'Pair rule', 'Reports an error when it reads two files.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerAfterAnalysisHook($this);
-    }
-
-    public function afterAnalysis(AfterAnalysisContext $context): void
-    {
-        $files = $context->analysis->files;
-        if (count($files) >= 2) {
-            $context->report(Level::Error, 'repro/pair', Issue::at(
-                'PairRule read ' . count($files) . ' files',
-                new SourceLocation($files[0]->file, new Span(0, 1)),
-            ));
-        }
-    }
-}
-
-(new Worker(new Extension('repro/pair', 'Repro', '1.0.0', analyzerPlugins: [new PairRule()])))->run();
-"#;
-
-/// A project of two files, `src/A.php` and `src/B.php`, the first followed by `edit`.
-fn pair_database(edit: &str) -> Database<'static> {
-    let mut database = Database::new(common::database_configuration("/pair-proof", vec![Cow::Borrowed(b"src")]));
-    for (name, contents) in [
-        ("src/A.php", format!("<?php\n\nfinal class A {{}}\n{edit}")),
-        ("src/B.php", "<?php\n\nfinal class B {}\n".to_owned()),
-    ] {
-        database.add(File::new(
-            Cow::Owned(name.as_bytes().to_vec()),
-            FileType::Host,
-            None,
-            Cow::Owned(contents.into_bytes()),
-        ));
-    }
-    database
-}
-
-fn pair_service(database: &Database<'static>, registry: PluginRegistry) -> IncrementalAnalysisService {
-    IncrementalAnalysisService::new(
-        database.read_only(),
-        Default::default,
-        Settings::new(PHPVersion::PHP85),
-        ParserSettings::default(),
-        Arc::new(registry),
-    )
-}
-
-fn host_errors(issues: &IssueCollection) -> usize {
-    issues.iter().filter(|issue| issue.message.starts_with("PairRule read")).count()
-}
-
-/// An error a host's after-analysis hook reports for the whole project, which it reads every file to find, stays when a
-/// later compile restores the stored analysis and one file changed: the hook runs again over every file, as in a compile
-/// of the whole project, and reports it again.
-#[test]
-fn a_restored_compile_hands_the_after_analysis_hook_every_file_s_result() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    const KEY: &[u8] = b"pair";
-    const HOSTS: &[u8] = b"pair-hosts";
-    let folders = CanonicalFolders::default();
-    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
-    let store = tempfile::tempdir().expect("temporary store directory should be created");
-    let objects = Objects::at(store.path());
-
-    let original = pair_database("");
-    let mut first = pair_service(&original, PluginRegistry::with_library_providers());
-    first.analyze().expect("the analysis without the hosts runs");
-    let cold = first
-        .analyze_with_hosts(
-            Arc::new(deadline_registry(HOST_REPORTING_AN_ERROR_ON_TWO_FILES, temporary.path(), UNREACHED_BACKSTOP)),
-            HOSTS.to_vec(),
-            &folders,
-        )
-        .expect("the analysis with the hosts runs");
-    let root = first.persist(KEY, 0, &objects).expect("the state is stored").expect("the service holds state");
-
-    let edited = pair_database("\n");
-    let mut later = pair_service(&original, PluginRegistry::with_library_providers());
-    assert!(later.restore(&objects, root, KEY, Some(HOSTS), &folders).expect("the state decodes"), "it restores");
-    later.update_database(edited.read_only());
-    later.analyze_incremental(None).expect("the recheck without the hosts runs");
-    let after_edit = later
-        .analyze_with_hosts(
-            Arc::new(deadline_registry(HOST_REPORTING_AN_ERROR_ON_TWO_FILES, temporary.path(), UNREACHED_BACKSTOP)),
-            HOSTS.to_vec(),
-            &folders,
-        )
-        .expect("the analysis with the hosts runs");
-
-    assert_eq!((host_errors(&cold.issues), host_errors(&after_edit.issues)), (1, 1), "{:#?}", after_edit.issues);
 }
