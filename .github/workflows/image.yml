@@ -94,6 +94,34 @@ jobs:
         run: |
           sharp/bin/download-artifact "mago-engine-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      # The Dockerfile's base stage, the one layer of every Debian package the images run with, has no input but the
+      # Dockerfile's text and the platform, so it is the image pushed under a hash of those two. A hash with no image
+      # yet builds and pushes it here, with the extensions build's arguments, and each job after it takes the image from
+      # the registry, where the stage's apt run took 42 to 45 s in each job of run 48457378525 (#1801).
+      - name: Take or build the base image
+        run: |
+          fingerprint=$( {
+            git hash-object sharp/docker/runtime/runtime.Dockerfile
+            echo "$PLATFORM"
+          } | git hash-object --stdin)
+          image="ghcr.io/heyjordanparker/php-sharp-base:$fingerprint"
+          if docker buildx imagetools inspect --format '{{json .Image}}' "$image" \
+            | jq -e --arg architecture "${PLATFORM#linux/}" '.architecture == $architecture' > /dev/null; then
+            echo "Took $image for ${PLATFORM#linux/}."
+          else
+            echo "$image has no ${PLATFORM#linux/} image, so the job builds it."
+            sharp/bin/network docker buildx build \
+              --file sharp/docker/runtime/runtime.Dockerfile \
+              --target base \
+              --platform "$PLATFORM" \
+              --build-arg REGISTRY=ghcr.io/heyjordanparker \
+              --build-arg SOURCE_DATE_EPOCH=0 \
+              --provenance false \
+              --output "type=image,name=$image,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true" \
+              .
+            echo "Built and pushed $image for ${PLATFORM#linux/}."
+          fi
+          echo "BASE_STAGE_IMAGE=docker-image://$image" >> "$GITHUB_ENV"
       # The Dockerfile's extensions stage, the seven pinned extensions and the Debian packages they link, is the image
       # pushed under a hash of what can change them: every tracked header of the engine, the sources gd, pgsql and
       # pdo_pgsql build from, the engine's own headers and php-config, which hold its configure options and flags, the
@@ -123,6 +151,7 @@ jobs:
               --build-arg REGISTRY=ghcr.io/heyjordanparker \
               --build-arg SOURCE_DATE_EPOCH=0 \
               --build-context "tools=$TOOLS" \
+              --build-context "base=$BASE_STAGE_IMAGE" \
               --provenance false \
               --output "type=image,name=$image,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true" \
               .
@@ -151,6 +180,7 @@ jobs:
             --build-arg REGISTRY=ghcr.io/heyjordanparker \
             --build-arg SOURCE_DATE_EPOCH=0 \
             --build-context "tools=$TOOLS" \
+            --build-context "base=$BASE_STAGE_IMAGE" \
             --build-context "extensions=$EXTENSIONS_IMAGE" \
             --provenance "mode=max,builder-id=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             --sbom "$SBOM" \

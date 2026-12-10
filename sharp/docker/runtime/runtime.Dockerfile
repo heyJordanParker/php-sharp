@@ -50,7 +50,8 @@ RUN set -eux; \
 # the first one that changed, and the 770.8 MB Lean layer above PHP's build came again on every raise (#1936). base is
 # the fixed bottom: one layer of every Debian package the images run with, which are phpize's build packages, as
 # docker-library's image keeps them, the libraries the engine's CLI loads, and the libraries imagick, gd and the
-# PostgreSQL drivers link, each named here.
+# PostgreSQL drivers link, each named here. The IMAGE jobs of .github/workflows/image.yml replace this stage with
+# --build-context base=…, the image they push under the blob hash of this Dockerfile and the platform.
 FROM ${BASE_IMAGE} AS base
 
 # dependencies required for running "phpize"
