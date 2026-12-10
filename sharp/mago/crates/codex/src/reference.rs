@@ -1216,6 +1216,18 @@ impl SymbolReferences {
         self.insert_class_like_parents(file, class, SmallVec::from_slice(&parents));
     }
 
+    /// The classes that inherit directly from each parent, interface and trait the recorded parents name.
+    fn children_by_parent(&self) -> HashMap<Word, Vec<Word>> {
+        let mut children: HashMap<Word, Vec<Word>> = HashMap::default();
+        for (class, parents) in self.class_like_parents.values().flatten() {
+            for parent in parents {
+                children.entry(*parent).or_default().push(*class);
+            }
+        }
+
+        children
+    }
+
     fn insert_class_like_parents(&mut self, file: Word, class: Word, parents: ClassLikeParents) {
         let declared = self.class_like_parents.entry(file).or_default();
         match declared.iter_mut().find(|(declared_class, _)| *declared_class == class) {
@@ -1419,13 +1431,25 @@ impl SymbolReferences {
         // its return from its body references.
         let mut walk: Vec<SymbolIdentifier> = codebase_diff.get_changed().iter().copied().collect();
         let mut walked: HashSet<SymbolIdentifier> = HashSet::default();
+        let mut children: Option<HashMap<Word, Vec<Word>>> = None;
+        let mut stepped = WordSet::default();
         while let Some(item) = walk.pop() {
             if !walked.insert(item) {
                 continue;
             }
             invalidate(item, &mut invalid_signatures, &mut partially_invalid_symbols);
-            if !item.1.is_empty() {
-                walk.push((item.0, empty_word()));
+            if !item.1.is_empty() && stepped.insert(item.0) {
+                let children = children.get_or_insert_with(|| self.children_by_parent());
+                let mut classes = vec![item.0];
+                let mut reached = WordSet::from_iter([item.0]);
+                while let Some(class) = classes.pop() {
+                    invalidate((class, empty_word()), &mut invalid_signatures, &mut partially_invalid_symbols);
+                    for child in children.get(&class).into_iter().flatten() {
+                        if reached.insert(*child) {
+                            classes.push(*child);
+                        }
+                    }
+                }
             }
 
             let by_signature = self

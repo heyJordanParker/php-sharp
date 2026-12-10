@@ -2787,6 +2787,41 @@ fn test_watch_parent_adds_method_child_untouched() {
     assert_matches_full(&service, &db, "parent added method");
 }
 
+#[test]
+fn a_method_added_to_a_parent_reaches_each_subclass_and_each_signature_naming_it_as_a_clean_compile_does() {
+    let base_v1 = "<?php\nclass Base {\n    public function run(): string { return 'ok'; }\n}\n";
+    let child = "<?php\nclass Child extends Base {\n}\n";
+    let grandchild = "<?php\nclass Grandchild extends Child {\n}\n";
+    let caller = "<?php\nclass Caller {\n    public static function go(): void { (new Grandchild())->extra(); }\n}\n";
+    let taker = "<?php\nfunction take(Base $base): string { return $base->run(); }\n";
+    let holder = "<?php\nclass Holder {\n    public Base $item;\n    public function __construct(Base $item) { $this->item = $item; }\n}\n";
+    let wrapper = "<?php\nclass Wrapper {\n    public function make(Holder $holder): Holder { $holder->item->run(); return $holder; }\n}\n";
+
+    let mut db = make_database(vec![
+        ("src/Base.php", base_v1),
+        ("src/Child.php", child),
+        ("src/Grandchild.php", grandchild),
+        ("src/Caller.php", caller),
+        ("src/take.php", taker),
+        ("src/Holder.php", holder),
+        ("src/Wrapper.php", wrapper),
+    ]);
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    assert_matches_full(&service, &db, "initial");
+
+    let base_v2 = "<?php\nclass Base {\n    public function run(): string { return 'ok'; }\n    public function extra(): void {}\n}\n";
+    db.update(FileId::new(b"src/Base.php"), Cow::Owned(base_v2.as_bytes().to_vec()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(None).expect("Incremental failed.");
+    assert_matches_full(&service, &db, "method added to the parent");
+
+    db.update(FileId::new(b"src/Base.php"), Cow::Owned(base_v1.as_bytes().to_vec()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(None).expect("Incremental failed.");
+    assert_matches_full(&service, &db, "method removed from the parent");
+}
+
 /// Parent removes the method that child overrides.
 #[test]
 fn test_watch_parent_removes_overridden_method() {

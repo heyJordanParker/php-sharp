@@ -212,6 +212,51 @@ fn test_get_invalid_symbols_tracks_file_origins() {
     assert!(invalid_files.contains(&file));
 }
 
+/// A method added to a class changes what the class and each class that inherits it hold. A signature that names the
+/// class reads its name, kind and type parameters, so the signatures that name those signatures stay as they were.
+#[test]
+fn a_member_added_to_a_class_invalidates_the_class_and_its_subclasses_and_not_the_signatures_naming_them() {
+    let base = word("base");
+    let child = word("child");
+    let grandchild = word("grandchild");
+    let holder = word("holder");
+    let wrapper = word("wrapper");
+    let mut references = SymbolReferences::new();
+    references.add_class_like_parents(word("src/child.php"), child, vec![base]);
+    references.add_class_like_parents(word("src/grandchild.php"), grandchild, vec![child]);
+    references.add_symbol_reference((holder, word("item")), (base, empty_word()), true);
+    references.add_symbol_reference((wrapper, word("make")), (holder, empty_word()), true);
+    let changed = HashSet::from_iter([(base, word("extra"))]);
+    let diff = mago_codex::diff::CodebaseDiff::new().with_changed(changed);
+
+    let (invalid, _, _) = references.get_invalid_symbols(&CodebaseMetadata::default(), &diff);
+
+    for class in [base, child, grandchild] {
+        assert!(invalid.contains(&(class, empty_word())));
+    }
+    assert!(invalid.contains(&(base, word("extra"))));
+    assert!(invalid.contains(&(holder, word("item"))));
+    assert!(!invalid.contains(&(wrapper, word("make"))));
+}
+
+/// A change to a class itself reaches each signature that names it, and each signature that names those.
+#[test]
+fn a_class_changed_itself_invalidates_each_signature_naming_it_through_each_signature_naming_those() {
+    let base = word("base");
+    let holder = word("holder");
+    let wrapper = word("wrapper");
+    let mut references = SymbolReferences::new();
+    references.add_symbol_reference((holder, word("item")), (base, empty_word()), true);
+    references.add_symbol_reference((wrapper, word("make")), (holder, empty_word()), true);
+    let diff = mago_codex::diff::CodebaseDiff::new().with_changed(HashSet::from_iter([(base, empty_word())]));
+
+    let (invalid, _, _) = references.get_invalid_symbols(&CodebaseMetadata::default(), &diff);
+
+    assert!(invalid.contains(&(holder, word("item"))));
+    assert!(invalid.contains(&(holder, empty_word())));
+    assert!(invalid.contains(&(wrapper, word("make"))));
+}
+
 /// An attribute's references are `Attribute` edges, which every other reader takes as the signature and body
 /// references [`SymbolReferences::add_reference`] records for the same calls.
 #[test]
