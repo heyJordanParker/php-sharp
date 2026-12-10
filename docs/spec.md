@@ -5745,7 +5745,7 @@ import ImageMagick.Imagick;
 extern namespace ImageMagick for Imagick;      // compiles: no standard library type does this job
 extern Imagick uses none;
 extern namespace Db for PDO;                   // compile error: Cannot find the plain PHP class, function or constant `PDO` outside any namespace.
-extern namespace Profiler for ExcimerProfiler; // compile error: no stub declares ExcimerProfiler
+extern namespace Profiler for ExcimerProfiler; // compiles: the prelude declares excimer
 ```
 
 <!-- example extension-root-names -->
