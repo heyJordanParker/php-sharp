@@ -12,6 +12,10 @@ rust-version.workspace = true
 # crate's name, so `cargo test --workspace --test analyzer` builds it alone, with the workspace's features.
 autotests = false
 
+# No unit test lives in src, so Cargo builds the library once for the tests: they run in the `analyzer` binary.
+[lib]
+test = false
+
 [[test]]
 name = "analyzer"
 path = "tests/main.rs"

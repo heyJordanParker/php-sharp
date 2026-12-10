@@ -271,7 +271,9 @@ fn echo_source(types: &[String]) -> String {
         "<?php\n\ndeclare(strict_types=1);\n\nenum Status: string { case Open = 'open'; }\n\nfunction echo_type(mixed $value): string {}\n\n/** @param 'x' $_x */\nfunction expect(string $_x): void {}\n",
     );
     for (index, ty) in types.iter().enumerate() {
-        source.push_str(&format!("\n/** @param {ty} $v */\nfunction probe_{index}(mixed $v): void\n{{\n    expect(echo_type($v));\n}}\n"));
+        source.push_str(&format!(
+            "\n/** @param {ty} $v */\nfunction probe_{index}(mixed $v): void\n{{\n    expect(echo_type($v));\n}}\n"
+        ));
     }
 
     source
@@ -387,11 +389,8 @@ fn an_edit_analyzes_the_files_of_a_worker_again_only_when_its_metadata_query_ans
     );
     service.analyze().expect("the first analysis completes");
     let analyzed = || {
-        let mut files = std::fs::read_to_string(&audit)
-            .expect("the audit log")
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let mut files =
+            std::fs::read_to_string(&audit).expect("the audit log").lines().map(str::to_owned).collect::<Vec<_>>();
         std::fs::write(&audit, []).expect("the audit log clears");
         files.sort();
         files
@@ -409,7 +408,10 @@ fn an_edit_analyzes_the_files_of_a_worker_again_only_when_its_metadata_query_ans
     service.update_database(compile(&sources(owners_source("Edited", &[("total", true)]))).read_only());
     service.analyze_incremental(Some(&[edited])).expect("the third analysis completes");
     let third = analyzed();
-    assert!(third.len() > 1, "a method that gains `#[Owner]` changes the answer, so the files that asked it run again: {third:?}");
+    assert!(
+        third.len() > 1,
+        "a method that gains `#[Owner]` changes the answer, so the files that asked it run again: {third:?}"
+    );
 }
 
 fn reads_registry(audit: &Path, switches: &[&str]) -> PluginRegistry {
@@ -478,7 +480,8 @@ const SHELF: (&str, &str) = (
     "namespace App;\n\npublic class Shelf\n{\n    public Map<string, int> stock { get; set; } = [:];\n\n    public Map<string, int> counts(Set<string> tags)\n    {\n        return this.stock;\n    }\n}\n",
 );
 
-const LEVEL: (&str, &str) = ("src/App/Level.sharp", "namespace App;\n\npublic enum Level : int\n{\n    case Low = 1;\n}\n");
+const LEVEL: (&str, &str) =
+    ("src/App/Level.sharp", "namespace App;\n\npublic enum Level : int\n{\n    case Low = 1;\n}\n");
 
 const SINK: (&str, &str) = (
     "src/Lib/Sink.php",
@@ -492,8 +495,9 @@ const FAMILY: (&str, &str) = (
 
 #[test]
 fn a_worker_reads_each_declaration_as_the_code_of_its_file_sees_it() {
-    let observation = run_files(&[SHELF, LEVEL, SINK, FAMILY, ("src/Probe.php", "<?php\n")], &[], "analyzer-queries-worker.php")
-        .expect("the analysis completes");
+    let observation =
+        run_files(&[SHELF, LEVEL, SINK, FAMILY, ("src/Probe.php", "<?php\n")], &[], "analyzer-queries-worker.php")
+            .expect("the analysis completes");
 
     assert_eq!(observation.issues, Vec::<String>::new());
     let mut audit = observation.audit;
@@ -535,8 +539,8 @@ function probe(): void
 
 #[test]
 fn an_external_analyzer_reads_each_type_a_worker_returns_as_the_worker_means_it() {
-    let observation =
-        run_files(&[("src/Probe.php", CONSTRUCTED_SOURCE)], &[], "analyzer-echo-worker.php").expect("the analysis completes");
+    let observation = run_files(&[("src/Probe.php", CONSTRUCTED_SOURCE)], &[], "analyzer-echo-worker.php")
+        .expect("the analysis completes");
 
     assert_eq!(
         observation.audit,
@@ -576,7 +580,10 @@ fn a_provider_of_a_plain_class_serves_a_php_sharp_subclass_by_the_exact_method_n
         .expect("the analysis completes");
 
     assert_eq!(observation.issues, Vec::<String>::new());
-    assert_eq!(observation.audit, ["method Lib\\Model::find", "method Lib\\Model::getname", "property App\\Post App\\Post"]);
+    assert_eq!(
+        observation.audit,
+        ["method Lib\\Model::find", "method Lib\\Model::getname", "property App\\Post App\\Post"]
+    );
 }
 
 #[test]
@@ -653,5 +660,8 @@ fn an_external_analyzer_is_not_sent_a_type_nested_past_the_maximum_depth() {
         "<?php\n\ndeclare(strict_types=1);\n\nfunction echo_type(mixed $value): string {{}}\n\nfunction deep(): void\n{{\n    $v = 1;\n    {nesting}echo_type($v);\n}}\n"
     );
 
-    assert_eq!(run_files(&[("src/Probe.php", &source)], &[], "analyzer-echo-worker.php").map(|o| o.audit), Ok(Vec::new()));
+    assert_eq!(
+        run_files(&[("src/Probe.php", &source)], &[], "analyzer-echo-worker.php").map(|o| o.audit),
+        Ok(Vec::new())
+    );
 }

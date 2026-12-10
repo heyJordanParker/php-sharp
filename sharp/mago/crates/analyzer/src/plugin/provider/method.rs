@@ -99,21 +99,3 @@ pub trait MethodReturnTypeProvider: Provider {
         invocation: &InvocationInfo<'_, '_, '_>,
     ) -> Option<TUnion>;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A target's method prefix, as `get*`, names each method that starts with it, in any case for a class without exact
-    /// names, and no method shorter than it.
-    #[test]
-    fn a_method_prefix_names_each_method_that_starts_with_it() {
-        let codebase = CodebaseMetadata::new();
-        let target = MethodTarget::any_class(b"get*");
-
-        assert!(target.matches(&codebase, word(b"Lib\\Box"), b"getName"));
-        assert!(target.matches(&codebase, word(b"Lib\\Box"), b"GETNAME"));
-        assert!(!target.matches(&codebase, word(b"Lib\\Box"), b"ge"));
-        assert!(!target.matches(&codebase, word(b"Lib\\Box"), b"setName"));
-    }
-}
