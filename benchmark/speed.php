@@ -27,11 +27,11 @@ declare(strict_types=1);
  * A change acknowledges a growth it measured with a line in benchmark/acknowledged.tsv, which the maintainer reviews with
  * the change: tab-separated `count`, `amount`, `issue` and `reason`, where `count` is `edit`, `no_change` or
  * `peak_rss_bytes`, `amount` a whole number of instructions or bytes, `issue` `#<number>` and `reason` one plain
- * sentence, under the header line `count`, `amount`, `issue`, `reason`. With --baseline, each count passes its bar
- * plus the sum of the amounts of its lines that `git diff <the baseline's commit>..HEAD` adds to the file, so a line
- * already on the baseline's commit allows nothing, and no amount moves a bar's constant. A failure ends with the line that
- * would acknowledge it, whose amount is how far the count is past what it is allowed. A baseline whose commit git can't
- * read allows nothing.
+ * sentence, under the header line `count`, `amount`, `issue`, `reason`. --write records the file's lines in the
+ * baseline as `acknowledged`. With --baseline, each count passes its bar plus the sum of the amounts of the file's lines
+ * that the baseline's recorded lines don't hold, so a line the baseline holds allows nothing, a baseline written before
+ * the file records none, and every line then counts as new, and no amount moves a bar's constant. A failure ends with
+ * the line that would acknowledge it, whose amount is the growth it measured: the count less the baseline's.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
@@ -114,6 +114,7 @@ $measured = isset($options['--project'])
 
 if (isset($options['--write'])) {
     ksort($measured['laws']);
+    $measured['acknowledged'] = acknowledged_lines();
     file_put_contents($options['--write'], json_encode($measured, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 }
 if (!isset($options['--baseline'])) {
@@ -122,7 +123,7 @@ if (!isset($options['--baseline'])) {
 
 $baseline = json_decode(file_get_contents($options['--baseline']), true, flags: JSON_THROW_ON_ERROR);
 $failures = [];
-$acknowledged = acknowledged($baseline['commit'] ?? '', $failures);
+$acknowledged = acknowledged($baseline['acknowledged'] ?? [], $failures);
 foreach ($baseline['laws'] as $law => $before) {
     $now = $measured['laws'][$law] ?? null;
     if ($before['proved'] && !($now['proved'] ?? false)) {
@@ -151,18 +152,17 @@ if ($before === []) {
         $now['platform']);
 } else {
     foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit'] as $run => $named) {
-        $allowed = INSTRUCTION_GROWTH * ($before[$run] ?? 0) + ($acknowledged[$run] ?? 0);
-        if (isset($before[$run], $now[$run]) && $now[$run] > $allowed) {
+        if (isset($before[$run], $now[$run])
+            && $now[$run] > INSTRUCTION_GROWTH * $before[$run] + ($acknowledged[$run] ?? 0)) {
             $failures[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
-                $now[$run] / $before[$run], number_format($before[$run])) . acknowledging($run, $now[$run] - $allowed);
+                $now[$run] / $before[$run], number_format($before[$run])) . acknowledging($run, $now[$run] - $before[$run]);
         }
     }
     $before = $baseline['peak_rss_bytes'] ?? null;
     $now = $measured['peak_rss_bytes'] ?? null;
-    $allowed = MEMORY_GROWTH * ($before ?? 0) + ($acknowledged['peak_rss_bytes'] ?? 0);
-    if ($before !== null && $now !== null && $now > $allowed) {
+    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before + ($acknowledged['peak_rss_bytes'] ?? 0)) {
         $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
-            $now / $before, number_format($before)) . acknowledging('peak_rss_bytes', $now - $allowed);
+            $now / $before, number_format($before)) . acknowledging('peak_rss_bytes', $now - $before);
     }
 }
 foreach ($failures as $failure) {
@@ -171,40 +171,41 @@ foreach ($failures as $failure) {
 exit($failures === [] ? 0 : 1);
 
 /**
- * What benchmark/acknowledged.tsv allows each count beyond its bar: the sum of the amounts of the lines that `git diff
- * <the baseline's commit>..HEAD` adds to it, as the header explains. A line it adds that is no `count`, `amount`, `issue`,
+ * The lines of benchmark/acknowledged.tsv under its header, which --write records in the baseline.
+ *
+ * @return list<string>
+ */
+function acknowledged_lines(): array
+{
+    $lines = is_file(__DIR__ . '/acknowledged.tsv') ? explode("\n", file_get_contents(__DIR__ . '/acknowledged.tsv')) : [];
+
+    return array_values(array_filter($lines, static fn (string $line): bool => $line !== '' && $line !== "count\tamount\tissue\treason"));
+}
+
+/**
+ * What benchmark/acknowledged.tsv allows each count beyond its bar: the sum of the amounts of its lines that `$recorded`,
+ * the baseline's recorded lines, doesn't hold, as the header explains. A new line that is no `count`, `amount`, `issue` and
  * `reason` of a count the file names is a failure, which `$failures` takes.
  *
+ * @param list<string> $recorded
  * @param list<string> $failures
  *
  * @return array<string, int>
  */
-function acknowledged(string $baselineCommit, array &$failures): array
+function acknowledged(array $recorded, array &$failures): array
 {
-    $commit = preg_replace('/-dirty$/', '', $baselineCommit);
-    if ($commit === '') {
-        return [];
-    }
-    [$status, $diff, $errors] = output(['git', 'diff', '--no-color', '--unified=0', "{$commit}..HEAD", '--', 'acknowledged.tsv'],
-        __DIR__, getenv());
-    if ($status !== 0) {
-        fwrite(STDERR, "benchmark/acknowledged.tsv's lines since the baseline's commit {$commit} can't be read, so none allows a growth: "
-            . trim($errors) . "\n");
-
-        return [];
-    }
+    $held = array_count_values($recorded);
     $allowed = [];
-    foreach (explode("\n", $diff) as $line) {
-        if ($line === '' || $line[0] !== '+' || str_starts_with($line, '+++')) {
+    foreach (acknowledged_lines() as $line) {
+        if (($held[$line] ?? 0) > 0) {
+            $held[$line]--;
+
             continue;
         }
-        $fields = explode("\t", substr($line, 1));
-        if ($fields === ['count', 'amount', 'issue', 'reason']) {
-            continue;
-        }
+        $fields = explode("\t", $line);
         if (count($fields) !== 4 || !in_array($fields[0], ACKNOWLEDGEABLE, true) || !ctype_digit($fields[1])
             || preg_match('/^#[0-9]+$/', $fields[2]) !== 1 || trim($fields[3]) === '') {
-            $failures[] = "benchmark/acknowledged.tsv holds a line that is no count, amount, issue and reason: " . substr($line, 1);
+            $failures[] = "benchmark/acknowledged.tsv holds a line that is no count, amount, issue and reason: {$line}";
 
             continue;
         }
@@ -215,13 +216,13 @@ function acknowledged(string $baselineCommit, array &$failures): array
 }
 
 /**
- * The line that would acknowledge `$count`, which a builder adds for the maintainer's review: its amount is how far the
- * count is past what it is allowed, rounded up, so adding it is the smallest acknowledgement that passes.
+ * The line that would acknowledge `$count`, which a builder adds for the maintainer's review: its amount is the growth
+ * the run measured, the count less the baseline's, so the bar's own margin stays on top of it.
  */
-function acknowledging(string $count, int|float $past): string
+function acknowledging(string $count, int|float $growth): string
 {
     return sprintf("\nTo acknowledge it, add this line to benchmark/acknowledged.tsv:\n%s\t%d\t#<issue>\t<one plain sentence>",
-        $count, (int) ceil($past));
+        $count, (int) ceil($growth));
 }
 
 /**
