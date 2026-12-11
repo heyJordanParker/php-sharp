@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // An event is stored with `encode` and read back with `parse`, as a class or a struct is.
 public class EventStoredValue
 {
-    public EventStoredValue(private Console console) { }
+    public EventStoredValue(
+        private Console console,
+    ) {}
 
     public void main()
     {
