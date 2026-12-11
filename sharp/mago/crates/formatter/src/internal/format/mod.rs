@@ -2220,6 +2220,12 @@ impl<'arena> Format<'arena> for AttributeList<'arena> {
                 contents.push(trailing_comments);
             }
 
+            if let Some(target) = &self.target {
+                contents.push(target.name.format(f));
+                contents.push(format_token(f, target.colon, b":"));
+                contents.push(Document::space());
+            }
+
             if should_inline {
                 contents.push(self.attributes.as_slice()[0].format(f));
             } else {

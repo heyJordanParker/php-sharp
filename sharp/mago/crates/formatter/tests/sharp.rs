@@ -68,6 +68,11 @@ fn a_sharp_file_is_formatted_in_the_one_style() {
 /// Each node's kind and, for a node with no child, the source text it covers: the tree without its spans.
 fn shape(program: &Program<'_>) -> Vec<String> {
     fn walk(node: Node<'_, '_>, source: &[u8], shape: &mut Vec<String>) {
+        if let Node::AttributeList(list) = node
+            && let Some(target) = &list.target
+        {
+            shape.push(format!("AttributeTarget {}", String::from_utf8_lossy(target.name.value)));
+        }
         let children = node.children();
         if children.is_empty() {
             let span = node.span();
