@@ -659,7 +659,7 @@ final class LifecycleProofPlugin implements
         $lines = \file($this->auditLog, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
         foreach ($lines === false ? [] : $lines as $line) {
             $entry = \json_decode($line, true, 512, JSON_THROW_ON_ERROR);
-            if (!is_array($entry) || ($entry[0] ?? null) !== $this->plugin || ($entry[1] ?? null) !== 'after-file') {
+            if (!\is_array($entry) || ($entry[0] ?? null) !== $this->plugin || ($entry[1] ?? null) !== 'after-file') {
                 continue;
             }
 
