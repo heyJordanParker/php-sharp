@@ -588,6 +588,75 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// `mago analyze` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
+/// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
+fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .env("MAGO_LOG", "debug")
+            .env("MAGO_REPORTING_FORMAT", "emacs")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+    let analyzed = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.contains(" files with the extension hosts."))
+        .filter_map(|line| {
+            let mut counts = line.split("Analyzed ").nth(1)?.split(' ');
+            let analyzed = counts.next()?.parse().ok()?;
+            let total = counts.nth(1)?.parse().ok()?;
+
+            Some((analyzed, total))
+        })
+        .collect();
+
+    (issue_lines(&output), analyzed)
+}
+
+/// A compile without the extension hosts keeps the hosts' analysis of each file it didn't change: after a body edit of
+/// `app/Word.sharp` and `mago --no-extensions compile`, the next `mago analyze` runs the hosts on that file alone, and
+/// reports what an analyze of the same tree from an empty store reports.
+#[test]
+fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_change() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = |body: &str| {
+        format!(
+            "namespace App;\n\npublic class Word\n{{\n    public static string text()\n    {{\n{body}        return \"text\";\n    }}\n}}\n"
+        )
+    };
+    let directory = project_with_a_host_counting_word_methods(&word(""));
+    let root = directory.path();
+    for name in ["First", "Second"] {
+        write(
+            root,
+            &format!("app/{name}.sharp"),
+            &format!("namespace App;\n\npublic class {name}\n{{\n    public static int one() => 1;\n}}\n"),
+        );
+    }
+    let (_, first) = analyze_counting_hosted(root);
+    let total = first[0].1;
+
+    write(root, "app/Word.sharp", &word("        const unread = 1;\n"));
+    let without_hosts = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+    assert!(without_hosts.status.success(), "{}", printed(&without_hosts));
+    let (reported, analyzed) = analyze_counting_hosted(root);
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let (from_scratch, _) = analyze_counting_hosted(root);
+
+    assert_eq!(first, vec![(total, total)]);
+    assert_eq!(analyzed, vec![(1, total)]);
+    assert_eq!(reported, from_scratch);
+}
+
 /// A compile that refuses a file which doesn't parse keeps the analysis of every other file: a compile with nothing
 /// changed prints its errors again, and the compile after the file is fixed analyzes the fixed file alone, the host's
 /// hooks with it, and gives the errors and the `.sharp` files a compile from scratch gives.
