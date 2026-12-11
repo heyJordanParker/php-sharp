@@ -345,6 +345,10 @@ name = "laws"
 path = "tests/laws.rs"
 
 [[test]]
+name = "publish"
+path = "tests/publish.rs"
+
+[[test]]
 name = "suite"
 harness = false
 

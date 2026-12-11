@@ -256,11 +256,21 @@ docker run -d --name scheduler --restart always --user "$(id -u web):$(id -g web
 
 ### Deploying a release
 
-Each release is a new build of the app's image, whose project compiled before it was copied in. The containers then restart on it:
+Each release is a new build of the app's image. Its build stage compiles the project and keeps only what the runtime reads, and its runtime image copies that, so the server never compiles and never holds the compiler:
+
+```dockerfile
+FROM ghcr.io/heyjordanparker/php-sharp-dev:0.13 AS build
+WORKDIR /app
+COPY . .
+RUN composer install && vendor/bin/mago publish && composer install --no-dev --classmap-authoritative
+
+FROM ghcr.io/heyjordanparker/php-sharp:0.13
+COPY --from=build /app /app
+```
+
+The containers then restart on it:
 
 ```sh
-composer install --no-dev --optimize-autoloader
-vendor/bin/mago compile
 docker build -t app-php .
 docker stop app worker scheduler
 docker rm app worker scheduler
@@ -268,7 +278,9 @@ docker rm app worker scheduler
 
 Then the `docker run` lines above start them on the new image.
 
-`composer install --no-dev` installs no `require-dev` package, so `heyjordanparker/mago-sharp` goes in the app's `require`, or the build has no `vendor/bin/mago`.
+`vendor/bin/mago publish` compiles as `vendor/bin/mago compile` does, and when every file is accepted it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack with the objects that generation reaches. When a file is refused it prints the refusals, exits 1 and deletes nothing.
+
+`composer install --no-dev` installs no `require-dev` package, so `heyjordanparker/mago-sharp` goes in the app's `require-dev`: the build stage installs it, and `--no-dev` drops it after `publish`.
 
 `docker stop` sends php-http `SIGTERM`: it takes no new connection, lets each request in flight finish within 30 seconds, then exits 0. A proxy in front holds or retries the requests that arrive while the container restarts.
 
