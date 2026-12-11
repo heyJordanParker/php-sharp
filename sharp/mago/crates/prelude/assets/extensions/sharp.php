@@ -589,6 +589,13 @@ final class DispatchesEmits {}
 final class ParsesTypeArgument {}
 
 /**
+ * Marks the parameter of a standard library method that takes an event, as `Jobs.enqueue`'s. The checker gives each
+ * argument for it the check `emit` gives its value, and refuses a value that is no event.
+ */
+#[\Attribute(\Attribute::TARGET_PARAMETER)]
+final class TakesEvent {}
+
+/**
  * Marks a standard library method that a law's proof reads as the Lean function `$function` folded over its
  * arguments, as `Math.max` is Lean's `max`, so a law reasons about it as it does about `<`.
  */
@@ -1085,6 +1092,13 @@ function listenersFor(object $event): array {}
  * @return T
  */
 function runScoped(\Closure $body): mixed {}
+
+/**
+ * What `emit` runs: hands `$event` and one function per listener of it to the app's dispatcher, the service named
+ * `$dispatcher`, or holds it while a `Database.transaction` is open. The standard library's `Jobs` runs it for the event
+ * it stored, which `emit` can't name statically.
+ */
+function emit(object $event, string $dispatcher): void {}
 
 /**
  * Opens a hold, inside any hold already open, in which each `emit` waits instead of reaching the app's dispatcher.

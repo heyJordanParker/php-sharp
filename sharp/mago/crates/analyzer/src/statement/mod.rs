@@ -753,20 +753,8 @@ fn analyze_emit<'ctx, 'arena>(
     emit.value.analyze(context, block_context, artifacts)?;
 
     let codebase = context.codebase;
-    let not_an_event = artifacts.get_expression_type(emit.value).filter(|value_type| {
-        !value_type.is_never()
-            && !value_type.types.iter().all(|atomic| matches!(atomic, TAtomic::Error) || is_event(codebase, atomic))
-    });
-    if let Some(value_type) = not_an_event {
-        context.collector.report_with_code(
-            IssueCode::InvalidEvent,
-            Issue::error(format!(
-                "`emit` takes an event, and `{}` is not one.",
-                display_sharp_type(context, value_type)
-            ))
-            .with_annotation(Annotation::primary(emit.value.span()).with_message("Emitted here."))
-            .with_note("An event is a class that `event` declares, or a plain PHP class that `extern event` marks."),
-        );
+    if let Some(value_type) = artifacts.get_expression_type(emit.value) {
+        report_not_an_event(context, value_type, emit.value.span(), "emit", "Emitted here.");
     }
     if dispatcher(codebase).is_none() {
         context.collector.report_with_code(
@@ -781,6 +769,33 @@ fn analyze_emit<'ctx, 'arena>(
     }
 
     Ok(())
+}
+
+/// Reports the `invalid-event` error for `value_type`, the type of what `taker`, `emit` or a method whose parameter the
+/// standard library marks `TakesEvent`, is given, unless it is an event, `never` or the error type.
+pub(crate) fn report_not_an_event(
+    context: &mut Context<'_, '_>,
+    value_type: &TUnion,
+    span: Span,
+    taker: &str,
+    annotation: &str,
+) {
+    let codebase = context.codebase;
+    if value_type.is_never()
+        || value_type.types.iter().all(|atomic| matches!(atomic, TAtomic::Error) || is_event(codebase, atomic))
+    {
+        return;
+    }
+
+    context.collector.report_with_code(
+        IssueCode::InvalidEvent,
+        Issue::error(format!(
+            "`{taker}` takes an event, and `{}` is not one.",
+            display_sharp_type(context, value_type)
+        ))
+        .with_annotation(Annotation::primary(span).with_message(annotation))
+        .with_note("An event is a class that `event` declares, or a plain PHP class that `extern event` marks."),
+    );
 }
 
 /// Whether `atomic` is an object of an event.

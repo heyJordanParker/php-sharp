@@ -121,6 +121,12 @@ pub const DISPATCHES_EMITS: &str = "Sharp\\Internal\\DispatchesEmits";
 /// type argument holds.
 pub const PARSES_TYPE_ARGUMENT: &str = "Sharp\\Internal\\ParsesTypeArgument";
 
+/// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
+///
+/// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an
+/// `invalid-event` error says what the method takes when it isn't.
+pub const TAKES_EVENT: &str = "Sharp\\Internal\\TakesEvent";
+
 /// The attribute the standard library marks a method with that a law's proof reads as the Lean function the
 /// attribute's argument names, folded over the call's arguments, as `Math.max` is Lean's `max`.
 pub const LEAN_FUNCTION: &str = "Sharp\\Internal\\LeanFunction";
