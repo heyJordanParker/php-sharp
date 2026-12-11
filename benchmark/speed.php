@@ -69,10 +69,13 @@ declare(strict_types=1);
 const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
-// MEMORY_GROWTH is twice the largest move of the edit's peak_rss_bytes over 10 runs of c2ks's edit on one commit with
-// HEAP_STATS, on the Mac Studio's test-run mago (#1843): 218.9, 218.2, 218.9, 219.4, 219.1, 219.2, 219.3, 219.2,
-// 218.1 and 219.5 MiB, a move of 0.64%. 20,000,000 more bytes held to exit moved it 16.0 MiB.
-const MEMORY_GROWTH = 1.013;
+// MEMORY_GROWTH is twice the largest move of the edit's peak_rss_bytes between two builds of one source, as SPEED compares
+// a pull request's mago with its baseline's, counted with HEAP_STATS in the php-sharp-linux test image on the Mac
+// Studio (#2386): the test-run mago of b291bb3ba54 built twice, the second with the third-party crates installed from
+// the first's package, 3 rounds each. The first build's rounds held 444,596,224, 444,491,366 and 444,491,366 bytes, and
+// the second's 444,386,509, 444,491,366 and 444,491,366, so the largest move is 209,715 bytes, 0.047%. 20,000,000 more
+// bytes held to exit moved it 16.0 MiB (#1843).
+const MEMORY_GROWTH = 1.00095;
 /**
  * What the edit's counted run sets: mimalloc prints its statistics at exit, and purges nothing, so no timer decides
  * when pages go back.
