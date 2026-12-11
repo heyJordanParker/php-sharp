@@ -7988,6 +7988,13 @@ public class Cart
 
 A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user and the end of the sign-in, 14 days on, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended, and it signs the visitor in again once fewer than 7 days are left. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
 
+A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and the app passes the function itself, so a policy that doesn't exist is a compile error. `requires(policy)` is a route group's filter that answers 401 to a request with no user, 403 to a user the policy refuses, and runs the group for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
+
+```text
+routes.group("/admin", this.authorization.requires(this.policies.admins), …)
+if (!this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
+```
+
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 
 | The program | Exits with |

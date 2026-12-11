@@ -1,6 +1,7 @@
 namespace Served;
 
 import Sharp.Net.Authentication;
+import Sharp.Net.Authorization;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
@@ -8,14 +9,23 @@ import Sharp.Net.Routes;
 // php-http's front controller that maps its routes with `Routes`, in sapi/http/tests.
 public class Routed
 {
-    public Routed(private Authorize authorize, private Orders orders, private Authentication authentication) { }
+    public Routed(
+        private Authorize authorize,
+        private Orders orders,
+        private Authentication authentication,
+        private Authorization authorization
+    ) { }
 
     public void main(HttpContext context)
     {
         new Routes(context)
-            .group("/orders", this.authorize.check, (Routes orders) => orders
+            .group("/orders", this.authorization.requires(this.authorize.anyone), (Routes orders) => orders
                 .get("/{id}", this.orders.show))
+            .group("/admin", this.authorization.requires(this.authorize.admins), (Routes admin) => admin
+                .get("/{id}", this.account))
+            .get("/invoices/{id}", this.invoice)
             .get("/signin", this.signIn)
+            .get("/signin/guest", this.signInGuest)
             .get("/signout", this.signOut)
             .group("/account", this.authentication.required, (Routes account) => account
                 .get("/{id}", this.account))
@@ -29,6 +39,13 @@ public class Routed
         return HttpResponse.text("signed in");
     }
 
+    public HttpResponse signInGuest(HttpContext context, HealthRoute route)
+    {
+        this.authentication.signIn(context, "bob");
+
+        return HttpResponse.text("signed in");
+    }
+
     public HttpResponse signOut(HttpContext context, HealthRoute route)
     {
         this.authentication.signOut(context);
@@ -38,4 +55,7 @@ public class Routed
 
     public HttpResponse account(HttpContext context, OrderRoute route)
         => HttpResponse.text(this.authentication.user(context) ?? "");
+
+    public HttpResponse invoice(HttpContext context, OrderRoute route)
+        => this.authorization.allows(context, this.authorize.owns, route) ? HttpResponse.text("invoice") : HttpResponse.statusCode(403);
 }

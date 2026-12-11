@@ -1,11 +1,12 @@
 namespace Served;
 
-import Sharp.Net.HttpContext;
-import Sharp.Net.HttpResponse;
-
-// A group's filter in the routed front controller: it refuses a request with no `Authorization` header.
+// The policies of the routed front controller, which `Authorization` checks: any signed-in user, the user `ada`, and the
+// owner of an order, which is `ada` for order 7 and `bob` for every other.
 public class Authorize
 {
-    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => (context.request.headers["Authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
+    public bool anyone(string user) => true;
+
+    public bool admins(string user) => user == "ada";
+
+    public bool owns(string user, OrderRoute order) => user == (order.id == 7 ? "ada" : "bob");
 }

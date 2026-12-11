@@ -1388,18 +1388,27 @@ fn routed() -> Server {
     Server::serving(front, &[])
 }
 
+/// The `Cookie` a visit to `sign_in` on `server` sends, which signs its visitor in.
+fn signed_in(server: &Server, sign_in: &str) -> String {
+    cookie_to_send(&server.get(sign_in, &[]), ".Sharp.Auth").expect("a sign-in sends the cookie `.Sharp.Auth`")
+}
+
 #[test]
 fn a_route_s_value_reaches_its_handler_as_the_type_its_struct_names() {
-    let reply = routed().get("/orders/7", &[("Authorization", "token")]);
+    let server = signing_in();
+    let cookie = signed_in(&server, "/signin");
+
+    let reply = server.get("/orders/7", &[("Cookie", cookie.as_str())]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, r#"{"id":7,"name":"widget"}"#));
 }
 
 #[test]
 fn a_handler_s_returned_response_is_written_with_its_status_headers_and_body() {
-    let server = routed();
+    let server = signing_in();
+    let cookie = signed_in(&server, "/signin");
 
-    let allowed = server.get("/orders/7", &[("Authorization", "token")]);
+    let allowed = server.get("/orders/7", &[("Cookie", cookie.as_str())]);
     let refused = server.get("/orders/7", &[]);
 
     assert_eq!(allowed.status, 200);
@@ -1410,7 +1419,10 @@ fn a_handler_s_returned_response_is_written_with_its_status_headers_and_body() {
 
 #[test]
 fn a_route_value_its_struct_can_not_read_answers_400() {
-    let reply = routed().get("/orders/x", &[("Authorization", "token")]);
+    let server = signing_in();
+    let cookie = signed_in(&server, "/signin");
+
+    let reply = server.get("/orders/x", &[("Cookie", cookie.as_str())]);
 
     assert_eq!(reply.status, 400);
     assert_eq!(reply.header("content-type"), Some("application/problem+json"));
@@ -1433,10 +1445,11 @@ fn a_path_matched_under_another_method_answers_405() {
 
 #[test]
 fn a_group_s_filter_runs_before_its_routes_and_can_stop_them() {
-    let server = routed();
+    let server = signing_in();
+    let cookie = signed_in(&server, "/signin");
 
     let denied = server.get("/orders/8", &[]);
-    let allowed = server.get("/orders/8", &[("Authorization", "token")]);
+    let allowed = server.get("/orders/8", &[("Cookie", cookie.as_str())]);
 
     assert_eq!((denied.status, denied.body.as_str()), (401, ""));
     assert_eq!((allowed.status, allowed.body.as_str()), (200, r#"{"id":8,"name":"widget"}"#));
@@ -2413,6 +2426,34 @@ fn a_visitor_signed_in_reaches_a_group_that_requires_a_user_and_one_signed_out_g
     assert_eq!((user.status, user.body.as_str()), (200, "ada"));
     let deleted = set_cookies(&signed_out);
     assert!(deleted.iter().any(|line| line.starts_with(".Sharp.Auth=") && line.contains("Max-Age=0")), "{deleted:?}");
+}
+
+#[test]
+fn a_group_that_requires_a_policy_answers_401_without_a_user_403_to_a_refused_user_and_200_to_an_allowed_one() {
+    let server = signing_in();
+    let ada = signed_in(&server, "/signin");
+    let bob = signed_in(&server, "/signin/guest");
+
+    let stranger = server.get("/admin/7", &[]);
+    let refused = server.get("/admin/7", &[("Cookie", bob.as_str())]);
+    let allowed = server.get("/admin/7", &[("Cookie", ada.as_str())]);
+
+    assert_eq!(stranger.status, 401);
+    assert_eq!(refused.status, 403);
+    assert_eq!((allowed.status, allowed.body.as_str()), (200, "ada"));
+}
+
+#[test]
+fn a_handler_that_checks_one_resource_answers_403_to_a_user_the_policy_refuses_for_it() {
+    let server = signing_in();
+    let ada = signed_in(&server, "/signin");
+    let bob = signed_in(&server, "/signin/guest");
+
+    let owner = server.get("/invoices/7", &[("Cookie", ada.as_str())]);
+    let other = server.get("/invoices/7", &[("Cookie", bob.as_str())]);
+
+    assert_eq!((owner.status, owner.body.as_str()), (200, "invoice"));
+    assert_eq!(other.status, 403);
 }
 
 #[test]
