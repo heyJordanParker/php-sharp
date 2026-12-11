@@ -662,6 +662,11 @@ impl<'last> FolderReader<'last> {
                 return;
             }
         };
+        if excluded_folders.holds_other_checkout(folder, || {
+            entries.iter().any(|(path, _)| path.file_name().is_some_and(|name| name == ".git"))
+        }) {
+            return;
+        }
         for (path, kind) in entries {
             let Some(is_folder) = followed_is_folder(&path, kind) else {
                 continue;
@@ -975,12 +980,17 @@ impl ExcludedFolders {
     /// package it holds.
     #[must_use]
     pub fn is_nested_checkout(&self, path: &Path) -> bool {
-        path != self.workspace
-            && !self.kept.iter().any(|kept| path.starts_with(kept))
-            && crate::exclusion::holds_own_git(path)
+        self.holds_other_checkout(path, || crate::exclusion::holds_own_git(path))
     }
 
-    /// Returns `true` if a walk of the workspace skips the folder `path`, which is canonical, and everything in it.
+    /// As [`Self::is_nested_checkout`], where `holds_git` tells whether the folder holds a `.git`, which a walk that has
+    /// read the folder's entries answers from them, with no read of the disk.
+    fn holds_other_checkout(&self, path: &Path, holds_git: impl FnOnce() -> bool) -> bool {
+        path != self.workspace && !self.kept.iter().any(|kept| path.starts_with(kept)) && holds_git()
+    }
+
+    /// Returns `true` if an `excludes` entry has a walk of the workspace skip the folder `path`, which is canonical,
+    /// and everything in it. A folder that holds its own checkout is skipped too, as [`Self::is_nested_checkout`] says.
     #[must_use]
     pub fn contains(&self, path: &Path) -> bool {
         if let Some(path) = path.to_str()
@@ -992,13 +1002,8 @@ impl ExcludedFolders {
             return true;
         }
 
-        if !self.globs.is_empty()
+        !self.globs.is_empty()
             && (self.globs.is_match(path) || self.globs.is_match(workspace_relative_string(path, &self.workspace)))
-        {
-            return true;
-        }
-
-        self.is_nested_checkout(path)
     }
 }
 

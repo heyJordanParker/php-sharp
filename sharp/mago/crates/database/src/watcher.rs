@@ -318,7 +318,8 @@ impl<'config> DatabaseWatcher<'config> {
 
         Ok(move |path: &Path, is_folder: bool| {
             if is_folder {
-                explicit.iter().any(|root| path.starts_with(root)) || !skipped.contains(path)
+                explicit.iter().any(|root| path.starts_with(root))
+                    || !(skipped.contains(path) || skipped.is_nested_checkout(path))
             } else {
                 path.extension().is_some_and(|extension| extensions.contains(extension.as_encoded_bytes()))
             }
