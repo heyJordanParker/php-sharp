@@ -19,9 +19,9 @@ public class Routed
     public void main(HttpContext context)
     {
         new Routes(context)
-            .group("/orders", this.authorization.requires(this.authorize.anyone), (Routes orders) => orders
+            .group("/orders", this.signedIn, (Routes orders) => orders
                 .get("/{id}", this.orders.show))
-            .group("/admin", this.authorization.requires(this.authorize.admins), (Routes admin) => admin
+            .group("/admin", this.adminsOnly, (Routes admin) => admin
                 .get("/{id}", this.account))
             .get("/invoices/{id}", this.invoice)
             .get("/signin", this.signIn)
@@ -31,6 +31,12 @@ public class Routed
                 .get("/{id}", this.account))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
+
+    public HttpResponse signedIn(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => this.authorization.requires(context, next, this.authorize.anyone);
+
+    public HttpResponse adminsOnly(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => this.authorization.requires(context, next, this.authorize.admins);
 
     public HttpResponse signIn(HttpContext context, HealthRoute route)
     {
