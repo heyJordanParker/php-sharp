@@ -98,6 +98,33 @@ use mago_syntax::cst::YieldValue;
 
 use crate::document::Align;
 use crate::document::BreakMode;
+use mago_syntax::cst::As;
+use mago_syntax::cst::BinaryPattern;
+use mago_syntax::cst::ComparisonPattern;
+use mago_syntax::cst::ConstructorName;
+use mago_syntax::cst::FieldsPattern;
+use mago_syntax::cst::GenericClass;
+use mago_syntax::cst::Is;
+use mago_syntax::cst::Leave;
+use mago_syntax::cst::ListPattern;
+use mago_syntax::cst::ListPatternElement;
+use mago_syntax::cst::NameOf;
+use mago_syntax::cst::NameOfMember;
+use mago_syntax::cst::NamedValue;
+use mago_syntax::cst::NotPattern;
+use mago_syntax::cst::ObjectInitializer;
+use mago_syntax::cst::Parenthesized;
+use mago_syntax::cst::ParenthesizedPattern;
+use mago_syntax::cst::Pattern;
+use mago_syntax::cst::Propagate;
+use mago_syntax::cst::PropertiesPattern;
+use mago_syntax::cst::PropertyPattern;
+use mago_syntax::cst::RestPattern;
+use mago_syntax::cst::SuperOf;
+use mago_syntax::cst::TypeOf;
+use mago_syntax::cst::TypePattern;
+use mago_syntax::cst::With;
+
 use crate::document::Document;
 use crate::document::Line;
 use crate::document::group::GroupIdentifier;
@@ -145,6 +172,10 @@ use crate::wrap;
 impl<'arena> Format<'arena> for Expression<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         if let Expression::Parenthesized(parenthesized) = self {
+            if f.sharp {
+                return parenthesized.format(f);
+            }
+
             return parenthesized.expression.format(f);
         }
 
@@ -173,7 +204,7 @@ impl<'arena> Format<'arena> for Expression<'arena> {
                 Expression::Throw(t) => t.format(f),
                 Expression::Clone(c) => c.format(f),
                 Expression::Call(c) => {
-                    if let Some(access_chain) = collect_member_access_chain(f.arena, self) {
+                    if let Some(access_chain) = collect_member_access_chain(f.arena, self, f.sharp) {
                         if access_chain.is_eligible_for_chaining(f) {
                             print_member_access_chain(&access_chain, f)
                         } else {
@@ -184,7 +215,7 @@ impl<'arena> Format<'arena> for Expression<'arena> {
                     }
                 }
                 Expression::Access(a) => {
-                    if let Some(access_chain) = collect_member_access_chain(f.arena, self) {
+                    if let Some(access_chain) = collect_member_access_chain(f.arena, self, f.sharp) {
                         if access_chain.is_eligible_for_chaining(f) {
                             print_member_access_chain(&access_chain, f)
                         } else {
@@ -203,15 +234,16 @@ impl<'arena> Format<'arena> for Expression<'arena> {
                 Expression::MagicConstant(c) => c.format(f),
                 Expression::Pipe(p) => p.format(f),
                 Expression::Error(_) => Document::empty(),
-                Expression::Is(_)
-                | Expression::As(_)
-                | Expression::PatternMatch(_)
-                | Expression::Leave(_)
-                | Expression::Propagate(_) => {
-                    unreachable!(
-                        "`mago format` skips PHP# files, the only ones with patterns, `?? return` and `try` values"
-                    )
-                }
+                Expression::Is(e) => e.format(f),
+                Expression::As(e) => e.format(f),
+                Expression::PatternMatch(e) => e.format(f),
+                Expression::Leave(e) => e.format(f),
+                Expression::Propagate(e) => e.format(f),
+                Expression::TypeOf(e) => e.format(f),
+                Expression::NameOf(e) => e.format(f),
+                Expression::With(e) => e.format(f),
+                Expression::GenericClass(e) => e.format(f),
+                Expression::SuperOf(e) => e.format(f),
                 #[allow(clippy::unreachable)]
                 Expression::Parenthesized(_) => unreachable!("Parenthesized expressions are handled separately"),
                 #[allow(clippy::unreachable)]
@@ -434,7 +466,7 @@ fn indirect_variable_needs_spacing(expression: &Expression<'_>) -> bool {
 
 impl<'arena> Format<'arena> for DirectVariable<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
-        wrap!(f, self, DirectVariable, { Document::String(self.name) })
+        wrap!(f, self, DirectVariable, { Document::String(f.token(self.span, self.name)) })
     }
 }
 
@@ -448,7 +480,13 @@ impl<'arena> Format<'arena> for NestedVariable<'arena> {
 
 impl<'arena> Format<'arena> for Array<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
-        wrap!(f, self, Array, { print_array_like(f, ArrayLike::Array(self)) })
+        wrap!(f, self, Array, {
+            if f.sharp && self.elements.is_empty() && !f.has_inner_comment(self.span()) {
+                Document::String(f.get_source_slice(self.span().start.offset, self.span().end.offset))
+            } else {
+                print_array_like(f, ArrayLike::Array(self))
+            }
+        })
     }
 }
 
@@ -481,7 +519,7 @@ impl<'arena> Format<'arena> for KeyValueArrayElement<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, KeyValueArrayElement, {
             let lhs = self.key.format(f);
-            let operator = Document::String(b"=>");
+            let operator = Document::String(f.token(self.double_arrow, b"=>"));
 
             Document::Group(Group::new(vec_in![f.arena; print_assignment_with_alignment(
                 f,
@@ -891,7 +929,7 @@ impl<'arena> Format<'arena> for PropertyAccess<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyAccess, {
             Document::Group(Group::new(
-                vec_in![f.arena; self.object.format(f), Document::String(b"->"), self.property.format(f)],
+                vec_in![f.arena; self.object.format(f), Document::String(f.token(self.arrow, b"->")), self.property.format(f)],
             ))
         })
     }
@@ -901,7 +939,7 @@ impl<'arena> Format<'arena> for NullSafePropertyAccess<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, NullSafePropertyAccess, {
             Document::Group(Group::new(
-                vec_in![f.arena; self.object.format(f), Document::String(b"?->"), self.property.format(f)],
+                vec_in![f.arena; self.object.format(f), Document::String(f.token(self.question_mark_arrow, b"?->")), self.property.format(f)],
             ))
         })
     }
@@ -911,7 +949,7 @@ impl<'arena> Format<'arena> for StaticPropertyAccess<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, StaticPropertyAccess, {
             Document::Group(Group::new(
-                vec_in![f.arena; self.class.format(f), Document::String(b"::"), self.property.format(f)],
+                vec_in![f.arena; self.class.format(f), Document::String(f.token(self.double_colon, b"::")), self.property.format(f)],
             ))
         })
     }
@@ -921,7 +959,7 @@ impl<'arena> Format<'arena> for ClassConstantAccess<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ClassConstantAccess, {
             Document::Group(Group::new(
-                vec_in![f.arena; self.class.format(f), Document::String(b"::"), self.constant.format(f)],
+                vec_in![f.arena; self.class.format(f), Document::String(f.token(self.double_colon, b"::")), self.constant.format(f)],
             ))
         })
     }
@@ -1496,9 +1534,9 @@ impl<'arena> Format<'arena> for InterpolatedString<'arena> {
             if let Some(prefix) = &self.prefix {
                 parts.push(Document::String(prefix.value));
             }
-            parts.push(Document::String(b"\""));
+            parts.push(Document::String(f.token(self.left_double_quote, b"\"")));
             print_string_parts(f, &mut parts, &self.parts, true);
-            parts.push(Document::String(b"\""));
+            parts.push(Document::String(f.token(self.right_double_quote, b"\"")));
 
             Document::Group(Group::new(parts))
         })
@@ -1540,9 +1578,11 @@ impl<'arena> Format<'arena> for LiteralStringPart<'arena> {
 impl<'arena> Format<'arena> for BracedExpressionStringPart<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, BracedExpressionStringPart, {
-            Document::Group(Group::new(
-                vec_in![f.arena; Document::String(b"{"), self.expression.format(f), Document::String(b"}")],
-            ))
+            Document::Group(Group::new(vec_in![f.arena;
+                Document::String(f.token(self.left_brace, b"{")),
+                self.expression.format(f),
+                Document::String(f.token(self.right_brace, b"}")),
+            ]))
         })
     }
 }
@@ -1680,7 +1720,7 @@ impl<'arena> Format<'arena> for MethodPartialApplication<'arena> {
         wrap!(f, self, MethodPartialApplication, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.object.format(f),
-                Document::String(b"->"),
+                Document::String(f.token(self.arrow, b"->")),
                 self.method.format(f),
                 self.argument_list.format(f),
             ]))
@@ -1693,7 +1733,7 @@ impl<'arena> Format<'arena> for StaticMethodPartialApplication<'arena> {
         wrap!(f, self, StaticMethodPartialApplication, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.class.format(f),
-                Document::String(b"::"),
+                Document::String(f.token(self.double_colon, b"::")),
                 self.method.format(f),
                 self.argument_list.format(f),
             ]))
@@ -1753,6 +1793,355 @@ impl<'arena> Format<'arena> for AnonymousClass<'arena> {
                 parts.push(body);
                 Document::Group(Group::new(parts))
             }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Is<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Is, {
+            Document::Group(Group::new(vec_in![f.arena;
+                self.value.format(f),
+                Document::space(),
+                self.is.format(f),
+                Document::space(),
+                self.pattern.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for As<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, As, {
+            Document::Group(Group::new(vec_in![f.arena;
+                self.value.format(f),
+                Document::space(),
+                self.r#as.format(f),
+                Document::space(),
+                self.hint.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Leave<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Leave, {
+            match self {
+                Leave::Return(leave) => leave.format(f),
+                Leave::Continue(leave) => leave.format(f),
+                Leave::Break(leave) => leave.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Propagate<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Propagate, {
+            Document::Array(vec_in![f.arena; self.r#try.format(f), Document::space(), self.value.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TypeOf<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TypeOf, {
+            Document::Array(vec_in![f.arena;
+                self.r#typeof.format(f),
+                format_token(f, self.left_parenthesis, b"("),
+                self.r#type.format(f),
+                format_token(f, self.right_parenthesis, b")"),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for NameOf<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, NameOf, {
+            let mut contents = vec_in![f.arena; self.nameof.format(f), format_token(f, self.left_parenthesis, b"("), self.class.format(f)];
+            if let Some(member) = &self.member {
+                contents.push(member.format(f));
+            }
+            contents.push(format_token(f, self.right_parenthesis, b")"));
+
+            Document::Array(contents)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for NameOfMember<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        Document::Array(vec_in![f.arena; format_token(f, self.dot, b"."), self.name.format(f)])
+    }
+}
+
+impl<'arena> Format<'arena> for SuperOf<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, SuperOf, {
+            Document::Array(vec_in![f.arena;
+                self.super_.format(f),
+                format_token(f, self.left_angle_bracket, b"<"),
+                self.interface.format(f),
+                format_token(f, self.right_angle_bracket, b">"),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for GenericClass<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, GenericClass, {
+            Document::Array(vec_in![f.arena; self.class.format(f), self.type_arguments.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for With<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, With, {
+            Document::Group(Group::new(vec_in![f.arena;
+                self.object.format(f),
+                Document::space(),
+                self.with.format(f),
+                Document::space(),
+                self.initializer.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ObjectInitializer<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ObjectInitializer, {
+            let left = format_token(f, self.left_brace, b"{");
+            let values = Document::join(f.arena, self.values.iter().map(|value| value.format(f)), Separator::CommaLine);
+            let right = format_token(f, self.right_brace, b"}");
+            let mut inner = vec_in![f.arena; Document::Line(Line::default())];
+            inner.extend(values);
+
+            Document::Group(Group::new(vec_in![f.arena;
+                left,
+                Document::Indent(inner),
+                Document::Line(Line::default()),
+                right,
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for NamedValue<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, NamedValue, {
+            match self.colon {
+                Some(colon) => Document::Array(vec_in![f.arena;
+                    self.name.format(f),
+                    format_token(f, colon, b":"),
+                    Document::space(),
+                    self.value.format(f),
+                ]),
+                None => self.value.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ConstructorName<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ConstructorName, {
+            Document::Array(vec_in![f.arena; format_token(f, self.dot, b"."), self.name.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Pattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Pattern, {
+            match self {
+                Pattern::Type(pattern) => pattern.format(f),
+                Pattern::Value(expression) => expression.format(f),
+                Pattern::Comparison(pattern) => pattern.format(f),
+                Pattern::Not(pattern) => pattern.format(f),
+                Pattern::Binary(pattern) => pattern.format(f),
+                Pattern::Parenthesized(pattern) => pattern.format(f),
+                Pattern::Properties(pattern) => pattern.format(f),
+                Pattern::List(pattern) => pattern.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TypePattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TypePattern, {
+            let mut contents = vec_in![f.arena; self.hint.format(f)];
+            if let Some(fields) = self.fields {
+                contents.push(fields.format(f));
+            }
+            if let Some(properties) = self.properties {
+                contents.push(Document::space());
+                contents.push(properties.format(f));
+            }
+            if let Some(variable) = &self.variable {
+                contents.push(Document::space());
+                contents.push(variable.format(f));
+            }
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for FieldsPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, FieldsPattern, {
+            let left = format_token(f, self.left_parenthesis, b"(");
+            let fields = self.fields.iter().map(|field| field.format(f)).collect::<std::vec::Vec<_>>();
+            let right = format_token(f, self.right_parenthesis, b")");
+
+            misc::print_delimited(f, left, fields, right)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ComparisonPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ComparisonPattern, {
+            let span = self.operator.span();
+            Document::Array(vec_in![f.arena;
+                Document::String(f.get_source_slice(span.start.offset, span.end.offset)),
+                Document::space(),
+                self.value.format(f),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for NotPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, NotPattern, {
+            Document::Array(vec_in![f.arena; self.not.format(f), Document::space(), self.pattern.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for BinaryPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, BinaryPattern, {
+            Document::Group(Group::new(vec_in![f.arena;
+                self.left.format(f),
+                Document::space(),
+                self.operator.format(f),
+                Document::space(),
+                self.right.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ParenthesizedPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ParenthesizedPattern, {
+            Document::Array(vec_in![f.arena;
+                format_token(f, self.left_parenthesis, b"("),
+                self.pattern.format(f),
+                format_token(f, self.right_parenthesis, b")"),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PropertiesPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PropertiesPattern, {
+            let left = format_token(f, self.left_brace, b"{");
+            let properties = Document::join(
+                f.arena,
+                self.properties.iter().map(|property| property.format(f)),
+                Separator::CommaLine,
+            );
+            let right = format_token(f, self.right_brace, b"}");
+            let mut inner = vec_in![f.arena; Document::Line(Line::default())];
+            inner.extend(properties);
+            let mut contents = vec_in![f.arena;
+                left,
+                Document::Indent(inner),
+                Document::Line(Line::default()),
+                right,
+            ];
+            if let Some(variable) = &self.variable {
+                contents.push(Document::space());
+                contents.push(variable.format(f));
+            }
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PropertyPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PropertyPattern, {
+            Document::Array(vec_in![f.arena;
+                self.name.format(f),
+                format_token(f, self.colon, b":"),
+                Document::space(),
+                self.pattern.format(f),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ListPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ListPattern, {
+            let left = format_token(f, self.left_bracket, b"[");
+            let elements = self.elements.iter().map(|element| element.format(f)).collect::<std::vec::Vec<_>>();
+            let right = format_token(f, self.right_bracket, b"]");
+
+            misc::print_delimited(f, left, elements, right)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ListPatternElement<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ListPatternElement, {
+            match self {
+                ListPatternElement::Pattern(pattern) => pattern.format(f),
+                ListPatternElement::Rest(rest) => rest.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for RestPattern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, RestPattern, {
+            let mut contents = vec_in![f.arena; format_token(f, self.ellipsis, b"...")];
+            if let Some(hint) = self.hint {
+                contents.push(hint.format(f));
+                contents.push(Document::space());
+            }
+            if let Some(variable) = &self.variable {
+                contents.push(variable.format(f));
+            }
+
+            Document::Array(contents)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Parenthesized<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Parenthesized, {
+            Document::Array(vec_in![f.arena;
+                format_token(f, self.left_parenthesis, b"("),
+                self.expression.format(f),
+                format_token(f, self.right_parenthesis, b")"),
+            ])
         })
     }
 }

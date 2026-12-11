@@ -6,7 +6,7 @@ use mago_syntax::cst::LiteralStringKind;
 use crate::internal::FormatterState;
 
 pub(super) fn print_lowercase_keyword<'arena>(f: &FormatterState<'_, 'arena>, keyword: &'arena [u8]) -> &'arena [u8] {
-    if keyword.iter().all(u8::is_ascii_lowercase) {
+    if f.sharp || keyword.iter().all(u8::is_ascii_lowercase) {
         return keyword;
     }
 
@@ -36,6 +36,10 @@ pub(super) fn print_string<'arena>(
     kind: LiteralStringKind,
     text: &'arena [u8],
 ) -> &'arena [u8] {
+    if f.sharp {
+        return text;
+    }
+
     // Strip binary string prefix (b/B) if present
     let (prefix, text_without_prefix): (&[u8], &[u8]) =
         if text.starts_with(b"b") || text.starts_with(b"B") { (&text[..1], &text[1..]) } else { (&[], text) };

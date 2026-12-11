@@ -566,7 +566,7 @@ fn print_use_statements<'arena>(
         bytes.leak()
     }
 
-    let sort_uses = *f.settings.sort_uses;
+    let sort_uses = if f.sharp { SortOrder::Preserve } else { *f.settings.sort_uses };
     let should_separate = f.settings.separate_use_types;
     let should_expand = f.settings.expand_use_groups;
 

@@ -3,19 +3,30 @@ use mago_php_version::feature::Feature;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::AttributeList;
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Block;
 use mago_syntax::cst::Closure;
 use mago_syntax::cst::ClosureUseClause;
 use mago_syntax::cst::ClosureUseClauseVariable;
+use mago_syntax::cst::ConstructorInitializer;
+use mago_syntax::cst::Extension;
+use mago_syntax::cst::ExtensionReceiver;
 use mago_syntax::cst::Function;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::FunctionLikeReturnTypeHint;
+use mago_syntax::cst::Indexer;
+use mago_syntax::cst::IndexerAccessor;
 use mago_syntax::cst::Keyword;
+use mago_syntax::cst::Law;
+use mago_syntax::cst::LawProof;
 use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodAbstractBody;
 use mago_syntax::cst::MethodBody;
+use mago_syntax::cst::MethodExpressionBody;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::NamedConstructor;
+use mago_syntax::cst::Operator;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::Terminator;
 
@@ -28,7 +39,11 @@ use crate::document::group::GroupIdentifier;
 use crate::internal::FormatterState;
 use crate::internal::format::Format;
 use crate::internal::format::block::block_is_empty;
+use crate::internal::format::call_arguments::print_argument_list;
+use crate::internal::format::class_like::print_class_like_body;
 use crate::internal::format::format_token;
+use crate::internal::format::misc::print_attribute_list_sequence;
+use crate::internal::format::misc::print_delimited;
 use crate::internal::format::misc::print_modifiers;
 use crate::internal::format::parameters::force_break_parameters;
 use crate::internal::format::parameters::preserve_break_parameters;
@@ -40,6 +55,7 @@ use crate::wrap;
 enum FunctionLikeBody<'arena> {
     Abstract(Terminator<'arena>),
     Block(&'arena Block<'arena>),
+    Expression(&'arena MethodExpressionBody<'arena>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +63,21 @@ struct FunctionLikeSettings {
     pub inline_empty_braces: bool,
     pub brace_style: BraceStyle,
     pub space_before_params: bool,
+}
+
+fn method_body<'arena>(body: &'arena MethodBody<'arena>) -> FunctionLikeBody<'arena> {
+    match body {
+        MethodBody::Abstract(body) => FunctionLikeBody::Abstract(body.terminator),
+        MethodBody::Concrete(block) => FunctionLikeBody::Block(block),
+        MethodBody::Expression(body) => FunctionLikeBody::Expression(body),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SharpName<'arena> {
+    None,
+    Operator(&'arena Keyword<'arena>, &'arena BinaryOperator<'arena>),
+    Constructor(&'arena LocalIdentifier<'arena>, Span, &'arena LocalIdentifier<'arena>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +92,11 @@ struct FunctionLikeParts<'arena> {
     pub use_clause: Option<&'arena ClosureUseClause<'arena>>,
     pub return_type_hint: Option<&'arena FunctionLikeReturnTypeHint<'arena>>,
     pub body: FunctionLikeBody<'arena>,
+    pub sharp_method: Option<&'arena Method<'arena>>,
+    pub return_first: bool,
+    pub sharp_name: SharpName<'arena>,
+    pub initializer: Option<&'arena ConstructorInitializer<'arena>>,
+    pub arrow: Option<Span>,
 }
 
 impl<'arena> FunctionLikeParts<'arena> {
@@ -76,6 +112,11 @@ impl<'arena> FunctionLikeParts<'arena> {
             use_clause: closure.use_clause.as_ref(),
             return_type_hint: closure.return_type_hint.as_ref(),
             body: FunctionLikeBody::Block(&closure.body),
+            sharp_method: None,
+            return_first: false,
+            sharp_name: SharpName::None,
+            initializer: None,
+            arrow: closure.arrow,
         }
     }
 
@@ -91,6 +132,11 @@ impl<'arena> FunctionLikeParts<'arena> {
             use_clause: None,
             return_type_hint: function.return_type_hint.as_ref(),
             body: FunctionLikeBody::Block(&function.body),
+            sharp_method: None,
+            return_first: false,
+            sharp_name: SharpName::None,
+            initializer: None,
+            arrow: None,
         }
     }
 
@@ -105,18 +151,65 @@ impl<'arena> FunctionLikeParts<'arena> {
             parameter_list: &method.parameter_list,
             use_clause: None,
             return_type_hint: method.return_type_hint.as_ref(),
-            body: match &method.body {
-                MethodBody::Abstract(body) => FunctionLikeBody::Abstract(body.terminator),
-                MethodBody::Concrete(block) => FunctionLikeBody::Block(block),
-                MethodBody::Expression(_) => unreachable!("`mago format` skips PHP# files, the only ones with it"),
-            },
+            body: method_body(&method.body),
+            sharp_method: method.function.is_none().then_some(method),
+            return_first: method.function.is_none(),
+            sharp_name: SharpName::None,
+            initializer: method.initializer.as_ref(),
+            arrow: None,
+        }
+    }
+
+    pub fn for_operator(operator: &'arena Operator<'arena>) -> Self {
+        Self {
+            attribute_lists: &operator.attribute_lists,
+            modifiers: Some(&operator.modifiers),
+            static_keyword: None,
+            fn_or_function: None,
+            ampersand: None,
+            name: None,
+            parameter_list: &operator.parameter_list,
+            use_clause: None,
+            return_type_hint: Some(&operator.return_type_hint),
+            body: method_body(&operator.body),
+            sharp_method: None,
+            return_first: true,
+            sharp_name: SharpName::Operator(&operator.operator, &operator.symbol),
+            initializer: None,
+            arrow: None,
+        }
+    }
+
+    pub fn for_named_constructor(constructor: &'arena NamedConstructor<'arena>) -> Self {
+        Self {
+            attribute_lists: &constructor.attribute_lists,
+            modifiers: Some(&constructor.modifiers),
+            static_keyword: None,
+            fn_or_function: None,
+            ampersand: None,
+            name: None,
+            parameter_list: &constructor.parameter_list,
+            use_clause: None,
+            return_type_hint: None,
+            body: method_body(&constructor.body),
+            sharp_method: None,
+            return_first: false,
+            sharp_name: SharpName::Constructor(&constructor.class, constructor.dot, &constructor.name),
+            initializer: constructor.initializer.as_ref(),
+            arrow: None,
         }
     }
 
     fn get_leading_comment_span(&self) -> Span {
-        // A PHP# method has no `function` keyword: its return type comes first, and always ends its signature.
-        let fn_or_function_span =
-            self.fn_or_function.map_or_else(|| self.get_signature_end_span(), |keyword| keyword.span);
+        let fn_or_function_span = self.fn_or_function.map_or_else(
+            || {
+                self.return_type_hint.map_or_else(
+                    || self.name.map_or_else(|| self.parameter_list.span(), |name| name.span),
+                    |hint| hint.span(),
+                )
+            },
+            |keyword| keyword.span,
+        );
 
         if let Some(modifiers) = self.modifiers {
             modifiers.first_span().unwrap_or(fn_or_function_span)
@@ -128,6 +221,24 @@ impl<'arena> FunctionLikeParts<'arena> {
     }
 
     fn get_signature_end_span(&self) -> Span {
+        if let Some(initializer) = self.initializer {
+            return initializer.span();
+        }
+
+        if let Some(method) = self.sharp_method {
+            if let Some(uses) = method.uses {
+                return uses.span();
+            }
+            if let Some(on) = method.on {
+                return on.span();
+            }
+            if let Some(readonly) = &method.readonly {
+                return readonly.span;
+            }
+
+            return self.parameter_list.span();
+        }
+
         if let Some(return_type) = self.return_type_hint {
             return_type.span()
         } else if let Some(use_clause) = self.use_clause {
@@ -158,6 +269,7 @@ impl<'arena> FunctionLikeParts<'arena> {
             FunctionLikeBody::Block(block) => {
                 settings.inline_empty_braces && block_is_empty(f, &block.left_brace, &block.right_brace)
             }
+            FunctionLikeBody::Expression(_) => false,
         }
     }
 
@@ -183,15 +295,22 @@ impl<'arena> FunctionLikeParts<'arena> {
             signature.push(Document::space());
         }
 
+        if self.return_first
+            && let Some(return_type) = self.return_type_hint
+        {
+            signature.push(return_type.format(f));
+            signature.push(Document::space());
+        }
+
         // Add function keyword
         if let Some(fn_or_function) = self.fn_or_function {
             signature.push(fn_or_function.format(f));
         }
 
         // Add space before params if needed (closures)
-        if space_before_params {
+        if space_before_params && self.fn_or_function.is_some() {
             signature.push(Document::space());
-        } else if self.name.is_some() {
+        } else if self.name.is_some() && self.fn_or_function.is_some() {
             // Functions and methods always have space before name
             signature.push(Document::space());
         }
@@ -206,6 +325,25 @@ impl<'arena> FunctionLikeParts<'arena> {
             signature.push(name.format(f));
         }
 
+        match self.sharp_name {
+            SharpName::None => {}
+            SharpName::Operator(keyword, symbol) => {
+                signature.push(keyword.format(f));
+                signature.push(Document::space());
+                signature
+                    .push(Document::String(f.get_source_slice(symbol.span().start.offset, symbol.span().end.offset)));
+            }
+            SharpName::Constructor(class, dot, name) => {
+                signature.push(class.format(f));
+                signature.push(Document::String(f.token(dot, b".")));
+                signature.push(name.format(f));
+            }
+        }
+
+        if let Some(type_parameters) = self.sharp_method.and_then(|method| method.type_parameters) {
+            signature.push(type_parameters.format(f));
+        }
+
         let signature_id = f.next_id();
         // Add parameter list directly - don't wrap in another group
         signature.push(Document::Group(
@@ -215,15 +353,39 @@ impl<'arena> FunctionLikeParts<'arena> {
             .with_id(signature_id),
         ));
 
+        if let Some(arrow) = self.arrow {
+            signature.push(Document::space());
+            signature.push(format_token(f, arrow, b"=>"));
+        }
+
         // Add use clause (for closures)
         if let Some(use_clause) = self.use_clause {
             signature.push(Document::space());
             signature.push(use_clause.format(f));
         }
 
-        // Add return type hint
-        if let Some(return_type) = self.return_type_hint {
+        if let Some(method) = self.sharp_method {
+            if let Some(readonly) = &method.readonly {
+                signature.push(Document::space());
+                signature.push(readonly.format(f));
+            }
+            if let Some(on) = method.on {
+                signature.push(Document::space());
+                signature.push(on.format(f));
+            }
+            if let Some(uses) = method.uses {
+                signature.push(Document::space());
+                signature.push(uses.format(f));
+            }
+        } else if let Some(return_type) = self.return_type_hint
+            && !self.return_first
+        {
             signature.push(return_type.format(f));
+        }
+
+        if let Some(initializer) = self.initializer {
+            signature.push(Document::space());
+            signature.push(initializer.format(f));
         }
 
         (Document::Group(Group::new(signature)), signature_id)
@@ -272,6 +434,7 @@ impl<'arena> FunctionLikeParts<'arena> {
     ) -> Document<'arena> {
         match self.body {
             FunctionLikeBody::Abstract(terminator) => format_token(f, terminator.span(), b";"),
+            FunctionLikeBody::Expression(body) => body.format(f),
             FunctionLikeBody::Block(block) => {
                 let inlined_braces = self.should_use_inlined_braces(f, settings);
                 let spacing =
@@ -317,7 +480,7 @@ impl<'arena> FunctionLikeParts<'arena> {
                 let signature_end = self.get_signature_end_span();
                 f.print_trailing_comments_between_nodes(signature_end, block.left_brace)
             }
-            (FunctionLikeBody::Abstract(_), _) => None,
+            (FunctionLikeBody::Abstract(_) | FunctionLikeBody::Expression(_), _) => None,
         };
 
         let body = self.format_body(f, settings, signature_id, parameter_list_will_break, dangling_comments);
@@ -438,8 +601,182 @@ impl<'arena> Format<'arena> for MethodBody<'arena> {
             match self {
                 MethodBody::Abstract(b) => b.format(f),
                 MethodBody::Concrete(b) => b.format(f),
-                MethodBody::Expression(_) => unreachable!("`mago format` skips PHP# files, the only ones with it"),
+                MethodBody::Expression(b) => b.format(f),
             }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Operator<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Operator, {
+            FunctionLikeParts::for_operator(self).format(
+                f,
+                FunctionLikeSettings {
+                    inline_empty_braces: f.settings.inline_empty_method_braces,
+                    brace_style: f.settings.method_brace_style,
+                    space_before_params: false,
+                },
+            )
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for NamedConstructor<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, NamedConstructor, {
+            FunctionLikeParts::for_named_constructor(self).format(
+                f,
+                FunctionLikeSettings {
+                    inline_empty_braces: f.settings.inline_empty_constructor_braces,
+                    brace_style: f.settings.method_brace_style,
+                    space_before_params: false,
+                },
+            )
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Indexer<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Indexer, {
+            let mut contents = vec_in![f.arena];
+            if let Some(attributes) = print_attribute_list_sequence(f, &self.attribute_lists) {
+                contents.push(attributes);
+                contents.push(Document::Line(Line::hard()));
+            }
+
+            let modifiers = print_modifiers(f, &self.modifiers);
+            if !modifiers.is_empty() {
+                contents.extend(modifiers);
+                contents.push(Document::space());
+            }
+            contents.push(self.hint.format(f));
+            contents.push(Document::space());
+            contents.push(self.this.format(f));
+            let left = format_token(f, self.parameter_list.left_parenthesis, b"[");
+            let parameters = self
+                .parameter_list
+                .parameters
+                .iter()
+                .map(|parameter| parameter.format(f))
+                .collect::<std::vec::Vec<_>>();
+            let right = format_token(f, self.parameter_list.right_parenthesis, b"]");
+            contents.push(print_delimited(f, left, parameters, right));
+            contents.push(Document::Line(Line::hard()));
+            contents.push(format_token(f, self.left_brace, b"{"));
+            let mut accessors = vec_in![f.arena];
+            for accessor in &self.accessors {
+                accessors.push(Document::Line(Line::hard()));
+                accessors.push(accessor.format(f));
+            }
+            contents.push(Document::Indent(accessors));
+            contents.push(Document::Line(Line::hard()));
+            contents.push(format_token(f, self.right_brace, b"}"));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for IndexerAccessor<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, IndexerAccessor, {
+            let mut contents = vec_in![f.arena];
+            let modifiers = print_modifiers(f, &self.modifiers);
+            if !modifiers.is_empty() {
+                contents.extend(modifiers);
+                contents.push(Document::space());
+            }
+            contents.push(self.name.format(f));
+            if matches!(self.body, MethodBody::Concrete(_)) {
+                contents.push(Document::space());
+            }
+            contents.push(self.body.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Law<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Law, {
+            let mut contents = vec_in![f.arena;
+                self.law.format(f),
+                Document::space(),
+                self.name.format(f),
+                self.parameter_list.format(f),
+            ];
+            if let Some(condition) = &self.condition {
+                contents.push(Document::space());
+                contents.push(condition.when.format(f));
+                contents.push(Document::space());
+                contents.push(condition.expression.format(f));
+            }
+            contents.push(Document::space());
+            contents.push(format_token(f, self.arrow, b"=>"));
+            contents.push(Document::space());
+            contents.push(self.claim.format(f));
+            match &self.proof {
+                LawProof::Checker(semicolon) => contents.push(format_token(f, *semicolon, b";")),
+                LawProof::Body(block) => {
+                    contents.push(Document::Line(Line::hard()));
+                    contents.push(block.format(f));
+                }
+            }
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Extension<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Extension, {
+            let mut signature = vec_in![f.arena; self.extension.format(f)];
+            if let Some(type_parameters) = self.type_parameters {
+                signature.push(type_parameters.format(f));
+            }
+            match &self.receiver {
+                ExtensionReceiver::Parameters(parameters) => signature.push(parameters.format(f)),
+                ExtensionReceiver::Type(receiver) => {
+                    signature.push(format_token(f, receiver.left_parenthesis, b"("));
+                    signature.push(receiver.hint.format(f));
+                    signature.push(format_token(f, receiver.right_parenthesis, b")"));
+                }
+            }
+
+            Document::Group(Group::new(vec_in![f.arena;
+                Document::Group(Group::new(signature)),
+                print_class_like_body(f, &self.left_brace, &self.members, &self.right_brace, None),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for MethodExpressionBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, MethodExpressionBody, {
+            Document::Group(Group::new(vec_in![f.arena;
+                Document::space(),
+                format_token(f, self.arrow, b"=>"),
+                Document::Indent(vec_in![f.arena; Document::Line(Line::default()), self.expression.format(f)]),
+                format_token(f, self.semicolon, b";"),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ConstructorInitializer<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ConstructorInitializer, {
+            Document::Array(vec_in![f.arena;
+                format_token(f, self.colon, b":"),
+                Document::space(),
+                self.keyword.format(f),
+                print_argument_list(f, &self.argument_list, false),
+            ])
         })
     }
 }

@@ -7,12 +7,17 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Attribute;
 use mago_syntax::cst::AttributeList;
+use mago_syntax::cst::Binding;
+use mago_syntax::cst::BindingClasses;
+use mago_syntax::cst::BindingTarget;
+use mago_syntax::cst::BindingValue;
 use mago_syntax::cst::Block;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassLikeConstant;
 use mago_syntax::cst::ClassLikeConstantItem;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClosingTag;
+use mago_syntax::cst::ComputedProperty;
 use mago_syntax::cst::Constant;
 use mago_syntax::cst::ConstantItem;
 use mago_syntax::cst::Declare;
@@ -21,6 +26,7 @@ use mago_syntax::cst::DeclareColonDelimitedBody;
 use mago_syntax::cst::DeclareItem;
 use mago_syntax::cst::Echo;
 use mago_syntax::cst::EchoTag;
+use mago_syntax::cst::Emit;
 use mago_syntax::cst::Enum;
 use mago_syntax::cst::EnumBackingTypeHint;
 use mago_syntax::cst::EnumCase;
@@ -29,9 +35,11 @@ use mago_syntax::cst::EnumCaseBody;
 use mago_syntax::cst::EnumCaseDataItem;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::EnumCaseUnitItem;
+use mago_syntax::cst::Event;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::ExpressionStatement;
 use mago_syntax::cst::Extends;
+use mago_syntax::cst::Extern;
 use mago_syntax::cst::FullOpeningTag;
 use mago_syntax::cst::FullyQualifiedIdentifier;
 use mago_syntax::cst::FunctionLikeParameter;
@@ -45,22 +53,32 @@ use mago_syntax::cst::Hint;
 use mago_syntax::cst::HookedProperty;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::Implements;
+use mago_syntax::cst::Imports;
+use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Inline;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Keyword;
 use mago_syntax::cst::Label;
+use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::LocalIdentifier;
+use mago_syntax::cst::LocalTarget;
+use mago_syntax::cst::LocalUnpack;
 use mago_syntax::cst::MaybeTypedUseItem;
 use mago_syntax::cst::MixedUseItemList;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::Module;
+use mago_syntax::cst::ModuleMember;
+use mago_syntax::cst::ModuleParent;
 use mago_syntax::cst::Namespace;
 use mago_syntax::cst::NamespaceBody;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::On;
 use mago_syntax::cst::OpeningTag;
 use mago_syntax::cst::PlainProperty;
 use mago_syntax::cst::Program;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAbstractItem;
+use mago_syntax::cst::PropertyBehaviorList;
 use mago_syntax::cst::PropertyConcreteItem;
 use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookAbstractBody;
@@ -68,6 +86,7 @@ use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookConcreteBody;
 use mago_syntax::cst::PropertyHookConcreteExpressionBody;
 use mago_syntax::cst::PropertyHookList;
+use mago_syntax::cst::PropertyInitialValue;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::QualifiedIdentifier;
 use mago_syntax::cst::Return;
@@ -77,6 +96,7 @@ use mago_syntax::cst::Static;
 use mago_syntax::cst::StaticAbstractItem;
 use mago_syntax::cst::StaticConcreteItem;
 use mago_syntax::cst::StaticItem;
+use mago_syntax::cst::Struct;
 use mago_syntax::cst::Terminator;
 use mago_syntax::cst::TokenSeparatedSequence;
 use mago_syntax::cst::Trait;
@@ -92,6 +112,11 @@ use mago_syntax::cst::TraitUseSpecification;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::TryCatchClause;
 use mago_syntax::cst::TryFinallyClause;
+use mago_syntax::cst::TupleElementHint;
+use mago_syntax::cst::TypeArgumentList;
+use mago_syntax::cst::TypeParameter;
+use mago_syntax::cst::TypeParameterBound;
+use mago_syntax::cst::TypeParameterList;
 use mago_syntax::cst::TypedUseItemList;
 use mago_syntax::cst::TypedUseItemSequence;
 use mago_syntax::cst::Unset;
@@ -101,6 +126,7 @@ use mago_syntax::cst::UseItemAlias;
 use mago_syntax::cst::UseItemSequence;
 use mago_syntax::cst::UseItems;
 use mago_syntax::cst::UseType;
+use mago_syntax::cst::Uses;
 
 use crate::document::BreakMode;
 use crate::document::Document;
@@ -273,9 +299,14 @@ impl<'arena> Format<'arena> for Statement<'arena> {
                 Statement::HaltCompiler(h) => h.format(f),
                 Statement::Unset(u) => u.format(f),
                 Statement::Noop(_) => Document::String(b";"),
-                Statement::PatternMatch(_) => {
-                    unreachable!("`mago format` skips PHP# files, the only ones with a `match` over patterns")
-                }
+                Statement::PatternMatch(p) => p.format(f),
+                Statement::Extern(e) => e.format(f),
+                Statement::Module(m) => m.format(f),
+                Statement::Event(e) => e.format(f),
+                Statement::Struct(s) => s.format(f),
+                Statement::Emit(e) => e.format(f),
+                Statement::ForOf(l) => l.format(f),
+                Statement::LocalDeclaration(d) => d.format(f),
                 #[allow(clippy::unreachable)]
                 _ => unreachable!("A statement variant was not handled in formatter: {self:?}"),
             }
@@ -445,7 +476,7 @@ impl<'arena> Format<'arena> for Identifier<'arena> {
 
 impl<'arena> Format<'arena> for LocalIdentifier<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
-        wrap!(f, self, LocalIdentifier, { Document::String(self.value) })
+        wrap!(f, self, LocalIdentifier, { Document::String(f.token(self.span, self.value)) })
     }
 }
 
@@ -913,7 +944,7 @@ impl<'arena> Format<'arena> for Property<'arena> {
             match self {
                 Property::Plain(p) => p.format(f),
                 Property::Hooked(p) => p.format(f),
-                Property::Computed(_) => unreachable!("`mago format` skips PHP# files, the only ones with it"),
+                Property::Computed(p) => p.format(f),
             }
         })
     }
@@ -1018,6 +1049,14 @@ impl<'arena> Format<'arena> for HookedProperty<'arena> {
             contents.push(self.item.format(f));
             contents.push(Document::space());
             contents.push(self.hook_list.format(f));
+            if let Some(behaviors) = &self.behaviors {
+                contents.push(Document::space());
+                contents.push(behaviors.format(f));
+            }
+            if let Some(initial_value) = &self.initial_value {
+                contents.push(Document::space());
+                contents.push(initial_value.format(f));
+            }
 
             Document::Group(Group::new(contents))
         })
@@ -1065,6 +1104,7 @@ impl<'arena> Format<'arena> for Terminator<'arena> {
                 Terminator::ClosingTag(t) => {
                     Document::Array(vec_in![f.arena; Document::Space(Space::soft()), t.format(f)])
                 }
+                Terminator::Missing(_) if f.sharp => Document::empty(),
                 #[allow(clippy::unreachable)]
                 Terminator::Missing(span) => {
                     unreachable!("Syntax error: a terminator was expected but missing at {:#?}", span)
@@ -1154,13 +1194,11 @@ impl<'arena> Format<'arena> for ClassLikeMember<'arena> {
                 ClassLikeMember::Property(m) => m.format(f),
                 ClassLikeMember::EnumCase(m) => m.format(f),
                 ClassLikeMember::Method(m) => m.format(f),
-                ClassLikeMember::Operator(_)
-                | ClassLikeMember::Indexer(_)
-                | ClassLikeMember::Law(_)
-                | ClassLikeMember::NamedConstructor(_)
-                | ClassLikeMember::Extension(_) => {
-                    unreachable!("`mago format` skips PHP# files, the only ones with it")
-                }
+                ClassLikeMember::Operator(m) => m.format(f),
+                ClassLikeMember::Indexer(m) => m.format(f),
+                ClassLikeMember::Law(m) => m.format(f),
+                ClassLikeMember::NamedConstructor(m) => m.format(f),
+                ClassLikeMember::Extension(m) => m.format(f),
             }
         })
     }
@@ -1168,10 +1206,6 @@ impl<'arena> Format<'arena> for ClassLikeMember<'arena> {
 
 impl<'arena> Format<'arena> for Interface<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
-        if self.sealed.is_some() || !self.modifiers.is_empty() {
-            unreachable!("`mago format` skips PHP# files, the only ones with an interface's modifiers or `sealed`");
-        }
-
         wrap!(f, self, Interface, {
             let mut attributes = vec_in![f.arena];
             for attribute_list in &self.attribute_lists {
@@ -1179,16 +1213,28 @@ impl<'arena> Format<'arena> for Interface<'arena> {
                 attributes.push(Document::Line(Line::hard()));
             }
 
-            let signature = vec_in![f.arena;
-                self.interface.format(f),
-                Document::space(),
-                self.name.format(f),
-                if let Some(e) = &self.extends {
-                    Document::Array(vec_in![f.arena; Document::space(), e.format(f)])
-                } else {
-                    Document::empty()
-                },
-            ];
+            let mut signature = print_modifiers(f, &self.modifiers);
+            if !signature.is_empty() {
+                signature.push(Document::space());
+            }
+            if let Some(sealed) = &self.sealed {
+                signature.push(sealed.format(f));
+                signature.push(Document::space());
+            }
+            signature.push(self.interface.format(f));
+            signature.push(Document::space());
+            signature.push(self.name.format(f));
+            if let Some(type_parameters) = &self.type_parameters {
+                signature.push(type_parameters.format(f));
+            }
+            if let Some(e) = &self.extends {
+                signature.push(Document::space());
+                signature.push(e.format(f));
+            }
+            if let Some(inheritance) = &self.inheritance {
+                signature.push(Document::space());
+                signature.push(inheritance.format(f));
+            }
 
             Document::Group(Group::new(vec_in![f.arena;
                 Document::Group(Group::new(attributes)),
@@ -1224,6 +1270,10 @@ impl<'arena> Format<'arena> for Class<'arena> {
             signature.push(Document::space());
             signature.push(self.name.format(f));
 
+            if let Some(type_parameters) = &self.type_parameters {
+                signature.push(type_parameters.format(f));
+            }
+
             if let Some(e) = &self.extends {
                 signature.push(Document::space());
                 signature.push(e.format(f));
@@ -1232,6 +1282,11 @@ impl<'arena> Format<'arena> for Class<'arena> {
             if let Some(i) = &self.implements {
                 signature.push(Document::space());
                 signature.push(i.format(f));
+            }
+
+            if let Some(inheritance) = &self.inheritance {
+                signature.push(Document::space());
+                signature.push(inheritance.format(f));
             }
 
             let class = Document::Group(Group::new(vec_in![f.arena;
@@ -1257,9 +1312,17 @@ impl<'arena> Format<'arena> for Trait<'arena> {
                 attributes.push(Document::Line(Line::hard()));
             }
 
+            let mut signature = print_modifiers(f, &self.modifiers);
+            if !signature.is_empty() {
+                signature.push(Document::space());
+            }
+            signature.push(self.r#trait.format(f));
+            signature.push(Document::space());
+            signature.push(self.name.format(f));
+
             Document::Group(Group::new(vec_in![f.arena;
                 Document::Group(Group::new(attributes)),
-                Document::Group(Group::new(vec_in![f.arena; self.r#trait.format(f), Document::space(), self.name.format(f)])),
+                Document::Group(Group::new(signature)),
                 print_class_like_body(f, &self.left_brace, &self.members, &self.right_brace, None),
             ]))
         })
@@ -1275,21 +1338,32 @@ impl<'arena> Format<'arena> for Enum<'arena> {
                 attributes.push(Document::Line(Line::hard()));
             }
 
-            let signature = vec_in![f.arena;
-                self.r#enum.format(f),
-                Document::space(),
-                self.name.format(f),
-                if let Some(backing_type_hint) = &self.backing_type_hint {
-                    backing_type_hint.format(f)
-                } else {
-                    Document::empty()
-                },
-                if let Some(i) = &self.implements {
-                    Document::Array(vec_in![f.arena; Document::space(), i.format(f)])
-                } else {
-                    Document::empty()
-                },
-            ];
+            let mut signature = print_modifiers(f, &self.modifiers);
+            if !signature.is_empty() {
+                signature.push(Document::space());
+            }
+            signature.push(self.r#enum.format(f));
+            signature.push(Document::space());
+            signature.push(self.name.format(f));
+            if let Some(type_parameters) = &self.type_parameters {
+                signature.push(type_parameters.format(f));
+            }
+            if let Some(backing_type_hint) = &self.backing_type_hint {
+                if f.sharp {
+                    signature.push(Document::space());
+                }
+                signature.push(backing_type_hint.format(f));
+            }
+            if let Some(i) = &self.implements {
+                signature.push(Document::space());
+                signature.push(i.format(f));
+            }
+            if let Some(inheritance) = &self.inheritance {
+                if self.backing_type_hint.is_none() {
+                    signature.push(Document::space());
+                }
+                signature.push(inheritance.format(f));
+            }
 
             Document::Group(Group::new(vec_in![f.arena;
                 Document::Group(Group::new(attributes)),
@@ -1446,6 +1520,38 @@ impl<'arena> Format<'arena> for Hint<'arena> {
                     parenthesized_hint.hint.format(f),
                     format_token(f, parenthesized_hint.right_parenthesis, b")"),
                 ]),
+                Hint::Null(_)
+                | Hint::True(_)
+                | Hint::False(_)
+                | Hint::Array(_)
+                | Hint::Callable(_)
+                | Hint::Static(_)
+                | Hint::Self_(_)
+                | Hint::Parent(_)
+                | Hint::Void(_)
+                | Hint::Never(_)
+                | Hint::Float(_)
+                | Hint::Bool(_)
+                | Hint::Integer(_)
+                | Hint::String(_)
+                | Hint::Object(_)
+                | Hint::Mixed(_)
+                | Hint::Iterable(_)
+                    if f.sharp =>
+                {
+                    let span = self.span();
+
+                    Document::String(f.get_source_slice(span.start.offset, span.end.offset))
+                }
+                Hint::Nullable(nullable_hint) if f.sharp => Document::Array(vec_in![f.arena;
+                    nullable_hint.hint.format(f),
+                    format_token(f, nullable_hint.question_mark, b"?"),
+                ]),
+                Hint::Union(union_hint) if f.sharp => Document::Array(vec_in![f.arena;
+                    union_hint.left.format(f),
+                    format_token(f, union_hint.pipe, b"|"),
+                    union_hint.right.format(f),
+                ]),
                 Hint::Nullable(nullable_hint) => {
                     // If the nullable type is nested inside another type hint,
                     // we cannot use `?` syntax.
@@ -1535,19 +1641,518 @@ impl<'arena> Format<'arena> for Hint<'arena> {
                 Hint::Object(_) => Document::String(b"object"),
                 Hint::Mixed(_) => Document::String(b"mixed"),
                 Hint::Iterable(_) => Document::String(b"iterable"),
-                #[allow(clippy::unreachable)]
-                Hint::Generic(_) => unreachable!("the formatter refuses a PHP# file, the only one with type arguments"),
-                Hint::Function(_) => {
-                    unreachable!("the formatter refuses a PHP# file, the only one with function types")
+                Hint::Generic(generic) => {
+                    let mut parts = vec_in![f.arena; generic.name.format(f), generic.type_arguments.format(f)];
+                    if let Some(case) = &generic.case {
+                        parts.push(Document::String(b"."));
+                        parts.push(case.format(f));
+                    }
+
+                    Document::Array(parts)
                 }
-                Hint::Tuple(_) => unreachable!("the formatter refuses a PHP# file, the only one with tuple types"),
-                Hint::Readonly(_) => {
-                    unreachable!("the formatter refuses a PHP# file, the only one with readonly types")
+                Hint::Function(function) => {
+                    let keyword = function.function.format(f);
+                    let less_than = format_token(f, function.less_than, b"<");
+                    let return_type = function.return_type.format(f);
+                    let left_parenthesis = format_token(f, function.left_parenthesis, b"(");
+                    let parameters =
+                        function.parameters.iter().map(|parameter| parameter.format(f)).collect::<std::vec::Vec<_>>();
+                    let right_parenthesis = format_token(f, function.right_parenthesis, b")");
+                    let mut parts = vec_in![f.arena;
+                        keyword,
+                        less_than,
+                        return_type,
+                        misc::print_delimited(f, left_parenthesis, parameters, right_parenthesis),
+                    ];
+                    if let Some(uses) = &function.uses {
+                        parts.push(Document::space());
+                        parts.push(uses.format(f));
+                    }
+                    parts.push(format_token(f, function.greater_than, b">"));
+
+                    Document::Array(parts)
                 }
-                Hint::KeyOf(_) => {
-                    unreachable!("the formatter refuses a PHP# file, the only one with member name types")
+                Hint::Tuple(tuple) => {
+                    let left_bracket = format_token(f, tuple.left_bracket, b"[");
+                    let elements = tuple.elements.iter().map(|element| element.format(f)).collect::<std::vec::Vec<_>>();
+                    let right_bracket = format_token(f, tuple.right_bracket, b"]");
+
+                    misc::print_delimited(f, left_bracket, elements, right_bracket)
+                }
+                Hint::Readonly(readonly) => Document::Array(
+                    vec_in![f.arena; readonly.readonly.format(f), Document::space(), readonly.hint.format(f)],
+                ),
+                Hint::KeyOf(key_of) => {
+                    Document::Array(vec_in![f.arena; key_of.keyof.format(f), Document::space(), key_of.hint.format(f)])
                 }
             }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TupleElementHint<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TupleElementHint, {
+            match &self.name {
+                Some(name) => Document::Array(vec_in![f.arena; self.hint.format(f), Document::space(), name.format(f)]),
+                None => self.hint.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TypeArgumentList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TypeArgumentList, {
+            let less_than = format_token(f, self.less_than, b"<");
+            let arguments = self.arguments.iter().map(|argument| argument.format(f)).collect::<std::vec::Vec<_>>();
+            let greater_than = format_token(f, self.greater_than, b">");
+
+            misc::print_delimited(f, less_than, arguments, greater_than)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TypeParameterList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TypeParameterList, {
+            if self.parameters.is_empty() {
+                return Document::String(b"<>");
+            }
+
+            let less_than = format_token(f, self.less_than, b"<");
+            let parameters = self.parameters.iter().map(|parameter| parameter.format(f)).collect::<std::vec::Vec<_>>();
+            let greater_than = format_token(f, self.greater_than, b">");
+
+            misc::print_delimited(f, less_than, parameters, greater_than)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TypeParameter<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TypeParameter, {
+            let mut parts = vec_in![f.arena];
+            if let Some(variance) = &self.variance {
+                parts.push(variance.format(f));
+                parts.push(Document::space());
+            }
+            parts.push(self.name.format(f));
+            if let Some(bound) = &self.bound {
+                parts.push(Document::space());
+                parts.push(bound.format(f));
+            }
+
+            Document::Array(parts)
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for TypeParameterBound<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, TypeParameterBound, {
+            Document::Array(vec_in![f.arena;
+                format_token(f, self.colon, b":"),
+                Document::space(),
+                self.hint.format(f),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Uses<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Uses, {
+            let keyword = self.uses.format(f);
+            let names = Document::join(f.arena, self.names.iter().map(|name| name.format(f)), Separator::CommaSpace);
+
+            Document::Array(vec_in![f.arena; keyword, Document::space(), Document::Array(names)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for On<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, On, {
+            let keyword = self.on.format(f);
+            let events =
+                Document::join(f.arena, self.events.iter().map(|event| event.format(f)), Separator::CommaSpace);
+
+            Document::Array(vec_in![f.arena; keyword, Document::space(), Document::Array(events)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Inheritance<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Inheritance, {
+            let colon_text = f.token(self.colon, b":");
+            let colon = format_token(f, self.colon, colon_text);
+            let types = Document::join(f.arena, self.types.iter().map(|hint| hint.format(f)), Separator::CommaSpace);
+
+            Document::Array(vec_in![f.arena; colon, Document::space(), Document::Array(types)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PropertyBehaviorList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        {
+            let via = format_token(f, self.via, b"via");
+            let behaviors =
+                Document::join(f.arena, self.behaviors.iter().map(|hint| hint.format(f)), Separator::CommaSpace);
+            let mut parts = vec_in![f.arena; via, Document::space(), Document::Array(behaviors)];
+            if let Some(semicolon) = self.semicolon {
+                parts.push(format_token(f, semicolon, b";"));
+            }
+
+            Document::Array(parts)
+        }
+    }
+}
+
+impl<'arena> Format<'arena> for PropertyInitialValue<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        {
+            Document::Group(Group::new(vec_in![f.arena;
+                format_token(f, self.equals, b"="),
+                Document::space(),
+                self.value.format(f),
+                format_token(f, self.semicolon, b";"),
+            ]))
+        }
+    }
+}
+
+impl<'arena> Format<'arena> for ComputedProperty<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ComputedProperty, {
+            let mut contents = vec_in![f.arena];
+            if let Some(attributes) = misc::print_attribute_list_sequence(f, &self.attribute_lists) {
+                contents.push(attributes);
+                contents.push(Document::Line(Line::hard()));
+            }
+
+            let modifiers = print_modifiers(f, &self.modifiers);
+            if !modifiers.is_empty() {
+                contents.extend(modifiers);
+                contents.push(Document::space());
+            }
+            if let Some(hint) = &self.hint {
+                contents.push(hint.format(f));
+                contents.push(Document::space());
+            }
+            contents.push(self.variable.format(f));
+            contents.push(Document::space());
+            contents.push(self.body.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Struct<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Struct, {
+            let attributes = misc::print_attribute_list_sequence(f, &self.attribute_lists);
+            let mut signature = print_modifiers(f, &self.modifiers);
+            if !signature.is_empty() {
+                signature.push(Document::space());
+            }
+            signature.push(self.r#struct.format(f));
+            signature.push(Document::space());
+            signature.push(self.name.format(f));
+            if let Some(type_parameters) = &self.type_parameters {
+                signature.push(type_parameters.format(f));
+            }
+            if let Some(backing_type_hint) = &self.backing_type_hint {
+                signature.push(Document::space());
+                signature.push(backing_type_hint.format(f));
+            }
+            if let Some(inheritance) = &self.inheritance {
+                if self.backing_type_hint.is_none() {
+                    signature.push(Document::space());
+                }
+                signature.push(inheritance.format(f));
+            }
+
+            let class = Document::Group(Group::new(vec_in![f.arena;
+                Document::Group(Group::new(signature)),
+                print_class_like_body(f, &self.left_brace, &self.members, &self.right_brace, None),
+            ]));
+
+            if let Some(attributes) = attributes {
+                Document::Array(vec_in![f.arena; attributes, Document::Line(Line::hard()), class])
+            } else {
+                class
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Event<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Event, {
+            let mut contents = vec_in![f.arena];
+            if let Some(attributes) = misc::print_attribute_list_sequence(f, &self.attribute_lists) {
+                contents.push(attributes);
+                contents.push(Document::Line(Line::hard()));
+            }
+
+            let modifiers = print_modifiers(f, &self.modifiers);
+            if !modifiers.is_empty() {
+                contents.extend(modifiers);
+                contents.push(Document::space());
+            }
+            contents.push(self.event.format(f));
+            contents.push(Document::space());
+            contents.push(self.name.format(f));
+            if let Some(type_parameters) = &self.type_parameters {
+                contents.push(type_parameters.format(f));
+            }
+            contents.push(self.parameter_list.format(f));
+            if let Some(inheritance) = &self.inheritance {
+                contents.push(Document::space());
+                contents.push(inheritance.format(f));
+            }
+            contents.push(self.terminator.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Emit<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Emit, {
+            Document::Group(Group::new(vec_in![f.arena;
+                self.emit.format(f),
+                Document::space(),
+                self.value.format(f),
+                self.terminator.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Extern<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Extern, {
+            let mut contents = vec_in![f.arena];
+            if let Some(attributes) = misc::print_attribute_list_sequence(f, &self.attribute_lists) {
+                contents.push(attributes);
+                contents.push(Document::Line(Line::hard()));
+            }
+
+            contents.push(self.r#extern.format(f));
+            if let Some(event) = &self.event {
+                contents.push(Document::space());
+                contents.push(event.format(f));
+            }
+            if let Some(namespace) = &self.namespace {
+                contents.push(Document::space());
+                contents.push(namespace.format(f));
+            }
+            if let Some(hint) = &self.return_type_hint {
+                contents.push(Document::space());
+                contents.push(hint.format(f));
+            }
+            contents.push(Document::space());
+            contents.push(self.target.format(f));
+            if let Some(type_parameters) = &self.type_parameters {
+                contents.push(type_parameters.format(f));
+            }
+            if let Some(member) = &self.member {
+                contents.push(Document::String(b"."));
+                contents.push(member.format(f));
+            }
+            if let Some(parameters) = &self.parameter_list {
+                contents.push(parameters.format(f));
+            }
+            if let Some(namespaced) = &self.namespaced {
+                contents.push(Document::space());
+                contents.push(namespaced.r#for.format(f));
+                contents.push(Document::space());
+                contents.push(namespaced.name.format(f));
+            }
+            if let Some(uses) = &self.uses {
+                contents.push(Document::space());
+                contents.push(uses.format(f));
+            }
+            contents.push(self.terminator.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for LocalDeclaration<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, LocalDeclaration, {
+            let mut contents = vec_in![f.arena];
+            if let Some(keyword) = &self.keyword {
+                contents.push(keyword.format(f));
+                contents.push(Document::space());
+            }
+            if let Some(hint) = &self.hint {
+                contents.push(hint.format(f));
+                contents.push(Document::space());
+            }
+            contents.push(self.target.format(f));
+            contents.push(Document::space());
+            contents.push(format_token(f, self.equals, b"="));
+            contents.push(Document::Group(Group::new(vec_in![f.arena;
+                Document::Indent(vec_in![f.arena; Document::Line(Line::default()), self.value.format(f)]),
+            ])));
+            contents.push(self.terminator.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for LocalTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, LocalTarget, {
+            match self {
+                LocalTarget::Name(name) => name.format(f),
+                LocalTarget::Unpack(unpack) => unpack.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for LocalUnpack<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, LocalUnpack, {
+            let left = format_token(f, self.left_bracket, b"[");
+            let names = Document::join(f.arena, self.names.iter().map(|name| name.format(f)), Separator::CommaSpace);
+            let right = format_token(f, self.right_bracket, b"]");
+
+            Document::Array(vec_in![f.arena; left, Document::Array(names), right])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Module<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Module, {
+            let mut contents = vec_in![f.arena; self.module.format(f)];
+            if let Some(parent) = &self.parent {
+                contents.push(Document::space());
+                contents.push(parent.format(f));
+            }
+            contents.push(Document::Line(Line::hard()));
+            contents.push(format_token(f, self.left_brace, b"{"));
+            if !self.members.is_empty() {
+                let mut members = vec_in![f.arena; Document::Line(Line::hard())];
+                let count = self.members.len();
+                for (index, member) in self.members.iter().enumerate() {
+                    members.push(member.format(f));
+                    if index + 1 < count {
+                        members.push(Document::Line(Line::hard()));
+                        if f.is_next_line_empty_after_index(member.span().end.offset) {
+                            members.push(Document::Line(Line::hard()));
+                        }
+                    }
+                }
+                contents.push(Document::Indent(members));
+                contents.push(Document::Line(Line::hard()));
+            }
+            contents.push(format_token(f, self.right_brace, b"}"));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ModuleParent<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ModuleParent, {
+            Document::Array(vec_in![f.arena; format_token(f, self.colon, b":"), Document::space(), self.name.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ModuleMember<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ModuleMember, {
+            match self {
+                ModuleMember::Imports(member) => member.format(f),
+                ModuleMember::Law(member) => member.format(f),
+                ModuleMember::Binding(member) => member.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Imports<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Imports, {
+            let keyword = self.imports.format(f);
+            let namespaces =
+                Document::join(f.arena, self.namespaces.iter().map(|name| name.format(f)), Separator::CommaSpace);
+
+            Document::Group(Group::new(vec_in![f.arena;
+                keyword,
+                Document::space(),
+                Document::Array(namespaces),
+                self.terminator.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for Binding<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, Binding, {
+            let mut contents = vec_in![f.arena; self.lifetime.format(f), Document::space(), self.service.format(f)];
+            if let Some(parameters) = &self.parameter_list {
+                contents.push(parameters.format(f));
+            }
+            if let Some(target) = &self.target {
+                contents.push(Document::space());
+                contents.push(target.format(f));
+            }
+            contents.push(Document::space());
+            contents.push(format_token(f, self.equals, b"="));
+            contents.push(Document::space());
+            contents.push(self.value.format(f));
+            contents.push(self.terminator.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for BindingTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, BindingTarget, {
+            Document::Array(vec_in![f.arena; self.r#for.format(f), Document::space(), self.class.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for BindingValue<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, BindingValue, {
+            match self {
+                BindingValue::Class(class) => class.format(f),
+                BindingValue::Classes(classes) => classes.format(f),
+                BindingValue::Expression(expression) => expression.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for BindingClasses<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, BindingClasses, {
+            let left = format_token(f, self.left_bracket, b"[");
+            let classes = self.classes.iter().map(|class| class.format(f)).collect::<std::vec::Vec<_>>();
+            let right = format_token(f, self.right_bracket, b"]");
+
+            misc::print_delimited(f, left, classes, right)
         })
     }
 }
@@ -1603,7 +2208,7 @@ impl<'arena> Format<'arena> for AttributeList<'arena> {
                 );
             let should_inline = !preserve_break && attributes_count == 1;
 
-            let mut contents = vec_in![f.arena; Document::String(b"#[")];
+            let mut contents = vec_in![f.arena; Document::String(if f.sharp { b"[" } else { b"#[" })];
             if let Some(trailing_comments) = f.print_trailing_comments(self.hash_left_bracket) {
                 contents.push(trailing_comments);
             }
@@ -1840,14 +2445,29 @@ impl<'arena> Format<'arena> for FunctionLikeParameter<'arena> {
             }
 
             contents.push(self.variable.format(f));
-            if let Some(default_value) = &self.default_value {
-                contents.push(Document::space());
-                contents.push(default_value.format(f));
-            }
+            if f.sharp {
+                if let Some(hooks) = &self.hooks {
+                    contents.push(Document::space());
+                    contents.push(hooks.format(f));
+                }
+                if let Some(behaviors) = &self.behaviors {
+                    contents.push(Document::space());
+                    contents.push(behaviors.format(f));
+                }
+                if let Some(default_value) = &self.default_value {
+                    contents.push(Document::space());
+                    contents.push(default_value.format(f));
+                }
+            } else {
+                if let Some(default_value) = &self.default_value {
+                    contents.push(Document::space());
+                    contents.push(default_value.format(f));
+                }
 
-            if let Some(hooks) = &self.hooks {
-                contents.push(Document::space());
-                contents.push(hooks.format(f));
+                if let Some(hooks) = &self.hooks {
+                    contents.push(Document::space());
+                    contents.push(hooks.format(f));
+                }
             }
 
             Document::Group(Group::new(contents))
@@ -1857,6 +2477,10 @@ impl<'arena> Format<'arena> for FunctionLikeParameter<'arena> {
 
 impl<'arena> Format<'arena> for FunctionLikeParameterList<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        if f.sharp && self.left_parenthesis.start.offset == self.left_parenthesis.end.offset {
+            return self.parameters.as_slice()[0].format(f);
+        }
+
         wrap!(f, self, FunctionLikeParameterList, { print_function_like_parameters(f, self) })
     }
 }
