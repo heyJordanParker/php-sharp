@@ -609,6 +609,22 @@ def retro_starts():
             if call.get("name") == "Agent" and re.search(r"\bretro\b", (call.get("input") or {}).get("description", ""),
                                                          re.IGNORECASE):
                 starts.append(datetime.datetime.fromisoformat(call["at"].replace("Z", "+00:00")))
+    # A retro started as a session of its own makes no Agent call here, so the 21:58Z and 22:46Z retros on 12-10 and the
+    # 00:50Z one on 12-11 left "RETRO LATE 12.8 h" (retro 12-10 22:00Z, finding 1). Each retro's intake entry is headed
+    # `## Retro <from> to <to>`, and its `to` is when it ran.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for name in ("intake.md", "intake-archive.md"):
+        path = os.path.expanduser(f"~/.claude/orchestrate/php-sharp/{name}")
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            headers = re.findall(r"(?m)^## Retro (\d\d)-(\d\d) (\d\d:\d\d)Z to (?:(\d\d)-(\d\d) )?(\d\d):(\d\d)Z", fh.read())
+        for month, day, begin, to_month, to_day, hour, minute in headers:
+            at = now.replace(month=int(to_month or month), day=int(to_day or day), hour=int(hour), minute=int(minute),
+                             second=0, microsecond=0)
+            if not to_month and f"{hour}:{minute}" < begin:
+                at += datetime.timedelta(days=1)
+            starts.append(at if at <= now else at.replace(year=now.year - 1))
     return starts
 
 
