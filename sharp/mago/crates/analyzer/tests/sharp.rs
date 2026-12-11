@@ -22143,7 +22143,7 @@ fn a_call_through_a_returned_object_takes_the_line_of_the_returned_class() {
             format!("app/Shop/ClientSender.sharp:18:27 missing-extern: `Session`{missing}"),
             format!("app/Shop/ClientSender.sharp:20:26 missing-extern: `Session`{missing}"),
             format!(
-                "app/Shop/DeskSender.sharp:7:26 missing-extern: `Session`{missing} Add `import Lib.Session;` to the file."
+                "app/Shop/DeskSender.sharp:7:26 missing-extern: `Lib.Session`{missing} Add `import Lib.Session;` to the file."
             ),
         ]
     );
@@ -22158,7 +22158,7 @@ fn a_call_through_a_returned_object_takes_the_line_of_the_returned_class() {
             "app/Shop/ClientSender.sharp:15:9 incompatible-effects: `ClientSender.local` calls `Session.send`, which has the effect `Mail`, so `uses Http` on `Sender.local` cannot accept it.",
             "app/Shop/ClientSender.sharp:18:27 incompatible-effects: `ClientSender.field` calls `Session.send`, which has the effect `Mail`, so `uses Http` on `Sender.field` cannot accept it.",
             "app/Shop/ClientSender.sharp:20:26 incompatible-effects: `ClientSender.next` calls `Session.send`, which has the effect `Mail`, so `uses Http` on `Sender.next` cannot accept it.",
-            "app/Shop/DeskSender.sharp:7:26 incompatible-effects: `DeskSender.open` calls `Session.send`, which has the effect `Mail`, so `uses Http` on `Opens.open` cannot accept it.",
+            "app/Shop/DeskSender.sharp:7:26 incompatible-effects: `DeskSender.open` calls `Lib.Session.send`, which has the effect `Mail`, so `uses Http` on `Opens.open` cannot accept it.",
         ]
     );
     assert_eq!(

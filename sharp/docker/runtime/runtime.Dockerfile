@@ -22,29 +22,6 @@ ARG BASE_IMAGE=${REGISTRY}/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd
 # --build-context tools=…, the image base-images.yml pushes under the blob hash of sharp/docker/tools/Dockerfile.
 FROM php-sharp-tools AS tools
 
-FROM ${BASE_IMAGE} AS source
-
-RUN set -eux; \
-	apt-get update; \
-	apt-get install -y --no-install-recommends \
-		autoconf \
-		bison \
-		make \
-		re2c \
-		xz-utils \
-	; \
-	apt-get dist-clean
-
-COPY --exclude=sharp/build . /usr/src/php
-
-RUN set -eux; \
-	cd /usr/src/php; \
-	./buildconf --force; \
-	scripts/dev/genfiles; \
-	rm -rf autom4te.cache; \
-	cd /usr/src; \
-	XZ_OPT=-0 tar -cJf php.tar.xz --owner=0 --group=0 --numeric-owner --sort=name php
-
 # PHP#: the images' layers go from the ones whose input is fixed across releases to the ones each release's build
 # writes. Docker's default store keys a layer by every layer beneath it, so a version raise downloads every layer above
 # the first one that changed, and the 770.8 MB Lean layer above PHP's build came again on every raise (#1936). base is
@@ -95,6 +72,8 @@ RUN set -eux; \
 		ca-certificates \
 		curl \
 		xz-utils \
+# PHP#: the parser generator scripts/dev/genfiles runs in the source stage.
+		bison \
 # PHP#: the runtime libraries of PHP's build, which its configure options link.
 		libedit2 \
 		libicu76 \
@@ -195,6 +174,18 @@ RUN set -eux; \
 		/var/cache/fontconfig
 
 ENTRYPOINT ["docker-php-entrypoint"]
+
+FROM base AS source
+
+COPY --exclude=sharp/build . /usr/src/php
+
+RUN set -eux; \
+	cd /usr/src/php; \
+	./buildconf --force; \
+	scripts/dev/genfiles; \
+	rm -rf autom4te.cache; \
+	cd /usr/src; \
+	XZ_OPT=-0 tar -cJf php.tar.xz --owner=0 --group=0 --numeric-owner --sort=name php
 
 # PHP#: the empty folders the images hold, at their paths under /folders with their owners and modes, which the fixed
 # stage copies as one layer that no build changes: PHP's conf.d folder, the web root any user writes in

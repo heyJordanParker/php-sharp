@@ -8,11 +8,13 @@ use mago_analyzer::effects::EffectSummary;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
+use mago_objects::ObjectId;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_lean::Translation;
 use mago_word::Word;
 
 use crate::error::OrchestratorError;
+use crate::service::incremental_analysis::summaries_blob;
 
 /// The file of the standard library's `.sharp` folder that holds its codex.
 pub const LIBRARY_CODEX: &str = "library.codex";
@@ -33,10 +35,13 @@ type Sections = (CodebaseMetadata, Vec<EffectSummary>, Vec<(Vec<u8>, InlineForm)
 ///
 /// The translations are a second section of its bytes, which [`Self::translations`] decodes when a law check first asks
 /// for them, as a crate's metadata decodes a value when it is first read.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LibraryCodex {
     pub(crate) metadata: CodebaseMetadata,
     pub(crate) effect_summaries: Vec<EffectSummary>,
+    /// The ID of the blob of the effect summaries, which every edit's effects name starts from, so no edit encodes and
+    /// hashes the whole library's summaries again.
+    pub(crate) summaries: ObjectId,
     pub(crate) forms: Vec<(Vec<u8>, InlineForm)>,
     /// The translations' section as the release wrote it, until [`Self::translations`] decodes it.
     stored: Vec<u8>,
@@ -55,6 +60,12 @@ pub enum CodexError {
     OtherRelease(String),
 }
 
+impl Default for LibraryCodex {
+    fn default() -> Self {
+        Self::new(CodebaseMetadata::default(), Vec::new(), Vec::new(), Vec::new())
+    }
+}
+
 impl LibraryCodex {
     /// A codex of the library a release compiled, with the `translations` it made.
     #[must_use]
@@ -66,6 +77,7 @@ impl LibraryCodex {
     ) -> Self {
         Self {
             metadata,
+            summaries: ObjectId::of_blob(&summaries_blob(&effect_summaries)),
             effect_summaries,
             forms,
             stored: Vec::new(),
@@ -118,6 +130,7 @@ impl LibraryCodex {
         bytes.extend(release.as_bytes());
         bytes.push(b'\n');
         bytes.extend(sources);
+        bytes.extend(self.summaries.as_bytes());
         let encoded = |error| OrchestratorError::General(format!("The library's codex does not encode: {error}."));
         bytes.extend(
             bincode::serde::encode_to_vec(
@@ -152,6 +165,7 @@ impl LibraryCodex {
             return Err(CodexError::OtherRelease(String::from_utf8_lossy(written).into_owned()));
         }
         let (sources, rest) = rest.split_first_chunk::<16>().ok_or(CodexError::Unreadable)?;
+        let (summaries, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
         let ((metadata, effect_summaries, forms), read) =
             bincode::serde::decode_from_slice::<Sections, _>(rest, bincode::config::standard())
@@ -162,6 +176,7 @@ impl LibraryCodex {
             Self {
                 metadata,
                 effect_summaries,
+                summaries: ObjectId::from_bytes(*summaries),
                 forms,
                 stored,
                 moved: HashMap::default(),
