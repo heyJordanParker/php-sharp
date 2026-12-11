@@ -1207,8 +1207,6 @@ pub struct IncrementalAnalysisService {
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
     /// The ID of the blob of the standard library's effect summaries, which [`Self::effects_name`] names.
     library_summaries: OnceLock<ObjectId>,
-    /// The ID of the blob of the standard library's declarations, which [`Self::declarations_name`] names.
-    library_declarations: OnceLock<ObjectId>,
     /// What the service did, which [`Self::work`] gives, held once a caller asks with [`Self::recording_work`].
     work: Option<Mutex<Work>>,
 }
@@ -1277,7 +1275,6 @@ impl std::fmt::Debug for IncrementalAnalysisService {
                     .map(|store| (store.effects, store.reach, store.use_findings, store.reached_files)),
             )
             .field("library_summaries", &self.library_summaries.get())
-            .field("library_declarations", &self.library_declarations.get())
             .field("recording", &self.work.is_some());
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
@@ -1422,7 +1419,6 @@ impl IncrementalAnalysisService {
             checked_laws: HashMap::default(),
             use_findings: None,
             library_summaries: OnceLock::new(),
-            library_declarations: OnceLock::new(),
             work: None,
         }
     }
@@ -1487,7 +1483,6 @@ impl IncrementalAnalysisService {
         self.library = library;
         self.effects.take();
         self.library_summaries.take();
-        self.library_declarations.take();
         self
     }
 
@@ -2690,22 +2685,10 @@ impl IncrementalAnalysisService {
         ObjectId::of_blob(&bytes)
     }
 
-    /// The ID of the blob of the declarations of each file of the standard library's codex, in file order, which no
-    /// edit changes while the codex is loaded: the empty blob's with no codex.
-    #[allow(clippy::little_endian_bytes)]
+    /// The ID of the blob of the declarations of each file of the standard library's codex, in file order, which the
+    /// release wrote into the codex and no edit changes while the codex is loaded: the empty blob's with no codex.
     fn library_declarations(&self) -> ObjectId {
-        *self.library_declarations.get_or_init(|| {
-            let mut signatures: Vec<(&FileId, &FileSignature)> =
-                self.library.iter().flat_map(|library| library.metadata.file_signatures.iter()).collect();
-            signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
-            let mut bytes = Vec::with_capacity(signatures.len() * 24);
-            for (file_id, signature) in signatures {
-                bytes.extend(file_id.as_u64().to_le_bytes());
-                bytes.extend(unit::declarations_hash(signature));
-            }
-
-            ObjectId::of_blob(&bytes)
-        })
+        self.library.as_ref().map_or_else(|| ObjectId::of_blob(&[]), |library| library.declarations)
     }
 
     /// The files of the project's test folders, its `autoload-dev` ones, in file order, which the too-wide members and

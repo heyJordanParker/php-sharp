@@ -116,6 +116,23 @@ pub fn generation_has_file(generation: &Path, relative: &Path) -> io::Result<boo
     }))
 }
 
+/// Whether the generation whose ref is at `generation` holds each file of `relatives`, paths under it, reading the
+/// generation's ref once for all of them.
+///
+/// # Errors
+///
+/// Returns the error of reading the generation's store.
+pub fn generation_has_files<'a>(
+    generation: &Path,
+    relatives: impl IntoIterator<Item = &'a Path>,
+) -> io::Result<bool> {
+    Ok(files(generation)?.is_some_and(|files| {
+        relatives
+            .into_iter()
+            .all(|relative| files.blobs.contains_key(relative.as_os_str().as_encoded_bytes()))
+    }))
+}
+
 /// Gives `bytes` the bytes of the file at `relative` under the generation whose ref is at `generation`, as
 /// [`generation_file`] reads them, and returns true, or returns false when there is no such file or the store can't
 /// be read. The caller frees the bytes with `sharp_native_str_free`.
