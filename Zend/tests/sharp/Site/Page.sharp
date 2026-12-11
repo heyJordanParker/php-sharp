@@ -10,7 +10,11 @@ import Lib.Status;
 public class Page : Resource, Linkable
 {
     public const int LIMIT = 3;
-    public static int views { get; private set; } = 0;
+
+    public static int views {
+        get;
+        private set;
+    } = 0;
     private Status status = Status.Live;
 
     protected override string render()

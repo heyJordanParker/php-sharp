@@ -35,9 +35,11 @@ public class Shelf
         return "untyped";
     }
 
-    public static string passed(Collection<int, PaginatedList<Order>> pages) => Pages.take(pages.first() ?? throw new RuntimeException("no page"));
+    public static string passed(Collection<int, PaginatedList<Order>> pages) =>
+        Pages.take(pages.first() ?? throw new RuntimeException("no page"));
 
-    public static PaginatedList<Order> given(Collection<int, PaginatedList<Order>> pages) => pages.first() ?? throw new RuntimeException("no page");
+    public static PaginatedList<Order> given(Collection<int, PaginatedList<Order>> pages) =>
+        pages.first() ?? throw new RuntimeException("no page");
 
     public string stored(Collection<int, PaginatedList<Order>> pages)
     {

@@ -18,17 +18,27 @@ public class Report
     {
         const make = typeof(Forms).methods().first(method => method.name == "make");
         const bounded = make.typeParameters()[0].bound() == typeof(Element);
-        const made = make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
+        const made =
+            make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
         const element = made(new Forms(), ["email"]);
-        return [make.typeParameters().map(parameter => parameter.name()), bounded, element is InputElement, element.key];
+        return [
+            make.typeParameters().map(parameter => parameter.name()),
+            bounded,
+            element is InputElement,
+            element.key,
+        ];
     }
 
-    public static Any? forwarded(Order order)
-        => Report.named(typeof(Repository), "forward").makeGenericMethod([typeof(Order)])
+    public static Any? forwarded(Order order) =>
+        Report
+            .named(typeof(Repository), "forward")
+            .makeGenericMethod([typeof(Order)])
             .createInvoker<Function<Any?(List<Any?>)>>()([order]);
 
-    public static Any? delegated(Order order)
-        => Report.named(typeof(Repository), "forward").makeGenericMethod([typeof(Order)])
+    public static Any? delegated(Order order) =>
+        Report
+            .named(typeof(Repository), "forward")
+            .makeGenericMethod([typeof(Order)])
             .createDelegate<Function<Any?(Order)>>()(order);
 
     // Each refusal's message: an invoker and a delegate of a method never made, and a make with the wrong count and
@@ -64,7 +74,9 @@ public class Report
     public static string thrown()
     {
         try {
-            Report.named(typeof(Repository), "record").makeGenericMethod([typeof(Order)])
+            Report
+                .named(typeof(Repository), "record")
+                .makeGenericMethod([typeof(Order)])
                 .createInvoker<Function<Any?(List<Any?>)>>()([1, "logged"]);
         } catch (RuntimeException error) {
             return error.getMessage();
@@ -72,7 +84,9 @@ public class Report
         return "no exception";
     }
 
-    public static Any? repeated(Order order)
-        => Report.named(typeof(Import), "repeat").makeGenericMethod([typeof(Order)])
+    public static Any? repeated(Order order) =>
+        Report
+            .named(typeof(Import), "repeat")
+            .makeGenericMethod([typeof(Order)])
             .createInvoker<Function<Any?(List<Any?>)>>()([order]);
 }

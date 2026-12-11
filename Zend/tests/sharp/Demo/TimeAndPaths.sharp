@@ -8,18 +8,25 @@ import Sharp.Time.TimeZone;
 
 public class TimeAndPaths
 {
-    public static string written(int hour, int minute, int second, int nanosecond) => new TimeOfDay(hour, minute, second, nanosecond).toString();
+    public static string written(int hour, int minute, int second, int nanosecond) =>
+        new TimeOfDay(hour, minute, second, nanosecond).toString();
 
     public static string shortTime(int hour, int minute) => new TimeOfDay(hour, minute).toString();
 
-    public static List<int> ordered(string earlier, string later)
-        => [TimeOfDay.parse(earlier).unwrap() <=> TimeOfDay.parse(later).unwrap(), TimeOfDay.parse(later).unwrap() <=> TimeOfDay.parse(earlier).unwrap(), TimeOfDay.parse(earlier).unwrap() <=> TimeOfDay.parse(earlier).unwrap()];
+    public static List<int> ordered(string earlier, string later) =>
+        [
+            TimeOfDay.parse(earlier).unwrap() <=> TimeOfDay.parse(later).unwrap(),
+            TimeOfDay.parse(later).unwrap() <=> TimeOfDay.parse(earlier).unwrap(),
+            TimeOfDay.parse(earlier).unwrap() <=> TimeOfDay.parse(earlier).unwrap(),
+        ];
 
-    public static bool same(string text, string other) => TimeOfDay.parse(text).unwrap() == TimeOfDay.parse(other).unwrap();
+    public static bool same(string text, string other) =>
+        TimeOfDay.parse(text).unwrap() == TimeOfDay.parse(other).unwrap();
 
     public static string? read(string text) => TimeOfDay.parse(text).ok()?.toString();
 
-    public static string onClock(string instant, string zone) => Instant.parse(instant).unwrap().inZone(new TimeZone(zone)).timeOfDay.toString();
+    public static string onClock(string instant, string zone) =>
+        Instant.parse(instant).unwrap().inZone(new TimeZone(zone)).timeOfDay.toString();
 
     public static string joined(string first, List<string> rest) => Path.join(first, ...rest);
 

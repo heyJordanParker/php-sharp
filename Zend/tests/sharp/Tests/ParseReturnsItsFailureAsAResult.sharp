@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // Int.parse gives an Ok or an Err, ok() gives null for an Err and unwrap() throws LogicException with the problem.
 public class ParseReturnsItsFailureAsAResult
 {
-    public ParseReturnsItsFailureAsAResult(private Console console) { }
+    public ParseReturnsItsFailureAsAResult(
+        private Console console,
+    ) {}
 
     public void main()
     {

@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // private one in the parent's own scope.
 public class ClassDecodeInherited
 {
-    public ClassDecodeInherited(private Console console) { }
+    public ClassDecodeInherited(
+        private Console console,
+    ) {}
 
     public void main()
     {

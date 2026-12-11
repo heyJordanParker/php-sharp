@@ -4,9 +4,14 @@ import Sharp.Encoding.Json;
 
 public class Order
 {
-    public Order(public int id { get; }) { }
+    public Order(
+        public int id { get; },
+    ) {}
 
-    public OrderStatus status { get; private set; } = OrderStatus.open();
+    public OrderStatus status {
+        get;
+        private set;
+    } = OrderStatus.open();
 
     public bool pay(int cents)
     {

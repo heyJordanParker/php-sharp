@@ -4,5 +4,7 @@ import Sharp.Security.Secret;
 
 public class Relay
 {
-    public Relay(public Secret<string> token { get; }) { }
+    public Relay(
+        public Secret<string> token { get; },
+    ) {}
 }

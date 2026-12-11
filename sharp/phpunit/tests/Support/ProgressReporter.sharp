@@ -10,7 +10,9 @@ import Sharp.IO.Console;
 // `Console` from the base modules.
 public class ProgressReporter : Extension
 {
-    public ProgressReporter(private Console console) { }
+    public ProgressReporter(
+        private Console console,
+    ) {}
 
     public void bootstrap(Configuration configuration, Facade facade, ParameterCollection parameters)
     {

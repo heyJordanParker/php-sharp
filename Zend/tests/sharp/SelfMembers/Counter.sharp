@@ -6,7 +6,7 @@ public class Counter<T>
 {
     public static int count { get; set; } = 0;
 
-    public Counter() { }
+    public Counter() {}
 
     public static int bump()
     {

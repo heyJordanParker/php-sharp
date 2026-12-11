@@ -4,7 +4,10 @@ import Illuminate.Database.Eloquent.Model;
 
 public class Order : Model
 {
-    protected override string table { get; set => field = value.trim(); } = "orders";
+    protected override string table {
+        get;
+        set => field = value.trim();
+    } = "orders";
 
     public string tableName() => this.table;
 }

@@ -2,5 +2,5 @@ namespace App.Shared.Ledger;
 
 public class Entry
 {
-    public static void record() { }
+    public static void record() {}
 }

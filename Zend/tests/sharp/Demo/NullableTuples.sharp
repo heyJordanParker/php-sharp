@@ -4,8 +4,8 @@ public class NullableTuples
 {
     private [int step, string label]? held = [3, "close"];
 
-    private static [int step, string label]? find(List<[int step, string label]> rows, int step)
-        => rows.firstOrNull(([int step, string label] row) => row.step == step);
+    private static [int step, string label]? find(List<[int step, string label]> rows, int step) =>
+        rows.firstOrNull(([int step, string label] row) => row.step == step);
 
     public static string repro()
     {

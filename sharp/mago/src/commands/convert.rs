@@ -2161,7 +2161,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
 
     /// `Box` once converted: `item`, which only `Box` reads, is `private`, `size`, which `Counter` of another namespace
     /// calls, is `public`, and `label`, which nothing the analysis reads uses, is `internal`.
-    const BOXED: &str = "namespace Generated.Contracts;\n\npublic final class Box\n{\n    public Box(private int item)\n    {\n    }\n\n    public int size()\n    {\n        return this.item;\n    }\n\n    internal string label()\n    {\n        return 'box';\n    }\n}\n";
+    const BOXED: &str = "namespace Generated.Contracts;\n\npublic final class Box\n{\n    public Box(\n        private int item,\n    ) {}\n\n    public int size()\n    {\n        return this.item;\n    }\n\n    internal string label()\n    {\n        return 'box';\n    }\n}\n";
 
     /// Each member of a project's class a dry run converts takes the narrowest access level its uses need, so the
     /// proof finds no member too wide.

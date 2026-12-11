@@ -4,9 +4,9 @@ import Sharp.System.Environment;
 
 public class Deploy
 {
-    public Deploy(private Environment environment)
-    {
-    }
+    public Deploy(
+        private Environment environment,
+    ) {}
 
     public string? variable(string name)
     {

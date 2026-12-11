@@ -7,12 +7,19 @@ import Sharp.Time.Instant;
 
 public static class Ledger
 {
-    public static Payment payment(string? coupon)
-        => new Payment("https://shop.test/done", Decimal.parse("1.50").unwrap(), Instant.parse("2026-10-22T18:30:00Z").unwrap(), coupon, new Card("4242"));
+    public static Payment payment(string? coupon) =>
+        new Payment(
+            "https://shop.test/done",
+            Decimal.parse("1.50").unwrap(),
+            Instant.parse("2026-10-22T18:30:00Z").unwrap(),
+            coupon,
+            new Card("4242"),
+        );
 
     public static string encoded(string? coupon) => Json.encode(Ledger.payment(coupon));
 
-    public static bool roundTrips(string? coupon) => Json.encode(Json.parse<Payment>(Ledger.encoded(coupon)).unwrap()) == Ledger.encoded(coupon);
+    public static bool roundTrips(string? coupon) =>
+        Json.encode(Json.parse<Payment>(Ledger.encoded(coupon)).unwrap()) == Ledger.encoded(coupon);
 
     public static string? couponOf(string json) => Json.parse<Payment>(json).unwrap().coupon;
 

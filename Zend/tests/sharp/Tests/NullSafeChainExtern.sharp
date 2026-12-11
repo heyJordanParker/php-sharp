@@ -10,7 +10,9 @@ import TypeError;
 // non-null extern property that __get gives null for throws TypeError where it enters PHP#, spec section 14.3.
 public class NullSafeChainExtern
 {
-    public NullSafeChainExtern(private Console console) { }
+    public NullSafeChainExtern(
+        private Console console,
+    ) {}
 
     public void main()
     {

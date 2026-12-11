@@ -7,15 +7,16 @@ public class Builds
 
     public static string sized<TItem : Maker>() => TItem.size;
 
-    public static List<string> ofClasses() => [
-        new Builder<Fancy>().build(),
-        new Builder<Fancy>().size(),
-        new Builder<Plain>().build(),
-        new Builder<Plain>().size(),
-        new Builder<Maker>().build(),
-        Builds.made<Fancy>(),
-        Builds.sized<Fancy>(),
-        Builds.made<Plain>(),
-        Builds.sized<Plain>(),
-    ];
+    public static List<string> ofClasses() =>
+        [
+            new Builder<Fancy>().build(),
+            new Builder<Fancy>().size(),
+            new Builder<Plain>().build(),
+            new Builder<Plain>().size(),
+            new Builder<Maker>().build(),
+            Builds.made<Fancy>(),
+            Builds.sized<Fancy>(),
+            Builds.made<Plain>(),
+            Builds.sized<Plain>(),
+        ];
 }

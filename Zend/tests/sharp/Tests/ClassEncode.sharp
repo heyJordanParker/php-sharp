@@ -9,7 +9,9 @@ import Sharp.IO.Console;
 // flags writes what Json.encode writes.
 public class ClassEncode
 {
-    public ClassEncode(private Console console) { }
+    public ClassEncode(
+        private Console console,
+    ) {}
 
     public void main()
     {

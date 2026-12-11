@@ -7,7 +7,9 @@ import TypeTests.TypeTests as Tested;
 // union. The tests run 100 rounds, so the engine's optimized code gives the same results as the first round.
 public class TypeTests
 {
-    public TypeTests(private Console console) { }
+    public TypeTests(
+        private Console console,
+    ) {}
 
     public void main()
     {

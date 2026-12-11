@@ -4,7 +4,8 @@ import Lib.Sleeper;
 
 public class Journal<TEntry : DatabaseEntity> : Sleeper
 {
-    public Journal(public List<TEntry> entries { get; }, public int pages { get; })
-    {
-    }
+    public Journal(
+        public List<TEntry> entries { get; },
+        public int pages { get; },
+    ) {}
 }

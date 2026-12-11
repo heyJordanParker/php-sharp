@@ -7,9 +7,15 @@ import Illuminate.Support.Arr;
 // a method whose result is a function type, for `Method.createDelegate`.
 public class Order
 {
-    public Order(protected Database database, protected Mailer mailer) { }
+    public Order(
+        protected Database database,
+        protected Mailer mailer,
+    ) {}
 
-    public int total { get; set => field = value; } = 4;
+    public int total {
+        get;
+        set => field = value;
+    } = 4;
 
     public int doubled => this.total * 2;
 

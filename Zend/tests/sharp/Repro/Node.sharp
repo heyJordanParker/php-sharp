@@ -3,6 +3,4 @@ namespace Repro;
 import Sharp.Tag;
 
 [Tag("@type")]
-public abstract class Node
-{
-}
+public abstract class Node {}

@@ -18,12 +18,18 @@ internal final class Forms
 
     internal bool shown()
     {
-        return (match (this.counted()) { null or 0 => false, default => true }) && true;
+        return (match (this.counted()) {
+            null or 0 => false,
+            default => true,
+        }) && true;
     }
 
     internal bool hidden()
     {
-        return (match (this.counted()) { null or 0 => true, default => false });
+        return (match (this.counted()) {
+            null or 0 => true,
+            default => false,
+        });
     }
 
     internal int computed(bool wide, int count)

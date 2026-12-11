@@ -11,7 +11,8 @@ internal final class Badge
     } = 'guest';
 
     private int level {
-        get; set {
+        get;
+        set {
             field = value < 1 ? 1 : value;
         }
     } = 1;

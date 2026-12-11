@@ -5,7 +5,10 @@ import Lib.Probe;
 
 public class Subscriber : Model
 {
-    protected override List<string> hidden { get => field; set; } = ["password"];
+    protected override List<string> hidden {
+        get => field;
+        set;
+    } = ["password"];
 
     public string hiddenText() => Probe.join(",", this.hidden);
 }

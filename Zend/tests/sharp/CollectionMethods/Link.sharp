@@ -4,9 +4,9 @@ import Countable;
 
 public class Link
 {
-    public Link(public int value { get; })
-    {
-    }
+    public Link(
+        public int value { get; },
+    ) {}
 
     public Link plus(int step)
     {

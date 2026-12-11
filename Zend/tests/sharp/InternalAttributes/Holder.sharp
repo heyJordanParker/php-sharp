@@ -2,5 +2,8 @@ namespace InternalAttributes;
 
 internal class Holder
 {
-    public Holder([Marker] private string first) { }
+    public Holder(
+        [Marker]
+        private string first,
+    ) {}
 }

@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // one it holds, and a loop over it reads a Map's entries.
 public class IterableKeepsIdentity
 {
-    public IterableKeepsIdentity(private Console console) { }
+    public IterableKeepsIdentity(
+        private Console console,
+    ) {}
 
     public void main()
     {

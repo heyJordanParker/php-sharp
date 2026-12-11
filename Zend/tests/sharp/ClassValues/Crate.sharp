@@ -2,5 +2,5 @@ namespace Classes;
 
 public class Crate<TItem>
 {
-    public required Crate() { }
+    public required Crate() {}
 }

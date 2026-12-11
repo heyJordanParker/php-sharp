@@ -2,7 +2,7 @@ namespace Intersections;
 
 public class Parcel : Shippable, Billable
 {
-    public Parcel() { }
+    public Parcel() {}
 
     public int weight() => 2;
 

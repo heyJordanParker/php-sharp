@@ -2,7 +2,10 @@ namespace Billing;
 
 public class Money
 {
-    public static int equalityRuns { get; private set; } = 0;
+    public static int equalityRuns {
+        get;
+        private set;
+    } = 0;
 
     public int cents { get; }
     public string currency { get; }
@@ -21,7 +24,8 @@ public class Money
 
     public int hash() => this.cents;
 
-    public static int operator <=>(Money a, Money b) => a.currency == b.currency ? a.cents <=> b.cents : a.currency <=> b.currency;
+    public static int operator <=>(Money a, Money b) =>
+        a.currency == b.currency ? a.cents <=> b.cents : a.currency <=> b.currency;
 
     public static Money operator +(Money a, Money b) => new Money(a.cents + b.cents, a.currency);
 

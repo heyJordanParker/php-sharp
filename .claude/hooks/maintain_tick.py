@@ -81,6 +81,13 @@ def mods_off(session):
             f"him to restart.\n\n")
 
 
+def issue_names(run: str) -> bool:
+    """Whether an issue, open or closed, names release run `run` in its text, as a `blocking` issue's repro does."""
+    found = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all", "--search",
+                            run, "--json", "number", "--jq", "length"], capture_output=True, text=True, timeout=60)
+    return found.returncode != 0 or found.stdout.strip() not in ("", "0")
+
+
 def free_gb():
     """The free space Finder shows the language owner, purgeable space included, in decimal GB."""
     script = 'tell application "Finder" to get free space of startup disk'
@@ -1057,10 +1064,12 @@ def main():
                                 capture_output=True, text=True, timeout=60).stdout.split()
         # A failed release run blocks with no draft too: on 12-09 the 22:24Z run failed on HTTP 403 before it made one,
         # v0.13.249 never shipped, and no entry was opened (retro 23:2xZ, finding 5).
-        if failed and failed[0] not in open(STATE, encoding="utf-8").read():
+        # A run named only in state.md left the release blocked with no issue: on 12-11 release runs failed on Sigstore
+        # from 08:07Z, and #2364 was filed at 11:35Z (retro 14:52Z, finding 3). So the run's id must be in an issue.
+        if failed and not issue_names(failed[0]):
             held = (f"RELEASE BLOCKED: release run {failed[0]} failed" + (f", {', '.join(drafts)} drafts behind it" if drafts
-                    else "") + ": read its failed step, give its fix to the lane whose commit caused it, first in that "
-                    "lane's batch, and name the run in that lane's line in state.md.\n" + held)
+                    else "") + ": read its failed step, file a `blocking` issue whose body names the run's id, and give "
+                    "its fix to the lane whose commit caused it, first in that lane's batch.\n" + held)
         # The hook holds a turn on the loop's own cadence, once each 30 minutes, as the tick does: on 12-11 it held every turn
         # end, about 50 in an hour, each with the same list while every item waited on one pull request's CI, and each held
         # turn filled the context with nothing. The block it gives still names every open item.

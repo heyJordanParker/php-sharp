@@ -4,5 +4,5 @@ import LogicException;
 
 public class Ungraded : LogicException
 {
-    public Ungraded(string reason) : super(reason) { }
+    public Ungraded(string reason) : super(reason) {}
 }

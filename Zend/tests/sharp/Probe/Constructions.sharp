@@ -18,9 +18,9 @@ public static class Constructions
     public static string createPure() => Constructions.create(Constructions.pure());
 
     public static string parseOrder() => match (typeof(Order).parse(["id": "a"])) {
-        Result.Ok(Order order) => `Ok ${order.id}`,
-        Result.Err(ParseError error) => `Err ${error.message}`,
-    };
+            Result.Ok(Order order) => `Ok ${order.id}`,
+            Result.Err(ParseError error) => `Err ${error.message}`,
+        };
 
     public static string createOrder() => `built ${typeof(Order).createInstance(["a"]).id}`;
 
@@ -29,9 +29,9 @@ public static class Constructions
     private static Class<Object> pure() => typeof(PureConnection);
 
     private static string read(Result<Object, ParseError> result) => match (result) {
-        Result.Ok(Object built) => "Ok",
-        Result.Err(ParseError error) => `Err ${error.message}`,
-    };
+            Result.Ok(Object built) => "Ok",
+            Result.Err(ParseError error) => `Err ${error.message}`,
+        };
 
     private static string create(Class<Object> kind)
     {

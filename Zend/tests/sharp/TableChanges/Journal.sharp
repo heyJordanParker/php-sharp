@@ -5,20 +5,16 @@ namespace TableChanges;
 public class Journal
 {
     public int writes { get; set; } = 0;
-    public Map<string, int> stock
-    {
+    public Map<string, int> stock {
         get => field;
-        set
-        {
+        set {
             this.writes = this.writes + 1;
             field = value;
         }
     } = [:];
-    public Set<string> tags
-    {
+    public Set<string> tags {
         get => field;
-        set
-        {
+        set {
             this.writes = this.writes + 1;
             field = value;
         }

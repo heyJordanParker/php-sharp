@@ -113,7 +113,7 @@ array(6) {
   [5]=>
   string(9) "vip,5,tea"
 }
-OutOfRangeException: `first` finds an element the predicate matches, and none does. in Tagged.sharp on line 45
+OutOfRangeException: `first` finds an element the predicate matches, and none does. in Tagged.sharp on line 65
 array(7) {
   [0]=>
   bool(true)
@@ -166,7 +166,7 @@ array(7) {
   [6]=>
   bool(true)
 }
-TypeError: Demo\Tagged::strings(): Argument #1 ($tags) must be of type Set<string>, array given: [0] expected string, got float 1.5, called in %s on line %d in Tagged.sharp on line 19
+TypeError: Demo\Tagged::strings(): Argument #1 ($tags) must be of type Set<string>, array given: [0] expected string, got float 1.5, called in %s on line %d in Tagged.sharp on line 29
 array(2) {
   [0]=>
   int(3)

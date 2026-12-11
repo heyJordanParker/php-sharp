@@ -8,9 +8,9 @@ public static class PlainParents
     public static string createChild() => typeof(Child).createInstance([]).toHtml();
 
     public static string parseChild() => match (typeof(Child).parse([:])) {
-        Result.Ok(Child child) => `Ok ${child.toHtml()}`,
-        Result.Err(ParseError error) => `Err ${error.message}`,
-    };
+            Result.Ok(Child child) => `Ok ${child.toHtml()}`,
+            Result.Err(ParseError error) => `Err ${error.message}`,
+        };
 
     public static string createWithheld()
     {

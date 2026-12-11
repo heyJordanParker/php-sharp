@@ -183,9 +183,7 @@ pub fn print_class_like_body<'arena>(
                     | ClassLikeMember::Indexer(_)
                     | ClassLikeMember::Law(_)
                     | ClassLikeMember::NamedConstructor(_)
-                    | ClassLikeMember::Extension(_) => {
-                        unreachable!("`mago format` skips PHP# files, the only ones with it")
-                    }
+                    | ClassLikeMember::Extension(_) => ClassLikeMemberKind::Method,
                 };
 
                 if formatted_count != 0

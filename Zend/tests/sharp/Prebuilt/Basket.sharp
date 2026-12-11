@@ -18,7 +18,10 @@ public class Basket
 
     public string counted() => Json.encode(this.counts);
 
-    public void heard(Placed e) on Placed { Basket.log.add(`heard ${e.sku}`); }
+    public void heard(Placed e) on Placed
+    {
+        Basket.log.add(`heard ${e.sku}`);
+    }
 
     public static Listening watch() => Events.on<Placed>(e => Basket.log.add(`watched ${e.count}`));
 }

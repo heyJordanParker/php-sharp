@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // A PHP# class calls every method of Sharp.Text.Html, none of which can fail.
 public class LibraryHtml
 {
-    public LibraryHtml(private Console console) { }
+    public LibraryHtml(
+        private Console console,
+    ) {}
 
     public void main()
     {

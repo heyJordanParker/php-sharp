@@ -9,7 +9,9 @@ public class Inbox
     private Any first = "none";
     private Map<string, Any?> saved = [:];
 
-    public Inbox(private Map<string, Any?> settings) { }
+    public Inbox(
+        private Map<string, Any?> settings,
+    ) {}
 
     public Any? read(string key) => Arr.get(this.settings, key);
 

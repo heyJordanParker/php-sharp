@@ -5,9 +5,10 @@ import Lib.Probe;
 
 public class Withholder : Model
 {
-    protected override List<string> hidden
-    {
-        get { return field; }
+    protected override List<string> hidden {
+        get {
+            return field;
+        }
         set;
     } = ["token"];
 

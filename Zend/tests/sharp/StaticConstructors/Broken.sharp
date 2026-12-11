@@ -12,7 +12,7 @@ public class Broken : Base
         throw new RuntimeException("broken");
     }
 
-    public Broken() : super() { }
+    public Broken() : super() {}
 
     public static int inherited() => Broken.baseCount;
 }

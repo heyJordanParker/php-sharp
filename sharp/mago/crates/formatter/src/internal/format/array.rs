@@ -301,7 +301,7 @@ fn inline_single_element<'arena>(
             Some(Document::Group(Group::new(vec_in![f.arena;
                 key,
                 Document::space(),
-                Document::String(b"=>"),
+                Document::String(f.token(element.double_arrow, b"=>")),
                 Document::space(),
                 value,
             ])))

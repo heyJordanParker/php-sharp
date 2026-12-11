@@ -2,8 +2,9 @@ namespace Demo;
 
 public class Gate
 {
-    public Gate(public Tenant tenant { get; })
-    {
+    public Gate(
+        public Tenant tenant { get; },
+    ) {
         if (!tenant.active) {
             throw new InactiveTenant(tenant);
         }
