@@ -187,6 +187,8 @@ jobs:
             # held only #1114, which has none, and its Mac build held the next batch's MAC_TESTS 32.4 minutes (#1125).
             # The batch above may have left HEAD on its merges, and sharp/bin/check --release reads HEAD's version
             # and pull requests. A tip with no version releases nothing, as sharp/bin/check explains.
+            # The run's checkout fetched master once, when it started, so a tip that landed since is fetched first.
+            git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master"
             git checkout --quiet --detach "$master"
             found=$(sharp/bin/check --release --since "$commit")
             if [[ -z $(sed -n 's/^version=//p' <<< "$found") ]]; then
