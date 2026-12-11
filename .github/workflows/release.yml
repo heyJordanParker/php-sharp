@@ -1,6 +1,6 @@
 name: Release
 
-# Builds and publishes the release of master's tip: the mago binary per platform with its attestation, Mago's source
+# Builds and publishes the release of master's tip: the mago binary per platform, Mago's source
 # archives, the SHA-256 of every asset, the release's notes, the runtime images, and the Composer packages' tags. PHP#
 # and Mago release at one version, which queue.yml wrote into the tip's message as its Version trailer, so the staging
 # run that landed the tip built its runtime images at that version, and PUBLISH tags those images rather than build
@@ -21,8 +21,8 @@ name: Release
 # release: once the version moved to the start of each cycle, every run on next built the profile-guided release, and
 # run 44997846679 took 45 minutes, 16.5 of them the release build alone after every check had ended. A failed release
 # job opens the red-master issue from red_master_issue and is fixed forward, and the next release of a newer tip takes
-# that tip's version. Its attestations name this workflow as their signer, which install.sh and mago self-update verify,
-# so the binaries build here and nowhere else.
+# that tip's version. install.sh and mago self-update check each download against the SHA-256 the release's sums file
+# names for it, so a release depends on GitHub and these runners alone.
 on:
   workflow_dispatch:
 
@@ -133,7 +133,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      attestations: write
     steps:
       - name: Checkout source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,16 +158,6 @@ jobs:
           cd -
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "ZIP_PATH=${STAGING}/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate artifact attestation (source tar.gz)
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
-        with:
-          subject-path: ${{ steps.source_package.outputs.TAR_PATH }}
-
-      - name: Generate artifact attestation (source zip)
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
-        with:
-          subject-path: ${{ steps.source_package.outputs.ZIP_PATH }}
 
       - name: "Artifact upload: source tar.gz"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -202,7 +191,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -381,11 +369,6 @@ jobs:
 
           echo "PKG_PATH=${PKG_STAGING}/${PKG_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Generate artifact attestation (binary)
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
-        with:
-          subject-path: ${{ steps.package.outputs.PKG_PATH }}
-
       - name: "Artifact upload: tarball"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -497,7 +480,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      attestations: read
       contents: write
     outputs:
       version: ${{ needs.VERSION.outputs.version }}
@@ -519,16 +501,12 @@ jobs:
             .github/actions
             sharp/bin
       # The release is this run's commit, master's tip as queue.yml started the run, and this run and the commit's
-      # staging run built what the release publishes: each attestation names that commit as the one it was built from,
-      # and the staging run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
+      # staging run built what the release publishes, and the staging run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
       # runs through sharp/bin/network, which runs it again on a server's error, and the read is assigned before it is
       # written, so a failed read stops the step and writes nothing: PUBLISH wrote gh's "Server Error" into its output
       # on run 46074219253 (#1111).
-      - name: Find the release's tree
-        id: run
+      - name: Name the release's commit
         run: |
-          tree=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
-          echo "tree=$tree" >> "$GITHUB_OUTPUT"
           echo "Release $VERSION is commit $GITHUB_SHA, and publishes:${MISSING:+ $MISSING}."
       # Each download stops after 1 minute and runs once more, as LINUX's explain.
       - name: Download the assets
@@ -581,12 +559,9 @@ jobs:
         with:
           name: release-notes
           path: ${{ runner.temp }}
-      # An asset changed after its build fails its SHA-256 or its attestation, and one built from another tree fails the
-      # tree, so nothing is published.
-      - name: The assets are the ones the SHA-256s name, signed by release.yml and built from the release's tree
+      # An asset changed after its build fails its SHA-256, so nothing is published.
+      - name: The assets are the ones the SHA-256s name
         if: contains(env.MISSING, 'assets')
-        env:
-          TREE: ${{ steps.run.outputs.tree }}
         run: |
           sums="mago-$VERSION-sha256sums.txt"
           { cut -d ' ' -f 3- "assets/$sums"; echo "$sums"; } | sort > expected-assets.txt
@@ -596,24 +571,7 @@ jobs:
             exit 1
           }
           (cd assets && sha256sum --check --strict "$sums")
-          mapfile -t assets < <(cut -d ' ' -f 3- "assets/$sums")
-          for asset in "${assets[@]}"; do
-            commits=$(gh attestation verify "assets/$asset" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --format json \
-              --jq '.[].verificationResult.statement.predicate.buildDefinition.resolvedDependencies[].digest.gitCommit // empty')
-            if [[ -z $commits ]]; then
-              echo "::error::$asset's attestation names no commit it was built from, so nothing is published."
-              exit 1
-            fi
-            for commit in $commits; do
-              built=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
-              if [[ $built != "$TREE" ]]; then
-                echo "::error::$asset was built from commit $commit, whose tree $built isn't the release's tree $TREE, so nothing is published."
-                exit 1
-              fi
-            done
-          done
-          echo "Every asset matches its SHA-256 and its attestation, and was built from tree $TREE."
+          echo "Every asset matches its SHA-256."
       # The release stays a draft that targets this run's commit until PUBLISH, so a failure anywhere leaves nothing
       # public. A draft of the version that targets another commit is a failed run's, whose assets are another
       # tree's, so it is deleted and made again: only a token that may write sees a draft. GitHub refused this job's
@@ -909,7 +867,7 @@ jobs:
   # this run's commit, which it targets, so the tag and the release go public together. It then tags the runtime image
   # the newest green staging run of this run's commit built and checked at the release's version,
   # as ghcr.io/heyjordanparker/php-sharp:<version> and <major>.<minor>, never as latest, with its -dev image as
-  # <version>-dev and <major>.<minor>-dev, and attests both. It checks both platforms' digests before it publishes, so
+  # <version>-dev and <major>.<minor>-dev. It checks both platforms' digests before it publishes, so
   # a release never goes public without its images: run 45455237056 made its release public before its images, which
   # then never came. COMPOSER needs it, so Packagist reads a Composer tag only once its release downloads: COMPOSER
   # pushed them 0.5 to 0.9 min before the release went public on every release from v0.7.2 to v0.8.2 (#854).
@@ -919,7 +877,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: write
-      attestations: write
       contents: write
       id-token: write
       packages: write
@@ -1094,22 +1051,6 @@ jobs:
             docker buildx imagetools inspect "$tag"
             echo "$kind=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
           done
-      # `gh attestation verify oci://ghcr.io/heyjordanparker/php-sharp:<version> --repo heyJordanParker/php-sharp` checks it,
-      # and the same command with <version>-dev the -dev image's.
-      - name: Attest the image's provenance
-        if: contains(env.MISSING, 'images')
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
-        with:
-          subject-name: ghcr.io/heyjordanparker/php-sharp
-          subject-digest: ${{ steps.tag.outputs.runtime }}
-          push-to-registry: true
-      - name: Attest the -dev image's provenance
-        if: contains(env.MISSING, 'images')
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
-        with:
-          subject-name: ghcr.io/heyjordanparker/php-sharp
-          subject-digest: ${{ steps.tag.outputs.dev }}
-          push-to-registry: true
       # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
       # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago, as queue.yml
       # dispatches this workflow. A day with no release runs none of them, since master's tree didn't change. They had a

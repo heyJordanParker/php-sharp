@@ -34,9 +34,9 @@ La même syntaxe fonctionne avec `wget`.
 
 ### Vérifier le téléchargement
 
-Si la [GitHub CLI](https://cli.github.com/) est dans votre PATH, le script vérifie l'archive contre l'attestation de build GitHub de Mago avant de la décompresser. Aucun drapeau requis. Si `gh` est absent ou trop ancien, le script vérifie plutôt l'archive contre le SHA-256 du fichier `mago-<version>-sha256sums.txt` de la release, et indique que la provenance complète demande `gh` : une somme de contrôle publiée à côté de l'archive détecte un téléchargement corrompu, pas une release remplacée.
+Le script vérifie l'archive contre le SHA-256 du fichier `mago-<version>-sha256sums.txt` de la release avant de la décompresser. Aucun drapeau requis, et pas de `gh`.
 
-Pour rendre la vérification obligatoire, passez `--always-verify`. Le script s'interrompt avant de toucher votre PATH si `gh` est indisponible, trop ancien ou si l'attestation ne correspond pas.
+Pour faire de cette vérification une exigence énoncée de votre script, passez `--always-verify`. Le script s'interrompt avant de toucher votre PATH si ni `sha256sum` ni `shasum` n'est installé, ou si le SHA-256 ne correspond pas.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/heyJordanParker/php-sharp/master/sharp/mago/scripts/install.sh | bash -s -- --always-verify
@@ -59,18 +59,16 @@ VERSION=1.2.3
 TARGET=x86_64-unknown-linux-gnu  # adjust for your platform
 ASSET=mago-${VERSION}-${TARGET}.tar.gz
 
-gh release download "v$VERSION" --repo heyJordanParker/php-sharp --pattern "$ASSET"
-gh attestation verify "$ASSET" \
-  --repo heyJordanParker/php-sharp \
-  --signer-workflow heyJordanParker/php-sharp/.github/workflows/release.yml
+gh release download "v$VERSION" --repo heyJordanParker/php-sharp --pattern "$ASSET" --pattern "mago-${VERSION}-sha256sums.txt"
+grep " $ASSET\$" "mago-${VERSION}-sha256sums.txt" | sha256sum --check
 
 tar -xzf "$ASSET"
 sudo mv "mago-${VERSION}-${TARGET}/mago" /usr/local/bin/
 ```
 
-Une vérification réussie affiche `Verification succeeded!` et l'exécution de workflow qui a produit l'archive.
+Une vérification réussie affiche le nom de l'archive et `OK`.
 
-L'attestation est liée à l'archive, pas au binaire extrait. Si vous n'avez gardé que le binaire, vous ne pouvez pas le vérifier directement. Re-téléchargez l'archive, vérifiez-la, et comparez le `sha256sum` du binaire interne à celui déjà sur votre système.
+Le SHA-256 est celui de l'archive, pas du binaire extrait. Si vous n'avez gardé que le binaire, vous ne pouvez pas le vérifier directement. Re-téléchargez l'archive, vérifiez-la, et comparez le `sha256sum` du binaire interne à celui déjà sur votre système.
 
 ## Gestionnaires de paquets
 
@@ -94,29 +92,17 @@ Si la limite de taux anonyme de GitHub bloque le premier téléchargement (fréq
 
 ## Vérification des releases en détail
 
-Chaque archive de release (tarball par plateforme, tarball source et zip source) est signée au moment du build via [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance). La signature est une attestation [in-toto](https://in-toto.io/) stockée sur GitHub et liée à l'exécution de workflow qui a produit l'artefact, donc un téléchargement vérifié est prouvablement octet-identique à ce qui est sorti du pipeline de release de Mago.
+Chaque release publie `mago-<version>-sha256sums.txt`, le SHA-256 de chaque archive construite par la release (tarball par plateforme, tarball source et zip source). Le run de la release vérifie chaque archive contre ce fichier avant de publier, et le script d'installation et `mago self-update` vérifient l'archive qu'ils téléchargent contre lui avant d'extraire quoi que ce soit.
 
-Le script shell choisit l'un de trois modes selon les drapeaux que vous passez.
+Le script shell choisit l'un de deux modes selon les drapeaux que vous passez.
 
 | Mode | Drapeau | Comportement |
 | :--- | :--- | :--- |
-| `auto` | aucun | Vérifie l'attestation si `gh` est disponible ; sinon vérifie la somme de contrôle SHA-256 de la release. |
-| `always` | `--always-verify` | La vérification est obligatoire. Un `gh` manquant ou trop ancien, ou une correspondance échouée, interrompt l'installation. |
-| `never` | `--no-verify` | Saute la vérification même quand `gh` est disponible. |
-
-Quand la vérification s'exécute, le script lance :
-
-```sh
-gh attestation verify <archive> \
-  --repo heyJordanParker/php-sharp \
-  --signer-workflow heyJordanParker/php-sharp/.github/workflows/release.yml
-```
-
-L'épinglage `--signer-workflow` est important. Il lie l'attestation au fichier exact du workflow de release. Un jeton GitHub Actions compromis qui pourrait déclencher un workflow différent dans le même dépôt échouerait quand même à la vérification.
+| `auto` | aucun | Vérifie la somme de contrôle SHA-256 de la release. |
+| `always` | `--always-verify` | La même vérification, énoncée comme exigence : l'absence de `sha256sum` et de `shasum`, ou une correspondance échouée, interrompt l'installation. |
+| `never` | `--no-verify` | Saute la vérification. |
 
 Si la vérification échoue, le script copie l'archive non vérifiée dans votre répertoire de travail courant sous `<file>.unverified.tar.gz` (afin qu'elle survive au nettoyage du répertoire temp et que vous puissiez l'inspecter), affiche une erreur en rouge et quitte avant l'extraction. Rien n'atteint votre PATH.
-
-L'appel de vérification lit depuis l'API publique des attestations, donc aucun `gh auth` n'est requis. Vous avez seulement besoin d'un `gh` récent qui inclut la sous-commande `gh attestation`.
 
 ### Épingler le script d'installation
 
