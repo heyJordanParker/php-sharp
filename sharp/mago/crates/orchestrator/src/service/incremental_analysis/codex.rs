@@ -4,12 +4,16 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use mago_analyzer::effects::Body;
 use mago_analyzer::effects::EffectSummary;
+use mago_analyzer::effects::LibrarySummaries;
+use mago_analyzer::effects::overridden_bodies;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_objects::ObjectId;
 use mago_sharp_bridge::InlineForm;
+use mago_sharp_bridge::LibraryForms;
 use mago_sharp_lean::Translation;
 use mago_word::Word;
 
@@ -23,8 +27,12 @@ pub const LIBRARY_CODEX: &str = "library.codex";
 /// from, which no release holds.
 const MAGIC: &[u8; 8] = b"SHARPCDX";
 
-/// The codex's first section: the scan, the effect summaries and the inline forms, which every analysis reads.
-type Sections = (CodebaseMetadata, Vec<EffectSummary>, Vec<(Vec<u8>, InlineForm)>);
+type Tables = (Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>);
+
+/// The codex's first section, which every analysis reads whole: the scan, the offset of each effect summary by its body
+/// and of each inline form by its name in the entries that follow, the library bodies that override each body, and how
+/// many bytes the entries take.
+type Head = (CodebaseMetadata, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>, u64);
 
 /// The standard library as one release compiled it.
 ///
@@ -33,16 +41,29 @@ type Sections = (CodebaseMetadata, Vec<EffectSummary>, Vec<(Vec<u8>, InlineForm)
 /// each of its files with every declaration a project's law may reach, which a project's laws take as Lean's compiled
 /// modules are imported by what a downstream file uses.
 ///
-/// The translations are a second section of its bytes, which [`Self::translations`] decodes when a law check first asks
-/// for them, as a crate's metadata decodes a value when it is first read.
+/// The effect summaries and the inline forms are each encoded alone, in a section of entries after the scan, and
+/// [`Self::summary`] and [`Self::form`] decode one when it is first read, as a crate's metadata decodes a value when it
+/// is first read. An analysis pays for the library bodies a project reaches, and no more.
+///
+/// The translations are a last section of its bytes, which [`Self::translations`] decodes when a law check first asks
+/// for them.
 #[derive(Debug)]
 pub struct LibraryCodex {
     pub(crate) metadata: CodebaseMetadata,
-    pub(crate) effect_summaries: Vec<EffectSummary>,
     /// The ID of the blob of the effect summaries, which every edit's effects name starts from, so no edit encodes and
     /// hashes the whole library's summaries again.
     pub(crate) summaries: ObjectId,
-    pub(crate) forms: Vec<(Vec<u8>, InlineForm)>,
+    /// The encoded effect summaries and inline forms, each at the offset its table names.
+    entries: Vec<u8>,
+    summary_table: Vec<(Body, u32)>,
+    summary_index: HashMap<Body, usize>,
+    summary_cells: Vec<OnceLock<EffectSummary>>,
+    form_table: Vec<(Vec<u8>, u32)>,
+    form_index: HashMap<Vec<u8>, usize>,
+    form_cells: Vec<OnceLock<InlineForm>>,
+    /// Each body with the library bodies that override it, in the order the library's summaries name them.
+    overriders: Vec<(Body, Vec<Body>)>,
+    overrider_index: HashMap<Body, usize>,
     /// The translations' section as the release wrote it, until [`Self::translations`] decodes it.
     stored: Vec<u8>,
     /// Where [`Self::relocate`] moved each file the translations name, which [`Self::translations`] applies as it
@@ -68,6 +89,10 @@ impl Default for LibraryCodex {
 
 impl LibraryCodex {
     /// A codex of the library a release compiled, with the `translations` it made.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a summary or a form does not encode, which no field of either can make.
     #[must_use]
     pub fn new(
         metadata: CodebaseMetadata,
@@ -75,15 +100,74 @@ impl LibraryCodex {
         forms: Vec<(Vec<u8>, InlineForm)>,
         translations: Vec<Arc<Translation>>,
     ) -> Self {
+        let mut entries = Vec::new();
+        let summary_table: Vec<(Body, u32)> =
+            effect_summaries.iter().map(|summary| (summary.body(), append(&mut entries, summary))).collect();
+        let form_table: Vec<(Vec<u8>, u32)> =
+            forms.iter().map(|(name, form)| (name.clone(), append(&mut entries, form))).collect();
+        let mut overriders: Vec<(Body, Vec<Body>)> = Vec::new();
+        let mut position: HashMap<Body, usize> = HashMap::default();
+        for summary in &effect_summaries {
+            for overridden in overridden_bodies(&metadata, summary.body()) {
+                let at = *position.entry(overridden).or_insert_with(|| {
+                    overriders.push((overridden, Vec::new()));
+                    overriders.len() - 1
+                });
+                overriders[at].1.push(summary.body());
+            }
+        }
+
+        Self::assembled(
+            metadata,
+            ObjectId::of_blob(&summaries_blob(&effect_summaries)),
+            entries,
+            (summary_table, form_table, overriders),
+            Vec::new(),
+            OnceLock::from(translations),
+        )
+    }
+
+    /// The codex of the parts a release wrote or `decode` read, with the entries not decoded yet.
+    fn assembled(
+        metadata: CodebaseMetadata,
+        summaries: ObjectId,
+        entries: Vec<u8>,
+        (summary_table, form_table, overriders): Tables,
+        stored: Vec<u8>,
+        translations: OnceLock<Vec<Arc<Translation>>>,
+    ) -> Self {
         Self {
             metadata,
-            summaries: ObjectId::of_blob(&summaries_blob(&effect_summaries)),
-            effect_summaries,
-            forms,
-            stored: Vec::new(),
+            summaries,
+            summary_index: summary_table.iter().enumerate().map(|(slot, (body, _))| (*body, slot)).collect(),
+            summary_cells: summary_table.iter().map(|_| OnceLock::new()).collect(),
+            form_index: form_table.iter().enumerate().map(|(slot, (name, _))| (name.clone(), slot)).collect(),
+            form_cells: form_table.iter().map(|_| OnceLock::new()).collect(),
+            overrider_index: overriders.iter().enumerate().map(|(slot, (body, _))| (*body, slot)).collect(),
+            summary_table,
+            form_table,
+            overriders,
+            entries,
+            stored,
             moved: HashMap::default(),
-            translations: OnceLock::from(translations),
+            translations,
         }
+    }
+
+    /// The entry at `offset` of the entries, decoded.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the bytes at `offset` are no `T`, which only a codex damaged inside its entries can hold.
+    fn entry<T>(&self, offset: u32) -> T
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        self.entries
+            .get(offset as usize..)
+            .and_then(|bytes| bincode::serde::decode_from_slice::<T, _>(bytes, bincode::config::standard()).ok())
+            .unwrap_or_else(|| panic!("The library's codex holds a damaged entry at {offset}."))
+            .0
     }
 
     /// Each class-like of the library, by its PHP name, with the file the release named as its declaring file.
@@ -96,6 +180,24 @@ impl LibraryCodex {
     /// folder. [`Self::translations`] applies it as it decodes them.
     pub fn relocate(&mut self, moved: HashMap<FileId, (FileId, Vec<u8>)>) {
         self.moved = moved;
+    }
+
+    /// The effect summary of the library body `body`, decoded on the first call that asks for it.
+    #[must_use]
+    pub fn summary(&self, body: &Body) -> Option<&EffectSummary> {
+        let slot = *self.summary_index.get(body)?;
+
+        Some(self.summary_cells[slot].get_or_init(|| self.entry(self.summary_table[slot].1)))
+    }
+
+    /// The inline form named `name`, as the lowering names a method, decoded on the first call that asks for it.
+    #[must_use]
+    pub fn form(&self, name: &[u8]) -> Option<&InlineForm> {
+        Some(self.form_at(*self.form_index.get(name)?))
+    }
+
+    fn form_at(&self, slot: usize) -> &InlineForm {
+        self.form_cells[slot].get_or_init(|| self.entry(self.form_table[slot].1))
     }
 
     /// The Lean translation of each library file, decoded and relocated on the first call, and the same ones on each
@@ -134,11 +236,12 @@ impl LibraryCodex {
         let encoded = |error| OrchestratorError::General(format!("The library's codex does not encode: {error}."));
         bytes.extend(
             bincode::serde::encode_to_vec(
-                (&self.metadata, &self.effect_summaries, &self.forms),
+                (&self.metadata, &self.summary_table, &self.form_table, &self.overriders, self.entries.len() as u64),
                 bincode::config::standard(),
             )
             .map_err(encoded)?,
         );
+        bytes.extend(&self.entries);
         match self.translations.get() {
             Some(translations) => {
                 bytes
@@ -167,22 +270,61 @@ impl LibraryCodex {
         let (sources, rest) = rest.split_first_chunk::<16>().ok_or(CodexError::Unreadable)?;
         let (summaries, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
-        let ((metadata, effect_summaries, forms), read) =
-            bincode::serde::decode_from_slice::<Sections, _>(rest, bincode::config::standard())
+        let ((metadata, summary_table, form_table, overriders, entries_size), read) =
+            bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard())
                 .map_err(|_| CodexError::Unreadable)?;
-        let stored = rest.get(read..).ok_or(CodexError::Unreadable)?.to_vec();
+        let after = rest.get(read..).ok_or(CodexError::Unreadable)?;
+        let entries_size = usize::try_from(entries_size).map_err(|_| CodexError::Unreadable)?;
+        let (entries, stored) = after.split_at_checked(entries_size).ok_or(CodexError::Unreadable)?;
+        let offsets = summary_table.iter().map(|(_, offset)| offset).chain(form_table.iter().map(|(_, offset)| offset));
+        if offsets.into_iter().any(|offset| *offset as usize >= entries.len()) {
+            return Err(CodexError::Unreadable);
+        }
 
         Ok((
-            Self {
+            Self::assembled(
                 metadata,
-                effect_summaries,
-                summaries: ObjectId::from_bytes(*summaries),
-                forms,
-                stored,
-                moved: HashMap::default(),
-                translations: OnceLock::new(),
-            },
+                ObjectId::from_bytes(*summaries),
+                entries.to_vec(),
+                (summary_table, form_table, overriders),
+                stored.to_vec(),
+                OnceLock::new(),
+            ),
             *sources,
         ))
     }
+}
+
+impl LibrarySummaries for LibraryCodex {
+    fn summary(&self, body: &Body) -> Option<&EffectSummary> {
+        Self::summary(self, body)
+    }
+
+    fn overriders(&self, body: &Body) -> &[Body] {
+        self.overrider_index.get(body).map_or(&[], |slot| self.overriders[*slot].1.as_slice())
+    }
+}
+
+impl LibraryForms for LibraryCodex {
+    fn form(&self, name: &[u8]) -> Option<&InlineForm> {
+        Self::form(self, name)
+    }
+
+    fn forms(&self) -> Vec<(&[u8], &InlineForm)> {
+        self.form_table.iter().enumerate().map(|(slot, (name, _))| (name.as_slice(), self.form_at(slot))).collect()
+    }
+}
+
+/// Appends `value`, encoded, to `entries`, and gives the offset it starts at.
+fn append<T>(entries: &mut Vec<u8>, value: &T) -> u32
+where
+    T: serde::Serialize,
+{
+    let offset = u32::try_from(entries.len()).unwrap_or_else(|_| panic!("The library's entries exceed 4 GiB."));
+    entries.extend(
+        bincode::serde::encode_to_vec(value, bincode::config::standard())
+            .unwrap_or_else(|error| panic!("The library's codex does not encode: {error}.")),
+    );
+
+    offset
 }

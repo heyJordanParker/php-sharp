@@ -12,7 +12,7 @@
 #endif
 
 #define SHARP_UNIT_MAGIC "\x53\x48\x41\x52\x50\x43\x00\x00"
-#define SHARP_UNIT_ABI "\x9f\x74\xb9\x0d\x12\xc8\x4d\xb0\xd1\x4c\x24\x73\x79\x7c\x0e\x81"
+#define SHARP_UNIT_ABI "\x37\xb9\x7b\x19\xc5\xd9\x85\xac\x07\xcf\x67\xcc\xca\x3f\xf6\x70"
 
 #define SHARP_KINDS(X) \
   X(ZVAL) \
@@ -318,14 +318,17 @@ typedef struct {
   uint8_t key[16];
   uint8_t source_hash[16];
   uint64_t source_size;
-  uint32_t input_count;
   uint32_t node_count;
   uint32_t children_count;
   // A `SHARP_AST_STMT_LIST`.
   uint32_t root;
   uint32_t texts_size;
-  // The hash of every byte after the header: the inputs, the tree and the texts. The engine refuses a file whose
-  // sections changed after it was written, as a damaged or partly written one.
+  // How many [`sharp_input_path`] entries follow the header.
+  uint32_t input_count;
+  // The size of the texts of those entries' paths, the file's last section.
+  uint32_t input_texts_size;
+  // The hash of every byte after the header. The engine refuses a file whose sections changed after it was
+  // written, as a damaged or partly written one.
   uint8_t sections_hash[16];
   // The hash of the file's declarations, as [`declarations_hash`] gives it, which each file that reads this one
   // records and the engine compares instead of the source's stamp.
@@ -360,7 +363,18 @@ typedef struct {
   uint32_t every_file_count;
 } sharp_generation_header;
 
-// A file whose edit makes the compiled file's source due for a check.
+// A file a compiled file read, which its generation's [`GENERATION_INPUTS`] file stamps.
+typedef struct {
+  // Workspace-relative, with `/` separators, in the file's `input_texts_size` bytes of texts.
+  sharp_str path;
+  // Whether the file read it through its declarations, so its stamp is the input of the generation that names a
+  // `declarations_hash`, or by its stamp, which is the input that names none. Zero or one.
+  uint32_t by_declarations;
+  // Zero.
+  uint32_t reserved;
+} sharp_input_path;
+
+// The stamp of a file the compiled files of a generation read, as the generation's inputs list holds it.
 typedef struct {
   // Workspace-relative, with `/` separators.
   sharp_str path;

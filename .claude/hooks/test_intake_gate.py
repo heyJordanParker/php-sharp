@@ -355,6 +355,30 @@ class ExperimentsSearch(unittest.TestCase):
                 self.assertTrue(refused, newest)
 
 
+class OwnNumbers(unittest.TestCase):
+    def test_a_research_brief_restating_a_builders_number_needs_a_run_of_mine_that_printed_it(self):
+        # 12-11: #2324's part 3 rested on part 2's "14.3 s of imports", which part 3 measured at 0.56 s (retro 00:50Z,
+        # finding 2).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        report = "## Research results, part 2: imports\n\nimports took 14.3 s of 1,060,466 heartbeats"
+        gate["issue_of"] = lambda issue: {"comments": [{"body": report}, {"body": f"{LINE}\n\n## Research brief\n9.9 s"}]}
+        now = f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%S.000}Z"
+        brief = f"{LINE}\n\n## Research brief\n\nPart 2 found 14.3 s of imports on v0.13.307, and 9.9 s in parse."
+        for command, output, refused in (("gh issue view 1 --comments", report, True),
+                                         ("ssh mac-studio 'mago --threads 4 compile'", "imports 14.3 s", False)):
+            gate["session_results"] = lambda event: [{"at": now, "name": "Bash", "input": {"command": command},
+                                                      "output": output}]
+            try:
+                gate["require_own_numbers"]({}, "1", brief)
+                self.assertFalse(refused, command)
+            except gate["Refused"]:
+                self.assertTrue(refused, command)
+                self.assertIn("14.3", gate["REFUSALS"][-1])
+                self.assertNotIn("9.9", gate["REFUSALS"][-1])
+
+
 class Dispatches(unittest.TestCase):
     def context(self, skill: str, args: str) -> str:
         event = {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": skill, "args": args},

@@ -97,7 +97,9 @@ impl Changed {
 /// The roots of a value. A value with no root is fresh: the body made it, so changing it changes nothing given.
 pub(crate) type Roots = BTreeSet<Changed>;
 
-/// A PHP# body: a method by its lowercase class and method names, an accessor by its lowercase class, its
+/// A PHP# body.
+///
+/// It is a method by its lowercase class and method names, an accessor by its lowercase class, its
 /// property's PHP name (`$total`) and `get` or `set`, a lambda by the name its function value's `source` gives it, an
 /// initial value that is not constant, which runs in the constructor, or a static's on the first use of its class's
 /// statics, by its lowercase class and its property's PHP name, a parameter's default that is not constant, which
@@ -105,7 +107,7 @@ pub(crate) type Roots = BTreeSet<Changed>;
 /// module binding's expression, by the name of the lambda it is scanned as, or a class constant's value, by its
 /// lowercase class and its name. No call reaches a binding or a constant: the container runs one, and a read the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Body {
+pub enum Body {
     Method(Word, Word),
     Accessor(Word, Word, Word),
     Lambda(Word),
@@ -640,41 +642,114 @@ impl<'de> serde::Deserialize<'de> for Effects {
     }
 }
 
+impl EffectSummary {
+    /// The body this summary describes.
+    #[must_use]
+    pub fn body(&self) -> Body {
+        self.body
+    }
+}
+
+/// The standard library's effect summaries, which a solve reads only for the bodies a project's bodies reach.
+pub trait LibrarySummaries {
+    /// The summary of the library body `body`, when the library has one.
+    fn summary(&self, body: &Body) -> Option<&EffectSummary>;
+
+    /// Each library body that overrides `body`, as [`overridden_bodies`] names what a body overrides, whose summaries a
+    /// call of `body` may run.
+    fn overriders(&self, body: &Body) -> &[Body];
+}
+
+/// A library of no summaries, for a solve over the summaries of its own files only.
+struct NoLibrary;
+
+impl LibrarySummaries for NoLibrary {
+    fn summary(&self, _: &Body) -> Option<&EffectSummary> {
+        None
+    }
+
+    fn overriders(&self, _: &Body) -> &[Body] {
+        &[]
+    }
+}
+
+/// The bodies `body` overrides, one for each parent class of its class.
+///
+/// A call to a method that can be overridden runs
+/// any override, so it reaches every override's body. A call that leaves out an argument runs the default of the
+/// override it reaches at that place, and a parameter an override adds after the method's own is one every call through
+/// the method leaves out. A constructor overrides none: `new Saved()`, `: super()` and `: this()` each run the one
+/// constructor they name.
+#[must_use]
+pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
+    let (Body::Method(class, method) | Body::Default(class, method, _)) = body else {
+        return Vec::new();
+    };
+    if method.as_bytes() == b"__construct" {
+        return Vec::new();
+    }
+    let place = |parameter: Word| {
+        codebase.get_method(class, method).and_then(|own| own.parameters.iter().position(|own| own.name.0 == parameter))
+    };
+    codebase
+        .get_class_like(class)
+        .into_iter()
+        .flat_map(|class| &class.all_parent_classes)
+        .map(|parent| {
+            let parent = codebase.class_key(*parent);
+            match body {
+                Body::Default(_, _, parameter) => place(parameter)
+                    .and_then(|place| codebase.get_method(parent, method)?.parameters.get(place))
+                    .map_or(Body::Method(parent, method), |at| Body::Default(parent, method, at.name.0)),
+                _ => Body::Method(parent, method),
+            }
+        })
+        .collect()
+}
+
 impl Effects {
     /// Combines `summaries` into what each body does through every call: one solve over the strongly connected
     /// parts of the call graph, callees first, each part iterated until nothing grows.
     #[must_use]
     pub fn solve(codebase: &CodebaseMetadata, summaries: &[&EffectSummary]) -> Effects {
+        Self::solve_reaching(codebase, summaries, &NoLibrary)
+    }
+
+    /// [`Self::solve`] over `summaries` and the summaries of `library` they reach: a library summary joins the solve
+    /// when a body already in it calls the summary's body, or a method it overrides, and the library summaries it
+    /// reaches join in turn. The solve holds the bodies the project reaches, and each one's effects are the ones a
+    /// solve over every library summary gives it.
+    #[must_use]
+    pub fn solve_reaching<'summary>(
+        codebase: &CodebaseMetadata,
+        summaries: &[&'summary EffectSummary],
+        library: &'summary dyn LibrarySummaries,
+    ) -> Effects {
+        let mut reached: Vec<&'summary EffectSummary> = summaries.to_vec();
+        let mut known: HashSet<Body> = summaries.iter().map(|summary| summary.body).collect();
+        let mut next = 0;
+        while let Some(&summary) = reached.get(next) {
+            next += 1;
+            for call in &summary.calls {
+                let callee = library.summary(&call.callee);
+                let overriders = library.overriders(&call.callee).iter().filter_map(|body| library.summary(body));
+                for found in callee.into_iter().chain(overriders) {
+                    if known.insert(found.body) {
+                        reached.push(found);
+                    }
+                }
+            }
+        }
+        let summaries: &[&EffectSummary] = &reached;
+
         let mut index = HashMap::default();
         for (position, summary) in summaries.iter().enumerate() {
             index.entry(summary.body).or_insert(position);
         }
 
-        // A call to a method that can be overridden runs any override, so it reaches every override's body. A call
-        // that leaves out an argument runs the default of the override it reaches at that place, and a parameter an
-        // override adds after the method's own is one every call through the method leaves out. A constructor
-        // overrides none: `new Saved()`, `: super()` and `: this()` each run the one constructor they name.
         let mut overrides: HashMap<Body, Vec<usize>> = HashMap::default();
         for (position, summary) in summaries.iter().enumerate() {
-            let (Body::Method(class, method) | Body::Default(class, method, _)) = summary.body else {
-                continue;
-            };
-            if method.as_bytes() == b"__construct" {
-                continue;
-            }
-            let place = |parameter: Word| {
-                codebase
-                    .get_method(class, method)
-                    .and_then(|own| own.parameters.iter().position(|own| own.name.0 == parameter))
-            };
-            for parent in codebase.get_class_like(class).into_iter().flat_map(|class| &class.all_parent_classes) {
-                let parent = codebase.class_key(*parent);
-                let overridden = match summary.body {
-                    Body::Default(_, _, parameter) => place(parameter)
-                        .and_then(|place| codebase.get_method(parent, method)?.parameters.get(place))
-                        .map_or(Body::Method(parent, method), |at| Body::Default(parent, method, at.name.0)),
-                    _ => Body::Method(parent, method),
-                };
+            for overridden in overridden_bodies(codebase, summary.body) {
                 overrides.entry(overridden).or_default().push(position);
             }
         }
@@ -823,6 +898,11 @@ impl Effects {
                 })
                 .collect(),
         }
+    }
+
+    /// Each body the solve holds: the bodies of the summaries it solved, and the library bodies they reach.
+    pub fn bodies(&self) -> impl Iterator<Item = Body> + '_ {
+        self.bodies.iter().copied()
     }
 
     /// The files whose PHP# bodies a call in each file reaches, an override a call can run included, so an edit of

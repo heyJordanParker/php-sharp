@@ -229,19 +229,41 @@ impl InlineForm {
     }
 }
 
-/// The inline forms a file's lowering may inline, by the name [`key`] gives the method each runs.
+/// The standard library's inline forms, which a lowering reads one at a time, so a form no file inlines is never
+/// decoded.
+pub trait LibraryForms: std::fmt::Debug + Send + Sync {
+    /// The form named `name`, as [`key`] gives a name, when the library has one.
+    fn form(&self, name: &[u8]) -> Option<&InlineForm>;
+
+    /// Every form of the library, each with its name, which decodes the ones nothing read yet.
+    fn forms(&self) -> Vec<(&[u8], &InlineForm)>;
+}
+
+/// The inline forms a file's lowering may inline, by the name [`key`] gives the method each runs: the forms it holds,
+/// then the library's.
 #[derive(Debug, Default)]
-pub struct InlineForms(HashMap<Vec<u8>, InlineForm>);
+pub struct InlineForms {
+    own: HashMap<Vec<u8>, InlineForm>,
+    library: Option<std::sync::Arc<dyn LibraryForms>>,
+}
 
 impl InlineForms {
+    /// These forms, with the forms of `library` read as a lowering asks for them.
+    #[must_use]
+    pub fn with_library(mut self, library: std::sync::Arc<dyn LibraryForms>) -> Self {
+        self.library = Some(library);
+        self
+    }
+
     pub(crate) fn get(&self, name: &[u8]) -> Option<&InlineForm> {
-        self.0.get(name)
+        self.own.get(name).or_else(|| self.library.as_deref()?.form(name))
     }
 
     /// Each form, with the class it runs on and the member it runs, as [`key`] gives them. A member has a form for each
     /// call that leaves out parameters, as [`folded_key`] names it.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8], &InlineForm)> {
-        self.0.iter().filter_map(|(name, form)| {
+        let library = self.library.as_deref().map(LibraryForms::forms).unwrap_or_default();
+        self.own.iter().map(|(name, form)| (name.as_slice(), form)).chain(library).filter_map(|(name, form)| {
             let separator = name.windows(2).position(|pair| pair == b"::")?;
             let member = &name[separator + 2..];
             let member = member.iter().position(|byte| *byte == b'#').map_or(member, |arity| &member[..arity]);
@@ -256,7 +278,7 @@ impl FromIterator<(Vec<u8>, InlineForm)> for InlineForms {
     where
         I: IntoIterator<Item = (Vec<u8>, InlineForm)>,
     {
-        Self(forms.into_iter().collect())
+        Self { own: forms.into_iter().collect(), library: None }
     }
 }
 

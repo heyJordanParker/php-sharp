@@ -56,6 +56,7 @@ use mago_semantics::SEMANTICS_ISSUE_CODE;
 use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::InlineForms;
+use mago_sharp_bridge::LibraryForms;
 use mago_sharp_bridge::Refusal;
 use mago_sharp_bridge::Unit;
 use mago_sharp_bridge::check;
@@ -66,12 +67,14 @@ use mago_sharp_bridge::type_text;
 use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
+use mago_sharp_bridge::unit::NamedInput;
 use mago_sharp_bridge::unit::Read;
 use mago_sharp_bridge::unit::Reads;
 use mago_sharp_bridge::unit::SOURCE_LISTING;
 use mago_sharp_bridge::unit::encode;
 use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::source_hash;
+use mago_sharp_bridge::unit::with_inputs;
 use mago_sharp_lean::Reach;
 use mago_sharp_lean::Translation;
 use mago_sharp_lean::refusals;
@@ -108,9 +111,9 @@ pub enum Compilation<Written = Vec<u8>> {
     Accepted(Written),
     /// Its error-level issues, which stop it from running.
     Refused(IssueCollection),
-    /// Its `.sharpc` file holds the bytes this compile would write, or bytes the engine treats the same: the caller
-    /// vouched it is the one the last compile wrote, its key held, and each input kept the stamp it holds, or the hash
-    /// of the declarations it names, so the compile neither read it nor gives its bytes.
+    /// Its `.sharpc` file holds the bytes this compile would write: the caller vouched it is the one the last compile
+    /// wrote, its key held, and it names the declarations hash and the input paths it names, so the compile neither read
+    /// it nor gives its bytes.
     Kept,
 }
 
@@ -132,7 +135,7 @@ pub struct Folder<'folder, Written = Vec<u8>> {
     /// file's status.
     pub intact: &'folder mut dyn FnMut(&File) -> bool,
     /// Takes the bytes of an accepted file's compiled file the moment the compile makes them, from any of its threads,
-    /// and gives what [`Compilation::Accepted`] holds of it, a failed write included, so no file's bytes wait on
+    /// and gives what [`Compilation::Accepted`] holds of them, a failed write included, so no file's bytes wait on
     /// another file's.
     pub write: &'folder CompiledWriter<'folder, Written>,
 }
@@ -262,9 +265,28 @@ fn refused_with<Written>(file: &Arc<File>, issues: IssueCollection, refusal: Ref
     (file, Compilation::Refused(issues), Some(Record::Refused(refusal)))
 }
 
-/// The fingerprint of each of `forms`, by its name.
-fn fingerprints_of(forms: &[(Vec<u8>, InlineForm)]) -> HashMap<Vec<u8>, u64> {
-    forms.iter().map(|(name, form)| (name.clone(), form.fingerprint())).collect()
+/// The fingerprint of each inline form a lowering may read: the forms of the standard library files a compile lowered,
+/// and the forms of the library's codex, which a file's key reads only for the forms the file inlined.
+struct Fingerprints<'codex> {
+    own: HashMap<Vec<u8>, u64>,
+    codex: Option<&'codex LibraryCodex>,
+}
+
+impl<'codex> Fingerprints<'codex> {
+    /// The fingerprint of each of `forms`, by its name, with the codex's forms behind them.
+    fn of(forms: &[(Vec<u8>, InlineForm)], codex: Option<&'codex LibraryCodex>) -> Self {
+        Self { own: forms.iter().map(|(name, form)| (name.clone(), form.fingerprint())).collect(), codex }
+    }
+
+    /// The fingerprint of the form named `name`, or 0 when there is none.
+    fn get(&self, name: &[u8]) -> u64 {
+        self.own.get(name).copied().or_else(|| Some(self.codex?.form(name)?.fingerprint())).unwrap_or(0)
+    }
+
+    /// Whether both hold the same compiled forms, as the codex is the same one.
+    fn same_forms(&self, other: &Self) -> bool {
+        self.own == other.own
+    }
 }
 
 /// A lowered `.sharp` file, with what its inputs depend on.
@@ -362,7 +384,7 @@ enum Record {
 
 /// What [`CompiledFiles`] keeps of one file: its compiled file's key, the names of the reads its lowering made, which
 /// the next compile fingerprints again to check the key, its inline forms, what its inputs depend on, as
-/// [`LoweredUnit`] holds them, and what its compiled file holds beside its code, as [`stamps_hash`] hashes it. The
+/// [`LoweredUnit`] holds them, and what its compiled file names beside its code, as [`named_hash`] hashes it. The
 /// key's other reads come from the next compile's analysis, so the record holds none of them: with the declarations an
 /// extension read, which every file reads, they grew with the project's files times the extension's reads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,7 +402,7 @@ struct CompiledFile {
     classes: Vec<Word>,
     /// Each global function the file's `[Export]` methods give, with the method it calls, as its lowering gave them.
     exports: Vec<(Word, Word)>,
-    stamps: [u8; 16],
+    named: [u8; 16],
     /// The file's own inputs, beside the inputs of every file, each by its place in [`CompiledFiles::paths`], with
     /// whether the file reads it through its declarations, in path order. None for a refusal.
     inputs: Vec<(PathId, bool)>,
@@ -535,8 +557,8 @@ fn origin_file(declarations: &HashMap<SymbolIdentifier, (FileId, u64)>, origin: 
 }
 
 /// The read of the library form `name`, fingerprinted as `forms` holds it now.
-fn form_read(forms: &HashMap<Vec<u8>, u64>, name: Word) -> Read {
-    Read { name, fingerprint: forms.get(name.as_bytes()).copied().unwrap_or(0) }
+fn form_read(forms: &Fingerprints<'_>, name: Word) -> Read {
+    Read { name, fingerprint: forms.get(name.as_bytes()) }
 }
 
 impl CompiledFiles {
@@ -595,16 +617,15 @@ impl CompiledFiles {
         }
     }
 
-    /// Every input the compiled files of `kept` name in their headers, each once, from [`Self::paths`]: each path with
-    /// the stamp it holds there, and the hash of the declarations a file reads through it, or all zero where a file
+    /// Every input the compiled files of this record name in their headers, each once, from [`Self::paths`]: each path
+    /// with the stamp it holds there, and the hash of the declarations a file reads through it, or all zero where a file
     /// counts it by its stamp, as the header names it. The inputs every file reads, which [`Self::every_file_inputs`]
-    /// gives, are among them only where a kept file names one itself.
-    pub fn inputs(&self, kept: impl IntoIterator<Item = FileId>) -> Vec<Input> {
-        let kept: HashSet<FileId> = kept.into_iter().collect();
-        // Whether a kept file names each path by its stamp, then through its declarations.
+    /// gives, are among them only where a file names one itself.
+    #[must_use]
+    pub fn inputs(&self) -> Vec<Input> {
+        // Whether a file names each path by its stamp, then through its declarations.
         let mut named = vec![[false; 2]; self.paths.len()];
-        let files = self.files.iter().filter(|(name, _)| kept.contains(&FileId::new(name)));
-        for (place, by_declarations) in files.flat_map(|(_, file)| &file.inputs) {
+        for (place, by_declarations) in self.files.values().flat_map(|file| &file.inputs) {
             if let Some(named) = named.get_mut(*place as usize) {
                 named[usize::from(*by_declarations)] = true;
             }
@@ -761,26 +782,16 @@ impl<'names> InputNames<'names> {
     }
 }
 
-/// The hash of what a compiled file holds beside its code that decides whether the engine runs it: the
-/// `declarations_hash` of its source and each of its `inputs` in their order. An input
-/// that names the hash of an import's declarations counts by that hash alone, since the engine keeps the compiled file
-/// current while the import's compiled file names it, whatever stamp the import has. A compile keeps a compiled file
-/// unread while this hash holds.
+/// The hash of what a compiled file names beside its code: the `declarations_hash` of its source and each of its
+/// `inputs` in their order. The stamp of an input is no part of it, since the generation stamps each input once. A
+/// compile keeps a compiled file unread while this hash holds.
 #[allow(clippy::little_endian_bytes)]
-fn stamps_hash(declarations_hash: [u8; 16], inputs: &[Input]) -> [u8; 16] {
+fn named_hash(declarations_hash: [u8; 16], inputs: &[NamedInput]) -> [u8; 16] {
     let mut bytes = declarations_hash.to_vec();
-    for Input { path, size, mtime_ns, hash, declarations_hash } in inputs {
+    for NamedInput { path, by_declarations } in inputs {
         bytes.extend((path.len() as u64).to_le_bytes());
         bytes.extend(path);
-        if *declarations_hash == [0; 16] {
-            bytes.push(0);
-            bytes.extend(size.to_le_bytes());
-            bytes.extend(mtime_ns.to_le_bytes());
-            bytes.extend(hash);
-        } else {
-            bytes.push(1);
-            bytes.extend(declarations_hash);
-        }
+        bytes.push(u8::from(*by_declarations));
     }
 
     source_hash(&bytes)
@@ -1232,19 +1243,21 @@ impl IncrementalAnalysisService {
         // A library file inlines no form, so whether it keeps its compiled file needs none, and the files that keep
         // theirs give the forms the others' lowering and keys read.
         let no_forms = InlineForms::default();
+        let no_fingerprints = Fingerprints::of(&[], None);
         for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            self.keep(target, &library, &reads, &HashMap::default(), effects)?;
+            self.keep(target, &library, &reads, &no_fingerprints, effects)?;
         }
         self.lower_into(&mut first, &library, None, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let Some(hosts) = hosts.as_mut() {
             let lowered = Some(&first);
             self.lower_into(hosts, &library, lowered, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
-        let forms = self.and_codex_forms(first.library_forms(&library, &lowerings));
-        let fingerprints = fingerprints_of(&forms);
-        let hosts_forms = hosts.as_ref().map(|hosts| self.and_codex_forms(hosts.library_forms(&library, &lowerings)));
-        let hosts_fingerprints = hosts_forms.as_deref().map(fingerprints_of);
-        let forms: InlineForms = forms.into_iter().collect();
+        let forms = first.library_forms(&library, &lowerings);
+        let codex = self.library.as_deref();
+        let fingerprints = Fingerprints::of(&forms, codex);
+        let hosts_forms = hosts.as_ref().map(|hosts| hosts.library_forms(&library, &lowerings));
+        let hosts_fingerprints = hosts_forms.as_deref().map(|forms| Fingerprints::of(forms, codex));
+        let forms = self.inline_forms(forms);
         self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
         self.lower_into(&mut first, &rest, None, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let (Some(hosts), Some(hosts_forms), Some(hosts_fingerprints)) =
@@ -1252,8 +1265,8 @@ impl IncrementalAnalysisService {
         {
             self.keep(hosts, &rest, &reads, &hosts_fingerprints, effects)?;
             // A file lowers the same for both folders when it inlines the same forms in both.
-            let lowered = (hosts_fingerprints == fingerprints).then_some(&first);
-            let hosts_forms: InlineForms = hosts_forms.into_iter().collect();
+            let lowered = hosts_fingerprints.same_forms(&fingerprints).then_some(&first);
+            let hosts_forms = self.inline_forms(hosts_forms);
             self.lower_into(hosts, &rest, lowered, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
@@ -1531,7 +1544,7 @@ impl IncrementalAnalysisService {
         target: &mut Target<'_, Written>,
         files: &[&Arc<File>],
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
         let now = KeyInputs { shared: reads.shared() };
@@ -1605,7 +1618,7 @@ impl IncrementalAnalysisService {
         last: &mut CompiledFiles,
         computes: bool,
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
     ) -> Option<RefusedFile> {
@@ -1862,8 +1875,13 @@ impl IncrementalAnalysisService {
             .filter_map(|(place, _)| Some((at(*place)?, last.paths.get(*place as usize)?.declarations_hash)))
             .collect();
         declared.extend(input_paths.values().flatten().filter(|(_, hash)| *hash != [0; 16]).copied());
-        let stamped = |own: &[InputPath]| -> Vec<Input> {
-            own.iter().map(|&(id, declarations_hash)| Input { declarations_hash, ..stamps[&id].clone() }).collect()
+        let named = |own: &[InputPath]| -> Vec<NamedInput> {
+            own.iter()
+                .map(|&(id, declarations_hash)| NamedInput {
+                    path: stamps[&id].path.clone(),
+                    by_declarations: declarations_hash != [0; 16],
+                })
+                .collect()
         };
         // Each file the folder keeps or lowered, in file name order, with the issues that refuse it, its inputs, what it
         // keeps and the refusal it keeps.
@@ -1920,10 +1938,10 @@ impl IncrementalAnalysisService {
                             Some(Record::Accepted(StoredFile { file: record, bytes: stored })),
                         ));
                     };
-                    let inputs = stamped(&paths);
-                    let stamps = stamps_hash(declarations_hash, &inputs);
-                    let (unchanged, key) = (stamps == record.stamps, record.key);
-                    let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
+                    let inputs = named(&paths);
+                    let held = named_hash(declarations_hash, &inputs);
+                    let (unchanged, key) = (held == record.named, record.key);
+                    let next = CompiledFile { named: held, inputs: own_inputs(&paths), ..record };
                     if unchanged {
                         return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
                     }
@@ -1936,7 +1954,7 @@ impl IncrementalAnalysisService {
                             ))
                         })?,
                     };
-                    let Some(bytes) = unit::restamp(&bytes, declarations_hash, &inputs) else {
+                    let Some(bytes) = with_inputs(&bytes, declarations_hash, &inputs) else {
                         unreachable!("a compiled file the compile keeps is one `unit::is_stale` read");
                     };
 
@@ -1977,22 +1995,22 @@ impl IncrementalAnalysisService {
                         .iter()
                         .map(|(function, method)| (mago_word::word(function), mago_word::word(method)))
                         .collect(),
-                    stamps: [0; 16],
+                    named: [0; 16],
                     inputs: Vec::new(),
                 };
                 if let Some(issues) = issues {
                     return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(next), issues)));
                 }
                 let paths = paths.unwrap_or_default();
-                let inputs = stamped(&paths);
-                let stamps = stamps_hash(declarations_hash, &inputs);
+                let inputs = named(&paths);
+                let held = named_hash(declarations_hash, &inputs);
                 let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs);
 
                 Ok((
                     file,
                     Compilation::Accepted(write(file, bytes)),
                     Some(Record::Accepted(StoredFile::made(CompiledFile {
-                        stamps,
+                        named: held,
                         inputs: own_inputs(&paths),
                         ..next
                     }))),
@@ -2042,7 +2060,7 @@ impl IncrementalAnalysisService {
         intact: &mut impl FnMut(&File) -> bool,
         computes: bool,
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
     ) -> Result<Option<KeptFile>, OrchestratorError> {
@@ -2073,7 +2091,7 @@ impl IncrementalAnalysisService {
         file: &File,
         record: &CompiledFile,
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
     ) -> [u8; 16] {
         self.count(|work| work.current_keys.push(file.id));
@@ -2482,11 +2500,13 @@ impl IncrementalAnalysisService {
                 self.count(|work| work.summaries_read += unread);
                 let read: Vec<&Arc<[EffectSummary]>> =
                     states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
-                let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-                let summaries: Vec<&EffectSummary> =
-                    library.chain(read.into_iter().flat_map(|summaries| summaries.iter())).collect();
+                let summaries: Vec<&EffectSummary> = read.into_iter().flat_map(|summaries| summaries.iter()).collect();
                 self.count(|work| work.solves += 1);
-                (name, Effects::solve(&self.codebase, &summaries))
+                let effects = match self.library.as_deref() {
+                    Some(library) => Effects::solve_reaching(&self.codebase, &summaries, library),
+                    None => Effects::solve(&self.codebase, &summaries),
+                };
+                (name, effects)
             })
             .1
     }
@@ -2505,7 +2525,7 @@ impl IncrementalAnalysisService {
     ) -> Result<InlineForms, OrchestratorError> {
         let lowered = self.lowered_library_forms(refusing)?;
 
-        Ok(self.and_codex_forms(lowered).into_iter().collect())
+        Ok(self.inline_forms(lowered))
     }
 
     /// The standard library's codex, which `mago compile` writes when it compiles the library's own package.
@@ -2588,10 +2608,14 @@ impl IncrementalAnalysisService {
         })
     }
 
-    /// `forms`, with the inline forms of the standard library's codex after them.
-    fn and_codex_forms(&self, mut forms: Vec<(Vec<u8>, InlineForm)>) -> Vec<(Vec<u8>, InlineForm)> {
-        forms.extend(self.library.iter().flat_map(|library| library.forms.iter().cloned()));
-        forms
+    /// `forms`, with the inline forms of the standard library's codex behind them, which a lowering reads as it asks for
+    /// them.
+    fn inline_forms(&self, forms: Vec<(Vec<u8>, InlineForm)>) -> InlineForms {
+        let forms: InlineForms = forms.into_iter().collect();
+        match &self.library {
+            Some(library) => forms.with_library(Arc::clone(library) as Arc<dyn LibraryForms>),
+            None => forms,
+        }
     }
 
     /// The inline forms of the standard library files [`Self::compile`] lowers and doesn't refuse, by `refusing`.

@@ -85,6 +85,7 @@ SHARP_KINDS(SHARP_KIND_IS_ZEND_KIND)
 ZEND_STATIC_ASSERT(SHARP_T_FILE == T_FILE, "SHARP_T_FILE differs from T_FILE");
 
 ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 120, "a .sharpc header is 120 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_input_path) == 16, "a .sharpc input path is 16 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 76, "a generation's header is 76 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_input) == 56, "a .sharpc input is 56 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_node) == 56, "a .sharpc node is 56 bytes");
@@ -436,9 +437,9 @@ typedef struct {
 	bool stamped;
 	uint8_t native_fingerprint[16];
 	zend_string *library_version;
-	/* The inputs every file of its generation reads beside its own, as sharp_every_file_inputs holds them in the
-	 * generation's record, and how many. */
-	const zend_string *every_file;
+	/* The generation's inputs list, as sharp_listed_inputs holds it in the generation's record: the stamp of every
+	 * input its compiled files name, the first every_file_count of them every file's. */
+	const zend_string *listed;
 	uint32_t every_file_count;
 } sharp_compiled;
 
@@ -623,7 +624,7 @@ typedef struct {
 	sharp_generation_verdict verdict;
 	uint8_t native_fingerprint[16];
 	zend_string *library_version;
-	zend_string *every_file;
+	zend_string *listed;
 	uint32_t every_file_count;
 } sharp_generation;
 
@@ -657,8 +658,8 @@ static void sharp_generation_free(zval *entry)
 	if (generation->library_version) {
 		zend_string_release(generation->library_version);
 	}
-	if (generation->every_file) {
-		zend_string_release(generation->every_file);
+	if (generation->listed) {
+		zend_string_release(generation->listed);
 	}
 	pefree(generation, true);
 }
@@ -698,7 +699,7 @@ static sharp_generation *sharp_generation_at(const char *ref, size_t length)
 		generation->readers = 0;
 		generation->verdict = SHARP_GENERATION_UNCHECKED;
 		generation->library_version = NULL;
-		generation->every_file = NULL;
+		generation->listed = NULL;
 		generation->every_file_count = 0;
 		zend_hash_str_add_new_ptr(&sharp_generations, ref, length, generation);
 	}
@@ -1075,9 +1076,9 @@ static bool sharp_input_holds(zend_string *path, size_t root_length, uint64_t si
 /* Whether an input is as it was compiled. mago compile records an input inside the project by its path under the root,
  * and one outside it, as a file of an includes folder that is a symlink to a folder elsewhere, by its absolute path,
  * which it reads as is, so the engine does too. */
-static bool sharp_input_current(const sharp_compiled *compiled, const sharp_input *input)
+static bool sharp_input_current(const sharp_compiled *compiled, const char *texts, const sharp_input *input)
 {
-	const char *recorded = compiled->unit.texts + input->path.offset;
+	const char *recorded = texts + input->path.offset;
 	zend_string *path = IS_ABSOLUTE_PATH(recorded, input->path.len)
 		? zend_string_init(recorded, input->path.len, 0)
 		: zend_string_concat3(ZSTR_VAL(compiled->source), compiled->root_length, "/", 1, recorded, input->path.len);
@@ -1104,36 +1105,81 @@ static bool sharp_generation_header_fits(const zend_string *bytes)
 		&& header->every_file_count <= header->input_count;
 }
 
-/* The first every_file_count inputs of the inputs list bytes, which sharp_generation_header_fits read, as one
- * persistent string: their table, then their paths, each input's path rewritten to its place there. NULL when a path
- * lies past the list's texts. */
-static zend_string *sharp_every_file_inputs(const zend_string *bytes)
+/* The inputs list bytes, which sharp_generation_header_fits read, as one persistent string. NULL when a path lies past
+ * the list's texts. */
+static zend_string *sharp_listed_inputs(const zend_string *bytes)
 {
 	const sharp_generation_header *header = (const sharp_generation_header *) ZSTR_VAL(bytes);
 	const sharp_input *inputs = (const sharp_input *) (ZSTR_VAL(bytes) + sizeof(sharp_generation_header));
-	const char *texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
-	size_t table = sizeof(sharp_input) * header->every_file_count, length = table;
-	zend_string *held;
-	sharp_input *held_inputs;
-	uint32_t at = 0;
 
-	for (uint32_t i = 0; i < header->every_file_count; i++) {
+	for (uint32_t i = 0; i < header->input_count; i++) {
 		if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
 			return NULL;
 		}
-		length += inputs[i].path.len;
 	}
-	held = zend_string_alloc(length, true);
-	held_inputs = (sharp_input *) ZSTR_VAL(held);
-	memcpy(held_inputs, inputs, table);
-	for (uint32_t i = 0; i < header->every_file_count; i++) {
-		memcpy(ZSTR_VAL(held) + table + at, texts + inputs[i].path.offset, inputs[i].path.len);
-		held_inputs[i].path.offset = at;
-		at += inputs[i].path.len;
-	}
-	ZSTR_VAL(held)[length] = '\0';
 
-	return held;
+	return zend_string_init(ZSTR_VAL(bytes), ZSTR_LEN(bytes), true);
+}
+
+/* The texts of the inputs list listed, which sharp_listed_inputs held. */
+static const char *sharp_listed_texts(const zend_string *listed)
+{
+	const sharp_generation_header *header = (const sharp_generation_header *) ZSTR_VAL(listed);
+
+	return ZSTR_VAL(listed) + ZSTR_LEN(listed) - header->texts_size;
+}
+
+/* How the inputs list orders the path of a file read through its declarations or not: by the bytes of its path, a path
+ * that is a prefix of another first, then the stamp-only input before the one that names declarations. */
+static int sharp_input_order(const char *left, uint32_t left_length, bool left_declared, const char *right,
+	uint32_t right_length, bool right_declared)
+{
+	int order = memcmp(left, right, left_length < right_length ? left_length : right_length);
+
+	if (order != 0) {
+		return order;
+	}
+	if (left_length != right_length) {
+		return left_length < right_length ? -1 : 1;
+	}
+
+	return (int) left_declared - (int) right_declared;
+}
+
+/* The stamp the inputs list listed gives the file read at the path of length bytes, through its declarations when
+ * declared, or NULL when it lists none. The inputs every file reads come first and are few, and each other input is in
+ * the order sharp_input_order gives. */
+static const sharp_input *sharp_listed_input(const zend_string *listed, const char *path, uint32_t length,
+	bool declared)
+{
+	static const uint8_t none[16] = {0};
+	const sharp_generation_header *header = (const sharp_generation_header *) ZSTR_VAL(listed);
+	const sharp_input *inputs = (const sharp_input *) (ZSTR_VAL(listed) + sizeof(sharp_generation_header));
+	const char *texts = sharp_listed_texts(listed);
+	uint32_t low = header->every_file_count, high = header->input_count;
+
+	for (uint32_t i = 0; i < header->every_file_count; i++) {
+		if (!declared && inputs[i].path.len == length && memcmp(texts + inputs[i].path.offset, path, length) == 0) {
+			return &inputs[i];
+		}
+	}
+	while (low < high) {
+		uint32_t middle = low + (high - low) / 2;
+		bool middle_declared = memcmp(inputs[middle].declarations_hash, none, sizeof(none)) != 0;
+		int order = sharp_input_order(texts + inputs[middle].path.offset, inputs[middle].path.len, middle_declared,
+			path, length, declared);
+
+		if (order == 0) {
+			return &inputs[middle];
+		}
+		if (order < 0) {
+			low = middle + 1;
+		} else {
+			high = middle;
+		}
+	}
+
+	return NULL;
 }
 
 /* The version of the standard library the generation's inputs list bytes names, which sharp_generation_header_fits
@@ -1169,9 +1215,9 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 	if (!generation->library_version) {
 		SHARP_GENERATIONS_UNLOCK();
 		bytes = sharp_compiled_read(generation->ref, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
-		zend_string *every_file = bytes && sharp_generation_header_fits(bytes) ? sharp_every_file_inputs(bytes) : NULL;
+		zend_string *listed = bytes && sharp_generation_header_fits(bytes) ? sharp_listed_inputs(bytes) : NULL;
 
-		if (every_file) {
+		if (listed) {
 			uint8_t fingerprint[16];
 			zend_string *version = sharp_generation_library(bytes, fingerprint, true);
 
@@ -1179,17 +1225,17 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 			if (!generation->library_version) {
 				memcpy(generation->native_fingerprint, fingerprint, sizeof(fingerprint));
 				generation->library_version = version;
-				generation->every_file = every_file;
+				generation->listed = listed;
 				generation->every_file_count = ((const sharp_generation_header *) ZSTR_VAL(bytes))->every_file_count;
 				version = NULL;
-				every_file = NULL;
+				listed = NULL;
 			}
 			SHARP_GENERATIONS_UNLOCK();
 			if (version) {
 				zend_string_release(version);
 			}
-			if (every_file) {
-				zend_string_release(every_file);
+			if (listed) {
+				zend_string_release(listed);
 			}
 		}
 		if (bytes) {
@@ -1201,7 +1247,7 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 		memcpy(compiled->native_fingerprint, generation->native_fingerprint, sizeof(compiled->native_fingerprint));
 		compiled->library_version = zend_string_init(ZSTR_VAL(generation->library_version),
 			ZSTR_LEN(generation->library_version), false);
-		compiled->every_file = generation->every_file;
+		compiled->listed = generation->listed;
 		compiled->every_file_count = generation->every_file_count;
 		compiled->stamped = true;
 	}
@@ -1234,7 +1280,7 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < header->input_count; i++) {
 			if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
 				verdict = SHARP_GENERATION_UNLISTED;
-			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, &inputs[i])) {
+			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, compiled.unit.texts, &inputs[i])) {
 				verdict = SHARP_GENERATION_STALE;
 			}
 		}
@@ -1428,7 +1474,8 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 {
 	const char *bytes;
 	const sharp_unit_header *header;
-	const sharp_input *inputs;
+	const sharp_input_path *inputs;
+	const char *input_texts;
 
 	if (!compiled->rooted || !compiled->bytes || ZSTR_LEN(compiled->bytes) < sizeof(sharp_unit_header)) {
 		return SHARP_NOT_COMPILED;
@@ -1440,14 +1487,16 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		return SHARP_OTHER_ENGINE;
 	}
 	if (sizeof(sharp_unit_header)
-			+ sizeof(sharp_input) * (uint64_t) header->input_count
+			+ sizeof(sharp_input_path) * (uint64_t) header->input_count
 			+ sizeof(sharp_node) * (uint64_t) header->node_count
 			+ sizeof(uint32_t) * (uint64_t) header->children_count
-			+ header->texts_size != ZSTR_LEN(compiled->bytes)) {
+			+ header->texts_size
+			+ header->input_texts_size != ZSTR_LEN(compiled->bytes)) {
 		return SHARP_NOT_COMPILED;
 	}
 
-	inputs = (const sharp_input *) (bytes + sizeof(sharp_unit_header));
+	inputs = (const sharp_input_path *) (bytes + sizeof(sharp_unit_header));
+	input_texts = bytes + ZSTR_LEN(compiled->bytes) - header->input_texts_size;
 	compiled->unit.nodes = (const sharp_node *) (inputs + header->input_count);
 	compiled->unit.children = (const uint32_t *) (compiled->unit.nodes + header->node_count);
 	compiled->unit.texts = (const char *) (compiled->unit.children + header->children_count);
@@ -1469,13 +1518,13 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		return SHARP_OTHER_LIBRARY;
 	}
 	if (!compiled->trusted && compiled->every_file_count) {
-		const sharp_input *every_file = (const sharp_input *) ZSTR_VAL(compiled->every_file);
-		sharp_compiled listed = *compiled;
+		const sharp_input *every_file = (const sharp_input *) (ZSTR_VAL(compiled->listed)
+			+ sizeof(sharp_generation_header));
+		const char *listed_texts = sharp_listed_texts(compiled->listed);
 
-		listed.unit.texts = (const char *) (every_file + compiled->every_file_count);
 		for (uint32_t i = 0; i < compiled->every_file_count; i++) {
-			if (!sharp_input_current(&listed, &every_file[i])) {
-				compiled->changed = listed.unit.texts + every_file[i].path.offset;
+			if (!sharp_input_current(compiled, listed_texts, &every_file[i])) {
+				compiled->changed = listed_texts + every_file[i].path.offset;
 				compiled->changed_length = every_file[i].path.len;
 				return SHARP_OUT_OF_DATE;
 			}
@@ -1492,11 +1541,22 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		}
 	}
 	for (uint32_t i = 0; i < header->input_count; i++) {
-		if (!sharp_text_fits(header, inputs[i].path)) {
+		const sharp_input *listed;
+
+		if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->input_texts_size
+				|| inputs[i].by_declarations > 1) {
 			return SHARP_NOT_COMPILED;
 		}
-		if (!compiled->trusted && !sharp_input_current(compiled, &inputs[i])) {
-			compiled->changed = compiled->unit.texts + inputs[i].path.offset;
+		if (compiled->trusted) {
+			continue;
+		}
+		listed = sharp_listed_input(compiled->listed, input_texts + inputs[i].path.offset, inputs[i].path.len,
+			inputs[i].by_declarations == 1);
+		if (!listed) {
+			return SHARP_NOT_COMPILED;
+		}
+		if (!sharp_input_current(compiled, sharp_listed_texts(compiled->listed), listed)) {
+			compiled->changed = input_texts + inputs[i].path.offset;
 			compiled->changed_length = inputs[i].path.len;
 			return SHARP_OUT_OF_DATE;
 		}

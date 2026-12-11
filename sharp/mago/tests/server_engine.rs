@@ -612,7 +612,7 @@ fn a_sharp_file_whose_type_a_provider_read_from_a_model_lists_the_model_among_it
 
     assert_ne!(before["app/Models/Order.php"], after["app/Models/Order.php"]);
     assert_eq!(header(&before_bytes).expect("a header").key, header(&after_bytes).expect("a header").key);
-    assert_ne!(before_bytes, after_bytes, "the compiled file holds the model's new stamp");
+    assert_eq!(before_bytes, after_bytes, "the compiled file names the model and holds no stamp of it");
 }
 
 #[test]
