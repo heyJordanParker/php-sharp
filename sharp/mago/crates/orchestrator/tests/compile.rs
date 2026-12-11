@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::little_endian_bytes)]
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
 use mago_database::DatabaseReader;
@@ -3857,4 +3858,62 @@ fn a_file_whose_code_reaches_an_extension_lists_the_sharp_files_of_its_folder_as
         ["app/App/Listed.sharp", "app/App/Module.sharp"]
     );
     assert_eq!(input_paths(accepted(&compiled, packaged)), [packaged]);
+}
+
+/// An edit solves the library summaries a project body reaches, and no other, and each project body has the effects a
+/// solve over every library summary gives it.
+#[test]
+fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
+    let part = |number: usize, body: &str| {
+        (
+            format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{number}.sharp"),
+            format!("namespace Sharp;\n\npublic class Part{number}\n{{\n    public static int value() => {body};\n}}\n"),
+        )
+    };
+    let library = [part(0, "Part1.value() + 1"), part(1, "1"), part(2, "2")];
+    let library: Vec<(&str, &str)> = library.iter().map(|(name, source)| (name.as_str(), source.as_str())).collect();
+    let app = ("app/Order.sharp", "namespace App;\n\nimport Sharp.Part0;\n\npublic class Order\n{\n    public int total()\n    {\n        return Part0.value();\n    }\n}\n");
+    let bytes = analyzed(&project(&library))
+        .library_codex(|issues| issues)
+        .expect("the library compiles")
+        .encode("1.2.3", [0; 16])
+        .expect("the codex encodes");
+    let codex = Arc::new(LibraryCodex::decode(&bytes, "1.2.3").expect("the codex decodes").0);
+
+    let mut service = IncrementalAnalysisService::new(
+        project(&[app]).read_only(),
+        prelude,
+        Settings::default(),
+        ParserSettings::default(),
+        Arc::clone(&PLUGIN_REGISTRY),
+    )
+    .with_library(Some(codex));
+    service.analyze().expect("the analysis runs");
+    let reached = |effects: &mago_analyzer::effects::Effects| {
+        let mut parts: Vec<String> = effects
+            .bodies()
+            .filter_map(|body| match body {
+                mago_analyzer::effects::Body::Method(class, _) => Some(class.to_string()),
+                _ => None,
+            })
+            .filter(|class| class.starts_with("Sharp\\Part"))
+            .collect();
+        parts.sort();
+        parts
+    };
+    let total = |effects: &mago_analyzer::effects::Effects, codebase: &CodebaseMetadata| {
+        effects.function_effects(
+            codebase,
+            &FunctionLikeIdentifier::Method(word("App\\Order"), word("total")),
+        )
+    };
+
+    let (effects, codebase) = (service.effects(), service.codebase());
+    assert_eq!(reached(effects), ["Sharp\\Part0", "Sharp\\Part1"]);
+
+    let mut every = analyzed(&project(&[library[0], library[1], library[2], app]));
+    every.analyze().expect("the analysis runs");
+
+    assert_eq!(total(effects, codebase), total(every.effects(), every.codebase()));
+    assert!(total(effects, codebase).is_some());
 }
