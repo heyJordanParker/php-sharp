@@ -16,7 +16,7 @@ A `/implement` that names the issue you're already building means a new comment 
 
 Name a public member the brief left unnamed with `/naming`. A private helper and a test fixture keep the plain name you first wrote, with no naming review.
 
-A design call the brief left open is the maintainer's. Report the code facts that leave it open, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts, a tool or measurement in place of the one named, a check or variant beyond its criteria, and a file beyond its list. Report each run's result before you start the next run. End your turn only to report a result, a question or a blocker, never a pending-check count, a progress line or a restated plan. Post every finding and report on the issue itself, never to an inbox or another tracker.
+A design call the brief left open is the maintainer's. Report the code facts that leave it open, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts, a tool or measurement in place of the one named, a check or variant beyond its criteria, and a file beyond its list. Send the maintainer one message per batch, when it is finished or blocked, never a run result, a progress line or a restated plan. Post every finding and report on the issue itself, never to an inbox or another tracker.
 
 ## 2. Build it test first
 
@@ -71,4 +71,4 @@ IF the task is `/implement handoff`:
 ### Hand your lane over
 Finish your step, stop your processes, and write `~/.claude/orchestrate/php-sharp/handoff-<lane>.md`: each open pull request, your trees, the batch left in order, and each item's next command. Report its path.
 
-Once pushed, send the report to the maintainer with `cmod sessions send 345d8519 "<report>"` and end. Per issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
+When the batch is pushed or blocked, send the maintainer its one report with `cmod sessions send 345d8519 "<report>"` and end. A blocked issue names the command that shows the block and its output. Per pushed issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
