@@ -877,7 +877,11 @@ def main():
         event = json.load(sys.stdin)
         with open(STATE, encoding="utf-8") as fh:
             maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
-        if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
+        # A turn this hook already held ends on its next stop, as Claude Code's docs ask of a Stop hook through
+        # `stop_hook_active`: on 12-11 the same unchanged list held the turn about 50 times while every item waited on one
+        # pull request's CI, and each reply filled the context with nothing.
+        if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)) \
+                or event.get("stop_hook_active"):
             return 0
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
@@ -1040,6 +1044,16 @@ def main():
             held = (f"RELEASE BLOCKED: release run {failed[0]} failed" + (f", {', '.join(drafts)} drafts behind it" if drafts
                     else "") + ": read its failed step, give its fix to the lane whose commit caused it, first in that "
                     "lane's batch, and name the run in that lane's line in state.md.\n" + held)
+        # The hook holds a turn on the loop's own cadence, once each 30 minutes, as the tick does: on 12-11 it held every turn
+        # end, about 50 in an hour, each with the same list while every item waited on one pull request's CI, and each held
+        # turn filled the context with nothing. The block it gives still names every open item.
+        held_at = os.path.expanduser("~/.local/state/php-sharp/stop-held")
+        if (held or idle) and os.path.exists(held_at) and time.time() - os.path.getmtime(held_at) < 30 * 60:
+            return 0
+        if held or idle:
+            os.makedirs(os.path.dirname(held_at), exist_ok=True)
+            with open(held_at, "w", encoding="utf-8"):
+                pass
         if held:
             print(json.dumps({"decision": "block", "reason": held.strip()}))
         elif idle:
