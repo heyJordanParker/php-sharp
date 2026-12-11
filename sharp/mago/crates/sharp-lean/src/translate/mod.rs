@@ -87,6 +87,8 @@ pub struct Translation {
     /// Each member PHP# calls on a value, by its Lean name, and whether it is a property: `m.add(x)` and `m.total`. A goal
     /// names any other member on its class, as `Money.refundable(a, b)`.
     pub(crate) receivers: Vec<(String, bool)>,
+    /// The Lean name of each data case's field, whose value a proof reads through the theorem `{key}.«$held»`.
+    pub(crate) held: Vec<String>,
 }
 
 impl Translation {
@@ -290,6 +292,7 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
             laws: Vec::new(),
             declarations: Vec::new(),
             receivers: Vec::new(),
+            held: Vec::new(),
         },
     };
 
@@ -912,6 +915,7 @@ impl Translator<'_, '_> {
                 ),
             ]);
             self.translation.receivers.push((key.clone(), true));
+            self.translation.held.push(key.clone());
             self.declare(body, key, r#enum.name.span, lines.join("\n"), Role::Definition);
         }
 
