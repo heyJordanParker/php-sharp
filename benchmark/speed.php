@@ -24,6 +24,15 @@ declare(strict_types=1);
  * --write writes beside the instructions. Under cachegrind it counts valgrind's process, mago in it. A baseline
  * without peak_rss_bytes compares no memory.
  *
+ * A change acknowledges a growth it measured with a line in benchmark/acknowledged.tsv, which the maintainer reviews with
+ * the change: tab-separated `count`, `amount`, `issue` and `reason`, where `count` is `edit`, `no_change` or
+ * `peak_rss_bytes`, `amount` a whole number of instructions or bytes, `issue` `#<number>` and `reason` one plain
+ * sentence, under the header line `count`, `amount`, `issue`, `reason`. With --baseline, each count passes its bar
+ * plus the sum of the amounts of its lines that `git diff <the baseline's commit>..HEAD` adds to the file, so a line
+ * already on the baseline's commit allows nothing, and no amount moves a bar's constant. A failure ends with the line that
+ * would acknowledge it, whose amount is how far the count is past what it is allowed. A baseline whose commit git can't
+ * read allows nothing.
+ *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
  * the folder, `<folder>-speed-<n>`, the first whose lock no other run holds, cloned once as `cp -cR` on APFS and
@@ -69,6 +78,8 @@ const MEMORY_GROWTH = 1.013;
  * when pages go back.
  */
 const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
+/** The counts benchmark/acknowledged.tsv names, which `--baseline` compares with a bar. */
+const ACKNOWLEDGEABLE = ['edit', 'no_change', 'peak_rss_bytes'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 /** What --project measures after its cold compile, in the order it measures them, and what --scenarios chooses from. */
@@ -111,6 +122,7 @@ if (!isset($options['--baseline'])) {
 
 $baseline = json_decode(file_get_contents($options['--baseline']), true, flags: JSON_THROW_ON_ERROR);
 $failures = [];
+$acknowledged = acknowledged($baseline['commit'] ?? '', $failures);
 foreach ($baseline['laws'] as $law => $before) {
     $now = $measured['laws'][$law] ?? null;
     if ($before['proved'] && !($now['proved'] ?? false)) {
@@ -139,22 +151,78 @@ if ($before === []) {
         $now['platform']);
 } else {
     foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit'] as $run => $named) {
-        if (isset($before[$run], $now[$run]) && $now[$run] > INSTRUCTION_GROWTH * $before[$run]) {
+        $allowed = INSTRUCTION_GROWTH * ($before[$run] ?? 0) + ($acknowledged[$run] ?? 0);
+        if (isset($before[$run], $now[$run]) && $now[$run] > $allowed) {
             $failures[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
-                $now[$run] / $before[$run], number_format($before[$run]));
+                $now[$run] / $before[$run], number_format($before[$run])) . acknowledging($run, $now[$run] - $allowed);
         }
     }
     $before = $baseline['peak_rss_bytes'] ?? null;
     $now = $measured['peak_rss_bytes'] ?? null;
-    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
+    $allowed = MEMORY_GROWTH * ($before ?? 0) + ($acknowledged['peak_rss_bytes'] ?? 0);
+    if ($before !== null && $now !== null && $now > $allowed) {
         $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
-            $now / $before, number_format($before));
+            $now / $before, number_format($before)) . acknowledging('peak_rss_bytes', $now - $allowed);
     }
 }
 foreach ($failures as $failure) {
     fwrite(STDERR, "{$failure}\n");
 }
 exit($failures === [] ? 0 : 1);
+
+/**
+ * What benchmark/acknowledged.tsv allows each count beyond its bar: the sum of the amounts of the lines that `git diff
+ * <the baseline's commit>..HEAD` adds to it, as the header explains. A line it adds that is no `count`, `amount`, `issue`,
+ * `reason` of a count the file names is a failure, which `$failures` takes.
+ *
+ * @param list<string> $failures
+ *
+ * @return array<string, int>
+ */
+function acknowledged(string $baselineCommit, array &$failures): array
+{
+    $commit = preg_replace('/-dirty$/', '', $baselineCommit);
+    if ($commit === '') {
+        return [];
+    }
+    [$status, $diff, $errors] = output(['git', 'diff', '--no-color', '--unified=0', "{$commit}..HEAD", '--', 'acknowledged.tsv'],
+        __DIR__, getenv());
+    if ($status !== 0) {
+        fwrite(STDERR, "benchmark/acknowledged.tsv's lines since the baseline's commit {$commit} can't be read, so none allows a growth: "
+            . trim($errors) . "\n");
+
+        return [];
+    }
+    $allowed = [];
+    foreach (explode("\n", $diff) as $line) {
+        if ($line === '' || $line[0] !== '+' || str_starts_with($line, '+++')) {
+            continue;
+        }
+        $fields = explode("\t", substr($line, 1));
+        if ($fields === ['count', 'amount', 'issue', 'reason']) {
+            continue;
+        }
+        if (count($fields) !== 4 || !in_array($fields[0], ACKNOWLEDGEABLE, true) || !ctype_digit($fields[1])
+            || preg_match('/^#[0-9]+$/', $fields[2]) !== 1 || trim($fields[3]) === '') {
+            $failures[] = "benchmark/acknowledged.tsv holds a line that is no count, amount, issue and reason: " . substr($line, 1);
+
+            continue;
+        }
+        $allowed[$fields[0]] = ($allowed[$fields[0]] ?? 0) + (int) $fields[1];
+    }
+
+    return $allowed;
+}
+
+/**
+ * The line that would acknowledge `$count`, which a builder adds for the maintainer's review: its amount is how far the
+ * count is past what it is allowed, rounded up, so adding it is the smallest acknowledgement that passes.
+ */
+function acknowledging(string $count, int|float $past): string
+{
+    return sprintf("\nTo acknowledge it, add this line to benchmark/acknowledged.tsv:\n%s\t%d\t#<issue>\t<one plain sentence>",
+        $count, (int) ceil($past));
+}
 
 /**
  * What the SPEED job measures: c2ks and the law corpus, written with benchmark/c2k.php and compiled from cold, and the
