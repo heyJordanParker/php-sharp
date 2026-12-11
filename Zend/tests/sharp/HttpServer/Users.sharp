@@ -1,5 +1,6 @@
 namespace Served;
 
+import Sharp.Net.Antiforgery;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
@@ -12,8 +13,12 @@ public class Users
         new Routes(context)
             .get("/users/{email}", this.create)
             .get("/users", this.create)
+            .get("/page", this.page)
             .post("/users", this.create);
     }
+
+    public HttpResponse page(HttpContext context, HealthRoute route)
+        => HttpResponse.text(`<form method="post" action="/users">${Antiforgery.tokens(context).field()}</form>`);
 
     public HttpResponse create(HttpContext context, CreateUser route) => HttpResponse.text(`${route.email} ${route.age}`);
 }

@@ -2428,9 +2428,13 @@ const PROBLEM_DETAILS: &str = "{\"type\":\"https://tools.ietf.org/html/rfc9110#s
 #[test]
 fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_details() {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Users.sharp"));
-    let server = Server::serving(front, &[]);
+    let server = Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)]);
 
-    let form = server.post("/users", "application/x-www-form-urlencoded", b"email=a@b.c&age=7");
+    let page = server.get("/page", &[]);
+    let cookie = cookie_to_send(&page, "__Host-Antiforgery").expect("a page with a form sends the antiforgery cookie");
+    let token = request_token(&page);
+    let body = format!("email=a@b.c&age=7&__RequestVerificationToken={token}");
+    let form = post_with_cookie(&server, "/users", "application/x-www-form-urlencoded", &cookie, &body);
     let json = server.post("/users", "application/json", br#"{"email":"a@b.c","age":7}"#);
     let query = server.get("/users?email=a@b.c&age=7", &[]);
     let path_first = server.get("/users/a@b.c?email=x@y.z&age=7", &[]);
@@ -2445,6 +2449,68 @@ fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_d
         invalid.body,
         format!("{PROBLEM_DETAILS}{{\"email\":[\"missing\"],\"age\":[\"expected int, got string 'old'\"]}}}}")
     );
+}
+
+/// php-http on the front controller of a page with a form and a route it posts to, Zend/tests/sharp/HttpServer/Forms.sharp,
+/// with the key ring that encrypts the antiforgery cookie.
+fn forms() -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Forms.sharp"));
+    Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)])
+}
+
+/// The request token the page `reply` holds in its hidden input.
+fn request_token(reply: &Reply) -> String {
+    let marker = "name=\"__RequestVerificationToken\" type=\"hidden\" value=\"";
+    let (_, after) = reply.body.split_once(marker).expect("a hidden input");
+    after.split_once('"').expect("the value ends").0.to_owned()
+}
+
+/// One POST of `body` as `content_type` to `target` with `cookie` as its `Cookie`.
+fn post_with_cookie(server: &Server, target: &str, content_type: &str, cookie: &str, body: &str) -> Reply {
+    let headers = [("Content-Type", content_type), ("Cookie", cookie)];
+
+    request(&mut server.connection(), "POST", target, &headers, body.as_bytes())
+}
+
+#[test]
+fn a_form_post_reaches_its_handler_only_with_the_antiforgery_token_of_its_page() {
+    let server = forms();
+
+    let page = server.get("/form", &[]);
+    let cookie = cookie_to_send(&page, "__Host-Antiforgery").expect("a page with a form sends the antiforgery cookie");
+    let form = "application/x-www-form-urlencoded";
+    let token = format!("__RequestVerificationToken={}", request_token(&page));
+    let with_token = post_with_cookie(&server, "/transfer", form, &cookie, &token);
+    let without_token = post_with_cookie(&server, "/transfer", form, &cookie, "to=mallory");
+    let json = post_with_cookie(&server, "/transfer", "application/json", &cookie, r#"{"to":"mallory"}"#);
+
+    assert_eq!((with_token.status, with_token.body.as_str()), (200, "handler ran"));
+    assert_eq!(without_token.status, 400);
+    assert_eq!(without_token.header("content-type"), Some("application/problem+json"));
+    assert_eq!(
+        without_token.body,
+        "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.1\",\"title\":\"The antiforgery token is missing or invalid.\",\"status\":400}"
+    );
+    assert_eq!((json.status, json.body.as_str()), (200, "handler ran"));
+    let sent = set_cookies(&page).into_iter().find(|line| line.starts_with("__Host-Antiforgery=")).expect("the cookie");
+    let sent = sent.to_ascii_lowercase();
+    for attribute in ["secure", "httponly", "path=/", "samesite=strict"] {
+        assert!(sent.contains(attribute), "{sent}");
+    }
+    assert!(!sent.contains("domain"), "{sent}");
+}
+
+#[test]
+fn a_form_post_with_the_request_token_of_another_visitor_answers_400() {
+    let server = forms();
+
+    let mine = server.get("/form", &[]);
+    let theirs = server.get("/form", &[]);
+    let cookie = cookie_to_send(&mine, "__Host-Antiforgery").expect("the antiforgery cookie");
+    let token = format!("__RequestVerificationToken={}", request_token(&theirs));
+    let reply = post_with_cookie(&server, "/transfer", "application/x-www-form-urlencoded", &cookie, &token);
+
+    assert_eq!(reply.status, 400);
 }
 
 /// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.
