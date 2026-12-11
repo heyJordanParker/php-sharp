@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Writes a benchmark project into a folder, with the Composer vendor folder of this checkout's `sharp/composer` package:
  * - c2k: 133 modules of 16 PHP# files each, 2,128 files with 1,330 laws, and one extension host whose return-type
  *   provider every `App\` method call asks.
- * - c2ks: c2k whose host also registers a codebase-scan hook.
+ * - c2ks: c2k whose host also registers a codebase-scan hook and an after-analysis hook that reads every file's analysis.
  * - c2kr: c2k whose host also reports each method body an earlier file in path order wrote, a whole-codebase rule, in
  *   two forms: mago.toml's host gathers each file's bodies in an after-file hook and reports from its worker reducer,
  *   and mago-walked.toml's host walks every file in an after-analysis hook. `mago --config mago-walked.toml analyze`
@@ -155,6 +155,30 @@ const WALKED_BODIES = <<<'PHP'
 
     PHP;
 
+/** The after-analysis hook of c2ks: it reads every file's analysis on one thread and reports nothing. */
+const WALKS = <<<'PHP'
+    final class Walks implements Plugin, AfterAnalysisHook
+    {
+        public function getDefinition(): PluginDefinition
+        {
+            return new PluginDefinition('walks', 'Walks', 'Reads every file after the analysis.');
+        }
+
+        public function register(PluginRegistry $registry): void
+        {
+            $registry->registerAfterAnalysisHook($this);
+        }
+
+        public function afterAnalysis(AfterAnalysisContext $context): void
+        {
+            foreach ($context->analysis->files as $file) {
+                $file->getSourceFile();
+            }
+        }
+    }
+
+    PHP;
+
 [$script, $kind, $folder] = $argv + [null, null, null];
 if (!in_array($kind, ['c2k', 'c2ks', 'c2kr', 'laws'], true) || $folder === null) {
     fwrite(STDERR, "Usage: php {$script} c2k|c2ks|c2kr|laws <folder>\n");
@@ -220,7 +244,8 @@ function write(string $folder, string $name, string $contents): void
 
 /**
  * The extension host: a return-type provider every `App\` method call asks, which answers none, in c2ks a codebase-scan
- * hook that selects the first module's files and reads nothing from them, and in c2kr the duplicate-body rule in the
+ * hook that selects the first module's files and reads nothing from them and an after-analysis hook that reads every
+ * file's analysis, and in c2kr the duplicate-body rule in the
  * form `$bodies` names: `reduced` or `walked`.
  */
 function host(bool $scans, ?string $bodies = null): string
@@ -286,10 +311,16 @@ function host(bool $scans, ?string $bodies = null): string
         'Mago\Sdk\Worker',
     ];
     if ($scans) {
-        array_unshift($uses, 'Mago\Sdk\Analyzer\CodebaseScanContext', 'Mago\Sdk\Analyzer\CodebaseScanHook');
+        array_unshift(
+            $uses,
+            'Mago\Sdk\Analyzer\AfterAnalysisContext',
+            'Mago\Sdk\Analyzer\AfterAnalysisHook',
+            'Mago\Sdk\Analyzer\CodebaseScanContext',
+            'Mago\Sdk\Analyzer\CodebaseScanHook',
+        );
     }
-    $plugins = $scans ? 'new Amounts(), new Scans()' : 'new Amounts()';
-    $classes = $amounts . ($scans ? "\n" . $scanner : '');
+    $plugins = $scans ? 'new Amounts(), new Scans(), new Walks()' : 'new Amounts()';
+    $classes = $amounts . ($scans ? "\n" . $scanner . "\n" . WALKS : '');
     $run = "(new Worker(new Extension('amounts', 'Amounts', '0.0.0', analyzerPlugins: [{$plugins}])))->run();\n";
     if ($bodies !== null) {
         array_push($uses, ...BODIES_USES[$bodies]);
