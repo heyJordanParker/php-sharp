@@ -4,13 +4,19 @@ namespace App.Shop;
 // (spec section 6).
 public final class Cart
 {
-    public int count { get; private set; } = 0;
+    public int count {
+        get;
+        private set;
+    } = 0;
 
     public string note { get; set; } = '';
 
-    public Cart(public string owner { get; private set; })
-    {
-    }
+    public Cart(
+        public string owner {
+            get;
+            private set;
+        },
+    ) {}
 
     public void add()
     {

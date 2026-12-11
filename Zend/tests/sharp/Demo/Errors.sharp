@@ -7,7 +7,12 @@ import Sharp.Interop.Import;
 public static class Errors
 {
     [Import("set_error_handler")]
-    public static Function<bool?(int, string, string, int)>? swap(Function<bool?(int, string, string, int)>? handler) uses PhpGlobals;
+    public static Function<bool?(int, string, string, int)>? swap(Function<bool?(
+        int,
+        string,
+        string,
+        int
+    )>? handler) uses PhpGlobals;
 
     [Import("array_values")]
     public static List<int> values(List<int> items);

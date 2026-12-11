@@ -6,7 +6,10 @@ namespace App;
 [DynamicallyAccessed]
 internal final class Action
 {
-    public Action(internal string name { get; private set; })
-    {
-    }
+    public Action(
+        internal string name {
+            get;
+            private set;
+        },
+    ) {}
 }

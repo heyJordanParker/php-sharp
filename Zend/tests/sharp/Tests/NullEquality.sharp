@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# `== null` and `!= null` hold for null alone, never for 0, "", "0" or false.
 public class NullEquality
 {
-    public NullEquality(private Console console) { }
+    public NullEquality(
+        private Console console,
+    ) {}
 
     public void main()
     {

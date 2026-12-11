@@ -7,9 +7,9 @@ internal final class Customer
 {
     private int? visits = null;
 
-    public Customer(private int? points)
-    {
-    }
+    public Customer(
+        private int? points,
+    ) {}
 
     internal int score(int? bonus)
     {
@@ -17,6 +17,9 @@ internal final class Customer
             return visits;
         }
 
-        return ((bonus != null && bonus != 0) ? bonus : 1) + (match (this.points) { int value when value != 0 => value, default => 0 });
+        return ((bonus != null && bonus != 0) ? bonus : 1) + (match (this.points) {
+            int value when value != 0 => value,
+            default => 0,
+        });
     }
 }

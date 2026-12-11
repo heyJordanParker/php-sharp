@@ -3,8 +3,11 @@ namespace Sharp.Time;
 // A day of the proleptic Gregorian calendar, with no time and no time zone.
 public struct Date
 {
-    public Date(public int year { get; }, public int month { get; }, public int day { get; })
-    {
+    public Date(
+        public int year { get; },
+        public int month { get; },
+        public int day { get; },
+    ) {
         if (month < 1 || month > 12 || day < 1 || day > Date.daysInMonth(year, month)) {
             throw new ValueError(`\`Date\` takes a day of the calendar, and ${year}-${month}-${day} is not one.`);
         }
@@ -21,7 +24,11 @@ public struct Date
         const shiftedMonth = (5 * dayOfYear + 2) / 153;
         const month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9;
 
-        return new Date(yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, dayOfYear - (153 * shiftedMonth + 2) / 5 + 1);
+        return new Date(
+            yearOfEra + era * 400 + (month <= 2 ? 1 : 0),
+            month,
+            dayOfYear - (153 * shiftedMonth + 2) / 5 + 1,
+        );
     }
 
     // The days since 1970-01-01.
@@ -58,21 +65,28 @@ public struct Date
     // ISO-8601, as "2026-10-22".
     public string toString()
     {
-        const year = this.year < 0 ? "-" + Date.padded(-this.year, 4) : this.year > 9999 ? "+" + (string) this.year : Date.padded(this.year, 4);
+        const year =
+            this.year < 0
+                ? "-" + Date.padded(-this.year, 4)
+                : this.year > 9999 ? "+" + (string) this.year : Date.padded(this.year, 4);
 
         return year + "-" + Date.padded(this.month, 2) + "-" + Date.padded(this.day, 2);
     }
 
     // `value`, 0 or more, in decimal with zeros before it to `width` digits, as "%02d" writes 7 as "07". A law reads it,
     // since it calls no plain PHP.
-    internal static string padded(int value, int width)
-        => width <= 1 ? (string) value : value >= Date.tenTo(width - 1) ? (string) value : "0" + Date.padded(value, width - 1);
+    internal static string padded(int value, int width) =>
+        width <= 1
+            ? (string) value
+            : value >= Date.tenTo(width - 1) ? (string) value : "0" + Date.padded(value, width - 1);
 
     // 10 to the power `power`, 0 or more.
     private static int tenTo(int power) => power <= 0 ? 1 : 10 * Date.tenTo(power - 1);
 
-    public static Date parse(string text)
-        => Date.tryParse(text) ?? throw new ValueError(`\`Date.parse\` reads an ISO-8601 day, such as "2026-10-22", and "${text}" is not.`);
+    public static Date parse(string text) =>
+        Date.tryParse(text) ?? throw new ValueError(
+            `\`Date.parse\` reads an ISO-8601 day, such as "2026-10-22", and "${text}" is not.`,
+        );
 
     public static Date? tryParse(string text)
     {
@@ -83,7 +97,9 @@ public struct Date
         const month = Int.parse(global.substr(text, 5, 2));
         const day = Int.parse(global.substr(text, 8, 2));
 
-        return month >= 1 && month <= 12 && day >= 1 && day <= Date.daysInMonth(year, month) ? new Date(year, month, day) : null;
+        return month >= 1 && month <= 12 && day >= 1 && day <= Date.daysInMonth(year, month)
+            ? new Date(year, month, day)
+            : null;
     }
 
     // Howard Hinnant's days_from_civil.
@@ -97,8 +113,8 @@ public struct Date
         return era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468;
     }
 
-    private static int daysInMonth(int year, int month)
-        => month == 2
+    private static int daysInMonth(int year, int month) =>
+        month == 2
             ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
             : (month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31);
 }

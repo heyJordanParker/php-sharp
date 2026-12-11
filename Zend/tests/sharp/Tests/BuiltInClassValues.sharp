@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // of another collection or a type argument its own isn't within.
 public class BuiltInClassValues
 {
-    public BuiltInClassValues(private Console console) { }
+    public BuiltInClassValues(
+        private Console console,
+    ) {}
 
     public void main()
     {

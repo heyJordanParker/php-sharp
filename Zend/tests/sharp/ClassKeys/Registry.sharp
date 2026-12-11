@@ -19,5 +19,6 @@ public static class Registry
 
     public static bool held<T : Equatable>(List<T> values, T value) => values.contains(value);
 
-    public static bool found() => Registry.held([typeof(Box<int>)], typeof(Box<int>)) && !Registry.held([typeof(Box<int>)], typeof(Box<string>));
+    public static bool found() =>
+        Registry.held([typeof(Box<int>)], typeof(Box<int>)) && !Registry.held([typeof(Box<int>)], typeof(Box<string>));
 }

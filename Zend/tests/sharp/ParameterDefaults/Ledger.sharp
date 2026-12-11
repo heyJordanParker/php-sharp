@@ -5,7 +5,9 @@ import LogicException;
 
 public class Ledger
 {
-    public Ledger(public Stamp made { get; } = new Stamp(Stamp.seed())) { }
+    public Ledger(
+        public Stamp made { get; } = new Stamp(Stamp.seed()),
+    ) {}
 
     public int seeded(int a = Stamp.seed(), int b = 2) => a + b;
 

@@ -8,7 +8,9 @@ import Tallies.Tally;
 // lowercase one.
 public class ReturnedCamelCaseMethod
 {
-    public ReturnedCamelCaseMethod(private Console console) { }
+    public ReturnedCamelCaseMethod(
+        private Console console,
+    ) {}
 
     public void main()
     {

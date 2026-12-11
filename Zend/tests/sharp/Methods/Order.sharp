@@ -2,5 +2,7 @@ namespace App.Shop;
 
 public class Order
 {
-    public Order(public int id { get; }) { }
+    public Order(
+        public int id { get; },
+    ) {}
 }

@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // methods() or attributes<Object>().
 public class ClassMembersOfNoClass
 {
-    public ClassMembersOfNoClass(private Console console) { }
+    public ClassMembersOfNoClass(
+        private Console console,
+    ) {}
 
     public void main()
     {

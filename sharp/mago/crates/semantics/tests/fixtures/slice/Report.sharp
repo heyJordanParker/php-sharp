@@ -13,12 +13,21 @@ public class Report
     protected const LIMIT = Lib.TOP - 1;
     protected const int NEXT = Calc.MAX + 1;
     private const string? NAME = "report";
+
     private static int made = 0;
-    public static string? last { get; private set; } = "none";
-    [Field] private int count = 0;
+    public static string? last {
+        get;
+        private set;
+    } = "none";
+    [Field]
+    private int count = 0;
     protected float rate = 2.5 * -Lib.TOP;
     private string label = "";
-    [Field(label: "Views", limit: Lib.TOP)] public int views { get; private set; } = 0;
+    [Field(label: "Views", limit: Lib.TOP)]
+    public int views {
+        get;
+        private set;
+    } = 0;
     public string name { get; set; }
     public int id { get; }
     private Calc calc = new Calc(Calc.make(), rate: 2);
@@ -28,14 +37,39 @@ public class Report
     public Calc? owner { get; set; } = null;
     public int? limit { get; } = null;
     private Map<string, int> sizes = [:];
-    public List<Calc> lines { get; private set; } = [];
-    public string title { get => field; set => field = Lib.clean(value); } = "";
-    public int stock { get; private set { if (value < 0) { return; } field = value; } } = 0;
-    public int half { get { return this.stock / 2; } }
+    public List<Calc> lines {
+        get;
+        private set;
+    } = [];
+    public string title {
+        get => field;
+        set => field = Lib.clean(value);
+    } = "";
+    public int stock {
+        get;
+        private set {
+            if (value < 0) {
+                return;
+            }
+            field = value;
+        }
+    } = 0;
+    public int half {
+        get {
+            return this.stock / 2;
+        }
+    }
 
     [Entity(true)]
-    public Report(int start, private Calc helper, [Field(-1.5)] public int total { get; private set; })
-    {
+    public Report(
+        int start,
+        private Calc helper,
+        [Field(-1.5)]
+        public int total {
+            get;
+            private set;
+        },
+    ) {
         this.count = start;
         this.id = start;
         this.name = "report";
@@ -50,7 +84,8 @@ public class Report
         const read = () => this.count;
     }
 
-    public int run([Field] [Entity(false)] int given, float rate = 1.5, string label = "\u{41}\n", bool strict = !false)
+    public int run([Field]
+        [Entity(false)] int given, float rate = 1.5, string label = "\u{41}\n", bool strict = !false)
     {
         let extra = given;
         let total = extra * 2 + 1;
@@ -90,7 +125,8 @@ public class Report
     private string text(string text = 'none')
     {
         const plain = "${text} {$text} $text";
-        const line = `${text}: ${Lib.measure(text) + 1} \u{41}\`
+        const line =
+            `${text}: ${Lib.measure(text) + 1} \u{41}\`
 `;
         const constant = `v${1}${""}${`x`}`;
         return `${Lib.format("%s: %d", text, Lib.measure(text))}${plain}${line}${constant}`;
@@ -150,8 +186,13 @@ public class Report
         return 0.5;
     }
 
-    public Calc? find(int? given, Calc? fallback = null, string? label = "none", float? rate = null, bool? on = null ?? true)
-    {
+    public Calc? find(
+        int? given,
+        Calc? fallback = null,
+        string? label = "none",
+        float? rate = null,
+        bool? on = null ?? true,
+    ) {
         int? id = given;
         const first = id ?? 0;
         let second = id;
@@ -194,8 +235,8 @@ public class Report
 
     private string convert(float price, int count)
     {
-        const cents = (int)(price * 100);
-        return (string)cents + (string)(float)count;
+        const cents = (int) (price * 100);
+        return (string) cents + (string) (float) count;
     }
 
     private int doubled() => this.count * 2;
@@ -204,7 +245,8 @@ public class Report
 
     private float parse(string quantity, string? price)
     {
-        return Int.parse(quantity).unwrap() * (Float.parse(price).ok() ?? Float.parse("0.5").unwrap()) + (Int.parse(price).ok() ?? 0);
+        return Int.parse(quantity).unwrap() * (Float.parse(price).ok() ?? Float.parse("0.5").unwrap())
+        + (Int.parse(price).ok() ?? 0);
     }
 
     public int attempt(int given)
@@ -212,7 +254,7 @@ public class Report
         let value = given;
         try {
             value += 1;
-        } catch (Calc | Missing failure) {
+        } catch (Calc|Missing failure) {
             throw failure;
         } catch (Broken) {
             value = 0;
@@ -247,7 +289,7 @@ public class Report
         for (int count = 0; count < times; count++) {
             total += count;
         }
-        for (const Calc? none = null; none === null; ) {
+        for (const Calc? none = null; none === null;) {
             break;
         }
         for (const entry of Calc.values()) {
@@ -292,18 +334,20 @@ public class Report
         let count = 0;
         Function<int(int)> twice = a => a * extra;
         const half = (int b) => b / 2;
-        const add = (int step, int by = 1) => {
-            count += step * by;
-            const inner = () => count + extra;
-            return inner();
-        };
+        const add =
+            (int step, int by = 1) => {
+                count += step * by;
+                const inner = () => count + extra;
+                return inner();
+            };
         const bump = () => count++;
         let left = extra;
         while (left > 0) {
             let seen = left;
-            const mark = () => {
-                seen += 1;
-            };
+            const mark =
+                () => {
+                    seen += 1;
+                };
             mark();
             left -= 1;
         }

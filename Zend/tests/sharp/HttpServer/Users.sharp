@@ -15,5 +15,6 @@ public class Users
             .post("/users", this.create);
     }
 
-    public HttpResponse create(HttpContext context, CreateUser route) => HttpResponse.text(`${route.email} ${route.age}`);
+    public HttpResponse create(HttpContext context, CreateUser route) =>
+        HttpResponse.text(`${route.email} ${route.age}`);
 }

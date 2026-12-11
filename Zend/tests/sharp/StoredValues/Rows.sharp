@@ -4,8 +4,13 @@ import Sharp.Encoding.Json;
 
 public static class Rows
 {
-    public static Map<string, Any?> row()
-        => ["title": "Home", "status": "published", "author": ["name": "Ada"], "attachment": ["type": "link", "url": "https://a.test"]];
+    public static Map<string, Any?> row() =>
+        [
+            "title": "Home",
+            "status": "published",
+            "author": ["name": "Ada"],
+            "attachment": ["type": "link", "url": "https://a.test"],
+        ];
 
     public static Page decoded() => typeof(Page).parse(Rows.row()).unwrap();
 

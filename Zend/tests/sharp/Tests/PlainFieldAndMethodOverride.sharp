@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // casts(), and a call runs the method and a read reads the field, from the parent's code and from PHP# code.
 public class PlainFieldAndMethodOverride
 {
-    public PlainFieldAndMethodOverride(private Console console) { }
+    public PlainFieldAndMethodOverride(
+        private Console console,
+    ) {}
 
     public void main()
     {

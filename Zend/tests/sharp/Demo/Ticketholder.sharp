@@ -2,7 +2,9 @@ namespace Demo;
 
 public abstract class Ticketholder
 {
-    public Ticketholder(public int id { get; }) { }
+    public Ticketholder(
+        public int id { get; },
+    ) {}
 
     public static bool operator ==(Ticketholder a, Ticketholder b) => a.id == b.id;
 

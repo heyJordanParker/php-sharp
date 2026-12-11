@@ -620,6 +620,44 @@ fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     (issue_lines(&output), analyzed)
 }
 
+/// The extension hosts run only on the files under `paths`: `mago analyze` counts the two files under `app` and no
+/// `.sharp` file under `includes`, in a Composer package or beside the project in `lib`, and the host's hook sees only
+/// those two, though the compile checks and compiles every one.
+#[test]
+fn the_extension_hosts_skip_a_sharp_file_under_includes() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    std::fs::remove_file(root.join("app/Legacy.php")).unwrap();
+    write(
+        root,
+        "app/Caller.sharp",
+        "namespace App;\n\npublic class Caller\n{\n    public static string call() => \"caller\";\n}\n",
+    );
+    for name in ["First", "Second", "Third"] {
+        write(
+            root,
+            &format!("lib/Shop/{name}.sharp"),
+            &format!("namespace Shop;\n\npublic class {name}\n{{\n    public static int one() => 1;\n}}\n"),
+        );
+    }
+    write(root, "tools/host.php", HOST_COUNTING_WORD_METHODS);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\", \"lib\"]\n\n[extension-hosts.counter]\nfile = \"tools/host.php\"\n",
+    );
+
+    let (_, analyzed) = analyze_counting_hosted(root);
+    let log = std::fs::read_to_string(root.join("host.log")).unwrap();
+    let seen: Vec<&str> = log.lines().collect();
+
+    assert_eq!(analyzed, vec![(2, 2)]);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|line| line.contains("app/")), "{seen:?}");
+}
+
 /// A compile without the extension hosts keeps the hosts' analysis of each file it didn't change: after a body edit of
 /// `app/Word.sharp` and `mago --no-extensions compile`, the next `mago analyze` runs the hosts on that file alone, and
 /// reports what an analyze of the same tree from an empty store reports.
@@ -2966,10 +3004,11 @@ fn a_statement_that_never_runs_refuses_its_file_in_the_hosts_folder_without_a_pa
     assert_eq!(host, "not compiled\n", "{}", printed(&output));
 }
 
-/// A host's rule reports on each file of `includes` outside a Composer package, as on a file under `paths`: the compile
-/// lowers the project's `lib/Shop/Report.sharp` too, so its error there fails the run, and the file compiles.
+/// A host's rule reports on no file of `includes`, outside a Composer package or in one, as on no `.php` include: the
+/// compile lowers the project's `lib/Shop/Report.sharp` too, so the run succeeds, with no error of the host, and the
+/// file compiles.
 #[test]
-fn compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor() {
+fn compile_reports_no_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
@@ -2988,9 +3027,8 @@ fn compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor(
 
     let output = compile(root);
 
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_eq!(printed(&output).matches("acme/no-marker").count(), 1, "{}", printed(&output));
-    assert!(printed(&output).contains("lib/Shop/Report.sharp"), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
+    assert!(!printed(&output).contains("acme/no-marker"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "lib/Shop/Report.sharp")).is_some(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some(), "{}", printed(&output));
 }

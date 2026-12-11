@@ -2,7 +2,8 @@ namespace Demo;
 
 public class NumberQueries
 {
-    public static bool tenthsAddUp() => Decimal.parse("0.1").unwrap() + Decimal.parse("0.2").unwrap() == Decimal.parse("0.3").unwrap();
+    public static bool tenthsAddUp() =>
+        Decimal.parse("0.1").unwrap() + Decimal.parse("0.2").unwrap() == Decimal.parse("0.3").unwrap();
 
     public static string third() => Decimal.parse("10").unwrap().divide(Decimal.parse("3").unwrap(), 2).toString();
 
@@ -30,15 +31,19 @@ public class NumberQueries
 
     public static string of(int value) => Decimal.of(value).toString();
 
-    public static string divide(string a, string b, int scale, RoundingMode mode) => Decimal.parse(a).unwrap().divide(Decimal.parse(b).unwrap(), scale, mode).toString();
+    public static string divide(string a, string b, int scale, RoundingMode mode) =>
+        Decimal.parse(a).unwrap().divide(Decimal.parse(b).unwrap(), scale, mode).toString();
 
-    public static string round(string text, int scale, RoundingMode mode) => Decimal.parse(text).unwrap().round(scale, mode).toString();
+    public static string round(string text, int scale, RoundingMode mode) =>
+        Decimal.parse(text).unwrap().round(scale, mode).toString();
 
     public static string roundHalfEven(string text, int scale) => Decimal.parse(text).unwrap().round(scale).toString();
 
-    public static string pastLargest() => (BigInteger.parse("9223372036854775807").unwrap() + BigInteger.of(1)).toString();
+    public static string pastLargest() =>
+        (BigInteger.parse("9223372036854775807").unwrap() + BigInteger.of(1)).toString();
 
-    public static int? pastLargestAsInt() => (BigInteger.parse("9223372036854775807").unwrap() + BigInteger.of(1)).toIntOrNull();
+    public static int? pastLargestAsInt() =>
+        (BigInteger.parse("9223372036854775807").unwrap() + BigInteger.of(1)).toIntOrNull();
 
     public static List<string> integers(string a, string b)
     {

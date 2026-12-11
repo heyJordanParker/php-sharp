@@ -1169,9 +1169,9 @@ pub struct IncrementalAnalysisService {
     /// them, the scans it made.
     scans: Scans,
     node_analysis_files: Option<HashSet<FileId>>,
-    /// The Composer packages' `.sharp` files a compile checks as files of the project, whose extension host issues each
-    /// analysis leaves out.
-    package_files: HashSet<FileId>,
+    /// The `.sharp` files under `includes` a compile checks as files of the project, which no extension host analyzes or
+    /// reports on, as none does on a `.php` include.
+    included_files: HashSet<FileId>,
     /// Composer's autoload maps, which serve each analysis from scratch the plain PHP vendor files its files reach.
     autoloader: Option<Arc<Autoloader>>,
     /// The files the autoloader served the last analysis from scratch, which every later database of the service holds.
@@ -1258,7 +1258,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("keeps_scans", &self.keeps_scans)
             .field("scans", &self.scans)
             .field("node_analysis_files", &self.node_analysis_files.as_ref().map(HashSet::len))
-            .field("package_files", &self.package_files.len())
+            .field("included_files", &self.included_files.len())
             .field("autoloader", &self.autoloader.is_some())
             .field("autoloaded", &self.autoloaded.len())
             .field("declared_returns", &self.declared_returns.len())
@@ -1403,7 +1403,7 @@ impl IncrementalAnalysisService {
             keeps_scans: false,
             scans: Scans::default(),
             node_analysis_files: None,
-            package_files: HashSet::default(),
+            included_files: HashSet::default(),
             autoloader: None,
             autoloaded: Vec::new(),
             declared_returns: StableMap::default(),
@@ -1468,11 +1468,11 @@ impl IncrementalAnalysisService {
         self
     }
 
-    /// Leaves the extension host issues of `package_files` out of each analysis: the Composer packages' `.sharp` files a
+    /// Keeps the extension hosts from analyzing or reporting on `included_files`: the `.sharp` files under `includes` a
     /// compile checks as files of the project, which only the checker's own errors refuse.
     #[must_use]
-    pub fn with_package_files(mut self, package_files: impl IntoIterator<Item = FileId>) -> Self {
-        self.package_files = package_files.into_iter().collect();
+    pub fn with_included_files(mut self, included_files: impl IntoIterator<Item = FileId>) -> Self {
+        self.included_files = included_files.into_iter().collect();
         self
     }
 
@@ -4929,12 +4929,11 @@ impl IncrementalAnalysisService {
         let before = plugin_registry
             .run_external_before_analysis_hooks(codebase, external_session.as_deref())
             .map_err(mago_analyzer::error::AnalysisError::from)?;
-        // A host reports only on the project's own files: those under the configuration's `paths`, and each other
-        // `.sharp` file a compile checks as a file of the project, but never a Composer package's, which only the
-        // checker's own errors refuse.
+        // A host reports only on the files under the configuration's `paths`, never on a `.sharp` file under `includes`,
+        // which only the checker's own errors refuse.
         let in_project = |issue: &Issue| {
             issue.primary_span().is_none_or(|span| {
-                !self.package_files.contains(&span.file_id)
+                !self.included_files.contains(&span.file_id)
                     && self.database.get_ref(&span.file_id).is_ok_and(|file| file.file_type == FileType::Host)
             })
         };
@@ -4942,7 +4941,10 @@ impl IncrementalAnalysisService {
         let external_symbol_references = before.references;
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
         if external_session.is_some() {
-            let project_files = self.database.files().filter(|file| file.file_type == FileType::Host);
+            let project_files = self
+                .database
+                .files()
+                .filter(|file| file.file_type == FileType::Host && !self.included_files.contains(&file.id));
             let (held, to_analyze) = project_files.fold((0, 0), |(held, to_analyze), file| {
                 (held + 1, to_analyze + usize::from(!effective_skip_files.contains(&file.id)))
             });
@@ -5036,7 +5038,8 @@ impl IncrementalAnalysisService {
                 let semantics_checker = SemanticsChecker::new(settings.version);
                 let mut analyzer =
                     Analyzer::new(arena, &source_file, &resolved_names, codebase, plugin_registry, settings.clone());
-                if let Some(requirements) = node_analysis_requirements.as_ref() {
+                let hosted = !self.included_files.contains(&file_id);
+                if hosted && let Some(requirements) = node_analysis_requirements.as_ref() {
                     analyzer = analyzer.with_node_analysis_requirements(requirements);
                 }
                 if let Some(session) = external_session.as_deref() {
@@ -5089,7 +5092,7 @@ impl IncrementalAnalysisService {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let snapshot_start = (trace_enabled && (after_file || after_analysis)).then(Instant::now);
-                let snapshot = if after_file || after_analysis {
+                let snapshot = if hosted && (after_file || after_analysis) {
                     Some(Arc::new(
                         FileAnalysisSnapshot::new(
                             &source_file,

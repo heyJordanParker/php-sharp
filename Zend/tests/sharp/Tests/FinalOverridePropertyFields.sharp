@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // override only.
 public class FinalOverridePropertyFields
 {
-    public FinalOverridePropertyFields(private Console console) { }
+    public FinalOverridePropertyFields(
+        private Console console,
+    ) {}
 
     public void main()
     {

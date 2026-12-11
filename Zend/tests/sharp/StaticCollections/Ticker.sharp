@@ -2,7 +2,10 @@ namespace Demo;
 
 public class Ticker
 {
-    public int ticks { get; private set; } = 0;
+    public int ticks {
+        get;
+        private set;
+    } = 0;
 
     public int tick()
     {

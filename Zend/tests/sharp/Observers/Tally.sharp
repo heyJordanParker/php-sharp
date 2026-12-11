@@ -5,11 +5,18 @@ import RuntimeException;
 public class Tally
 {
     // The observer records each write, since a write has no effects, and the test prints the record.
-    public string record { get; private set; } = "";
-    public int count { get; set; didSet => this.record = this.record + `count ${field}\n`; } = 0;
+    public string record {
+        get;
+        private set;
+    } = "";
+    public int count {
+        get;
+        set;
+        didSet => this.record = this.record + `count ${field}\n`;
+    } = 0;
     private static Tally? kept = null;
 
-    public Tally() { }
+    public Tally() {}
 
     // Keeps the object before its body throws, so a later write reaches it.
     public Tally.failing() : this()

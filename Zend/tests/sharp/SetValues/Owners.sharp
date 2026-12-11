@@ -20,9 +20,9 @@ public static class Owners
         chosen.add("a");
         chosen.add("a");
         let matched = match (extra) {
-            0 => [],
-            default => tags,
-        };
+                0 => [],
+                default => tags,
+            };
         matched.add("b");
         matched.add("b");
         return [chosen.count(), matched.count()];

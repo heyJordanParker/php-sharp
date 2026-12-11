@@ -2,7 +2,10 @@ namespace Billing;
 
 public class InvoiceQueue
 {
-    public int calls { get; private set; } = 0;
+    public int calls {
+        get;
+        private set;
+    } = 0;
     private Invoice invoice;
 
     public InvoiceQueue(Invoice invoice)

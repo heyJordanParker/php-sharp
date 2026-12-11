@@ -8,7 +8,9 @@ import TypeTests.Decoded;
 // stays the plain array a later test reads.
 public class TypeParameterTests
 {
-    public TypeParameterTests(private Console console) { }
+    public TypeParameterTests(
+        private Console console,
+    ) {}
 
     public void main()
     {

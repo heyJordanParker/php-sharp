@@ -28,7 +28,8 @@ public class StructKeys
 
     public static Set<Spot> spots() => [new Spot(1, 2), new Spot(1, 2), new Spot(3, 4)];
 
-    public static Route route(float length, Map<string, int> tolls) => new Route([new Spot(1, 2)], Standing.Active, Tone.Warm, length, tolls, "a \"quoted\"\n", true);
+    public static Route route(float length, Map<string, int> tolls) =>
+        new Route([new Spot(1, 2)], Standing.Active, Tone.Warm, length, tolls, "a \"quoted\"\n", true);
 
     public static Map<Route, int> routes(Route first, Route second)
     {

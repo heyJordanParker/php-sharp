@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // error's message.
 public class ResultOkUnwrap
 {
-    public ResultOkUnwrap(private Console console) { }
+    public ResultOkUnwrap(
+        private Console console,
+    ) {}
 
     public void main()
     {

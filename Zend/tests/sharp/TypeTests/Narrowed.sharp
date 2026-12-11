@@ -51,9 +51,9 @@ public static class Narrowed
     }
 
     public static string matched(Any? value) => match (value) {
-        Map<string, int> => value.keys().join(","),
-        default => "none",
-    };
+            Map<string, int> => value.keys().join(","),
+            default => "none",
+        };
 
     public static Any? grown(Any? value)
     {

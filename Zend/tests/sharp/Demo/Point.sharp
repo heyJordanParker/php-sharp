@@ -4,8 +4,7 @@ public class Point
 {
     public int x { get; set; } = 0;
     public List<Point?> near { get; set; } = [];
-    public List<Point?> far
-    {
+    public List<Point?> far {
         get => field;
         set => field = value;
     } = [];
@@ -14,7 +13,15 @@ public class Point
     {
         this.near = points;
         this.far = points;
-        return [points[0]?.x, points[1]?.x, this.near[1]?.x, this.far[0]?.x, this.far[1]?.x, points[0]?.doubled(), points[1]?.doubled()];
+        return [
+            points[0]?.x,
+            points[1]?.x,
+            this.near[1]?.x,
+            this.far[0]?.x,
+            this.far[1]?.x,
+            points[0]?.doubled(),
+            points[1]?.doubled(),
+        ];
     }
 
     public static int? readPast(List<Point?> points) => points[5]?.x;

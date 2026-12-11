@@ -7,28 +7,48 @@ internal final class Ledger
 {
     internal string? note()
     {
-        return match (this.raw()) { string value2 => value2, null => null, default => throw new TypeError("Return value must be of type ?string") };
+        return match (this.raw()) {
+            string value2 => value2,
+            null => null,
+            default => throw new TypeError("Return value must be of type ?string"),
+        };
     }
 
     internal void record()
     {
-        this.log(match (this.raw()) { Loggable value2 => value2, string value2 => value2, default => throw new TypeError("Argument #1 ($detail) must be of type App\\Loggable|string") });
+        this.log(match (this.raw()) {
+            Loggable value2 => value2,
+            string value2 => value2,
+            default => throw new TypeError("Argument #1 ($detail) must be of type App\\Loggable|string"),
+        });
     }
 
     internal int limited()
     {
-        return this.limit(match (this.raw()) { int value2 => value2, null => null, default => throw new TypeError("Argument #1 ($value) must be of type ?int") });
+        return this.limit(match (this.raw()) {
+            int value2 => value2,
+            null => null,
+            default => throw new TypeError("Argument #1 ($value) must be of type ?int"),
+        });
     }
 
     // PHP returns an `int` where a `float` is declared as that number.
     internal float ratio()
     {
-        return match (this.raw()) { float value2 => value2, int value2 => (float) value2, default => throw new TypeError("Return value must be of type float") };
+        return match (this.raw()) {
+            float value2 => value2,
+            int value2 => (float) value2,
+            default => throw new TypeError("Return value must be of type float"),
+        };
     }
 
     internal Entry? entry(Loggable? item)
     {
-        return match (item) { Entry value2 => value2, null => null, default => throw new TypeError("Return value must be of type ?App\\Entry") };
+        return match (item) {
+            Entry value2 => value2,
+            null => null,
+            default => throw new TypeError("Return value must be of type ?App\\Entry"),
+        };
     }
 
     private Any? raw()
@@ -36,9 +56,7 @@ internal final class Ledger
         return null;
     }
 
-    private void log(string|Loggable detail)
-    {
-    }
+    private void log(string|Loggable detail) {}
 
     private int limit(int? value)
     {

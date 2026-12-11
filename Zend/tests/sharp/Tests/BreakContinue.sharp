@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# leaves a loop with break and skips to its next pass with continue.
 public class BreakContinue
 {
-    public BreakContinue(private Console console) { }
+    public BreakContinue(
+        private Console console,
+    ) {}
 
     public void main()
     {

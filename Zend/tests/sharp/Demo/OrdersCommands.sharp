@@ -10,13 +10,17 @@ public class OrdersCommands
 {
     private OrderPruner orders;
 
-    public OrdersCommands(private Environment environment, private Console console)
-    {
+    public OrdersCommands(
+        private Environment environment,
+        private Console console,
+    ) {
         this.orders = new OrderPruner(console);
     }
 
-    public ExitCode main()
-        => new Commands(this.environment, this.console)
-            .add("orders:prune", "Deletes orders older than --days days.", this.orders.prune)
-            .run();
+    public ExitCode main() =>
+        new Commands(this.environment, this.console).add(
+            "orders:prune",
+            "Deletes orders older than --days days.",
+            this.orders.prune,
+        ).run();
 }

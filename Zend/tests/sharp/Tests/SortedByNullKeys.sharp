@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // so the JIT runs compiled code before the last round, whose lines are printed.
 public class SortedByNullKeys
 {
-    public SortedByNullKeys(private Console console) { }
+    public SortedByNullKeys(
+        private Console console,
+    ) {}
 
     public void main()
     {

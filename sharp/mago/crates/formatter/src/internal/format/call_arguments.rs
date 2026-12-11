@@ -49,10 +49,12 @@ pub(super) fn print_call_arguments<'arena>(
 ) -> Document<'arena> {
     match expression.arguments() {
         CallLikeArgumentListNode::None => {
-            if (expression.is_instantiation()
-                && (f.settings.parentheses_in_new_expression || instantiation_needs_inline_new_parens(f, expression)))
-                || (expression.is_exit_or_die_construct() && f.settings.parentheses_in_exit_and_die)
-                || (expression.is_attribute() && f.settings.parentheses_in_attribute)
+            if !f.sharp
+                && ((expression.is_instantiation()
+                    && (f.settings.parentheses_in_new_expression
+                        || instantiation_needs_inline_new_parens(f, expression)))
+                    || (expression.is_exit_or_die_construct() && f.settings.parentheses_in_exit_and_die)
+                    || (expression.is_attribute() && f.settings.parentheses_in_attribute))
             {
                 Document::String(b"()")
             } else {
@@ -61,6 +63,7 @@ pub(super) fn print_call_arguments<'arena>(
         }
         CallLikeArgumentListNode::ArgumentList(argument_list) => {
             if argument_list.arguments.is_empty()
+                && !f.sharp
                 && ((expression.is_instantiation()
                     && !f.settings.parentheses_in_new_expression
                     && !instantiation_needs_inline_new_parens(f, expression))

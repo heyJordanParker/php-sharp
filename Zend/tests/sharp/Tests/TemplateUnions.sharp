@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# a template shows a union of int, float, string and bool, each value as its own type shows.
 public class TemplateUnions
 {
-    public TemplateUnions(private Console console) { }
+    public TemplateUnions(
+        private Console console,
+    ) {}
 
     public void main()
     {

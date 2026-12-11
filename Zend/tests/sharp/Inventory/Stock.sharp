@@ -2,7 +2,10 @@ namespace Demo;
 
 public class Stock
 {
-    public int count { get; private set; }
+    public int count {
+        get;
+        private set;
+    }
 
     public Stock(int count)
     {

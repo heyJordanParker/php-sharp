@@ -6,7 +6,7 @@ public enum Grade
     case Silver;
 
     public string toString() => match (this) {
-        Grade.Gold => "gold",
-        Grade.Silver => "silver",
-    };
+            Grade.Gold => "gold",
+            Grade.Silver => "silver",
+        };
 }

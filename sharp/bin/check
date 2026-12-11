@@ -980,6 +980,8 @@ gate_mago_checks() {
     tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$TMPDIR" -xf -
     step "$mago" --colors never --workspace "$TMPDIR/composer" analyze --minimum-fail-level note
     step "$mago" format --dry-run
+    # PHP# has one style, so each tracked .sharp file is in it, as gofmt's one style is checked in CI.
+    step bash -c 'cd "$1" && git ls-files -z "*.sharp" | xargs -0 "$2" --colors never --threads 4 fmt --check' _ "$root" "$mago"
     step "$mago" lint
     step "$mago" analyze
   else

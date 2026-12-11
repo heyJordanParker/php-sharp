@@ -12,5 +12,5 @@ public struct Route
         public Map<string, int> tolls { get; },
         public string? note { get; },
         public bool open { get; },
-    ) { }
+    ) {}
 }

@@ -19,9 +19,9 @@ public static class ChildBuilds
     private static Class<Object> pure() => typeof(PureChild);
 
     private static string read(Result<Object, ParseError> result) => match (result) {
-        Result.Ok(Object built) => "Ok",
-        Result.Err(ParseError error) => `Err ${error.message}`,
-    };
+            Result.Ok(Object built) => "Ok",
+            Result.Err(ParseError error) => `Err ${error.message}`,
+        };
 
     private static string create(Class<Object> kind)
     {

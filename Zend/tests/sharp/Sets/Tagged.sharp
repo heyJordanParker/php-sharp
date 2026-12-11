@@ -7,14 +7,24 @@ import Lib.Standing;
 public class Tagged
 {
     public Set<string> tags { get; set; } = ["new"];
-    public Set<Standing> states { get => field; set { this.writes += 1; field = value; } } = [];
-    public int writes { get; private set; } = 0;
+    public Set<Standing> states {
+        get => field;
+        set {
+            this.writes += 1;
+            field = value;
+        }
+    } = [];
+    public int writes {
+        get;
+        private set;
+    } = 0;
     private Set<int> sizes = [];
     private int calls = 0;
 
-    public Tagged(public Set<int> ids { get; set; }, public Set<string> labels { get; })
-    {
-    }
+    public Tagged(
+        public Set<int> ids { get; set; },
+        public Set<string> labels { get; },
+    ) {}
 
     public static List<Any> strings(Set<string> tags)
     {
@@ -27,7 +37,17 @@ public class Tagged
         for (const tag of tagged) {
             joined = joined + tag + ";";
         }
-        return [added, again, removed, absent, tagged.contains("5"), tagged.contains("new"), tagged.count(), tagged.toList(), joined];
+        return [
+            added,
+            again,
+            removed,
+            absent,
+            tagged.contains("5"),
+            tagged.contains("new"),
+            tagged.count(),
+            tagged.toList(),
+            joined,
+        ];
     }
 
     public static List<Any> reads(Set<string> tags)
@@ -48,7 +68,15 @@ public class Tagged
     {
         Set<int> more = [3, 1, 3];
         let held = ids;
-        return [held.add(4), held.add(4), held.remove(7), held.contains(2), held.toList(), more.toList(), held.sumOf(id => id)];
+        return [
+            held.add(4),
+            held.add(4),
+            held.remove(7),
+            held.contains(2),
+            held.toList(),
+            more.toList(),
+            held.sumOf(id => id),
+        ];
     }
 
     public static List<Any> cases(Set<Standing> states)
@@ -71,7 +99,21 @@ public class Tagged
         const added = this.states.add(state);
         const twice = this.states.add(state);
         const dropped = this.states.remove(state);
-        return [vip, again, removed, tags, added, twice, dropped, this.states.contains(state), this.writes, this.sizes.add(4), this.sizes.contains(4), this.ids.add(9), this.ids.toList()];
+        return [
+            vip,
+            again,
+            removed,
+            tags,
+            added,
+            twice,
+            dropped,
+            this.states.contains(state),
+            this.writes,
+            this.sizes.add(4),
+            this.sizes.contains(4),
+            this.ids.add(9),
+            this.ids.toList(),
+        ];
     }
 
     public List<Any?> once(Set<string>? maybe)
@@ -83,7 +125,17 @@ public class Tagged
         const named = this.tags.toList();
         this.tags.clear();
         let given = maybe;
-        return [copied, kept, added, this.calls, named, this.tags.toList(), given?.add("x"), given?.contains("x"), given?.count()];
+        return [
+            copied,
+            kept,
+            added,
+            this.calls,
+            named,
+            this.tags.toList(),
+            given?.add("x"),
+            given?.contains("x"),
+            given?.count(),
+        ];
     }
 
     private Set<string> copy() => this.tags;
@@ -98,9 +150,10 @@ public class Tagged
     {
         const prefix = "v";
         const check = (Set<string> tags) => tags.contains(prefix);
-        const size = (Set<string> tags) => {
-            return tags.count();
-        };
+        const size =
+            (Set<string> tags) => {
+                return tags.count();
+            };
         return [check(names.toSet()), check([prefix]), size(["a", "a", "b"])];
     }
 

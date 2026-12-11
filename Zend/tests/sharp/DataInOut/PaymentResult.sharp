@@ -6,6 +6,8 @@ import Sharp.Tag;
 [Tag("status")]
 public enum PaymentResult
 {
-    [Key("paid")] case Paid(string transactionId);
-    [Key("declined")] case Declined(string reason);
+    [Key("paid")]
+    case Paid(string transactionId);
+    [Key("declined")]
+    case Declined(string reason);
 }
