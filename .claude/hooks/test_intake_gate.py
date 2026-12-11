@@ -314,14 +314,14 @@ class PostedBriefs(unittest.TestCase):
             calls = [{"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "Bash", "isError": False,
                       "input": {"command": f"gh issue comment 7 --repo heyJordanParker/php-sharp --body-file {posted}"}}]
             if dispatched:
-                calls.append({"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "SendMessage", "isError": False,
-                              "input": {"to": "PHP# laws lane builder", "message": "/implement #7@01:11"}})
+                calls.append({"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "Bash", "isError": False,
+                              "input": {"command": "cmod sessions send 8e208644 \"/implement #7@01:11\""}})
             record = Path(home, ".local/state/php-sharp/tool-calls/s.jsonl")
             record.parent.mkdir(parents=True)
             record.write_text("".join(json.dumps(call) + "\n" for call in calls))
             event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "date"}}
             out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                                 timeout=60, env={**os.environ, "HOME": home}).stdout
+                                 timeout=60, env={**os.environ, "HOME": home, "GH_HOST": "github.invalid"}).stdout
         return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
 
     def test_a_brief_posted_3_minutes_ago_and_never_dispatched_refuses_the_next_command(self):
@@ -330,6 +330,15 @@ class PostedBriefs(unittest.TestCase):
     def test_a_dispatched_brief_or_one_posted_a_minute_ago_lets_the_command_through(self):
         self.assertEqual(self.refusal(3, True), "")
         self.assertEqual(self.refusal(1, False), "")
+
+    def test_a_builder_is_dispatched_by_cmod_mail_and_never_by_send_message(self):
+        # 12-11: cmod's SendMessage route returned a string, every SendMessage failed, and the gate, counting only
+        # SendMessage, refused every shell command for 30 minutes.
+        event = {"session_id": "s", "tool_name": "SendMessage",
+                 "tool_input": {"to": "PHP# laws lane builder", "message": "/implement #7@01:11"}}
+        out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                             timeout=60).stdout
+        self.assertIn("cmod sessions send", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_a_brief_queued_as_a_working_lanes_next_waits_for_its_report(self):
         # The language owner, 12-11: "an agent that already got work, shouldn't be interrupted unless that specific
