@@ -3867,12 +3867,17 @@ fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
     let part = |number: usize, body: &str| {
         (
             format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{number}.sharp"),
-            format!("namespace Sharp;\n\npublic class Part{number}\n{{\n    public static int value() => {body};\n}}\n"),
+            format!(
+                "namespace Sharp;\n\npublic class Part{number}\n{{\n    public static int value() => {body};\n}}\n"
+            ),
         )
     };
     let library = [part(0, "Part1.value() + 1"), part(1, "1"), part(2, "2")];
     let library: Vec<(&str, &str)> = library.iter().map(|(name, source)| (name.as_str(), source.as_str())).collect();
-    let app = ("app/Order.sharp", "namespace App;\n\nimport Sharp.Part0;\n\npublic class Order\n{\n    public int total()\n    {\n        return Part0.value();\n    }\n}\n");
+    let app = (
+        "app/Order.sharp",
+        "namespace App;\n\nimport Sharp.Part0;\n\npublic class Order\n{\n    public int total()\n    {\n        return Part0.value();\n    }\n}\n",
+    );
     let bytes = analyzed(&project(&library))
         .library_codex(|issues| issues)
         .expect("the library compiles")
@@ -3902,10 +3907,7 @@ fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
         parts
     };
     let total = |effects: &mago_analyzer::effects::Effects, codebase: &CodebaseMetadata| {
-        effects.function_effects(
-            codebase,
-            &FunctionLikeIdentifier::Method(word("App\\Order"), word("total")),
-        )
+        effects.function_effects(codebase, &FunctionLikeIdentifier::Method(word("App\\Order"), word("total")))
     };
 
     let (effects, codebase) = (service.effects(), service.codebase());

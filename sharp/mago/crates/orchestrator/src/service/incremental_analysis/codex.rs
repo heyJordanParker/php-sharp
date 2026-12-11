@@ -27,6 +27,8 @@ pub const LIBRARY_CODEX: &str = "library.codex";
 /// from, which no release holds.
 const MAGIC: &[u8; 8] = b"SHARPCDX";
 
+type Tables = (Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>);
+
 /// The codex's first section, which every analysis reads whole: the scan, the offset of each effect summary by its body
 /// and of each inline form by its name in the entries that follow, the library bodies that override each body, and how
 /// many bytes the entries take.
@@ -130,7 +132,7 @@ impl LibraryCodex {
         metadata: CodebaseMetadata,
         summaries: ObjectId,
         entries: Vec<u8>,
-        (summary_table, form_table, overriders): (Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>),
+        (summary_table, form_table, overriders): Tables,
         stored: Vec<u8>,
         translations: OnceLock<Vec<Arc<Translation>>>,
     ) -> Self {
