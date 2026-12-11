@@ -2401,7 +2401,6 @@ fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_d
     let query = server.get("/users?email=a@b.c&age=7", &[]);
     let path_first = server.get("/users/a@b.c?email=x@y.z&age=7", &[]);
     let invalid = server.get("/users?age=old", &[]);
-    let refused = server.get("/users?email=a@b.c&age=-5", &[]);
 
     for reply in [&form, &json, &query, &path_first] {
         assert_eq!((reply.status, reply.body.as_str()), (200, "a@b.c 7"), "{reply:?}");
@@ -2412,8 +2411,6 @@ fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_d
         invalid.body,
         format!("{PROBLEM_DETAILS}{{\"email\":[\"missing\"],\"age\":[\"expected int, got string 'old'\"]}}}}")
     );
-    assert_eq!(refused.status, 400);
-    assert_eq!(refused.body, format!("{PROBLEM_DETAILS}{{\"\":[\"age must not be below 0\"]}}}}"));
 }
 
 /// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.

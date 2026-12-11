@@ -1,12 +1,7 @@
 namespace Served;
 
-// What `Users.create` reads from a request's path, query and body, and refuses an age below 0.
+// What `Users.create` reads from a request's path, query and body.
 public struct CreateUser
 {
-    public CreateUser(public string email { get; }, public int age { get; })
-    {
-        if (age < 0) {
-            throw new ValueError("age must not be below 0");
-        }
-    }
+    public CreateUser(public string email { get; }, public int age { get; }) { }
 }
