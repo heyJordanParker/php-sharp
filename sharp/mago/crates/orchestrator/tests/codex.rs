@@ -22,7 +22,7 @@ fn a_codex_decodes_for_the_release_that_wrote_it_and_names_that_release_to_any_o
 /// A translation of the file `file` named `name`, with no declaration, as its bytes give it.
 fn translation(file: FileId, name: &[u8]) -> Translation {
     let bytes = bincode::serde::encode_to_vec(
-        (file, name.to_vec(), None::<()>, Vec::<()>::new(), Vec::<()>::new()),
+        (file, name.to_vec(), None::<()>, Vec::<()>::new(), Vec::<()>::new(), Vec::<()>::new()),
         bincode::config::standard(),
     )
     .unwrap();

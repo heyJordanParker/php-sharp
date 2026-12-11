@@ -4544,15 +4544,30 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     }
     // The release named each library file from the package's folder, and the project names it from its own.
     let mut moved: HashMap<FileId, (FileId, Vec<u8>)> = HashMap::default();
+    let mut compiled_files: Vec<(PathBuf, PathBuf)> = Vec::new();
     for file in &library {
         let source = source_path(root, file);
         let Ok(relative) = source.strip_prefix(&package) else {
             continue;
         };
         moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
-        let compiled = generation.join(relative).with_extension("sharpc");
-        if !has_in_generation(&generation, &compiled) {
-            return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
+        compiled_files.push((generation.join(relative).with_extension("sharpc"), source));
+    }
+    let held = sharp::generation_has_files(
+        &generation,
+        compiled_files
+            .iter()
+            .map(|(compiled, _)| bytes_under(&generation, compiled).map_or(compiled.as_path(), path_of)),
+    );
+    if !held.unwrap_or(false) {
+        for (compiled, source) in &compiled_files {
+            if !has_in_generation(&generation, compiled) {
+                return Err(format!(
+                    "{} is missing, so {} can't run. {reinstall}",
+                    compiled.display(),
+                    source.display()
+                ));
+            }
         }
     }
     codex.relocate(moved);

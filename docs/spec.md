@@ -7907,7 +7907,7 @@ public class Import
 }
 ```
 
-- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log.
+- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log. A throw that escapes `main`, a fatal error or the memory budget answers 500 with problem details and none of the request's headers, unless the response was already flushed.
 - When PHP runs the file as its script, the CLI's script, a server's script or `auto_prepend_file`, the engine builds the class through the container, as it builds a class that declares an `on` method, with no module binding, and calls `main`. Before it builds the class, the engine loads the project's Composer autoloader.
 - `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ValueError` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.

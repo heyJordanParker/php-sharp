@@ -3,12 +3,9 @@ use std::fs;
 use std::io::BufRead;
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 use std::process::ExitCode;
-use std::process::Stdio;
 
 use clap::Parser;
-use mago_database::process;
 use sha2::Digest;
 use sha2::Sha256;
 use tempfile::TempDir;
@@ -26,9 +23,6 @@ use crate::updater::version::is_version_compatible;
 use crate::updater::version::is_version_newer;
 use crate::version_check::VersionCheck;
 use crate::version_check::VersionPin;
-
-/// The workflow that builds and attests every release archive, as install.sh names it.
-const SIGNER_WORKFLOW: &str = ".github/workflows/release.yml";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -193,42 +187,13 @@ fn perform_update(release: &Release, target_asset: &ReleaseAsset) -> Result<(), 
     Ok(())
 }
 
-/// Verifies the downloaded archive before anything is extracted from it, as install.sh does: against its build
-/// attestation when the GitHub CLI can check one, else against the SHA-256 the release's sums file names for it.
+/// Verifies the downloaded archive before anything is extracted from it, as install.sh does: against the SHA-256 the
+/// release's sums file names for it.
 fn verify_archive(release: &Release, archive: &ReleaseAsset, archive_path: &Path) -> Result<(), UpdateError> {
-    let repository = format!("{REPO_OWNER}/{REPO_NAME}");
-    let signer = format!("{repository}/{SIGNER_WORKFLOW}");
-
-    if gh_verifies_attestations() {
-        info!("Verifying the build attestation of `{}`, signed by {signer}...", archive.name);
-        let mut verify = Command::new("gh");
-        verify.args(["attestation", "verify"]).arg(archive_path).args([
-            "--repo",
-            &repository,
-            "--signer-workflow",
-            &signer,
-        ]);
-        let verified = process::status(&mut verify)?.success();
-        if !verified {
-            return Err(UpdateError::Update(format!(
-                "`{}` could not be matched to a build attestation signed by {signer}, so nothing was extracted or installed.",
-                archive.name
-            )));
-        }
-
-        info!("Attestation verified.");
-        return Ok(());
-    }
-
-    warn!(
-        "The GitHub CLI (`gh`) with `gh attestation` was not found, so the build attestation of `{}` is not verified. A checksum from the release cannot tell a replaced release apart: full provenance needs the attestation. Install the GitHub CLI from https://cli.github.com/ to verify it.",
-        archive.name
-    );
-
     let sums_name = format!("{BIN}-{}-sha256sums.txt", release.version);
     let sums_asset = release.assets.iter().find(|asset| asset.name == sums_name).ok_or_else(|| {
         UpdateError::Update(format!(
-            "Release `{}` publishes no `{sums_name}`, so `{}` cannot be verified without the GitHub CLI. Install it from https://cli.github.com/ and run `mago self-update` again.",
+            "Release `{}` publishes no `{sums_name}`, so `{}` cannot be verified.",
             release.version, archive.name
         ))
     })?;
@@ -239,12 +204,6 @@ fn verify_archive(release: &Release, archive: &ReleaseAsset, archive_path: &Path
 
     info!("Checksum verified: {actual}");
     Ok(())
-}
-
-/// Returns `true` when a `gh` on the `PATH` has the `gh attestation` subcommand.
-fn gh_verifies_attestations() -> bool {
-    process::status(Command::new("gh").args(["attestation", "--help"]).stdout(Stdio::null()).stderr(Stdio::null()))
-        .is_ok_and(|status| status.success())
 }
 
 /// Checks `archive` against the SHA-256 that `sums`, a `sha256sum` listing, names for `archive_name`, and returns it.
@@ -467,5 +426,32 @@ mod tests {
             refused.map_err(|error| error.to_string()),
             Err(format!("`{SUMS_NAME}` holds no SHA-256 for `mago-1.2.3-riscv64.tar.gz`, so it cannot be verified."))
         );
+    }
+
+    #[test]
+    fn self_update_checks_the_sums_file_when_gh_is_installed() {
+        let sums = sums();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sums_url = format!("http://{}/sums", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = std::io::Read::read(&mut connection, &mut request).unwrap();
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sums}", sums.len());
+            connection.write_all(reply.as_bytes()).unwrap();
+        });
+        let folder = TempDir::new().unwrap();
+        let archive_path = folder.path().join(ARCHIVE_NAME);
+        fs::write(&archive_path, b"the archive the release built").unwrap();
+        let release = Release {
+            name: "1.2.3".to_owned(),
+            version: "1.2.3".to_owned(),
+            assets: vec![ReleaseAsset { name: SUMS_NAME.to_owned(), download_url: sums_url }],
+        };
+        let archive = ReleaseAsset { name: ARCHIVE_NAME.to_owned(), download_url: String::new() };
+
+        let verified = verify_archive(&release, &archive, &archive_path);
+
+        assert_eq!(verified.map_err(|error| error.to_string()), Ok(()));
     }
 }

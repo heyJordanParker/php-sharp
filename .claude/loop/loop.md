@@ -51,7 +51,7 @@ A design with no profile goes out as a `## Research brief` asking for measured f
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, then the rest. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. A lane holds one batch, and gets its next only when it reports the last finished or blocked. A message to a working lane names only an issue of its batch whose brief changed. Dispatch only `/implement #<issue>@<newest comment HH:MM> …` by `SendMessage`. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`, whoever hit it. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. A lane holds one batch, and gets its next only when it reports the last finished or blocked. A message to a working lane names only an issue of its batch whose brief changed. Dispatch only `/implement #<issue>@<newest comment HH:MM> …` by cmod mail, `cmod sessions send <builder id> "/implement …"`. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
