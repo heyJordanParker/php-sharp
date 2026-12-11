@@ -1412,7 +1412,9 @@ fn a_handler_s_returned_response_is_written_with_its_status_headers_and_body() {
 fn a_route_value_its_struct_can_not_read_answers_400() {
     let reply = routed().get("/orders/x", &[("Authorization", "token")]);
 
-    assert_eq!((reply.status, reply.body.as_str()), (400, ""));
+    assert_eq!(reply.status, 400);
+    assert_eq!(reply.header("content-type"), Some("application/problem+json"));
+    assert!(reply.body.contains(r#""errors":{"id":["expected int, got string 'x'"]}"#), "{}", reply.body);
 }
 
 #[test]
@@ -2384,6 +2386,31 @@ fn a_session_cookie_the_keys_did_not_encrypt_counts_as_none() {
 
     assert_eq!((plain.status, plain.body.as_str()), (200, "cart=-"));
     assert_eq!((forged.status, forged.body.as_str()), (200, "cart=-"));
+}
+
+/// The start of the problem details body RFC 9457 gives a 400, which each test finishes with its `errors`.
+const PROBLEM_DETAILS: &str = "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.1\",\"title\":\"One or more validation errors occurred.\",\"status\":400,\"errors\":";
+
+#[test]
+fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_details() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Users.sharp"));
+    let server = Server::serving(front, &[]);
+
+    let form = server.post("/users", "application/x-www-form-urlencoded", b"email=a@b.c&age=7");
+    let json = server.post("/users", "application/json", br#"{"email":"a@b.c","age":7}"#);
+    let query = server.get("/users?email=a@b.c&age=7", &[]);
+    let path_first = server.get("/users/a@b.c?email=x@y.z&age=7", &[]);
+    let invalid = server.get("/users?age=old", &[]);
+
+    for reply in [&form, &json, &query, &path_first] {
+        assert_eq!((reply.status, reply.body.as_str()), (200, "a@b.c 7"), "{reply:?}");
+    }
+    assert_eq!(invalid.status, 400);
+    assert_eq!(invalid.header("content-type"), Some("application/problem+json"));
+    assert_eq!(
+        invalid.body,
+        format!("{PROBLEM_DETAILS}{{\"email\":[\"missing\"],\"age\":[\"expected int, got string 'old'\"]}}}}")
+    );
 }
 
 /// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.

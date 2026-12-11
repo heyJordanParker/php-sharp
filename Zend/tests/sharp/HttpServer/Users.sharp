@@ -1,0 +1,19 @@
+namespace Served;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Routes;
+
+// php-http's front controller for route structs read from the path, the query and the body, in sapi/http/tests.
+public class Users
+{
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get("/users/{email}", this.create)
+            .get("/users", this.create)
+            .post("/users", this.create);
+    }
+
+    public HttpResponse create(HttpContext context, CreateUser route) => HttpResponse.text(`${route.email} ${route.age}`);
+}
