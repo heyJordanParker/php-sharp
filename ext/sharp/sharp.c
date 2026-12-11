@@ -207,6 +207,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	zend_string *silenced_warning;
 	/* The field whose value Sharp_Internal_seal is writing, which each Secret in it is encrypted for, or NULL. */
 	zend_string *seal_path;
+	/* Whether Sharp_Internal_includeGlobal ran in this request, which php-http answers by ending its worker's PHP
+	 * request. See sharp_included_global. */
+	bool included_global;
 	/* Spec section 29, while sharp.effect_report is set: for the request, what the calls of each plain PHP method an
 	 * `extern` line declares ran, a sharp_effect_run by the method's name. See sharp_effect_observer. */
 	HashTable effect_runs;
@@ -14654,6 +14657,7 @@ ZEND_FUNCTION(Sharp_Internal_includeGlobal)
 	ZEND_PARSE_PARAMETERS_END();
 
 	zend_stat_t status = {0};
+	SHARP_G(included_global) = true;
 	zend_op_array *op_array = VCWD_STAT(ZSTR_VAL(path), &status) == 0 ? compile_filename(ZEND_INCLUDE, path) : NULL;
 	if (!op_array) {
 		if (!EG(exception)) {
@@ -15592,6 +15596,11 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
  * no PHP frame running: a throw from a binding, a constructor or a disposal stays in EG(exception) and returns to the
  * container, as from any internal function, where with no frame the engine would report it as uncaught at the throw. */
 static zend_function sharp_build_function = { ZEND_INTERNAL_FUNCTION };
+
+ZEND_API bool sharp_included_global(void)
+{
+	return SHARP_G(included_global);
+}
 
 ZEND_API bool sharp_build_program(zend_string *name)
 {
@@ -21117,6 +21126,7 @@ static PHP_RINIT_FUNCTION(sharp)
 	SHARP_G(compile_lock) = -1;
 	SHARP_G(silenced_warning) = NULL;
 	SHARP_G(seal_path) = NULL;
+	SHARP_G(included_global) = false;
 	zend_hash_init(&SHARP_G(container_bindings), 8, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(container_environment), 8, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(container_modules), 8, NULL, NULL, false);

@@ -46,6 +46,8 @@ pub(crate) struct Program<'program> {
     recursive: HashMap<&'program str, Unmodeled>,
     /// The methods in a cycle of calls that each pass a smaller value, which Lean sees end by their measure.
     terminating: HashSet<&'program str>,
+    /// The data cases' fields, whose value a proof reads through the theorem `{key}.«$held»`.
+    held: HashSet<&'program str>,
 }
 
 /// Why a declaration cannot be written to Lean.
@@ -129,7 +131,9 @@ impl<'program> Program<'program> {
             }
         }
 
-        Self { translations, declarations, recursive, terminating }
+        let held = translations.iter().flat_map(|translation| &translation.held).map(String::as_str).collect();
+
+        Self { translations, declarations, recursive, terminating, held }
     }
 
     /// Every declaration `key` uses, transitively, `key`'s own included. With `reads`, only those it reads inside: a use
@@ -189,6 +193,12 @@ impl<'program> Program<'program> {
             .into_iter()
             .filter(|reached| !self.declarations[reached].1.role.is_type())
             .partition(|reached| !self.terminating.contains(reached))
+    }
+
+    /// Whether the declaration `key` is a data case's field, which states its value on the constructor it is of in the
+    /// theorem `{key}.«$held»`.
+    pub(crate) fn has_held(&self, key: &str) -> bool {
+        self.held.contains(key)
     }
 
     /// Why the declaration `key`, or one it reads inside, cannot be written to Lean.
