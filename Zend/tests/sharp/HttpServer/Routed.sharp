@@ -1,8 +1,11 @@
 namespace Served;
 
+import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
+import Sharp.Time.Duration;
 
 // php-http's front controller that maps its routes with `Routes`, in sapi/http/tests.
 public class Routed
@@ -14,6 +17,11 @@ public class Routed
         new Routes(context)
             .group("/orders", this.authorize.check, (Routes orders) => orders
                 .get("/{id}", this.orders.show))
+            .group("/cross", this.cors, (Routes cross) => cross
+                .post("/orders", (HttpContext c, HealthRoute route) => HttpResponse.text("made", 201)))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
+
+    public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
 }
