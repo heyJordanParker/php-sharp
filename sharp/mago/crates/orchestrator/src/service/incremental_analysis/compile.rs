@@ -56,6 +56,7 @@ use mago_semantics::SEMANTICS_ISSUE_CODE;
 use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::InlineForms;
+use mago_sharp_bridge::LibraryForms;
 use mago_sharp_bridge::Refusal;
 use mago_sharp_bridge::Unit;
 use mago_sharp_bridge::check;
@@ -264,9 +265,28 @@ fn refused_with<Written>(file: &Arc<File>, issues: IssueCollection, refusal: Ref
     (file, Compilation::Refused(issues), Some(Record::Refused(refusal)))
 }
 
-/// The fingerprint of each of `forms`, by its name.
-fn fingerprints_of(forms: &[(Vec<u8>, InlineForm)]) -> HashMap<Vec<u8>, u64> {
-    forms.iter().map(|(name, form)| (name.clone(), form.fingerprint())).collect()
+/// The fingerprint of each inline form a lowering may read: the forms of the standard library files a compile lowered,
+/// and the forms of the library's codex, which a file's key reads only for the forms the file inlined.
+struct Fingerprints<'codex> {
+    own: HashMap<Vec<u8>, u64>,
+    codex: Option<&'codex LibraryCodex>,
+}
+
+impl<'codex> Fingerprints<'codex> {
+    /// The fingerprint of each of `forms`, by its name, with the codex's forms behind them.
+    fn of(forms: &[(Vec<u8>, InlineForm)], codex: Option<&'codex LibraryCodex>) -> Self {
+        Self { own: forms.iter().map(|(name, form)| (name.clone(), form.fingerprint())).collect(), codex }
+    }
+
+    /// The fingerprint of the form named `name`, or 0 when there is none.
+    fn get(&self, name: &[u8]) -> u64 {
+        self.own.get(name).copied().or_else(|| Some(self.codex?.form(name)?.fingerprint())).unwrap_or(0)
+    }
+
+    /// Whether both hold the same compiled forms, as the codex is the same one.
+    fn same_forms(&self, other: &Self) -> bool {
+        self.own == other.own
+    }
 }
 
 /// A lowered `.sharp` file, with what its inputs depend on.
@@ -537,8 +557,8 @@ fn origin_file(declarations: &HashMap<SymbolIdentifier, (FileId, u64)>, origin: 
 }
 
 /// The read of the library form `name`, fingerprinted as `forms` holds it now.
-fn form_read(forms: &HashMap<Vec<u8>, u64>, name: Word) -> Read {
-    Read { name, fingerprint: forms.get(name.as_bytes()).copied().unwrap_or(0) }
+fn form_read(forms: &Fingerprints<'_>, name: Word) -> Read {
+    Read { name, fingerprint: forms.get(name.as_bytes()) }
 }
 
 impl CompiledFiles {
@@ -1223,19 +1243,21 @@ impl IncrementalAnalysisService {
         // A library file inlines no form, so whether it keeps its compiled file needs none, and the files that keep
         // theirs give the forms the others' lowering and keys read.
         let no_forms = InlineForms::default();
+        let no_fingerprints = Fingerprints::of(&[], None);
         for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            self.keep(target, &library, &reads, &HashMap::default(), effects)?;
+            self.keep(target, &library, &reads, &no_fingerprints, effects)?;
         }
         self.lower_into(&mut first, &library, None, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let Some(hosts) = hosts.as_mut() {
             let lowered = Some(&first);
             self.lower_into(hosts, &library, lowered, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
-        let forms = self.and_codex_forms(first.library_forms(&library, &lowerings));
-        let fingerprints = fingerprints_of(&forms);
-        let hosts_forms = hosts.as_ref().map(|hosts| self.and_codex_forms(hosts.library_forms(&library, &lowerings)));
-        let hosts_fingerprints = hosts_forms.as_deref().map(fingerprints_of);
-        let forms: InlineForms = forms.into_iter().collect();
+        let forms = first.library_forms(&library, &lowerings);
+        let codex = self.library.as_deref();
+        let fingerprints = Fingerprints::of(&forms, codex);
+        let hosts_forms = hosts.as_ref().map(|hosts| hosts.library_forms(&library, &lowerings));
+        let hosts_fingerprints = hosts_forms.as_deref().map(|forms| Fingerprints::of(forms, codex));
+        let forms = self.inline_forms(forms);
         self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
         self.lower_into(&mut first, &rest, None, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let (Some(hosts), Some(hosts_forms), Some(hosts_fingerprints)) =
@@ -1243,8 +1265,8 @@ impl IncrementalAnalysisService {
         {
             self.keep(hosts, &rest, &reads, &hosts_fingerprints, effects)?;
             // A file lowers the same for both folders when it inlines the same forms in both.
-            let lowered = (hosts_fingerprints == fingerprints).then_some(&first);
-            let hosts_forms: InlineForms = hosts_forms.into_iter().collect();
+            let lowered = hosts_fingerprints.same_forms(&fingerprints).then_some(&first);
+            let hosts_forms = self.inline_forms(hosts_forms);
             self.lower_into(hosts, &rest, lowered, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
@@ -1522,7 +1544,7 @@ impl IncrementalAnalysisService {
         target: &mut Target<'_, Written>,
         files: &[&Arc<File>],
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
         let now = KeyInputs { shared: reads.shared() };
@@ -1596,7 +1618,7 @@ impl IncrementalAnalysisService {
         last: &mut CompiledFiles,
         computes: bool,
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
     ) -> Option<RefusedFile> {
@@ -2038,7 +2060,7 @@ impl IncrementalAnalysisService {
         intact: &mut impl FnMut(&File) -> bool,
         computes: bool,
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
     ) -> Result<Option<KeptFile>, OrchestratorError> {
@@ -2069,7 +2091,7 @@ impl IncrementalAnalysisService {
         file: &File,
         record: &CompiledFile,
         reads: &ProjectReads,
-        forms: &HashMap<Vec<u8>, u64>,
+        forms: &Fingerprints<'_>,
         effects: &Effects,
     ) -> [u8; 16] {
         self.count(|work| work.current_keys.push(file.id));
@@ -2478,11 +2500,13 @@ impl IncrementalAnalysisService {
                 self.count(|work| work.summaries_read += unread);
                 let read: Vec<&Arc<[EffectSummary]>> =
                     states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
-                let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-                let summaries: Vec<&EffectSummary> =
-                    library.chain(read.into_iter().flat_map(|summaries| summaries.iter())).collect();
+                let summaries: Vec<&EffectSummary> = read.into_iter().flat_map(|summaries| summaries.iter()).collect();
                 self.count(|work| work.solves += 1);
-                (name, Effects::solve(&self.codebase, &summaries))
+                let effects = match self.library.as_deref() {
+                    Some(library) => Effects::solve_reaching(&self.codebase, &summaries, library),
+                    None => Effects::solve(&self.codebase, &summaries),
+                };
+                (name, effects)
             })
             .1
     }
@@ -2501,7 +2525,7 @@ impl IncrementalAnalysisService {
     ) -> Result<InlineForms, OrchestratorError> {
         let lowered = self.lowered_library_forms(refusing)?;
 
-        Ok(self.and_codex_forms(lowered).into_iter().collect())
+        Ok(self.inline_forms(lowered))
     }
 
     /// The standard library's codex, which `mago compile` writes when it compiles the library's own package.
@@ -2584,10 +2608,14 @@ impl IncrementalAnalysisService {
         })
     }
 
-    /// `forms`, with the inline forms of the standard library's codex after them.
-    fn and_codex_forms(&self, mut forms: Vec<(Vec<u8>, InlineForm)>) -> Vec<(Vec<u8>, InlineForm)> {
-        forms.extend(self.library.iter().flat_map(|library| library.forms.iter().cloned()));
-        forms
+    /// `forms`, with the inline forms of the standard library's codex behind them, which a lowering reads as it asks for
+    /// them.
+    fn inline_forms(&self, forms: Vec<(Vec<u8>, InlineForm)>) -> InlineForms {
+        let forms: InlineForms = forms.into_iter().collect();
+        match &self.library {
+            Some(library) => forms.with_library(Arc::clone(library) as Arc<dyn LibraryForms>),
+            None => forms,
+        }
     }
 
     /// The inline forms of the standard library files [`Self::compile`] lowers and doesn't refuse, by `refusing`.

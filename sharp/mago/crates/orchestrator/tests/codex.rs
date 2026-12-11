@@ -1,11 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use mago_analyzer::effects::Body;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_sharp_lean::Translation;
+use mago_word::word;
 use std::sync::Arc;
 
 #[test]
@@ -65,4 +67,51 @@ fn a_codex_whose_translations_are_damaged_loads_and_refuses_them_when_asked() {
 
     assert_eq!(sources, [7; 16]);
     assert_eq!(damaged.translations().unwrap_err(), CodexError::Unreadable);
+}
+
+/// A codex whose one effect summary and one inline form are damaged decodes, as its tables and its scan are whole, and
+/// refuses each entry only when it is read.
+#[test]
+fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
+    let whole = LibraryCodex::default().encode("1.2.3", [7; 16]).unwrap();
+    let config = bincode::config::standard();
+    let empty_head = bincode::serde::encode_to_vec(
+        (
+            CodebaseMetadata::default(),
+            Vec::<(Body, u32)>::new(),
+            Vec::<(Vec<u8>, u32)>::new(),
+            Vec::<(Body, Vec<Body>)>::new(),
+            0u64,
+        ),
+        config,
+    )
+    .unwrap();
+    let translations = 1;
+    let prefix = &whole[..whole.len() - empty_head.len() - translations];
+    let body = Body::Method(word("sharp\\part0"), word("value"));
+    let head = bincode::serde::encode_to_vec(
+        (
+            CodebaseMetadata::default(),
+            vec![(body, 0u32)],
+            vec![(b"Sharp\\Part0::value".to_vec(), 1u32)],
+            Vec::<(Body, Vec<Body>)>::new(),
+            2u64,
+        ),
+        config,
+    )
+    .unwrap();
+    let bytes = [prefix, &head, &[0xff, 0xff], &whole[whole.len() - translations..]].concat();
+
+    let (codex, sources) = LibraryCodex::decode(&bytes, "1.2.3").unwrap();
+
+    assert_eq!(sources, [7; 16]);
+    assert!(codex.summary(&Body::Method(word("sharp\\part1"), word("value"))).is_none());
+    assert!(codex.form(b"Sharp\\Part1::value").is_none());
+    let read = |read: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).is_err();
+    assert!(read(&|| {
+        let _ = codex.summary(&body);
+    }));
+    assert!(read(&|| {
+        let _ = codex.form(b"Sharp\\Part0::value");
+    }));
 }

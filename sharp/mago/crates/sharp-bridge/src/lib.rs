@@ -23,6 +23,7 @@ pub use lower::checked::check;
 pub use lower::inline::FixedArgument;
 pub use lower::inline::InlineForm;
 pub use lower::inline::InlineForms;
+pub use lower::inline::LibraryForms;
 pub use lower::inline::PhpCall;
 pub use lower::inline::PhpCallArgument;
 pub use lower::inline::inline_forms;
