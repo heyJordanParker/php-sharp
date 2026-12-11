@@ -1219,7 +1219,7 @@ public class Receipt
 }
 ```
 
-- **PHP is reached only through the standard library.** A bare call names a local or nothing, so calling a built-in function by its bare name from `.sharp` code is the compile error a misspelled name gets. The twelve effect classes of section 29 replace the functions for their effects, so `printf`, `time()` and `file_put_contents` are compile errors too.
+- **PHP is reached only through the standard library.** A bare call names a local or nothing, so calling a built-in function by its bare name from `.sharp` code is the compile error a misspelled name gets. The thirteen effect classes of section 29 replace the functions for their effects, so `printf`, `time()` and `file_put_contents` are compile errors too.
 - **A built-in the standard library has no member for is declared with `[Import]`,** a static method without a body whose PHP# types check each argument and the result (section 23).
 - **PHP's constants are reached the same way,** as `Int.MAX` gives the largest `int`. A bare `CURLOPT_TIMEOUT` is a compile error, because a bare uppercase name is always the code's own constant.
 
@@ -8622,7 +8622,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 ```
 - **PHP's own built-in functions and exception classes come declared.** PHP#'s Composer package declares the effect of each built-in function the standard library calls, so `Files` has the effect `Files`. Each built-in exception class is declared `uses none`, so pure code may `throw new ValueError("empty")`.
 
-**The standard library's twelve effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
+**The standard library's thirteen effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
 
 - `Database`, in `Sharp.Data`, replaces PDO.
 - `Http`, in `Sharp.Net`, replaces curl.
@@ -8636,6 +8636,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Dns`, in `Sharp.Net`, replaces `dns_get_record()` and `gethostbyname()`.
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
 - `PhpGlobals`, in `Sharp.Interop`, replaces `global`, `$GLOBALS` and the superglobals, and runs a plain PHP file in the global scope.
+- `RateLimits`, in `Sharp.Net`, counts a route's requests across every worker of the server.
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
 
@@ -8866,7 +8867,7 @@ public class FakeStore : SessionStore
 }
 ```
 
-The standard library's twelve effects, listed above, are `effect abstract` classes, each in its file and namespace. Each real implementation is the `effect class` `System<Effect>` beside it, as `SystemHttp`, which the standard library's module binds (section 32). `Database` has one per database, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`, and `Sharp.Testing` holds a fake of each effect, `Fake<Effect>`. A fake's constructor takes the results its methods return, in call order, or the state it reads, and it keeps each call in a public `List` a test reads: `new FakeHttp([response])` answers each request with the next response and keeps it in `sent`, `new FakeClock(instant)` reads the instant until `advance` or a `sleep` moves it, and `new FakeRandom(seed)` gives the same values on every run. A fake's member with no result left throws a `LogicException` that names the fake and the member. A project declares its own effects the same way.
+The standard library's thirteen effects, listed above, are `effect abstract` classes, each in its file and namespace. Each real implementation is the `effect class` `System<Effect>` beside it, as `SystemHttp`, which the standard library's module binds (section 32). `Database` has one per database, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`, and `Sharp.Testing` holds a fake of each effect, `Fake<Effect>`. A fake's constructor takes the results its methods return, in call order, or the state it reads, and it keeps each call in a public `List` a test reads: `new FakeHttp([response])` answers each request with the next response and keeps it in `sent`, `new FakeClock(instant)` reads the instant until `advance` or a `sleep` moves it, and `new FakeRandom(seed)` gives the same values on every run. A fake's member with no result left throws a `LogicException` that names the fake and the member. A project declares its own effects the same way.
 
 **`Events` is the effect of `emit`** (section 15). It is the one standard effect that is not an effect class: a method has it when its body emits, and no object carries it. A listener runs inside the `emit` that raised its event, under the standard library's dispatcher, so an exception it throws leaves that `emit`, and the listeners after it don't run, as with Symfony's dispatcher. Code that must keep going catches it around the `emit`.
 
