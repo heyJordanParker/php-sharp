@@ -6,6 +6,6 @@ import Sharp.Net.HttpResponse;
 // A group's filter in the routed front controller: it refuses a request with no `Authorization` header.
 public class Authorize
 {
-    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => (context.request.headers["Authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
+    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
+        (context.request.headers["Authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
 }

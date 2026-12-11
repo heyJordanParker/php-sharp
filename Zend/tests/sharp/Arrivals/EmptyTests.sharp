@@ -13,7 +13,9 @@ public static class EmptyTests
         const braces = Json.parse<JsonValue>("{}").unwrap().value;
         List<int> made = [];
         Any? held = made;
-        return `json[]:${EmptyTests.bound(empty)} json{}:${EmptyTests.bound(braces)} json{}isList:${braces is List<Any?>} made[]:${EmptyTests.bound(held)}`;
+        return `json[]:${EmptyTests.bound(empty)} json{}:${EmptyTests.bound(braces)} json{}isList:${braces is List<
+     Any?
+ >} made[]:${EmptyTests.bound(held)}`;
     }
 
     private static string bound(Any? value)

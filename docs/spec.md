@@ -3443,6 +3443,17 @@ const tagged = new OrderTagged(1, ["vip", "new", "vip"]);
 tagged.tags.count();                 // 2: the literal became a Set, which holds "vip" once
 ```
 
+**An event is stored and read back as a class is.** `typeof(OrderPaid).encode(paid)` gives its stored form, with a key for each parameter, and `typeof(OrderPaid).parse(value)` builds the event from it again, or gives an `Err` that names each key the value lacks (section 10):
+
+<!-- example event-stored-form: statements
+public event OrderPaid(int orderId);
+-->
+```csharp
+const stored = typeof(OrderPaid).encode(new OrderPaid(7));
+const back = typeof(OrderPaid).parse(stored);        // Ok: an OrderPaid with orderId 7
+const missing = typeof(OrderPaid).parse([:]);        // Err: orderId is missing
+```
+
 **No type nests.** Every type, events and interfaces included, is declared at file level in its own file (section 27). An interface that several events share, such as `OrderEvent`, is declared the same way. An event lives in the namespace of the code it describes:
 
 <!-- example standalone-event -->
@@ -3611,6 +3622,35 @@ public class ImportScreen
 **Effects:** `emit` has the effect `Events` (section 29), so a method that emits shows `Events` among its effects, and code without a body allows it with `uses Events`.
 
 **Timing:** the default dispatcher runs listeners immediately, before `emit` returns. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. An `emit` inside a `Database.transaction` reaches the dispatcher once the transaction commits, and never when it rolls back (section 29).
+
+**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database, which the first statement `Jobs` runs makes, and inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported.
+
+<!-- example enqueue-event: members
+import Sharp.Jobs.Jobs;
+public event OrderPaid(int orderId, Money amount);
+-->
+```csharp
+public class Checkout
+{
+    public Checkout(private Jobs jobs) { }
+
+    public void paid(int orderId, Money amount)
+    {
+        this.jobs.enqueue(new OrderPaid(orderId, amount));   // its listeners run in a worker
+    }
+}
+```
+
+<!-- example enqueue-errors: members
+import Sharp.Jobs.Jobs;
+public event OrderPaid(int orderId, Money amount);
+-->
+```csharp
+public void paid(Jobs jobs, Money amount)
+{
+    jobs.enqueue(amount);                                   // compile error: enqueue takes an event, and Money is not one
+}
+```
 
 The app's top module binds `Dispatcher`, its binding serves every `emit`, and a binding of it in any other module of the app is a compile error. A test module still replaces it:
 
@@ -9180,6 +9220,21 @@ public struct OrderRoute
 }
 ```
 
+A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
+
+<!-- example cors-filter: members in Front
+import Sharp.Net.Cors;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Time.Duration;
+public Front() { }
+-->
+```csharp
+public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
+```
+
 <!-- example function-effects: statements in Carts<T>
 List<Cart> carts = [new Cart()];
 private PaymentGateway gateway = new StripeGateway();
@@ -9480,26 +9535,22 @@ module
 
 **The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one.
 
-**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job. Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
+**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job, as `Jobs.work` does (section 15). Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
 
 <!-- example host-scope -->
 ```csharp
 // app/Jobs/Worker.sharp
 namespace App.Jobs;
 
-import Sharp.Scope;
+import Sharp.Jobs.Jobs;
+import Sharp.Jobs.WorkOptions;
+import Sharp.System.ExitCode;
 
 public class Worker
 {
-    public Worker(private JobQueue queue) { }
+    public Worker(private Jobs jobs) { }
 
-    public void work()
-    {
-        for (const job of this.queue.pending())
-        {
-            Scope.run(() => job.handle());   // each job gets its own scoped services
-        }
-    }
+    public ExitCode work() => this.jobs.work(new WorkOptions());   // each job gets its own scoped services
 }
 ```
 

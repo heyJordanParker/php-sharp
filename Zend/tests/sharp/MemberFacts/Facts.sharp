@@ -30,7 +30,9 @@ public static class Facts
             const parameters = method.parameters().map(parameter => Facts.parameter(parameter));
             const shared = method.isStatic ? " static" : "";
             lines.add(
-                `method ${method.declaringClass.name()}.${method.name}(${parameters.join(", ")}) ${method.visibility.name}${shared}`
+                `method ${method.declaringClass.name()}.${method.name}(${parameters.join(
+                    ", ",
+                )}) ${method.visibility.name}${shared}`,
             );
         }
         return lines;
@@ -64,7 +66,10 @@ public static class Facts
         List<Any?> facts = [];
         for (const type of [typeof(Ledger), typeof(PlainLedger)]) {
             try {
-                type.methods().first(method => method.name == "total").parameters()[1].defaultValue();
+                type
+                    .methods()
+                    .first(method => method.name == "total")
+                    .parameters()[1].defaultValue();
             } catch (ValueError failure) {
                 facts.add(failure.getMessage());
             }
@@ -74,14 +79,19 @@ public static class Facts
     }
 
     // A parameter a call must give, which has no default value.
-    public static Parameter required() => typeof(Ledger).methods().first(method => method.name == "reset").parameters()[0];
+    public static Parameter required() =>
+        typeof(Ledger)
+            .methods()
+            .first(method => method.name == "reset")
+            .parameters()[0];
 
     private static string parameter(Parameter parameter)
     {
         const variadic = parameter.isVariadic ? "..." : "";
-        const value = parameter.hasConstantDefault
-            ? ` = ${Facts.shown(parameter.defaultValue())}`
-            : parameter.isOptional && !parameter.isVariadic ? " runs code" : "";
+        const value =
+            parameter.hasConstantDefault
+                ? ` = ${Facts.shown(parameter.defaultValue())}`
+                : parameter.isOptional && !parameter.isVariadic ? " runs code" : "";
         return `${variadic}${parameter.name}${value}`;
     }
 

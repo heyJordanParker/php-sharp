@@ -5,9 +5,7 @@ public class ConstructedPair<TKey, TValue>
 {
     public List<string> typeArguments { get; set; } = [];
 
-    public ConstructedPair()
-    {
-    }
+    public ConstructedPair() {}
 
     public ConstructedPair.flipped() : this()
     {

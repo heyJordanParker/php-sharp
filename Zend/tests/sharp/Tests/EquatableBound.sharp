@@ -9,7 +9,9 @@ import Sharp.IO.Console;
 // operator ==.
 public class EquatableBound
 {
-    public EquatableBound(private Console console) { }
+    public EquatableBound(
+        private Console console,
+    ) {}
 
     public void main()
     {

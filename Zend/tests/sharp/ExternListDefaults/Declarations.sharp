@@ -6,6 +6,11 @@ import Illuminate.Support.Str;
 
 extern List<Any?> Connection.select(string query, List<Any?> bindings = []) uses none;
 extern Builder Builder.select(List<string> columns = []) uses none;
-extern string Str.slug(string title, string separator = "-", string? language = "en", Map<string, string> dictionary = [:]) uses none;
+extern string Str.slug(
+    string title,
+    string separator = "-",
+    string? language = "en",
+    Map<string, string> dictionary = [:],
+) uses none;
 extern Connection uses any;
 extern Builder uses any;

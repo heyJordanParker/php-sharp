@@ -7,13 +7,17 @@ public static class Walks
     public static List<string> orders(List<List<int>> orders, int limit)
     {
         List<string> seen = [];
-        orders: for (const order of orders)
-        {
-            for (const line of order)
-            {
-                if (line == 0) { continue orders; }
-                if (line > limit) { break orders; }
-                if (line < 0) { break; }
+        orders: for (const order of orders) {
+            for (const line of order) {
+                if (line == 0) {
+                    continue orders;
+                }
+                if (line > limit) {
+                    break orders;
+                }
+                if (line < 0) {
+                    break;
+                }
                 seen.add(`${line}`);
             }
             seen.add("|");
@@ -24,15 +28,19 @@ public static class Walks
     public static List<string> counters(int rows)
     {
         List<string> seen = [];
-        rows: for (let row = 0; row < rows; row++)
-        {
+        rows: for (let row = 0; row < rows; row++) {
             let column = 0;
-            while (true)
-            {
+            while (true) {
                 column++;
-                if (column == 2 && row == 1) { continue rows; }
-                if (column == 2 && row == 3) { break rows; }
-                if (column == 3) { break; }
+                if (column == 2 && row == 1) {
+                    continue rows;
+                }
+                if (column == 2 && row == 3) {
+                    break rows;
+                }
+                if (column == 3) {
+                    break;
+                }
                 seen.add(`${row}.${column}`);
             }
             seen.add("|");
@@ -44,15 +52,17 @@ public static class Walks
     {
         List<string> seen = [];
         let row = 0;
-        rows: while (row < rows)
-        {
+        rows: while (row < rows) {
             row++;
             let column = 0;
-            do
-            {
+            do {
                 column++;
-                if (column == 2 && row == 2) { continue rows; }
-                if (column == 2 && row == 4) { break rows; }
+                if (column == 2 && row == 2) {
+                    continue rows;
+                }
+                if (column == 2 && row == 4) {
+                    break rows;
+                }
                 seen.add(`${row}.${column}`);
             } while (column < 3);
             seen.add("|");
@@ -64,13 +74,15 @@ public static class Walks
     {
         List<string> seen = [];
         let row = 0;
-        rows: do
-        {
+        rows: do {
             row++;
-            for (const column of [1, 2, 3])
-            {
-                if (column == 2 && row == 2) { continue rows; }
-                if (column == 2 && row == 4) { break rows; }
+            for (const column of [1, 2, 3]) {
+                if (column == 2 && row == 2) {
+                    continue rows;
+                }
+                if (column == 2 && row == 4) {
+                    break rows;
+                }
                 seen.add(`${row}.${column}`);
             }
             seen.add("|");
@@ -83,13 +95,15 @@ public static class Walks
     public static List<int> fresh(int steps)
     {
         List<Function<int()>> shows = [];
-        steps: for (let step = 0; step < steps; step++)
-        {
+        steps: for (let step = 0; step < steps; step++) {
             shows.add(() => step);
-            for (const tries of [1, 2])
-            {
-                if (step == 1) { continue steps; }
-                if (step == 3) { break steps; }
+            for (const tries of [1, 2]) {
+                if (step == 1) {
+                    continue steps;
+                }
+                if (step == 3) {
+                    break steps;
+                }
             }
         }
         return shows.map(show => show());

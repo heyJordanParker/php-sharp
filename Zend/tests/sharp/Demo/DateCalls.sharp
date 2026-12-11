@@ -18,7 +18,8 @@ public class DateCalls
 
     public static string monthAfter(string text, int months) => Date.parse(text).unwrap().plusMonths(months).toString();
 
-    public static int daysBetween(string start, string end) => Date.parse(start).unwrap().daysUntil(Date.parse(end).unwrap());
+    public static int daysBetween(string start, string end) =>
+        Date.parse(start).unwrap().daysUntil(Date.parse(end).unwrap());
 
     public static int epochDay(string text) => Date.parse(text).unwrap().epochDay;
 
@@ -28,7 +29,8 @@ public class DateCalls
 
     public static string? tryDay(string text) => Date.parse(text).ok()?.toString();
 
-    public static string startOfDay(string text, string zone) => Date.parse(text).unwrap().atStartOfDay(new TimeZone(zone)).toString();
+    public static string startOfDay(string text, string zone) =>
+        Date.parse(text).unwrap().atStartOfDay(new TimeZone(zone)).toString();
 
     public static string instant(int seconds, int nanosecond) => new Instant(seconds, nanosecond).toString();
 
@@ -38,28 +40,42 @@ public class DateCalls
 
     public static string? tryInstant(string text) => Instant.parse(text).ok()?.toString();
 
-    public static string later(string text, string duration) => Instant.parse(text).unwrap().plus(Duration.parse(duration).unwrap()).toString();
+    public static string later(string text, string duration) =>
+        Instant.parse(text).unwrap().plus(Duration.parse(duration).unwrap()).toString();
 
-    public static string earlier(string text, string duration) => Instant.parse(text).unwrap().minus(Duration.parse(duration).unwrap()).toString();
+    public static string earlier(string text, string duration) =>
+        Instant.parse(text).unwrap().minus(Duration.parse(duration).unwrap()).toString();
 
-    public static string between(string start, string end) => Instant.parse(start).unwrap().until(Instant.parse(end).unwrap()).toString();
+    public static string between(string start, string end) =>
+        Instant.parse(start).unwrap().until(Instant.parse(end).unwrap()).toString();
 
-    public static bool after(string first, string second) => Instant.parse(first).unwrap() > Instant.parse(second).unwrap();
+    public static bool after(string first, string second) =>
+        Instant.parse(first).unwrap() > Instant.parse(second).unwrap();
 
-    public static string inZone(string text, string zone) => Instant.parse(text).unwrap().inZone(new TimeZone(zone)).toString();
+    public static string inZone(string text, string zone) =>
+        Instant.parse(text).unwrap().inZone(new TimeZone(zone)).toString();
 
     public static List<int> parts(string text, string zone)
     {
         const shown = Instant.parse(text).unwrap().inZone(new TimeZone(zone));
 
-        return [shown.date.year, shown.date.month, shown.date.day, shown.hour, shown.minute, shown.second, shown.offset.minutes];
+        return [
+            shown.date.year,
+            shown.date.month,
+            shown.date.day,
+            shown.hour,
+            shown.minute,
+            shown.second,
+            shown.offset.minutes,
+        ];
     }
 
     public static string zoned(string text) => DateTime.parse(text).unwrap().instant.toString();
 
     public static string? tryZoned(string text) => DateTime.parse(text).ok()?.toString();
 
-    public static string zonedLater(string text, string duration) => DateTime.parse(text).unwrap().plus(Duration.parse(duration).unwrap()).toString();
+    public static string zonedLater(string text, string duration) =>
+        DateTime.parse(text).unwrap().plus(Duration.parse(duration).unwrap()).toString();
 
     public static string duration(string text) => Duration.parse(text).unwrap().toString();
 
@@ -72,19 +88,31 @@ public class DateCalls
         return [length.days, length.hours, length.minutes, length.seconds, length.milliseconds, length.nanoseconds];
     }
 
-    public static string sum(string first, string second) => Duration.parse(first).unwrap().plus(Duration.parse(second).unwrap()).minus(Duration.zero).toString();
+    public static string sum(string first, string second) =>
+        Duration.parse(first).unwrap().plus(Duration.parse(second).unwrap()).minus(Duration.zero).toString();
 
     public static string scaled(string text, int factor) => Duration.parse(text).unwrap().times(factor).toString();
 
-    public static string built() => Duration.ofDays(1).plus(Duration.ofHours(2)).plus(Duration.ofMinutes(3)).plus(Duration.ofSeconds(4)).plus(Duration.ofMilliseconds(5)).toString();
+    public static string built() =>
+        Duration
+            .ofDays(1)
+            .plus(Duration.ofHours(2))
+            .plus(Duration.ofMinutes(3))
+            .plus(Duration.ofSeconds(4))
+            .plus(Duration.ofMilliseconds(5))
+            .toString();
 
-    public static int dayOrder(string first, string second) => Date.parse(first).unwrap() <=> Date.parse(second).unwrap();
+    public static int dayOrder(string first, string second) =>
+        Date.parse(first).unwrap() <=> Date.parse(second).unwrap();
 
-    public static int instantOrder(string first, string second) => Instant.parse(first).unwrap() <=> Instant.parse(second).unwrap();
+    public static int instantOrder(string first, string second) =>
+        Instant.parse(first).unwrap() <=> Instant.parse(second).unwrap();
 
-    public static bool zonedSame(string first, string second) => DateTime.parse(first).unwrap() == DateTime.parse(second).unwrap();
+    public static bool zonedSame(string first, string second) =>
+        DateTime.parse(first).unwrap() == DateTime.parse(second).unwrap();
 
-    public static int zonedOrder(string first, string second) => DateTime.parse(first).unwrap() <=> DateTime.parse(second).unwrap();
+    public static int zonedOrder(string first, string second) =>
+        DateTime.parse(first).unwrap() <=> DateTime.parse(second).unwrap();
 
     public static bool zoneSame(string first, string second) => new TimeZone(first) == new TimeZone(second);
 
@@ -97,12 +125,15 @@ public class DateCalls
         return [hour > shorter, hour >= shorter, hour < shorter, hour <= shorter];
     }
 
-    public static string phpZoned(string local, string zone) => new MockClock(local, zone).now().toDateTime().toString();
+    public static string phpZoned(string local, string zone) =>
+        new MockClock(local, zone).now().toDateTime().toString();
 
-    public static string phpInstant(string local, string zone) => new MockClock(local, zone).now().toInstant().toString();
+    public static string phpInstant(string local, string zone) =>
+        new MockClock(local, zone).now().toInstant().toString();
 
     // Carbon's own toDateTime() gives PHP's mutable DateTime.
-    public static string mutablePhpZoned(string local, string zone) => Carbon.parse(local, zone).toDateTime().toDateTime().toString();
+    public static string mutablePhpZoned(string local, string zone) =>
+        Carbon.parse(local, zone).toDateTime().toDateTime().toString();
 
     // A Function type without `uses` takes only code with no effect, so these compile only while no crossing reads the
     // clock.

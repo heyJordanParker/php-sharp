@@ -92,8 +92,12 @@ public class FunctionValues
     {
         List<Function<int()>> seen = [];
         for (let i = 0; i < 6; i++) {
-            if (i == 1) { continue; }
-            if (i == 4) { break; }
+            if (i == 1) {
+                continue;
+            }
+            if (i == 4) {
+                break;
+            }
             seen.add(() => i);
         }
         return seen.map(f => f());
@@ -103,7 +107,10 @@ public class FunctionValues
     {
         List<Function<int()>> seen = [];
         for (let i = 0; i < 6; i++) {
-            const skip = () => { i += 1; };
+            const skip =
+                () => {
+                    i += 1;
+                };
             skip();
             seen.add(() => i);
         }
@@ -115,13 +122,21 @@ public class FunctionValues
     {
         List<Function<int()>> seen = [];
         for (let i = 0; i < 4; i++) {
-            if (i == 2) { continue; }
+            if (i == 2) {
+                continue;
+            }
             for (let j = 0; j < 4; j++) {
-                if (j == 1) { continue; }
-                if (j == 3) { break; }
+                if (j == 1) {
+                    continue;
+                }
+                if (j == 3) {
+                    break;
+                }
                 seen.add(() => i * 10 + j);
             }
-            if (i == 3) { break; }
+            if (i == 3) {
+                break;
+            }
         }
         return seen.map(f => f());
     }

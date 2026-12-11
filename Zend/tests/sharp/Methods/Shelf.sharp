@@ -8,7 +8,7 @@ public class Shelf
 {
     public Box<Order> boxed() => throw new LogicException("Reflection reads this method, and runs none.");
 
-    public void keep(Box<Order> box) { }
+    public void keep(Box<Order> box) {}
 
     public Collection<int, string> names() => throw new LogicException("Reflection reads this method, and runs none.");
 

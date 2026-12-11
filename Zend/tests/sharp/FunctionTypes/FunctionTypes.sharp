@@ -44,7 +44,10 @@ public class FunctionTypes
             doubled is Function<int(int?)>,
             plain is Function<int(int)>,
             (doubled as Function<string(string)>) == null,
-            match (method) { Function<int(int)> f => f(4) == 8, default => false },
+            match (method) {
+                Function<int(int)> f => f(4) == 8,
+                default => false,
+            },
             keeper is Function<Dog(Dog)>,
             keeper is Function<Animal(Animal)>,
             holder is Function<Dog()>,

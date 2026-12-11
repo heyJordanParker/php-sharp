@@ -3,6 +3,4 @@ namespace DataInOut;
 import Sharp.Key;
 
 [Key("parcel")]
-public class Parcel : Shipment
-{
-}
+public class Parcel : Shipment {}

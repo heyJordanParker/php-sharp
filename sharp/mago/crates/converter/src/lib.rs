@@ -21,10 +21,16 @@ use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::ttype::resolution::TypeResolutionContext;
 use mago_codex::ttype::template::variance::Variance;
 use mago_codex::ttype::union::TUnion;
+use std::borrow::Cow;
+
+use mago_allocator::LocalArena;
 use mago_database::file::File;
 use mago_database::file::FileId;
+use mago_formatter::Formatter;
+use mago_formatter::settings::FormatSettings;
 use mago_names::ResolvedNames;
 use mago_names::scope::NamespaceScope;
+use mago_php_version::PHPVersion;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Block;
@@ -170,11 +176,24 @@ pub fn convert(input: &Input<'_, '_>) -> Result<Converted, Vec<Refusal>> {
         vec![Refusal { span: input.program.span(), reason: "two of the converter's rewrites overlap".to_owned() }]
     })?;
 
+    let text = in_the_one_style(text).map_err(|reason| vec![Refusal { span: input.program.span(), reason }])?;
+
     Ok(Converted {
         text,
         extern_namespaces: converter.imports.extern_namespaces().to_vec(),
         undeclared: converter.imports.undeclared().to_vec(),
     })
+}
+
+/// `text` in the one PHP# style, as `mago fmt` writes it, so a converted file passes `mago fmt --check`.
+fn in_the_one_style(text: Vec<u8>) -> Result<Vec<u8>, String> {
+    let arena = LocalArena::new();
+    let style = Formatter::new(&arena, PHPVersion::LATEST, FormatSettings::default());
+    let written = style
+        .format_code(Cow::Borrowed(b"converted.sharp"), Cow::Owned(text))
+        .map_err(|error| format!("the converted text does not parse: {error}"))?;
+
+    Ok(written.to_vec())
 }
 
 /// Where the `import` lines the conversion adds go.

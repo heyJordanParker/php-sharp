@@ -7,7 +7,9 @@ import Sharp.IO.Path;
 // PHP# throws ArithmeticError when +=, -=, *= or **= overflows, even when its result is never read.
 public class OverflowAssignOp
 {
-    public OverflowAssignOp(private Console console) { }
+    public OverflowAssignOp(
+        private Console console,
+    ) {}
 
     public void main()
     {
@@ -29,7 +31,9 @@ public class OverflowAssignOp
             this.console.writeLine(call());
         } catch (Throwable error) {
             this.console.writeLine(
-                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(
+     error.getFile(),
+ )} on line ${error.getLine()}`,
             );
         }
     }

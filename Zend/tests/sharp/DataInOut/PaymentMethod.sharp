@@ -3,6 +3,4 @@ namespace DataInOut;
 import Sharp.Tag;
 
 [Tag("type")]
-public sealed interface PaymentMethod
-{
-}
+public sealed interface PaymentMethod {}

@@ -2,9 +2,9 @@ namespace Demo;
 
 public class Coin
 {
-    public Coin(public int cents { get; })
-    {
-    }
+    public Coin(
+        public int cents { get; },
+    ) {}
 
     public static bool operator ==(Coin a, Coin b) => a.cents == b.cents;
 

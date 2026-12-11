@@ -7,7 +7,9 @@ import Unions.Counts;
 // List, Map and Set share a union as every other type does, and is tells them apart.
 public class CollectionUnions
 {
-    public CollectionUnions(private Console console) { }
+    public CollectionUnions(
+        private Console console,
+    ) {}
 
     public void main()
     {

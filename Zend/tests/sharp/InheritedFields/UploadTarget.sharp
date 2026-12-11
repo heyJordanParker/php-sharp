@@ -2,5 +2,7 @@ namespace InheritedFields;
 
 public struct UploadTarget
 {
-    public UploadTarget(public Url url { get; }) { }
+    public UploadTarget(
+        public Url url { get; },
+    ) {}
 }

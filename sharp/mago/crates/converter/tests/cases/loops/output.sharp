@@ -19,7 +19,9 @@ internal final class Tally
             total += price;
         }
         for (const [id, price] of this.prices) {
-            if (id == 0) { continue; }
+            if (id == 0) {
+                continue;
+            }
             total += price;
         }
         for (let [index, count] of this.counts.entries()) {
@@ -36,7 +38,9 @@ internal final class Tally
         for (let i = from; i > 0; i--) {
             steps++;
         }
-        while (steps > 10) { steps -= 10; }
+        while (steps > 10) {
+            steps -= 10;
+        }
         do {
             steps++;
             if (steps > 5) {

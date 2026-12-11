@@ -39,6 +39,7 @@ use crate::internal::format::misc::is_string_word_type;
 use crate::internal::utils::get_expression_width;
 use crate::internal::utils::string_width;
 use crate::internal::utils::unwrap_parenthesized;
+use mago_syntax::cst::TypeArgumentList;
 
 #[derive(Debug)]
 pub(super) struct MemberAccessChain<'arena> {
@@ -89,6 +90,15 @@ impl<'arena> MemberAccess<'arena> {
             MemberAccess::MethodCall(c) => &c.method,
             MemberAccess::NullSafeMethodCall(c) => &c.method,
             MemberAccess::StaticMethodCall(c) => &c.method,
+        }
+    }
+
+    #[inline]
+    fn get_type_arguments(&self) -> Option<&'arena TypeArgumentList<'arena>> {
+        match self {
+            MemberAccess::MethodCall(c) => c.type_arguments.as_ref(),
+            MemberAccess::NullSafeMethodCall(c) => c.type_arguments.as_ref(),
+            _ => None,
         }
     }
 
@@ -722,8 +732,11 @@ fn get_flat_expression_width(expression: &Expression<'_>, with_binary_arguments:
 pub(super) fn collect_member_access_chain<'arena>(
     arena: &'arena LocalArena,
     expr: &'arena Expression<'arena>,
+    sharp: bool,
 ) -> Option<MemberAccessChain<'arena>> {
-    let expr = unwrap_parenthesized(expr);
+    let unwrap = |expression| if sharp { expression } else { unwrap_parenthesized(expression) };
+
+    let expr = unwrap(expr);
 
     let mut member_access: Vec<'arena, MemberAccess<'arena>, LocalArena> = Vec::new_in(arena);
     let mut current_expr = expr;
@@ -733,29 +746,29 @@ pub(super) fn collect_member_access_chain<'arena>(
             Expression::Call(Call::StaticMethod(static_method_call)) if !member_access.is_empty() => {
                 member_access.push(MemberAccess::StaticMethodCall(static_method_call));
 
-                current_expr = unwrap_parenthesized(static_method_call.class);
+                current_expr = unwrap(static_method_call.class);
 
                 break;
             }
             Expression::Access(Access::Property(property_access)) => {
                 member_access.push(MemberAccess::PropertyAccess(property_access));
 
-                current_expr = unwrap_parenthesized(property_access.object);
+                current_expr = unwrap(property_access.object);
             }
             Expression::Access(Access::NullSafeProperty(null_safe_property_access)) => {
                 member_access.push(MemberAccess::NullSafePropertyAccess(null_safe_property_access));
 
-                current_expr = unwrap_parenthesized(null_safe_property_access.object);
+                current_expr = unwrap(null_safe_property_access.object);
             }
             Expression::Call(Call::Method(method_call)) => {
                 member_access.push(MemberAccess::MethodCall(method_call));
 
-                current_expr = unwrap_parenthesized(method_call.object);
+                current_expr = unwrap(method_call.object);
             }
             Expression::Call(Call::NullSafeMethod(null_safe_method_call)) => {
                 member_access.push(MemberAccess::NullSafeMethodCall(null_safe_method_call));
 
-                current_expr = unwrap_parenthesized(null_safe_method_call.object);
+                current_expr = unwrap(null_safe_method_call.object);
             }
             _ => {
                 break;
@@ -768,7 +781,7 @@ pub(super) fn collect_member_access_chain<'arena>(
     } else {
         member_access.reverse();
 
-        Some(MemberAccessChain { base: unwrap_parenthesized(current_expr), accesses: member_access })
+        Some(MemberAccessChain { base: unwrap(current_expr), accesses: member_access })
     }
 }
 
@@ -842,6 +855,9 @@ pub(super) fn print_member_access_chain<'arena>(
 
         let selector = chain_link.get_selector();
         parts.push(selector.format(f));
+        if let Some(type_arguments) = chain_link.get_type_arguments() {
+            parts.push(type_arguments.format(f));
+        }
         last_element_end = selector.span().end;
         if let Some(argument_list) = chain_link.get_arguments_list() {
             let mut formatted_argument_list = vec_in![f.arena; print_argument_list(f, argument_list, true)];
@@ -880,6 +896,9 @@ pub(super) fn print_member_access_chain<'arena>(
         let selector = chain_link.get_selector();
         last_element_end = selector.span().end;
         contents.push(selector.format(f));
+        if let Some(type_arguments) = chain_link.get_type_arguments() {
+            contents.push(type_arguments.format(f));
+        }
         if let Some(argument_list) = chain_link.get_arguments_list() {
             let mut formatted_argument_list = vec_in![f.arena; print_argument_list(f, argument_list, true)];
             if let Some(comments) = f.print_trailing_comments(argument_list.span()) {
@@ -1017,7 +1036,7 @@ pub(super) fn format_access_operator<'arena>(
     operator: &'arena [u8],
 ) -> Document<'arena> {
     let leading = f.print_leading_comments(span);
-    let doc = Document::String(operator);
+    let doc = Document::String(f.token(span, operator));
 
     f.print_comments(leading, doc, None)
 }

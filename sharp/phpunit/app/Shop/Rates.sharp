@@ -6,7 +6,9 @@ import Sharp.Net.Http;
 // module binds, or a test's fake.
 public class Rates
 {
-    public Rates(private Http http) { }
+    public Rates(
+        private Http http,
+    ) {}
 
     // The rate of `currency`, as the service writes it.
     public string rate(string currency) => this.http.get(`https://rates.example/${currency}`).body.toText();

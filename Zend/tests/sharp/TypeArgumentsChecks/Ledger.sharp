@@ -7,7 +7,10 @@ public class Ledger<TItem>
 {
     public Box<TItem>? first { get; set; } = null;
 
-    public Box<TItem>? kept { get; set => field = value; } = null;
+    public Box<TItem>? kept {
+        get;
+        set => field = value;
+    } = null;
 
     public static Ledger<Order> orders() => new Ledger<Order>();
 }

@@ -1,5 +1,6 @@
 namespace App.Probe;
+
 import Sharp.Key;
 
 [Key("staff")]
-internal final class ByStaff : Writer { }
+internal final class ByStaff : Writer {}

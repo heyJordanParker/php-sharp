@@ -42,9 +42,9 @@ public class Gateway
     public Result<int, ChargeError> written() => Result<int, ChargeError>.Ok(5);
 
     public string describe(Result<Receipt, ChargeError> result) => match (result) {
-        Result.Ok(Receipt receipt) => `paid ${receipt.total}`,
-        Result.Err(ChargeError error) => error.message,
-    };
+            Result.Ok(Receipt receipt) => `paid ${receipt.total}`,
+            Result.Err(ChargeError error) => error.message,
+        };
 
     public bool failed(Result<Receipt, ChargeError> result) => result is Result.Err;
 
@@ -61,14 +61,14 @@ public class Gateway
     public Lookup<int> found(int value) => Lookup.Found(value);
 
     public Result<int, ChargeError> arm(int mode) => match (mode) {
-        1 => Result.Ok(1),
-        default => Result.Err(ChargeError.Expired),
-    };
+            1 => Result.Ok(1),
+            default => Result.Err(ChargeError.Expired),
+        };
 
     public Lookup<int> lookupArm(int mode) => match (mode) {
-        1 => Lookup.Found(1),
-        default => Lookup.Missing,
-    };
+            1 => Lookup.Found(1),
+            default => Lookup.Missing,
+        };
 
     public Result<Lookup<int>, ChargeError> wrapped(int value)
     {
@@ -79,10 +79,10 @@ public class Gateway
     public Result<Lookup<int>, ChargeError> expired() => Result.Err(ChargeError.Expired);
 
     public int nested(Result<Lookup<int>, ChargeError> result) => match (result) {
-        Result.Ok(Lookup.Found(int value)) => value,
-        Result.Ok(Lookup.Missing) => 0,
-        Result.Err e => -1,
-    };
+            Result.Ok(Lookup.Found(int value)) => value,
+            Result.Ok(Lookup.Missing) => 0,
+            Result.Err e => -1,
+        };
 
     public Result<string, ChargeError> templated(int total) => Result.Ok(`total ${(try this.charge(total)).total}`);
 

@@ -18,8 +18,12 @@ internal final class Router
     internal void count(int status)
     {
         match (status) {
-            200 => { this.hits++; },
-            default => { this.hits += 2; },
+            200 => {
+                this.hits++;
+            },
+            default => {
+                this.hits += 2;
+            },
         }
     }
 }

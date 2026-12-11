@@ -6,8 +6,8 @@ import Sharp.Net.Ip;
 
 public static class Report
 {
-    public static List<Any?> bytes()
-        => [
+    public static List<Any?> bytes() =>
+        [
             "école".length(),
             "école".toBytes().length(),
             "école".toBytes().toList(),
@@ -21,8 +21,8 @@ public static class Report
 
     public static Bytes byteRange(int start, int end) => "école".toBytes().slice(start, end);
 
-    public static List<string> trims()
-        => [
+    public static List<string> trims() =>
+        [
             "  sku  ".trim(),
             "--sku--".trim("-"),
             "--sku--".trimStart("-"),
@@ -44,16 +44,20 @@ public static class Report
         ];
     }
 
-    public static List<bool> comparisons()
-        => [
+    public static List<bool> comparisons() =>
+        [
             Json.parse<JsonValue>("{\"a\":[1,2]}").unwrap() == Json.parse<JsonValue>("{ \"a\": [1, 2] }").unwrap(),
             Json.parse<JsonValue>("{\"a\":1,\"b\":2}").unwrap() == Json.parse<JsonValue>("{\"b\":2,\"a\":1}").unwrap(),
             Json.parse<JsonValue>("{\"a\":[1,2]}").unwrap() == Json.parse<JsonValue>("{\"a\":[2,1]}").unwrap(),
             Json.parse<JsonValue>("1").unwrap() == Json.parse<JsonValue>("1.0").unwrap(),
             Json.parse<JsonValue>("\"1\"").unwrap() == Json.parse<JsonValue>("1").unwrap(),
             Json.parse<JsonValue>("null").unwrap() == Json.parse<JsonValue>("false").unwrap(),
-            Json.parse<JsonValue>("{\"a\":{\"b\":[true]}}").unwrap() == Json.parse<JsonValue>("{\"a\":{\"b\":[true]}}").unwrap(),
-            Json.parse<JsonValue>("{\"a\":{\"b\":[true]}}").unwrap() == Json.parse<JsonValue>("{\"a\":{\"b\":[false]}}").unwrap(),
+            Json.parse<JsonValue>("{\"a\":{\"b\":[true]}}").unwrap() == Json.parse<JsonValue>(
+                "{\"a\":{\"b\":[true]}}",
+            ).unwrap(),
+            Json.parse<JsonValue>("{\"a\":{\"b\":[true]}}").unwrap() == Json.parse<JsonValue>(
+                "{\"a\":{\"b\":[false]}}",
+            ).unwrap(),
         ];
 
     public static Any? value(string json) => Json.parse<JsonValue>(json).unwrap().value;

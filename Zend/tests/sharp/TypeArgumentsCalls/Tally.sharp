@@ -13,12 +13,19 @@ public class Tally<T : DatabaseEntity>
 
     public static string label => `label ${Probe.named(typeof(T))} ${Tally<T>.count}`;
 
-    public static int doubled { get => field * 2; set => field = value; } = 1;
+    public static int doubled {
+        get => field * 2;
+        set => field = value;
+    } = 1;
 
     // An initial value that reads another static runs as code, after the statics it reads.
     public static int next { get; } = Tally<T>.doubled + 1;
 
-    public static int watched { get; set; didSet => Tally<T>.count += 1; } = 0;
+    public static int watched {
+        get;
+        set;
+        didSet => Tally<T>.count += 1;
+    } = 0;
 
     public static lazy string once => Runs.ran(`once ${Probe.named(typeof(T))}`);
 

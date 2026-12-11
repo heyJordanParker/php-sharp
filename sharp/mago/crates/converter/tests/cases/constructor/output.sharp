@@ -5,11 +5,13 @@ internal final class Order
 {
     public Order(
         private Spec spec,
-        internal string reference { get; private set; },
+        internal string reference {
+            get;
+            private set;
+        },
         internal int quantity { get; } = 1,
         string note = '',
-    ) {
-    }
+    ) {}
 
     internal Spec current()
     {

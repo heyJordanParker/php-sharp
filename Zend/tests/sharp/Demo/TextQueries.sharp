@@ -4,16 +4,16 @@ import Sharp.Text.NormalizationForm;
 
 public class TextQueries
 {
-    public static List<int> compared(string text, string other)
-        => [text.compareTo(other), text.compareTo(other, ignoreCase: true)];
+    public static List<int> compared(string text, string other) =>
+        [text.compareTo(other), text.compareTo(other, ignoreCase: true)];
 
     public static List<bool> equal(string text, string other) => [text.equals(other), text.equals(other, true)];
 
-    public static List<int?> found(string text, string other)
-        => [text.indexOf(other), text.indexOf(other, 0, true), text.lastIndexOf(other), text.lastIndexOf(other, true)];
+    public static List<int?> found(string text, string other) =>
+        [text.indexOf(other), text.indexOf(other, 0, true), text.lastIndexOf(other), text.lastIndexOf(other, true)];
 
-    public static List<bool> held(string text, string other)
-        => [
+    public static List<bool> held(string text, string other) =>
+        [
             text.contains(other),
             text.contains(other, true),
             text.startsWith(other),
@@ -34,8 +34,15 @@ public class TextQueries
 
     public static string bytes(List<int> values) => values.toBytes().toText();
 
-    public static List<bool> classes(string text)
-        => [text.isLetter(), text.isDigit(), text.isLetterOrDigit(), text.isWhitespace(), text.isUppercase(), text.isLowercase()];
+    public static List<bool> classes(string text) =>
+        [
+            text.isLetter(),
+            text.isDigit(),
+            text.isLetterOrDigit(),
+            text.isWhitespace(),
+            text.isUppercase(),
+            text.isLowercase(),
+        ];
 
     public static string composed(string text) => text.normalized();
 

@@ -12,29 +12,71 @@ public class Ledger
     public const int LIMIT = 3;
 
     [property: Entity("total")]
-    public int total { [Entity("read")] get; [method: Entity("write")] [param: Entity("amount")] set; } = 0;
+    public int total {
+        [Entity("read")]
+        get;
+        [method: Entity("write")]
+        [param: Entity("amount")]
+        set;
+    } = 0;
 
-    public string name { [Entity("named")] get => field; set; } = "";
+    public string name {
+        [Entity("named")]
+        get => field;
+        set;
+    } = "";
 
-    public static int opened { [Entity("opened")] get => 1; }
+    public static int opened {
+        [Entity("opened")]
+        get => 1;
+    }
 
-    public static int counter { [Entity("counted")] get; [param: Entity("next")] set; } = 0;
+    public static int counter {
+        [Entity("counted")]
+        get;
+        [param: Entity("next")]
+        set;
+    } = 0;
 
-    public string code { [Entity("coded")] get; }
+    public string code {
+        [Entity("coded")]
+        get;
+    }
 
-    public int balance { get; [Entity("balanced")] set; [Entity("checked")] willSet => this.count(); [method: Entity("logged")] didSet => this.count(); } = 0;
+    public int balance {
+        get;
+        [Entity("balanced")]
+        set;
+        [Entity("checked")]
+        willSet => this.count();
+        [method: Entity("logged")]
+        didSet => this.count();
+    } = 0;
 
-    public static int days { get; set; [Entity("dated")] didSet => Ledger.tick(); } = 0;
+    public static int days {
+        get;
+        set;
+        [Entity("dated")]
+        didSet => Ledger.tick();
+    } = 0;
 
-    public int writes { get; private set; } = 0;
+    public int writes {
+        get;
+        private set;
+    } = 0;
 
     private static int ticks = 0;
 
     public Ledger(
-        [param: Entity("given")] [property: Entity("kept")] public int id { get; },
-        public int stock { [Entity("stocked")] get; set; },
-    )
-    {
+        [param: Entity("given")]
+        [property: Entity("kept")]
+        public int id { get; },
+        public int stock {
+            [Entity("stocked")]
+            get;
+            set;
+        },
+    ) {
         this.code = `L${id}`;
     }
 

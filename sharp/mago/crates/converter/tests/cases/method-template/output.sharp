@@ -18,7 +18,9 @@ internal class Repository
      */
     internal virtual TEntity saved<TEntity : Entity>(TEntity entity)
     {
-        return (entity.saved ? entity : new Entity()) as TEntity ?? throw new TypeError("Return value must be of type TEntity");
+        return (entity.saved ? entity : new Entity()) as TEntity ?? throw new TypeError(
+            "Return value must be of type TEntity",
+        );
     }
 
     internal virtual List<TFound> listed<TFound>(TFound found)

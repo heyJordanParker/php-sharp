@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // holds one of equal values and a Map keys them.
 public class EquatableInterface
 {
-    public EquatableInterface(private Console console) { }
+    public EquatableInterface(
+        private Console console,
+    ) {}
 
     public void main()
     {

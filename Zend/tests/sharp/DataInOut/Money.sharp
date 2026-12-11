@@ -4,7 +4,9 @@ import Sharp.Decimal;
 
 public struct Money : string
 {
-    public Money(public Decimal amount { get; }) { }
+    public Money(
+        public Decimal amount { get; },
+    ) {}
 
     public string value => this.amount.value;
 

@@ -2,6 +2,4 @@ namespace Checks;
 
 import App.DatabaseEntity;
 
-public class Customer : DatabaseEntity
-{
-}
+public class Customer : DatabaseEntity {}

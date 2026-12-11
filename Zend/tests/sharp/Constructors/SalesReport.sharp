@@ -6,7 +6,9 @@ import Illuminate.Support.Collection;
 // conversion, so a static method builds it, and the constructor only stores it.
 public class SalesReport
 {
-    public SalesReport(public Collection<int, int> rows { get; }) { }
+    public SalesReport(
+        public Collection<int, int> rows { get; },
+    ) {}
 
     public static SalesReport of(int id) => new SalesReport(new Collection([id]));
 }

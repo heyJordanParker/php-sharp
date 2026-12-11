@@ -137,11 +137,14 @@ pub(super) fn should_hug_expression<'arena>(
             return false;
         }
 
-        return collect_member_access_chain(f.arena, expression).is_none_or(|chain| !chain.is_eligible_for_chaining(f));
+        return collect_member_access_chain(f.arena, expression, f.sharp)
+            .is_none_or(|chain| !chain.is_eligible_for_chaining(f));
     }
 
     if let Expression::Call(call) = expression {
-        if collect_member_access_chain(f.arena, expression).is_some_and(|chain| chain.is_eligible_for_chaining(f)) {
+        if collect_member_access_chain(f.arena, expression, f.sharp)
+            .is_some_and(|chain| chain.is_eligible_for_chaining(f))
+        {
             return false;
         }
 
@@ -590,6 +593,14 @@ pub(super) fn print_modifiers<'arena>(
 ) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut printed_modifiers = vec_in![f.arena;];
 
+    if f.sharp {
+        for modifier in modifiers {
+            printed_modifiers.push(modifier.format(f));
+        }
+
+        return Document::join(f.arena, printed_modifiers, Separator::Space);
+    }
+
     if let Some(modifier) = modifiers.get_final() {
         printed_modifiers.push(modifier.format(f));
     }
@@ -637,7 +648,7 @@ pub(super) fn print_attribute_list_sequence<'arena>(
         let last_index = flat.len().saturating_sub(1);
         for (index, attribute) in flat.into_iter().enumerate() {
             contents.push(Document::Group(Group::new(vec_in![f.arena;
-                Document::String(b"#["),
+                Document::String(if f.sharp { b"[" } else { b"#[" }),
                 attribute.format(f),
                 Document::String(b"]"),
             ])));
@@ -870,4 +881,21 @@ pub(super) fn compare_case_insensitive_bytes(a: &[u8], b: &[u8]) -> Ordering {
             (None, None) => return Ordering::Equal,
         }
     }
+}
+
+pub(super) fn print_delimited<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    open: Document<'arena>,
+    items: impl IntoIterator<Item = Document<'arena>>,
+    close: Document<'arena>,
+) -> Document<'arena> {
+    let mut inner = Document::join(f.arena, items, Separator::CommaLine);
+    inner.insert(0, Document::Line(Line::soft()));
+
+    Document::Group(Group::new(vec_in![f.arena;
+        open,
+        Document::Indent(inner),
+        Document::Line(Line::soft()),
+        close,
+    ]))
 }

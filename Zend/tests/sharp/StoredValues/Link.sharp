@@ -5,5 +5,7 @@ import Sharp.Key;
 [Key("link")]
 public struct Link : Attachment
 {
-    public Link(public string url { get; }) { }
+    public Link(
+        public string url { get; },
+    ) {}
 }

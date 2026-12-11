@@ -35,6 +35,9 @@ public final class Matcher
 
     public int limit(Class<Order> kind)
     {
-        return (kind.constants().first(constant => constant.name == "MAX").value() as int ?? throw new TypeError("Value must be of type int")) * 2;
+        return (kind
+            .constants()
+            .first(constant => constant.name == "MAX")
+            .value() as int ?? throw new TypeError("Value must be of type int")) * 2;
     }
 }

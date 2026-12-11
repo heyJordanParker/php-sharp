@@ -24,7 +24,10 @@ public class Holdings
 
     public Map<string, string> computed => this.payload;
 
-    public Map<string, string> hooked { get; set => field = value; } = ["h": "1"];
+    public Map<string, string> hooked {
+        get;
+        set => field = value;
+    } = ["h": "1"];
 
     public static Map<string, int> counts { get; set; } = ["c": 1];
 
@@ -112,7 +115,7 @@ public class Holdings
 
     public Map<Weather, int> weatherCounts() => [Weather.Rainy: 2];
 
-    public Map<string, Map<List<int>, int>> nestedListKeyed() => ["a": [[1]: 1]];
+    public Map<string, Map<List<int>, int>> nestedListKeyed() => ["a" : [[1]: 1]];
 
     public Iterable<Map<string, int>> generated()
     {

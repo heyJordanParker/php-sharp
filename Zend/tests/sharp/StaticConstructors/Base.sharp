@@ -10,5 +10,5 @@ public class Base
         Base.baseCount = 1;
     }
 
-    public Base() { }
+    public Base() {}
 }

@@ -8,9 +8,9 @@ internal final class Holder<T : Item>
 {
     private List<T> kept = [];
 
-    public Holder(private Item found)
-    {
-    }
+    public Holder(
+        private Item found,
+    ) {}
 
     internal T item()
     {

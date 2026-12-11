@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // function an element holds, and gives null for an absent tuple.
 public class NullSafeTupleElement
 {
-    public NullSafeTupleElement(private Console console) { }
+    public NullSafeTupleElement(
+        private Console console,
+    ) {}
 
     public void main()
     {

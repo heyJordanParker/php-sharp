@@ -12,8 +12,12 @@ public class Page
     private string title => this.name.trim();
 
     public string link() => `/page/${this.slug}`;
+
     public void visit() => this.views++;
+
     public int seen() => this.doubled;
+
     public static string home() => "/";
+
     public string heading() => `${this.title} (${this.views})`;
 }

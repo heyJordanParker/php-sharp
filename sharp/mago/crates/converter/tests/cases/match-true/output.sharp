@@ -8,20 +8,16 @@ internal final class Shipping
 
     internal string rate(int weight, bool express, bool abroad)
     {
-        return weight > 30 ? 'freight'
-            : express || abroad ? 'priority'
-            : 'standard';
+        return weight > 30 ? 'freight' : express || abroad ? 'priority' : 'standard';
     }
 
     // An operator around the chain binds tighter than `?:`, so the chain takes parentheses, and a local's value takes
     // none.
     internal int fee(bool express, int extra)
     {
-        const base = express ? 5
-            : 0;
+        const base = express ? 5 : 0;
 
-        return (express ? 5
-            : 0) + extra + base;
+        return (express ? 5 : 0) + extra + base;
     }
 
     internal void mark(bool fragile, bool heavy)

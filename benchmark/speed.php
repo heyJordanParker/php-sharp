@@ -24,6 +24,15 @@ declare(strict_types=1);
  * --write writes beside the instructions. Under cachegrind it counts valgrind's process, mago in it. A baseline
  * without peak_rss_bytes compares no memory.
  *
+ * A change acknowledges a growth it measured with a line in benchmark/acknowledged.tsv, which the maintainer reviews with
+ * the change: tab-separated `count`, `amount`, `issue` and `reason`, where `count` is `edit`, `no_change` or
+ * `peak_rss_bytes`, `amount` a whole number of instructions or bytes, `issue` `#<number>` and `reason` one plain
+ * sentence, under the header line `count`, `amount`, `issue`, `reason`. --write records the file's lines in the
+ * baseline as `acknowledged`. With --baseline, each count passes its bar plus the sum of the amounts of the file's lines
+ * that the baseline's recorded lines don't hold, so a line the baseline holds allows nothing, a baseline written before
+ * the file records none, and every line then counts as new, and no amount moves a bar's constant. A failure ends with
+ * the line that would acknowledge it, whose amount is the growth it measured: the count less the baseline's.
+ *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
  * the folder, `<folder>-speed-<n>`, the first whose lock no other run holds, cloned once as `cp -cR` on APFS and
@@ -60,15 +69,20 @@ declare(strict_types=1);
 const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
-// MEMORY_GROWTH is twice the largest move of the edit's peak_rss_bytes over 10 runs of c2ks's edit on one commit with
-// HEAP_STATS, on the Mac Studio's test-run mago (#1843): 218.9, 218.2, 218.9, 219.4, 219.1, 219.2, 219.3, 219.2,
-// 218.1 and 219.5 MiB, a move of 0.64%. 20,000,000 more bytes held to exit moved it 16.0 MiB.
-const MEMORY_GROWTH = 1.013;
+// MEMORY_GROWTH is twice the larger move of the edit's peak_rss_bytes between two binaries of one source, as CI's SPEED
+// counts a pull request's mago and its baseline's in one job (#2386). Run 48872944920, on an AMD EPYC 7763, counted
+// 435,054,182 and 441,240,781 bytes, 1.014 times, and run 48876903154, on an Intel Xeon 6975P-C, 435,159,040 and
+// 438,829,056 bytes, 1.008 times, for the mago-Linux of push run 48854552869 and of the pull request, which differ in
+// no ELF section's size but .strtab's, by 7 bytes. The larger move is 1.42%. 20,000,000 more bytes held to exit moved
+// it 16.0 MiB (#1843).
+const MEMORY_GROWTH = 1.029;
 /**
  * What the edit's counted run sets: mimalloc prints its statistics at exit, and purges nothing, so no timer decides
  * when pages go back.
  */
 const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
+/** The counts benchmark/acknowledged.tsv names, which `--baseline` compares with a bar. */
+const ACKNOWLEDGEABLE = ['edit', 'no_change', 'peak_rss_bytes'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 /** What --project measures after its cold compile, in the order it measures them, and what --scenarios chooses from. */
@@ -103,6 +117,7 @@ $measured = isset($options['--project'])
 
 if (isset($options['--write'])) {
     ksort($measured['laws']);
+    $measured['acknowledged'] = acknowledged_lines();
     file_put_contents($options['--write'], json_encode($measured, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 }
 if (!isset($options['--baseline'])) {
@@ -111,6 +126,7 @@ if (!isset($options['--baseline'])) {
 
 $baseline = json_decode(file_get_contents($options['--baseline']), true, flags: JSON_THROW_ON_ERROR);
 $failures = [];
+$acknowledged = acknowledged($baseline['acknowledged'] ?? [], $failures);
 foreach ($baseline['laws'] as $law => $before) {
     $now = $measured['laws'][$law] ?? null;
     if ($before['proved'] && !($now['proved'] ?? false)) {
@@ -139,22 +155,78 @@ if ($before === []) {
         $now['platform']);
 } else {
     foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit'] as $run => $named) {
-        if (isset($before[$run], $now[$run]) && $now[$run] > INSTRUCTION_GROWTH * $before[$run]) {
+        if (isset($before[$run], $now[$run])
+            && $now[$run] > INSTRUCTION_GROWTH * $before[$run] + ($acknowledged[$run] ?? 0)) {
             $failures[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
-                $now[$run] / $before[$run], number_format($before[$run]));
+                $now[$run] / $before[$run], number_format($before[$run])) . acknowledging($run, $now[$run] - $before[$run]);
         }
     }
     $before = $baseline['peak_rss_bytes'] ?? null;
     $now = $measured['peak_rss_bytes'] ?? null;
-    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
+    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before + ($acknowledged['peak_rss_bytes'] ?? 0)) {
         $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
-            $now / $before, number_format($before));
+            $now / $before, number_format($before)) . acknowledging('peak_rss_bytes', $now - $before);
     }
 }
 foreach ($failures as $failure) {
     fwrite(STDERR, "{$failure}\n");
 }
 exit($failures === [] ? 0 : 1);
+
+/**
+ * The lines of benchmark/acknowledged.tsv under its header, which --write records in the baseline.
+ *
+ * @return list<string>
+ */
+function acknowledged_lines(): array
+{
+    $lines = is_file(__DIR__ . '/acknowledged.tsv') ? explode("\n", file_get_contents(__DIR__ . '/acknowledged.tsv')) : [];
+
+    return array_values(array_filter($lines, static fn (string $line): bool => $line !== '' && $line !== "count\tamount\tissue\treason"));
+}
+
+/**
+ * What benchmark/acknowledged.tsv allows each count beyond its bar: the sum of the amounts of its lines that `$recorded`,
+ * the baseline's recorded lines, doesn't hold, as the header explains. A new line that is no `count`, `amount`, `issue` and
+ * `reason` of a count the file names is a failure, which `$failures` takes.
+ *
+ * @param list<string> $recorded
+ * @param list<string> $failures
+ *
+ * @return array<string, int>
+ */
+function acknowledged(array $recorded, array &$failures): array
+{
+    $held = array_count_values($recorded);
+    $allowed = [];
+    foreach (acknowledged_lines() as $line) {
+        if (($held[$line] ?? 0) > 0) {
+            $held[$line]--;
+
+            continue;
+        }
+        $fields = explode("\t", $line);
+        if (count($fields) !== 4 || !in_array($fields[0], ACKNOWLEDGEABLE, true) || !ctype_digit($fields[1])
+            || preg_match('/^#[0-9]+$/', $fields[2]) !== 1 || trim($fields[3]) === '') {
+            $failures[] = "benchmark/acknowledged.tsv holds a line that is no count, amount, issue and reason: {$line}";
+
+            continue;
+        }
+        $allowed[$fields[0]] = ($allowed[$fields[0]] ?? 0) + (int) $fields[1];
+    }
+
+    return $allowed;
+}
+
+/**
+ * The line that would acknowledge `$count`, which a builder adds for the maintainer's review: its amount is the growth
+ * the run measured, the count less the baseline's, so the bar's own margin stays on top of it.
+ */
+function acknowledging(string $count, int|float $growth): string
+{
+    return sprintf("\nTo acknowledge it, add this line to benchmark/acknowledged.tsv:\n%s\t%d\t#<issue>\t<one plain sentence>",
+        $count, (int) ceil($growth));
+}
 
 /**
  * What the SPEED job measures: c2ks and the law corpus, written with benchmark/c2k.php and compiled from cold, and the

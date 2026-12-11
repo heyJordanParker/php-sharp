@@ -3,5 +3,5 @@ namespace Served;
 // What `Routes` reads from the path `/health`, which has no `{name}` segment.
 public struct HealthRoute
 {
-    public HealthRoute() { }
+    public HealthRoute() {}
 }
