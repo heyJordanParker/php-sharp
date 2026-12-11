@@ -14,5 +14,5 @@ public class SerializedCalls
 
     public static string literal(Any? value) => PhpLiteral.of(value);
 
-    public static string mapLiteral() => PhpLiteral.of(["tea" : 2, "rows" : [["id" : "a"]]]);
+    public static string mapLiteral() => PhpLiteral.of(["tea": 2, "rows": [["id": "a"]]]);
 }

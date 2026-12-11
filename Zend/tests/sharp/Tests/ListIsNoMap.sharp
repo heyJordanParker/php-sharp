@@ -21,6 +21,6 @@ public class ListIsNoMap
         for (const line of ListsAsMaps.tests()) {
             this.console.writeLine(line);
         }
-        this.console.writeLine(ListsAsMaps.numericKey(["42" : true]));
+        this.console.writeLine(ListsAsMaps.numericKey(["42": true]));
     }
 }

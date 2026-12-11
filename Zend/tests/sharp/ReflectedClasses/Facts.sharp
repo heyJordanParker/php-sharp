@@ -86,7 +86,7 @@ public static class Facts
     {
         const methods = typeof(Dictionary).methods();
         Class<void> nothing = typeof(void);
-        Map<Class<Any?>, string> results = [nothing : "void", typeof(never) : "never"];
+        Map<Class<Any?>, string> results = [nothing: "void", typeof(never): "never"];
         return [
             methods.first(method => method.name == "touch").type == typeof(void),
             methods.first(method => method.name == "fail").type == typeof(never),

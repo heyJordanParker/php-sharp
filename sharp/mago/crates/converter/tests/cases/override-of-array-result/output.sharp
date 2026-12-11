@@ -6,6 +6,6 @@ internal final class SalesReport : Report
 {
     public override Map<string, int> totals()
     {
-        return ['north' : 3];
+        return ['north': 3];
     }
 }

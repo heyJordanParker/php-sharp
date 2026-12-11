@@ -16,5 +16,5 @@ public class Holder
         [string method, int count] pair,
     ) => null;
 
-    public void join(Mark&Labeled joined) {}
+    public void join(Mark & Labeled joined) {}
 }

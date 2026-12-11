@@ -9,15 +9,15 @@ extern PureConnection.__construct uses none;
 // Builds a plain PHP class and a PHP# class through a class value, as a storage layer builds what it reads.
 public static class Constructions
 {
-    public static string parseConnection() => Constructions.read(Constructions.connection().parse(["dsn" : "x"]));
+    public static string parseConnection() => Constructions.read(Constructions.connection().parse(["dsn": "x"]));
 
     public static string createConnection() => Constructions.create(Constructions.connection());
 
-    public static string parsePure() => Constructions.read(Constructions.pure().parse(["dsn" : "x"]));
+    public static string parsePure() => Constructions.read(Constructions.pure().parse(["dsn": "x"]));
 
     public static string createPure() => Constructions.create(Constructions.pure());
 
-    public static string parseOrder() => match (typeof(Order).parse(["id" : "a"])) {
+    public static string parseOrder() => match (typeof(Order).parse(["id": "a"])) {
             Result.Ok(Order order) => `Ok ${order.id}`,
             Result.Err(ParseError error) => `Err ${error.message}`,
         };

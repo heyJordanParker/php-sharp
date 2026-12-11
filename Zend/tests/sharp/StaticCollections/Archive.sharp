@@ -24,7 +24,7 @@ public class Archive
 
     public static Map<string, int> sell(string name)
     {
-        Archive.stock = ["tea" : 3, "pie" : 7];
+        Archive.stock = ["tea": 3, "pie": 7];
         Archive.stock.remove(name);
         return Archive.stock;
     }

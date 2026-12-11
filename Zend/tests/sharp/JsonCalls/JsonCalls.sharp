@@ -17,9 +17,9 @@ public class JsonCalls
     {
         Map<string, int> none = [:];
         List<int> empty = [];
-        Map<string, Any> loose = ["counts" : none, "lines" : empty];
-        Map<int, string> numbered = [0 : "a", 1 : "b"];
-        Map<JsonTag, int> tagged = [new JsonTag("red") : 1];
+        Map<string, Any> loose = ["counts": none, "lines": empty];
+        Map<int, string> numbered = [0: "a", 1: "b"];
+        Map<JsonTag, int> tagged = [new JsonTag("red"): 1];
         return [
             Json.encode(none),
             Json.encode(empty),
@@ -39,20 +39,20 @@ public class JsonCalls
         List<int> empty = [];
         Map<string, Any> nested =
             [
-                "name" : "two words",
-                "note" : "line one\nline two",
-                "path" : "a/é",
-                "total" : 1.0,
-                "lists" : [[1, 2], empty],
-                "maps" : ["inner" : ["deep" : none]],
-                "none" : none,
+                "name": "two words",
+                "note": "line one\nline two",
+                "path": "a/é",
+                "total": 1.0,
+                "lists": [[1, 2], empty],
+                "maps": ["inner" : ["deep": none]],
+                "none": none,
             ];
         return Json.encode(nested, indent: indent);
     }
 
     public static string untagged()
     {
-        Map<string, Any> points = ["at" : [new JsonPoint(1) : 1]];
+        Map<string, Any> points = ["at" : [new JsonPoint(1): 1]];
         return Json.encode(points);
     }
 }

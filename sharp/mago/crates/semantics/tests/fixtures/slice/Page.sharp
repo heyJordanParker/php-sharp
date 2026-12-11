@@ -1,6 +1,6 @@
 namespace App.Tenant;
 
-public class Page<TItem : Record&Sized, TKey : Comparable<Version>> : Listing<TItem>, Source<TItem>, Sized
+public class Page<TItem : Record & Sized, TKey : Comparable<Version>> : Listing<TItem>, Source<TItem>, Sized
 {
     private Map<string, Class<TItem>> kinds = [:];
     private Page<TItem, TKey>? previous = null;

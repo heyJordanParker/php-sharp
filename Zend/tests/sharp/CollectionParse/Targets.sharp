@@ -6,7 +6,7 @@ public class Targets
 {
     public static string run()
     {
-        Map<string, List<string>> targets = Map<string, List<string>>.parse(["a" : [], "b" : ["x"]]).unwrap();
+        Map<string, List<string>> targets = Map<string, List<string>>.parse(["a": [], "b": ["x"]]).unwrap();
         Result<List<int>, ParseError> numbers = List<int>.parse([1, 2]);
 
         return `${Json.encode(targets)} ${Targets.state(numbers)}`;

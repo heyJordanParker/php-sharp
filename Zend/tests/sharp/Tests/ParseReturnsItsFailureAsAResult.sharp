@@ -14,8 +14,8 @@ public class ParseReturnsItsFailureAsAResult
     public void main()
     {
         const parsing = new Parsing();
-        this.console.writeLine(parsing.request(["customerId" : "abc"]));
-        this.console.writeLine(parsing.request(["customerId" : 7, "plan_code" : "pro"]));
+        this.console.writeLine(parsing.request(["customerId": "abc"]));
+        this.console.writeLine(parsing.request(["customerId": 7, "plan_code": "pro"]));
         this.console.writeLine(parsing.number("42"));
         this.console.writeLine(parsing.number("x"));
         const maybe = parsing.maybe("x");

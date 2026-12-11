@@ -4,12 +4,12 @@ namespace App;
 // which a string that names no class is not, as PHPDoc says (spec section 21).
 internal final class Sharing
 {
-    internal string link(Item&Shareable item)
+    internal string link(Item & Shareable item)
     {
         return item.link();
     }
 
-    internal string? maybe((Item&Shareable)? item)
+    internal string? maybe((Item & Shareable)? item)
     {
         return item?.link();
     }

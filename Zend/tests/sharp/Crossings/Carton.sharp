@@ -6,7 +6,7 @@ import Sharp.Encoding.Serialized;
 
 public class Carton
 {
-    public Map<string, int> payload { get; set; } = ["b" : 2, "a" : 1];
+    public Map<string, int> payload { get; set; } = ["b": 2, "a": 1];
 
     public Set<string> codes { get; set; } = ["b", "a"];
 
@@ -29,12 +29,12 @@ public class Carton
 
     public void replacePayload()
     {
-        this.payload = ["z" : 26];
+        this.payload = ["z": 26];
     }
 
     public Carton copied() => this with { codes: ["c"] };
 
-    public Map<Level, int> levels { get; set; } = [Level.Low : 1];
+    public Map<Level, int> levels { get; set; } = [Level.Low: 1];
 
     public int putLevel()
     {
@@ -89,7 +89,7 @@ public class Carton
         return this.counts[1];
     }
 
-    public Map<string, int> tallies { get; set; } = ["top" : 9223372036854775807, "low" : 1];
+    public Map<string, int> tallies { get; set; } = ["top": 9223372036854775807, "low": 1];
 
     public string talliesText() => `${Probe.join(",", this.tallies.keys())}=${Probe.join(",", this.tallies.values())}`;
 
@@ -120,13 +120,13 @@ public class Carton
 
     public string shelvesSerialized() => Serialized.encode(this.shelves);
 
-    public Map<string, Map<string, int>> nested { get; set; } = ["k" : ["n" : 1]];
+    public Map<string, Map<string, int>> nested { get; set; } = ["k" : ["n": 1]];
 
     public string nestedText() => Probe.join(",", (this.nested["k"] ?? [:]).values());
 
     public string tagsText() => Probe.join(",", (this.tags["a"] ?? []).toList());
 
-    public static Map<string, int> stock { get; set; } = ["a" : 1];
+    public static Map<string, int> stock { get; set; } = ["a": 1];
 
     public static string stockText() =>
         `${Probe.join(",", Carton.stock.keys())}=${Probe.join(",", Carton.stock.values())}`;
@@ -141,7 +141,7 @@ public class Carton
     // Each Map PHP# code makes, handed to plain PHP as the object, which writes `value` under `key` into it.
     public void handLiteral(string key, Any? value)
     {
-        Probe.put(["a" : 1], key, value);
+        Probe.put(["a": 1], key, value);
     }
 
     public void handGrouped(string key, Any? value)

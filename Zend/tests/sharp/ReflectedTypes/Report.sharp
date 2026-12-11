@@ -78,9 +78,9 @@ public static class Report
             typeof(Crate).typeParameters()[0].bound() == typeof(Mark),
             typeof(Crate<Mark>).properties()[0].type == typeof(Mark?),
             typeof(Crate).typeArguments() == [],
-            typeof(Mark&Labeled).kind() == TypeKind.Intersection,
-            typeof(Mark&Labeled).intersectionMembers() == [typeof(Labeled), typeof(Mark)],
-            typeof(Mark&Labeled).unionMembers() == [],
+            typeof(Mark & Labeled).kind() == TypeKind.Intersection,
+            typeof(Mark & Labeled).intersectionMembers() == [typeof(Labeled), typeof(Mark)],
+            typeof(Mark & Labeled).unionMembers() == [],
             typeof(Mark).intersectionMembers() == [],
         ];
     }

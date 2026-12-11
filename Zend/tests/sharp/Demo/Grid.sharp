@@ -15,14 +15,14 @@ public class Grid
             field = value;
             this.writes = this.writes + 1;
         }
-    } = [["a" : 1]];
+    } = [["a": 1]];
     public Map<string, int> totals {
         get => field;
         set {
             field = value;
             this.writes = this.writes + 1;
         }
-    } = ["a" : 1];
+    } = ["a": 1];
     public List<List<int>> table {
         get => field;
         set {

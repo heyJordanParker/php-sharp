@@ -24,7 +24,7 @@ public class StructKeys
         return read;
     }
 
-    public static Map<Spot, int> literal() => [new Spot(1, 2) : 1, new Spot(1, 2) : 2];
+    public static Map<Spot, int> literal() => [new Spot(1, 2): 1, new Spot(1, 2): 2];
 
     public static Set<Spot> spots() => [new Spot(1, 2), new Spot(1, 2), new Spot(3, 4)];
 

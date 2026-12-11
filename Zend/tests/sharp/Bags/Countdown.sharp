@@ -4,7 +4,7 @@ public class Countdown : Iterable<Map<string, int>>
 {
     public Iterable<Map<string, int>> elements()
     {
-        yield ["left" : 2];
-        yield ["left" : 1];
+        yield ["left": 2];
+        yield ["left": 1];
     }
 }

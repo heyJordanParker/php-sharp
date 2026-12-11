@@ -6,9 +6,9 @@ import Sharp.Encoding.Serialized;
 // The values a queued job or a cached entry holds, and the PHP# reads of each one unserialize gives back.
 public class Payloads
 {
-    public static Map<Speed, int> bySpeed() => [Speed.Express : 1, Speed.Standard : 3];
+    public static Map<Speed, int> bySpeed() => [Speed.Express: 1, Speed.Standard: 3];
 
-    public static Shipment shipment() => new Shipment(["fragile" : 1], [3, 4]);
+    public static Shipment shipment() => new Shipment(["fragile": 1], [3, 4]);
 
     public static Ledger ledger()
     {
@@ -18,13 +18,13 @@ public class Payloads
         return ledger;
     }
 
-    public static Map<Parcel, string> byParcel() => [new Parcel(250, Speed.Express) : "small"];
+    public static Map<Parcel, string> byParcel() => [new Parcel(250, Speed.Express): "small"];
 
-    public static Map<Courier, string> byCourier() => [new Courier(7) : "north"];
+    public static Map<Courier, string> byCourier() => [new Courier(7): "north"];
 
-    public static Crate crate() => new Crate([3 : "c"], [Speed.Express], [["tea" : 1]]);
+    public static Crate crate() => new Crate([3: "c"], [Speed.Express], [["tea": 1]]);
 
-    public static Box<int> box() => new Box<int>(["tea" : 1]);
+    public static Box<int> box() => new Box<int>(["tea": 1]);
 
     public static Any? throughSerialized(Any? value) => Serialized.decode(Serialized.encode(value)).unwrap();
 

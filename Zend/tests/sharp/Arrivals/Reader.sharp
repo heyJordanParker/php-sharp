@@ -89,7 +89,7 @@ public class Reader
     // Arrayable::toArray() and Collection::all() document array<TKey, TValue>.
     public string? fed(Arrayable<string, string> feed)
     {
-        Map<int|string, Any?> payload = [...feed.toArray(), "extra" : "kept"];
+        Map<int|string, Any?> payload = [...feed.toArray(), "extra": "kept"];
         return payload.get("status") as string;
     }
 

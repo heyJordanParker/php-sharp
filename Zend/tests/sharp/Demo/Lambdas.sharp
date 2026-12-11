@@ -18,7 +18,7 @@ public class Lambdas
                 count += step + this.base;
             };
         const bump = () => count += 1;
-        new Container().call(add, ["step" : twice(half(4))]);
+        new Container().call(add, ["step": twice(half(4))]);
         bump();
         return count;
     }

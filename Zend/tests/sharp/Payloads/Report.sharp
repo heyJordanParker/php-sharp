@@ -33,7 +33,7 @@ public static class Report
 
     public static List<string> encodings()
     {
-        Map<string, Any> payload = ["url" : "https://example.com/a", "name" : "école", "total" : 1.0];
+        Map<string, Any> payload = ["url": "https://example.com/a", "name": "école", "total": 1.0];
 
         return [
             Json.encode(payload),

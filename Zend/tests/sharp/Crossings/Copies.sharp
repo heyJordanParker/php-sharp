@@ -8,7 +8,7 @@ public class Copies
 {
     public const Map<string, int> COPY = Holdings.LIMITS;
 
-    public const Map<string, Map<string, int>> NESTED = ["inner" : Holdings.LIMITS];
+    public const Map<string, Map<string, int>> NESTED = ["inner": Holdings.LIMITS];
 
     public Map<string, int> limits { get; set; } = Holdings.LIMITS;
 

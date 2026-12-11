@@ -7,7 +7,7 @@ public class Loops : Base
 {
     private List<int> held = [];
 
-    private List<Map<string, int>> rows = [["a" : 1], ["b" : 2]];
+    private List<Map<string, int>> rows = [["a": 1], ["b": 2]];
 
     public int one() => 1;
 

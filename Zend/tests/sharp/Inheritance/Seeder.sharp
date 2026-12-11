@@ -27,7 +27,7 @@ public static class Seeder
 
     public static string bound<T : Copies>(T owner) => owner.copy();
 
-    public static string both<T : Greets&Copies>(T owner) => owner.hi() + " " + owner.copy();
+    public static string both<T : Greets & Copies>(T owner) => owner.hi() + " " + owner.copy();
 
     public static List<string> traits(Class<Object> type) => type.traits().map(trait => trait.name());
 

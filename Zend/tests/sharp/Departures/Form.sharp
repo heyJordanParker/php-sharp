@@ -8,7 +8,7 @@ public final class Form : Checker
 
     public override Map<int|string, Any?> merged(Map<int|string, Any?> extra)
     {
-        Map<int|string, Any?> all = ["a" : "1"];
+        Map<int|string, Any?> all = ["a": "1"];
         for (const [key, value] of extra) {
             all[key] = value;
         }
@@ -16,5 +16,5 @@ public final class Form : Checker
     }
 
     public int count(Checker checker) =>
-        checker.errors().count() + this.errors().count() + this.merged(["c" : "3"]).count();
+        checker.errors().count() + this.errors().count() + this.merged(["c": "3"]).count();
 }

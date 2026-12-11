@@ -86,7 +86,7 @@ public static class Report
         const deposit = typeof(Account).methods().first(method => method.name == "deposit");
         const again = typeof(Account).methods().first(method => method.name == "deposit");
         Map<Method, List<string>> relations = [deposit : ["ledger"]];
-        Map<Property, int> reads = [Report.property(typeof(Account), "balance") : 1];
+        Map<Property, int> reads = [Report.property(typeof(Account), "balance"): 1];
         Set<Parameter> parameters = [...deposit.parameters(), ...again.parameters()];
         const tuple = typeof([string name, int count]).tupleElements();
         return [

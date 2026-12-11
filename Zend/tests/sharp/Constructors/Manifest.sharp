@@ -9,5 +9,5 @@ public class Manifest
     public static Result<Manifest, ParseError> parse(Any? value) =>
         value is string json
             ? Result.Ok(new Manifest(json.trim()))
-            : Result.Err(new ParseError(["" : "expected string"]));
+            : Result.Err(new ParseError(["": "expected string"]));
 }

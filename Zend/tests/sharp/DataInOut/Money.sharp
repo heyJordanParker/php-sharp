@@ -15,7 +15,7 @@ public struct Money : string
     public static Result<Money, ParseError> parse(Any? value)
     {
         if (value is not string text) {
-            return Result.Err(new ParseError(["" : "expected string"]));
+            return Result.Err(new ParseError(["": "expected string"]));
         }
         return Result.Ok(new Money(try Decimal.parse(text)));
     }

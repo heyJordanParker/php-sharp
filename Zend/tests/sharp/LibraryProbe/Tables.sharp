@@ -6,9 +6,9 @@ public static class Tables
 {
     public static List<Any?> crossed()
     {
-        Map<Stage, int> counts = [Stage.Open : 1];
-        Map<string, int> named = ["open" : 1];
-        Map<string, List<int>> rows = ["a" : [1, 2], "b" : [3]];
+        Map<Stage, int> counts = [Stage.Open: 1];
+        Map<string, int> named = ["open": 1];
+        Map<string, List<int>> rows = ["a": [1, 2], "b": [3]];
         return [
             global.http_build_query(counts),
             global.iterator_to_array(named),
@@ -21,7 +21,7 @@ public static class Tables
     // Map<string, int> with each int key back as its string.
     public static string restored()
     {
-        Map<string, int> counts = ["5" : 1, "tea" : 2];
+        Map<string, int> counts = ["5": 1, "tea": 2];
         Map<string, int> back = global.iterator_to_array(counts);
         let keys = "";
         for (const [key, n] of back) {
@@ -34,8 +34,8 @@ public static class Tables
     // enum's key as its value, and comes back as the Map ksort wrote, keyed by its strings and its cases again.
     public static string sorted()
     {
-        let named = ["tea" : 2, "5" : 3, "apple" : 1];
-        let staged = [Stage.Open : 2, Stage.Closed : 1];
+        let named = ["tea": 2, "5": 3, "apple": 1];
+        let staged = [Stage.Open: 2, Stage.Closed: 1];
         global.ksort(named);
         global.ksort(staged);
         let keys = "";

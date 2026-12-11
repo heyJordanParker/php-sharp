@@ -12,5 +12,5 @@ public static class ParsedThrough
 
     public static Any? userId() => ParsedThrough.invoker(typeof(UserId))([7]);
 
-    public static Any? money() => ParsedThrough.invoker(typeof(Money))([["cents" : 7]]);
+    public static Any? money() => ParsedThrough.invoker(typeof(Money))([["cents": 7]]);
 }

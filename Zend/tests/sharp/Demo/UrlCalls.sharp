@@ -38,6 +38,6 @@ public class UrlCalls
     public static Map<int|string, Any?> queryValues(string text) => Url.parse(text).unwrap().queryValues();
 
     public static string built() => new Url("https", "example.com", path: "/search", query: Url.buildQuery([
-            "q" : "a b",
+            "q": "a b",
         ])).toString();
 }

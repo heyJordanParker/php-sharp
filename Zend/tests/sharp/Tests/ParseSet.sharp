@@ -15,7 +15,7 @@ public class ParseSet
     {
         this.console.writeLine(SetReads.set(["a", "a", "b"]));
         this.console.writeLine(SetReads.tagged(["tags" : ["x"]]));
-        this.console.writeLine(SetReads.map(["a" : 1]));
-        this.console.writeLine(SetReads.intKeyed([4 : "a"]));
+        this.console.writeLine(SetReads.map(["a": 1]));
+        this.console.writeLine(SetReads.intKeyed([4: "a"]));
     }
 }

@@ -16,24 +16,24 @@ public class AnyEquality
 
     public void main()
     {
-        Map<string, int> map = ["a" : 1];
+        Map<string, int> map = ["a": 1];
         Set<int> set = [2, 1];
         Map<string, Any?> values =
             [
-                "string pro" : "pro",
-                "int 1" : 1,
-                "true" : true,
-                "list [1, 2]" : [1, 2],
-                "list [2, 1]" : [2, 1],
-                "map a: 1" : map,
-                "set 2, 1" : set,
-                "Hearts" : Suit.Hearts,
-                "Spades" : Suit.Spades,
-                "Point(1)" : new Point(1),
-                "Point(2)" : new Point(2),
-                "the ticket" : Unchecked.ticket,
-                "another ticket" : new Ticket(),
-                "null" : null,
+                "string pro": "pro",
+                "int 1": 1,
+                "true": true,
+                "list [1, 2]": [1, 2],
+                "list [2, 1]": [2, 1],
+                "map a: 1": map,
+                "set 2, 1": set,
+                "Hearts": Suit.Hearts,
+                "Spades": Suit.Spades,
+                "Point(1)": new Point(1),
+                "Point(2)": new Point(2),
+                "the ticket": Unchecked.ticket,
+                "another ticket": new Ticket(),
+                "null": null,
             ];
         for (const [name, value] of values) {
             this.console.writeLine(

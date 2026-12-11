@@ -4,7 +4,7 @@ namespace App;
 // warning being PHP's own signal of a bug, and gives the value PHP gives anywhere else (spec section 12).
 internal final class Sizes
 {
-    private Map<string, int> sizes = ['small' : 1];
+    private Map<string, int> sizes = ['small': 1];
 
     internal int size(string name)
     {

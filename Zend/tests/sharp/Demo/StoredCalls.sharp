@@ -17,7 +17,7 @@ public static class StoredCalls
     public static bool recordedReadsBack(RecordedEvent recorded) =>
         typeof(RecordedEvent).parse(typeof(RecordedEvent).encode(recorded)).unwrap() == recorded;
 
-    public static Parcel parcel() => new Parcel([7 : "top", 8 : "floor"], ["fragile", "dry"]);
+    public static Parcel parcel() => new Parcel([7: "top", 8: "floor"], ["fragile", "dry"]);
 
     public static bool parcelReadsBack(Parcel parcel) =>
         typeof(Parcel).parse(typeof(Parcel).encode(parcel)).unwrap() == parcel;
@@ -31,22 +31,22 @@ public static class StoredCalls
     {
         Map<string, int> none = [:];
         List<int> empty = [];
-        Map<string, Any> loose = ["counts" : none, "lines" : empty];
-        Map<int, string> numbered = [0 : "a", 1 : "b"];
-        Map<JsonTag, int> tagged = [new JsonTag("red") : 1];
+        Map<string, Any> loose = ["counts": none, "lines": empty];
+        Map<int, string> numbered = [0: "a", 1: "b"];
+        Map<JsonTag, int> tagged = [new JsonTag("red"): 1];
         const order = new JsonOrder(7, ["new", "vip"], new JsonPoint(2));
         const parcel = StoredCalls.parcel();
 
         return [
-            Json.encode(none) : StoredCalls.writesAlike(none, typeof(Map<string, int>).encode(none)),
-            Json.encode(empty) : StoredCalls.writesAlike(empty, typeof(List<int>).encode(empty)),
-            Json.encode(loose) : StoredCalls.writesAlike(loose, typeof(Map<string, Any>).encode(loose)),
-            Json.encode(numbered) : StoredCalls.writesAlike(numbered, typeof(Map<int, string>).encode(numbered)),
-            Json.encode(tagged) : StoredCalls.writesAlike(tagged, typeof(Map<JsonTag, int>).encode(tagged)),
-            Json.encode(order) : StoredCalls.writesAlike(order, typeof(JsonOrder).encode(order)),
-            Json.encode(parcel) : StoredCalls.writesAlike(parcel, typeof(Parcel).encode(parcel)),
-            Json.encode(1.0) : StoredCalls.writesAlike(1.0, typeof(float).encode(1.0)),
-            Json.encode("a/é <b>") : StoredCalls.writesAlike("a/é <b>", typeof(string).encode("a/é <b>")),
+            Json.encode(none): StoredCalls.writesAlike(none, typeof(Map<string, int>).encode(none)),
+            Json.encode(empty): StoredCalls.writesAlike(empty, typeof(List<int>).encode(empty)),
+            Json.encode(loose): StoredCalls.writesAlike(loose, typeof(Map<string, Any>).encode(loose)),
+            Json.encode(numbered): StoredCalls.writesAlike(numbered, typeof(Map<int, string>).encode(numbered)),
+            Json.encode(tagged): StoredCalls.writesAlike(tagged, typeof(Map<JsonTag, int>).encode(tagged)),
+            Json.encode(order): StoredCalls.writesAlike(order, typeof(JsonOrder).encode(order)),
+            Json.encode(parcel): StoredCalls.writesAlike(parcel, typeof(Parcel).encode(parcel)),
+            Json.encode(1.0): StoredCalls.writesAlike(1.0, typeof(float).encode(1.0)),
+            Json.encode("a/é <b>"): StoredCalls.writesAlike("a/é <b>", typeof(string).encode("a/é <b>")),
         ];
     }
 }

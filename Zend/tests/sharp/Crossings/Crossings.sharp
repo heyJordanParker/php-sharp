@@ -135,17 +135,17 @@ public class Crossings
     // Until it is held as an `Iterable<T>`, a plain PHP class keeps its own methods.
     public static int lazyCount(LazyCollection<int, string> plain) => plain.count();
 
-    public static Map<Level, int?> limits() => [Level.Low : 5, Level.High : null];
+    public static Map<Level, int?> limits() => [Level.Low: 5, Level.High: null];
 
-    public static Map<string, int> sizes() => ["b" : 2, "a" : 1];
+    public static Map<string, int> sizes() => ["b": 2, "a": 1];
 
     public static Set<string> tagged() => ["a", "b"];
 
-    public static List<Map<string, int>> shelves() => [["a" : 1]];
+    public static List<Map<string, int>> shelves() => [["a": 1]];
 
     public static Map<string, int> lambdaSizes() => (() => Crossings.sizes())();
 
-    public static Function<Map<string, int>()> sizer() => () => ["s" : 1];
+    public static Function<Map<string, int>()> sizer() => () => ["s": 1];
 
     public static string sent(Envelope envelope) => Arr.query(envelope.headers);
 
@@ -168,7 +168,7 @@ public class Crossings
 
     public static Iterable<int> doubled(Iterable<int> numbers) => numbers.map(number => number * 2);
 
-    public static Iterable<Map<string, int>> keyed(Iterable<int> numbers) => numbers.map(number => ["n" : number]);
+    public static Iterable<Map<string, int>> keyed(Iterable<int> numbers) => numbers.map(number => ["n": number]);
 
     public static string cartonPayloadClass(Carton carton) => Probe.className(carton.payload);
 
@@ -192,7 +192,7 @@ public class Crossings
 
     public static void filledNested(MigrationsStarted started, Config config, Map<string, int> prices, Set<string> tags)
     {
-        started.options = ["shelf" : prices];
+        started.options = ["shelf": prices];
         config.default = [prices, tags];
     }
 

@@ -31,7 +31,7 @@ public static class Backing
                 `same value: ${Backing.shown(new UserId(7) == new UserId(7))}, other value: ${Backing.shown(
                     new UserId(7) == new UserId(8),
                 )}`,
-                `map: ${Json.encode([new UserId(3) : "three"])}`,
+                `map: ${Json.encode([new UserId(3): "three"])}`,
                 `decimal: ${Json.encode(Decimal.parse("1.50").unwrap())}`,
                 Json.encode(Json.parse<Decimal>(Json.encode(Decimal.parse("1.50").unwrap())).unwrap()),
                 Json.encode(

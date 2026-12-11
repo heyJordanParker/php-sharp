@@ -6,7 +6,7 @@ public class Pantry
         get;
         private set;
     } = [];
-    private Map<string, int> stock = ["tea" : 3, "pie" : 7];
+    private Map<string, int> stock = ["tea": 3, "pie": 7];
 
     public Pantry(
         public Basket basket { get; },
@@ -227,7 +227,7 @@ public class Pantry
 
     public static List<Any> keyedByCollections()
     {
-        Map<List<int>, string> named = [[1, 2] : "a"];
+        Map<List<int>, string> named = [[1, 2]: "a"];
         named[[1, 2]] = "b";
         named[[3]] = "c";
         Set<string> first = ["x", "y"];

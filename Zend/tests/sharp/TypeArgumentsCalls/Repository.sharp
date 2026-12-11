@@ -198,7 +198,7 @@ public class Repository
         Counter<Map<string, T>>.count = 5;
         Counter<Map<string, T>>.count += 2;
         Counter<Map<string, T>>.count++;
-        Counter<Map<string, T>>.items.add(["k" : item]);
+        Counter<Map<string, T>>.items.add(["k": item]);
         return [
             Counter<Map<string, T>>.count,
             Counter<Map<string, T>>.count,
