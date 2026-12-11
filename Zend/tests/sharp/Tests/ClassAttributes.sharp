@@ -9,7 +9,9 @@ import Sharp.IO.Console;
 // included, and every one of them for the root bound Object.
 public class ClassAttributes
 {
-    public ClassAttributes(private Console console) { }
+    public ClassAttributes(
+        private Console console,
+    ) {}
 
     public void main()
     {

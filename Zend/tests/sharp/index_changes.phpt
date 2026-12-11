@@ -337,14 +337,14 @@ array(10) {
   [9]=>
   NULL
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 186
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 193
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 200
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 204
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 192
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 199
 OutOfRangeException: Undefined array key 9 in Grid.sharp on line 206
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 208
 OutOfRangeException: Undefined array key 9 in Grid.sharp on line 210
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 223
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 212
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 214
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 216
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 229
 int(0)
 array(2) {
   [0]=>
@@ -352,29 +352,29 @@ array(2) {
   [1]=>
   bool(false)
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 212
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 218
 array(2) {
   [0]=>
   int(3)
   [1]=>
   NULL
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 214
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 220
 array(2) {
   [0]=>
   string(6) "size 3"
   [1]=>
   string(4) "none"
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 216
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 222
 array(2) {
   [0]=>
   int(1)
   [1]=>
   int(5)
 }
-OutOfRangeException: Undefined array key 2 in Grid.sharp on line 243
-OutOfRangeException: Undefined array key -1 in Grid.sharp on line 243
+OutOfRangeException: Undefined array key 2 in Grid.sharp on line 249
+OutOfRangeException: Undefined array key -1 in Grid.sharp on line 249
 array(6) {
   [0]=>
   int(12)
@@ -403,7 +403,7 @@ array(3) {
   [2]=>
   float(1.75)
 }
-OutOfRangeException: Undefined array key 5 in Grid.sharp on line 275
+OutOfRangeException: Undefined array key 5 in Grid.sharp on line 281
 array(2) {
   [0]=>
   array(2) {
@@ -473,13 +473,13 @@ array(2) {
     int(3)
   }
 }
-OutOfRangeException: Undefined array key 5 in Grid.sharp on line 126
-OutOfRangeException: Undefined array key 1 in Grid.sharp on line 57
-OutOfRangeException: Undefined array key 2 in Grid.sharp on line 133
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 228
+OutOfRangeException: Undefined array key 5 in Grid.sharp on line 125
+OutOfRangeException: Undefined array key 1 in Grid.sharp on line 56
+OutOfRangeException: Undefined array key 2 in Grid.sharp on line 132
 OutOfRangeException: Undefined array key 9 in Grid.sharp on line 234
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 240
 int(8)
-OutOfRangeException: Undefined array key 5 in Point.sharp on line 32
+OutOfRangeException: Undefined array key 5 in Point.sharp on line 39
 array(7) {
   [0]=>
   int(0)
@@ -496,5 +496,5 @@ array(7) {
   [6]=>
   NULL
 }
-OutOfRangeException: Undefined array key 5 in Point.sharp on line 20
-OutOfRangeException: Undefined array key 5 in Point.sharp on line 25
+OutOfRangeException: Undefined array key 5 in Point.sharp on line 27
+OutOfRangeException: Undefined array key 5 in Point.sharp on line 32

@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // and refuses an `init` storage that holds a value.
 public class FieldReflection
 {
-    public FieldReflection(private Console console) { }
+    public FieldReflection(
+        private Console console,
+    ) {}
 
     public void main()
     {

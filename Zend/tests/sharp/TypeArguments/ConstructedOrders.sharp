@@ -1,6 +1,4 @@
 namespace App;
 
 // A subclass that fixes ConstructedList's type argument, so the object it constructs has no type arguments of its own.
-public class ConstructedOrders : ConstructedList<Order>
-{
-}
+public class ConstructedOrders : ConstructedList<Order> {}

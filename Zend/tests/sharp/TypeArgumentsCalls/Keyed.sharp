@@ -4,9 +4,9 @@ import App.Pair;
 
 public class Keyed<TKey>
 {
-    public Keyed(public TKey key { get; })
-    {
-    }
+    public Keyed(
+        public TKey key { get; },
+    ) {}
 
     public Pair<TKey, T> with<T>(T value) => new Pair<TKey, T>(this.key, value);
 

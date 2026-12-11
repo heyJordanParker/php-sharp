@@ -5,6 +5,4 @@
 
 namespace App.Shop;
 
-internal final class Plain
-{
-}
+internal final class Plain {}

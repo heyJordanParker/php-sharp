@@ -18,16 +18,16 @@ public class CollectionQueries
 
     public static List<string> longestFirst(List<string> words) => words.sortedByDescending(word => word.length());
 
-    public static List<string> byLastLetter(List<string> words)
-        => words.sortedWith((a, b) => a.substring(a.length() - 1) <=> b.substring(b.length() - 1));
+    public static List<string> byLastLetter(List<string> words) =>
+        words.sortedWith((a, b) => a.substring(a.length() - 1) <=> b.substring(b.length() - 1));
 
     public static List<string> byLengthThenText(List<string> words) => words.sortedBy(word => [word.length(), word]);
 
-    public static List<int> byPriceThenCount(List<int> counts, List<Money> prices)
-        => counts.sortedBy(count => [prices[count], -count]);
+    public static List<int> byPriceThenCount(List<int> counts, List<Money> prices) =>
+        counts.sortedBy(count => [prices[count], -count]);
 
-    public static List<int> byOptionalNameThenCount(Map<int, string?> names)
-        => names.keys().sortedBy(count => [names.get(count), count]);
+    public static List<int> byOptionalNameThenCount(Map<int, string?> names) =>
+        names.keys().sortedBy(count => [names.get(count), count]);
 
     public static List<[int, string]> zipped(List<int> numbers, List<string> words) => numbers.zip(words);
 
@@ -50,8 +50,16 @@ public class CollectionQueries
     {
         let calls = 0;
         let filled = counts;
-        const held = filled.getOrPut("tea", () => { calls += 1; return 9; });
-        const added = filled.getOrPut("jam", () => { calls += 1; return 4; });
+        const held =
+            filled.getOrPut("tea", () => {
+                calls += 1;
+                return 9;
+            });
+        const added =
+            filled.getOrPut("jam", () => {
+                calls += 1;
+                return 4;
+            });
         return [held, added, filled, calls];
     }
 

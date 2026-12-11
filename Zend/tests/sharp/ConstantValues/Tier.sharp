@@ -8,7 +8,7 @@ public enum Tier
     public const Tier DEFAULT = Tier.Free;
 
     public static int seatCount() => match (Tier.Seats(3)) {
-        Tier.Seats(int count) => count,
-        default => 0,
-    };
+            Tier.Seats(int count) => count,
+            default => 0,
+        };
 }

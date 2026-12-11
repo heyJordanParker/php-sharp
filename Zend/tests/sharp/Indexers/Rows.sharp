@@ -2,5 +2,8 @@ namespace Indexers;
 
 public interface Rows
 {
-    string? this[int index] { get; }
+    string? this[int index]
+    {
+        get;
+    }
 }

@@ -11,7 +11,9 @@ import Sharp.IO.Console;
 // it, and a non-constant initial value is a default each read evaluates anew.
 public class ReflectedMembers
 {
-    public ReflectedMembers(private Console console) { }
+    public ReflectedMembers(
+        private Console console,
+    ) {}
 
     public void main()
     {

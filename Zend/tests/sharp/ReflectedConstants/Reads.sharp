@@ -5,9 +5,9 @@ import Lib.Field;
 public static class Reads
 {
     // Each constant's name, type and value, the class's own first, as `constants()` gives them.
-    public static List<string> listed(Class<Limits> kind)
-        => kind.constants().map(
-            constant => `${constant.name}: ${constant.type.name()} of ${constant.declaringClass.name()}`
+    public static List<string> listed(Class<Limits> kind) =>
+        kind.constants().map(
+            constant => `${constant.name}: ${constant.type.name()} of ${constant.declaringClass.name()}`,
         );
 
     public static List<Any?> values()

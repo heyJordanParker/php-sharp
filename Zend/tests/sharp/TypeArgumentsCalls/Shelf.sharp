@@ -9,9 +9,7 @@ public class Shelf
 {
     public Class<PaginatedList<Order>>? pages { get; set; } = null;
 
-    public Shelf()
-    {
-    }
+    public Shelf() {}
 
     public Box<T> make<T>(T item) => new Box<T>();
 

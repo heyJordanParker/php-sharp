@@ -5,9 +5,7 @@ abstract class Record
     public const int|string KEY = 1;
     protected const (int|string)? CODE = null;
 
-    public required Record(int id)
-    {
-    }
+    public required Record(int id) {}
 
     public static Self make(int id)
     {

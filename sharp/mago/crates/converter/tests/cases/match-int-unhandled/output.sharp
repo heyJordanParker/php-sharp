@@ -9,12 +9,16 @@ internal final class Codes
         return match (code) {
             1 => 'one',
             2 => 'two',
-            default => throw new UnhandledMatchError(`Unhandled match case ${code}`)
+            default => throw new UnhandledMatchError(`Unhandled match case ${code}`),
         };
     }
 
     internal string short(int code)
     {
-        return match (code) { 1 => 'one', 2 => 'two', default => throw new UnhandledMatchError(`Unhandled match case ${code}`) };
+        return match (code) {
+            1 => 'one',
+            2 => 'two',
+            default => throw new UnhandledMatchError(`Unhandled match case ${code}`),
+        };
     }
 }

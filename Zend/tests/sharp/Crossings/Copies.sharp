@@ -14,10 +14,13 @@ public class Copies
 
     public static Set<string> codes { get; set; } = Holdings.CODES;
 
-    public string sized([Give("copies", params: Holdings.LIMITS)] Map<string, int> given = Holdings.LIMITS) => `${Probe.className(given)} ${given.count()}`;
+    public string sized([Give("copies", params: Holdings.LIMITS)] Map<string, int> given = Holdings.LIMITS) =>
+        `${Probe.className(given)} ${given.count()}`;
 
     public string limitsClass() => Probe.className(this.limits);
 
     public static string reads() =>
-        `${Probe.className(Copies.COPY)} ${Copies.COPY.count()} ${Probe.className(Copies.NESTED["inner"] ?? [:])} ${Probe.className(Copies.codes)}`;
+        `${Probe.className(Copies.COPY)} ${Copies.COPY.count()} ${Probe.className(
+     Copies.NESTED["inner"] ?? [:],
+ )} ${Probe.className(Copies.codes)}`;
 }

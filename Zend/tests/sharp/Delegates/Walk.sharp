@@ -14,11 +14,13 @@ public static class Walk
 
     static Property property(string name) => typeof(Order).properties().first(property => property.name == name);
 
-    public static Function<int(Order) uses Database> rows()
-        => Walk.method("rows").createDelegate<Function<int(Order) uses Database>>();
+    public static Function<int(Order) uses Database> rows() =>
+        Walk.method("rows").createDelegate<Function<int(Order) uses Database>>();
 
-    public static Function<int(Order) uses Mailer> rushCount()
-        => typeof(Rush).methods().first(method => method.name == "count")
+    public static Function<int(Order) uses Mailer> rushCount() =>
+        typeof(Rush)
+            .methods()
+            .first(method => method.name == "count")
             .createDelegate<Function<int(Order) uses Mailer>>();
 
     public static bool rowsIsItsType() => Walk.rows() is Function<int(Order) uses Database>;
@@ -29,14 +31,13 @@ public static class Walk
 
     public static Function<int(Order)> count() => Walk.method("count").createDelegate<Function<int(Order)>>();
 
-    public static Function<int(Order)>? doubled()
-        => Walk.property("doubled").getter()?.createDelegate<Function<int(Order)>>();
+    public static Function<int(Order)>? doubled() =>
+        Walk.property("doubled").getter()?.createDelegate<Function<int(Order)>>();
 
-    public static Function<void(Order, int)>? total()
-        => Walk.property("total").setter()?.createDelegate<Function<void(Order, int)>>();
+    public static Function<void(Order, int)>? total() =>
+        Walk.property("total").setter()?.createDelegate<Function<void(Order, int)>>();
 
-    public static Function<int()>? stock()
-        => Walk.property("stock").getter()?.createDelegate<Function<int()>>();
+    public static Function<int()>? stock() => Walk.property("stock").getter()?.createDelegate<Function<int()>>();
 
     public static Any? wrongParameter() => Walk.method("add").createDelegate<Function<int(Order, string)>>();
 
@@ -52,12 +53,14 @@ public static class Walk
 
     public static Any? noFunction() => Walk.method("add").createDelegate<int>();
 
-    public static Any? plainPhp()
-        => typeof(ContainerInterface).methods().first(method => method.name == "get")
+    public static Any? plainPhp() =>
+        typeof(ContainerInterface)
+            .methods()
+            .first(method => method.name == "get")
             .createDelegate<Function<Any?(ContainerInterface, string)>>();
 
-    public static Function<int(Object) uses Database> rowsOfAnyObject()
-        => Walk.method("rows").createDelegate<Function<int(Object) uses Database>>();
+    public static Function<int(Object) uses Database> rowsOfAnyObject() =>
+        Walk.method("rows").createDelegate<Function<int(Object) uses Database>>();
 
     public static Function<Object(Order)> itself() => Walk.method("itself").createDelegate<Function<Object(Order)>>();
 
@@ -65,15 +68,21 @@ public static class Walk
 
     public static bool isCounter(Any? value) => value is Function<int()>;
 
-    public static Function<string(RuntimeException)> declaredPure()
-        => typeof(RuntimeException).methods().first(method => method.name == "getMessage")
+    public static Function<string(RuntimeException)> declaredPure() =>
+        typeof(RuntimeException)
+            .methods()
+            .first(method => method.name == "getMessage")
             .createDelegate<Function<string(RuntimeException)>>();
 
-    public static Any? declaredEffect()
-        => typeof(Container).methods().first(method => method.name == "has")
+    public static Any? declaredEffect() =>
+        typeof(Container)
+            .methods()
+            .first(method => method.name == "has")
             .createDelegate<Function<bool(Container, string)>>();
 
-    public static Function<bool(Container, string) uses Database> declaredEffectAllowed()
-        => typeof(Container).methods().first(method => method.name == "has")
+    public static Function<bool(Container, string) uses Database> declaredEffectAllowed() =>
+        typeof(Container)
+            .methods()
+            .first(method => method.name == "has")
             .createDelegate<Function<bool(Container, string) uses Database>>();
 }

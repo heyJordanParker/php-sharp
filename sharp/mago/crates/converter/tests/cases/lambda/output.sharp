@@ -10,9 +10,10 @@ internal final class Totals
         const offset = 1;
         const scale = (int amount) => amount * factor + offset;
         let sum = 0;
-        const add = (int amount) => {
-            sum += scale(amount);
-        };
+        const add =
+            (int amount) => {
+                sum += scale(amount);
+            };
         add(base);
         add(base + 1);
 

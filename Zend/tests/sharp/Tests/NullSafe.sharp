@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // PHP# `a?.b`, `a?.m()` and `f?.(x)` give null when a or f is null, and skip the rest of the chain.
 public class NullSafe
 {
-    public NullSafe(private Console console) { }
+    public NullSafe(
+        private Console console,
+    ) {}
 
     public void main()
     {

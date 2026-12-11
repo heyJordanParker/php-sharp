@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // only as a Map; and Json.parse gives an empty Map for {}, which is no List, and an empty List for [], which is no Map.
 public class EmptyPlainArrays
 {
-    public EmptyPlainArrays(private Console console) { }
+    public EmptyPlainArrays(
+        private Console console,
+    ) {}
 
     public void main()
     {

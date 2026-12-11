@@ -10,8 +10,8 @@ public class Ledger
 
     public static Ledger open() => new Ledger();
 
-    internal int total(int limit = 2, Tag tag = new Tag("first"), int start = "abc".length(), string ...notes)
-        => limit + start + this.count + this.level;
+    internal int total(int limit = 2, Tag tag = new Tag("first"), int start = "abc".length(), string ...notes) =>
+        limit + start + this.count + this.level;
 
-    protected void reset(int depth) { }
+    protected void reset(int depth) {}
 }

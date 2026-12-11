@@ -8,7 +8,9 @@ import Sharp.Net.Sessions;
 // request does.
 public class Visitor
 {
-    public Visitor(private Sessions sessions) { }
+    public Visitor(
+        private Sessions sessions,
+    ) {}
 
     public void main(HttpContext context)
     {

@@ -22,7 +22,9 @@ mago-analyzer = { workspace = true }
 mago-casing = { workspace = true }
 mago-codex = { workspace = true }
 mago-database = { workspace = true, features = ["loader"] }
+mago-formatter = { workspace = true }
 mago-names = { workspace = true }
+mago-php-version = { workspace = true }
 mago-phpdoc-syntax = { workspace = true }
 mago-sharp-bridge = { workspace = true }
 mago-span = { workspace = true }

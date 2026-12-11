@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // condition.
 public class Ternary
 {
-    public Ternary(private Console console) { }
+    public Ternary(
+        private Console console,
+    ) {}
 
     public void main()
     {

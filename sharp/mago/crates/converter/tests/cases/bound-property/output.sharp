@@ -7,9 +7,9 @@ internal final class Shelf
 {
     private string? label = null;
 
-    public Shelf(private Shelf? next = null)
-    {
-    }
+    public Shelf(
+        private Shelf? next = null,
+    ) {}
 
     internal string title(int label)
     {

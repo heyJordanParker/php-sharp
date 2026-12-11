@@ -2,5 +2,7 @@ namespace App.Probe;
 
 public final class Order
 {
-    public Order(public string id { get; }) { }
+    public Order(
+        public string id { get; },
+    ) {}
 }

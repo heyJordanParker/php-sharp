@@ -6,6 +6,7 @@ public class Counter
     int views { get; set; } = 2;
     int size => this.count + this.views;
     static int made { get; set; } = 3;
+
     const int MAX = 4;
 
     public Counter(int start)
@@ -13,7 +14,7 @@ public class Counter
         this.count = start;
     }
 
-    Counter.empty() : this(0) { }
+    Counter.empty() : this(0) {}
 
     public static Counter make() => new Counter.empty();
 

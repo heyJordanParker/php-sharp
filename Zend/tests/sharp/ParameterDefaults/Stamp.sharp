@@ -2,9 +2,14 @@ namespace ParameterDefaults;
 
 public class Stamp
 {
-    public static int seeds { get; private set; } = 0;
+    public static int seeds {
+        get;
+        private set;
+    } = 0;
 
-    public Stamp(public int value { get; }) { }
+    public Stamp(
+        public int value { get; },
+    ) {}
 
     public static int seed()
     {

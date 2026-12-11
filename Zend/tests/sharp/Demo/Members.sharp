@@ -8,9 +8,16 @@ public class Members
     public const int START = 10;
     protected const string? LABEL = "members";
     public const int NEXT = Registry.VERSION + 1;
-    public static Order sorted { get; private set; } = Order.Ascending;
+
+    public static Order sorted {
+        get;
+        private set;
+    } = Order.Ascending;
     private static int count = 0;
-    public static string? last { get; private set; } = "none";
+    public static string? last {
+        get;
+        private set;
+    } = "none";
 
     public static void touch()
     {

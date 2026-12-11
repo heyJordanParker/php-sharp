@@ -6,10 +6,15 @@ internal final class Entry
 {
     public Entry(
         [Tag(list: 'key')]
-        internal string key { get; private set; },
+        internal string key {
+            get;
+            private set;
+        },
         [Tag(list: 'value')]
         [Tag(anyOf: [Tag.Text, new Tag(list: Tag.Text)])]
-        internal (int|string)? value { get; private set; } = null,
-    ) {
-    }
+        internal (int|string)? value {
+            get;
+            private set;
+        } = null,
+    ) {}
 }

@@ -5,5 +5,5 @@ import Attribute;
 [Attribute]
 public class Loud : Listen
 {
-    public Loud(string topic) : super(topic) { }
+    public Loud(string topic) : super(topic) {}
 }

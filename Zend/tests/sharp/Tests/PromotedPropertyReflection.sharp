@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // Each property of a class with promoted constructor parameters, and each storage its fields give, spec section 25.
 public class PromotedPropertyReflection
 {
-    public PromotedPropertyReflection(private Console console) { }
+    public PromotedPropertyReflection(
+        private Console console,
+    ) {}
 
     public void main()
     {

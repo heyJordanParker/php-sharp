@@ -16,13 +16,16 @@ use crate::internal::format::misc::is_simple_expression;
 use crate::internal::format::misc::is_simple_single_line_expression;
 use crate::internal::utils::get_left_side;
 use crate::internal::utils::has_naked_left_side;
-use crate::internal::utils::unwrap_parenthesized;
 
 pub fn format_return_value<'arena>(
     f: &mut FormatterState<'_, 'arena>,
     value: &'arena Expression<'arena>,
 ) -> Document<'arena> {
-    let value = unwrap_parenthesized(value);
+    let value = f.unwrap_parenthesized(value);
+
+    if f.sharp {
+        return value.format(f);
+    }
 
     if return_argument_has_leading_comment(f, value) {
         let was_inside_parens = f.is_wrapped_in_parens;

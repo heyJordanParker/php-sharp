@@ -6,17 +6,26 @@ internal final class Header
 {
     internal float rate()
     {
-        return match (this.find()) { float value when value != 0.0 => value, default => 1.5 };
+        return match (this.find()) {
+            float value when value != 0.0 => value,
+            default => 1.5,
+        };
     }
 
     internal int counted()
     {
-        return match (this.count()) { int value when value != 0 => value, default => 1 };
+        return match (this.count()) {
+            int value when value != 0 => value,
+            default => 1,
+        };
     }
 
     internal List<string> names()
     {
-        return match (this.all()) { List<string> value when !value.isEmpty() => value, default => ['none'] };
+        return match (this.all()) {
+            List<string> value when !value.isEmpty() => value,
+            default => ['none'],
+        };
     }
 
     internal Header owner()

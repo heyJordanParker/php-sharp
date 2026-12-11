@@ -5,5 +5,7 @@ import Attribute;
 [Attribute(Attribute.TARGET_ALL | Attribute.IS_REPEATABLE)]
 public class Access
 {
-    public Access(public Any? level { get; }) { }
+    public Access(
+        public Any? level { get; },
+    ) {}
 }

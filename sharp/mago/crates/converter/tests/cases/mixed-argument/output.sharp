@@ -11,7 +11,10 @@ internal final class Greeter
 
     internal string welcome(Any? guest, int times)
     {
-        return this.visit(guest as Greeter ?? throw new TypeError("Argument #1 ($guest) must be of type App\\Greeter"), times);
+        return this.visit(
+            guest as Greeter ?? throw new TypeError("Argument #1 ($guest) must be of type App\\Greeter"),
+            times,
+        );
     }
 
     private string hello(string name)

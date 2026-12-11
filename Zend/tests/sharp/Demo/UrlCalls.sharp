@@ -21,12 +21,23 @@ public class UrlCalls
     {
         const url = Url.parse(text).unwrap();
 
-        return [url.scheme, url.host, `${url.port ?? 0}`, url.path, url.query ?? "-", url.fragment ?? "-", url.user ?? "-", url.password ?? "-"];
+        return [
+            url.scheme,
+            url.host,
+            `${url.port ?? 0}`,
+            url.path,
+            url.query ?? "-",
+            url.fragment ?? "-",
+            url.user ?? "-",
+            url.password ?? "-",
+        ];
     }
 
     public static string? written(string text) => Url.parse(text).ok()?.toString();
 
     public static Map<int|string, Any?> queryValues(string text) => Url.parse(text).unwrap().queryValues();
 
-    public static string built() => new Url("https", "example.com", path: "/search", query: Url.buildQuery(["q": "a b"])).toString();
+    public static string built() => new Url("https", "example.com", path: "/search", query: Url.buildQuery([
+            "q": "a b",
+        ])).toString();
 }

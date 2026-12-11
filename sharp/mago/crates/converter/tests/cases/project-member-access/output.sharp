@@ -31,9 +31,7 @@ public class Cart : Countable
         return 'cart';
     }
 
-    internal virtual void unused()
-    {
-    }
+    internal virtual void unused() {}
 
     [Route('/cart')]
     public virtual string show()

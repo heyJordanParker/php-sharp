@@ -14,11 +14,12 @@ public static class Report
 
     public static int repeated() => Words.repeated("ab", 2);
 
-    public static List<string|bool> heldMaps() => [
-        Words.serialized([["id": "a"]]),
-        Words.printed([["id": "a"]], true),
-        Words.column([["id": "a"]], "id")[0],
-    ];
+    public static List<string|bool> heldMaps() =>
+        [
+            Words.serialized([["id": "a"]]),
+            Words.printed([["id": "a"]], true),
+            Words.column([["id": "a"]], "id")[0],
+        ];
 
     // Arr::wrap documents mixed, and gives back an array it takes as it is.
     public static List<Any?> passedMaps()

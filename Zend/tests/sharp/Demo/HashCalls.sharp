@@ -13,9 +13,11 @@ public class HashCalls
 
     public static string hmacSha512(Bytes data, Bytes key) => Hmac.sha512(data, key);
 
-    public static bool verifiedSha256(Bytes data, Bytes key, string signature) => Hmac.verifySha256(data, key, signature);
+    public static bool verifiedSha256(Bytes data, Bytes key, string signature) =>
+        Hmac.verifySha256(data, key, signature);
 
-    public static bool verifiedSha512(Bytes data, Bytes key, string signature) => Hmac.verifySha512(data, key, signature);
+    public static bool verifiedSha512(Bytes data, Bytes key, string signature) =>
+        Hmac.verifySha512(data, key, signature);
 
     public static bool equals(string known, string given) => Hash.equals(known, given);
 }

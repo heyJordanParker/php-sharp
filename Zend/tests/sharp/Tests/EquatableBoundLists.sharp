@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // Lists of equal structs are equal.
 public class EquatableBoundLists
 {
-    public EquatableBoundLists(private Console console) { }
+    public EquatableBoundLists(
+        private Console console,
+    ) {}
 
     public void main()
     {

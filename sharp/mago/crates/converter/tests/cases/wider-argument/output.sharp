@@ -11,12 +11,16 @@ internal final class Drawing
 
     internal string describe(Shape shape)
     {
-        return Square.describe(square: shape as Square ?? throw new TypeError("Argument #1 ($square) must be of type ?App\\Square"));
+        return Square.describe(
+            square: shape as Square ?? throw new TypeError("Argument #1 ($square) must be of type ?App\\Square"),
+        );
     }
 
     internal string title()
     {
-        return this.shout(this.translated('title') as string ?? throw new TypeError("Argument #1 ($text) must be of type string"));
+        return this.shout(
+            this.translated('title') as string ?? throw new TypeError("Argument #1 ($text) must be of type string"),
+        );
     }
 
     private string|Map<string, string> translated(string key)

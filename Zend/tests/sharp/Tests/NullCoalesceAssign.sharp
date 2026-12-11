@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# `a ??= b` assigns b only when a is null.
 public class NullCoalesceAssign
 {
-    public NullCoalesceAssign(private Console console) { }
+    public NullCoalesceAssign(
+        private Console console,
+    ) {}
 
     public void main()
     {

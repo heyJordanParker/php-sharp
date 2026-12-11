@@ -27,7 +27,7 @@ public class Expressions
         try {
             steps.size += 1;
             return Expressions.positive(value);
-        } catch (InvalidArgumentException | LogicException failure) {
+        } catch (InvalidArgumentException|LogicException failure) {
             steps.size += 10;
             throw new RuntimeException("recovered", 0, failure);
         } catch (Throwable) {

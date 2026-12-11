@@ -6,8 +6,8 @@ public static class Report
     private static Field field(string name) => typeof(Row).fields().first(field => field.name == name);
 
     // The storage `fields()` lists, and the properties `properties()` lists.
-    public static List<List<string>> listed()
-        => [
+    public static List<List<string>> listed() =>
+        [
             typeof(Row).fields().map(field => field.name),
             typeof(Row).properties().map(property => property.name),
         ];
