@@ -7,7 +7,9 @@ import Sharp.Time.Clock;
 // for order 7 and `bob` for every other.
 public class Authorize
 {
-    public Authorize(private Clock clock) { }
+    public Authorize(
+        private Clock clock,
+    ) {}
 
     public bool anyone(string user) => true;
 
