@@ -48,6 +48,7 @@ use mago_database::DatabaseReader;
 use mago_database::ReadDatabase;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
+use mago_database::exclusion::holds_own_git;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
@@ -280,10 +281,34 @@ impl ConvertCommand {
         let workspace = &configuration.source.workspace;
         let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
         let roots = psr4_roots(workspace)?;
-        let named: Vec<PathBuf> = self.paths.iter().map(|path| relative(workspace, path)).collect();
+        let mut named: Vec<PathBuf> = self.paths.iter().map(|path| relative(workspace, path)).collect();
+        let mut outcome = Outcome::default();
+        // Another repository holds the files of a nested checkout, a git submodule among them, so a path in one is
+        // refused before anything loads, naming the path and the checkout.
+        let mut kept = Vec::new();
+        for path in named {
+            match nested_checkout_of(&root, &path) {
+                Some(checkout) => {
+                    let holder = if git::committed_files(workspace)?.submodules.contains(&checkout) {
+                        "git submodule"
+                    } else {
+                        "nested checkout"
+                    };
+                    outcome.refused.entry(path.as_os_str().as_encoded_bytes().to_vec()).or_default().push(format!(
+                        "`{}` is in the {holder} `{}`, which another repository holds: convert it in that repository.",
+                        path.display(),
+                        checkout.display()
+                    ));
+                }
+                None => kept.push(path),
+            }
+        }
+        named = kept;
+        if named.is_empty() {
+            return Ok((outcome, Vec::new()));
+        }
         let (database, _) = project_database(&whole_workspace(configuration, color_choice, false)?, workspace)?;
 
-        let mut outcome = Outcome::default();
         let mut refuse = |name: &[u8], reason: String| {
             outcome.refused.entry(name.to_vec()).or_default().push(format!("{}: {reason}", display(name)));
         };
@@ -309,13 +334,7 @@ impl ConvertCommand {
             let committed = git::committed_files(workspace)?;
             for file in shaped {
                 let name = PathBuf::from(display(&file.name));
-                if let Some(submodule) = committed.submodules.iter().find(|submodule| name.starts_with(submodule)) {
-                    let reason = format!(
-                        "it is in the git submodule `{}`, whose files another repository holds, so the workspace's commit holds none of its plain PHP",
-                        submodule.display()
-                    );
-                    refuse(&file.name, reason);
-                } else if committed.files.contains(&name) {
+                if committed.files.contains(&name) {
                     checked.push((file.name.to_vec(), file.contents().to_vec()));
                 } else {
                     refuse(
@@ -1406,6 +1425,23 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for ConstructorBody {
             MethodBody::Abstract(_) | MethodBody::Expression(_) => false,
         });
     }
+}
+
+/// The outermost folder on `path`, which is relative to the workspace at `root`, that holds its own `.git`, a folder or
+/// a git worktree's file: the other checkout the path is in, whose files another repository holds.
+fn nested_checkout_of(root: &Path, path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return None;
+    }
+    let mut folder = PathBuf::new();
+    for component in path.components() {
+        folder.push(component);
+        if root.join(&folder).is_dir() && holds_own_git(&root.join(&folder)) {
+            return Some(folder);
+        }
+    }
+
+    None
 }
 
 /// `path`, as the command line names it, relative to the workspace.
@@ -2548,7 +2584,8 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         assert_eq!(converted, ["src/Contracts/Clean2.php"]);
     }
 
-    /// A file in a git submodule is another repository's, so it stays plain PHP and the run names the submodule.
+    /// A path in a git submodule is another repository's, so the run refuses the path before it loads anything, naming the
+    /// submodule.
     #[test]
     fn a_file_in_a_git_submodule_names_the_submodule() {
         let directory = tempfile::tempdir().unwrap();
@@ -2578,7 +2615,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         assert_eq!(
             refused,
             [
-                "src/Library/Contracts/Clean0.php: it is in the git submodule `src/Library`, whose files another repository holds, so the workspace's commit holds none of its plain PHP"
+                "`src/Library` is in the git submodule `src/Library`, which another repository holds: convert it in that repository."
             ]
         );
     }
