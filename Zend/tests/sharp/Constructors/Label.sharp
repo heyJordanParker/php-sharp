@@ -2,7 +2,9 @@ namespace Demo;
 
 public class Label
 {
-    public Label(public string text { get; init; }) { }
+    public Label(
+        public string text { get; init; },
+    ) {}
 
     public Label.shouting(string text) : this(text)
     {

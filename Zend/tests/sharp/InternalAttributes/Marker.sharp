@@ -3,5 +3,5 @@ namespace InternalAttributes;
 [Attribute]
 internal class Marker
 {
-    public Marker() { }
+    public Marker() {}
 }

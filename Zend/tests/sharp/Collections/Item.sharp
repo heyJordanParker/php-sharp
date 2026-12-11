@@ -2,7 +2,8 @@ namespace Demo;
 
 public class Item
 {
-    public Item(public string name { get; }, public int cents { get; })
-    {
-    }
+    public Item(
+        public string name { get; },
+        public int cents { get; },
+    ) {}
 }

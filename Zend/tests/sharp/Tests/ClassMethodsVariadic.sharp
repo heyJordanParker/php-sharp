@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // gives that parameter by its name.
 public class ClassMethodsVariadic
 {
-    public ClassMethodsVariadic(private Console console) { }
+    public ClassMethodsVariadic(
+        private Console console,
+    ) {}
 
     public void main()
     {

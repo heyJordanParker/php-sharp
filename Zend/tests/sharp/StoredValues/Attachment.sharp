@@ -3,4 +3,4 @@ namespace StoredValues;
 import Sharp.Tag;
 
 [Tag("type")]
-public sealed interface Attachment { }
+public sealed interface Attachment {}

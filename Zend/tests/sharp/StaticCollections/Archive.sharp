@@ -6,7 +6,10 @@ public class Archive
     private static Map<string, int> stock = [:];
     private static Set<string> tags = [];
     protected static List<string> shared = [];
-    public static List<string> shown { get; private set; } = [];
+    public static List<string> shown {
+        get;
+        private set;
+    } = [];
     private static Ticker? ticker = null;
     private static List<string> copied = [];
     public static List<string> shelf { get; set; } = [];

@@ -2,7 +2,9 @@ namespace Demo;
 
 public class Ranked<TRank, TName : Equatable> : Keyed<TName>
 {
-    public Ranked(public TName name { get; }) { }
+    public Ranked(
+        public TName name { get; },
+    ) {}
 
     public TName key() => this.name;
 }

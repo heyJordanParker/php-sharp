@@ -11,7 +11,10 @@ public class Carton
     public Set<string> codes { get; set; } = ["b", "a"];
 
     public string payloadText() =>
-        `${Probe.className(this.payload)} ${Probe.join(",", this.payload.keys())}=${Probe.join(",", this.payload.values())}`;
+        `${Probe.className(this.payload)} ${Probe.join(",", this.payload.keys())}=${Probe.join(
+            ",",
+            this.payload.values(),
+        )}`;
 
     public string codesText() => `${Probe.className(this.codes)} ${Probe.join(",", this.codes.toList())}`;
 
@@ -65,7 +68,10 @@ public class Carton
 
     // What PHP# reads from each Map and Set plain PHP writes into: each key and value, or element, with its type.
     public string entriesText() =>
-        `${Probe.join(",", this.payload.keys())}=${Probe.join(",", this.payload.values())} ${this.levels.count()} ${this.levels[Level.High] ?? -1} ${Probe.join(",", this.numbers.toList())}`;
+        `${Probe.join(",", this.payload.keys())}=${Probe.join(
+            ",",
+            this.payload.values(),
+        )} ${this.levels.count()} ${this.levels[Level.High] ?? -1} ${Probe.join(",", this.numbers.toList())}`;
 
     public int secondDoubled() => this.counts[1] * 2;
 
@@ -87,7 +93,7 @@ public class Carton
 
     public string talliesText() => `${Probe.join(",", this.tallies.keys())}=${Probe.join(",", this.tallies.values())}`;
 
-    public Map<string, List<string>> shelves { get; set; } = ["k": ["a"]];
+    public Map<string, List<string>> shelves { get; set; } = ["k" : ["a"]];
 
     public string shelvesText() => Probe.join(",", this.shelves["k"] ?? []);
 
@@ -114,7 +120,7 @@ public class Carton
 
     public string shelvesSerialized() => Serialized.encode(this.shelves);
 
-    public Map<string, Map<string, int>> nested { get; set; } = ["k": ["n": 1]];
+    public Map<string, Map<string, int>> nested { get; set; } = ["k" : ["n": 1]];
 
     public string nestedText() => Probe.join(",", (this.nested["k"] ?? [:]).values());
 
@@ -122,7 +128,8 @@ public class Carton
 
     public static Map<string, int> stock { get; set; } = ["a": 1];
 
-    public static string stockText() => `${Probe.join(",", Carton.stock.keys())}=${Probe.join(",", Carton.stock.values())}`;
+    public static string stockText() =>
+        `${Probe.join(",", Carton.stock.keys())}=${Probe.join(",", Carton.stock.values())}`;
 
     public static int bumpTotal()
     {
@@ -255,7 +262,10 @@ public class Carton
 
     public string laterText() => Probe.join(",", this.later);
 
-    public Set<string>|int picked { get; set => field = value; } = 0;
+    public Set<string>|int picked {
+        get;
+        set => field = value;
+    } = 0;
 
     public string pickedText()
     {

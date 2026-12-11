@@ -74,10 +74,11 @@ public class Reader
     public string? ofClass(Source source)
     {
         try {
-            return (Class.of(source).methods()
+            return (Class
+                .of(source)
+                .methods()
                 .first(method => method.name == "made")
-                .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)
-                ?.get("status");
+                .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)?.get("status");
         } catch (ValueError refused) {
             return refused.getMessage();
         }

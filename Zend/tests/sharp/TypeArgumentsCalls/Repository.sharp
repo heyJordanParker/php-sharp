@@ -37,7 +37,8 @@ public class Repository
 
     public static Box<T> pick<T>(T item, bool paused) => new Box<T>();
 
-    public static Box<Order> suspended(Order order, Function<void()> suspend) => Repository.pick<Order>(order, Repository.paused(suspend));
+    public static Box<Order> suspended(Order order, Function<void()> suspend) =>
+        Repository.pick<Order>(order, Repository.paused(suspend));
 
     public static Function<Box<T>()> later<T>(T item) => () => new Box<T>();
 
@@ -47,7 +48,8 @@ public class Repository
 
     public static Function<Box<Order>()> orderLater(Order order) => Repository.later<Order>(order);
 
-    public static Function<Function<Box<Order>()>()> orderLaterStill(Order order) => Repository.laterStill<Order>(order);
+    public static Function<Function<Box<Order>()>()> orderLaterStill(Order order) =>
+        Repository.laterStill<Order>(order);
 
     public static Function<Box<Order>()> orderHeld(Order order) => Repository.held<Order>(order);
 
@@ -96,12 +98,13 @@ public class Repository
             throw thrown;
         } catch (Failure<int> numbers) {
             return `numbers: ${numbers.getMessage()}`;
-        } catch (TError | Failure<string> failure) {
+        } catch (TError|Failure<string> failure) {
             return `error: ${failure.getMessage()}`;
         }
     }
 
-    public static string caughtUnexpected(RuntimeException thrown) => Repository.caught<UnexpectedValueException>(thrown);
+    public static string caughtUnexpected(RuntimeException thrown) =>
+        Repository.caught<UnexpectedValueException>(thrown);
 
     public static Failure<int> numberFailure() => new Failure<int>("one");
 
@@ -158,7 +161,14 @@ public class Repository
 
     // `==` compares two class values by their whole type, type arguments included, as C# compares two `Type`s, and a
     // search of class values compares each one so.
-    public static List<bool> sameTypes() => [typeof(PaginatedList<Order>) == typeof(PaginatedList<SharedOrder>), typeof(PaginatedList<Order>) == Repository.orderPages(), typeof(Order) == typeof(Order), typeof(PaginatedList<Order>) != typeof(PaginatedList<SharedOrder>), Repository.holdsType(typeof(PaginatedList<SharedOrder>))];
+    public static List<bool> sameTypes() =>
+        [
+            typeof(PaginatedList<Order>) == typeof(PaginatedList<SharedOrder>),
+            typeof(PaginatedList<Order>) == Repository.orderPages(),
+            typeof(Order) == typeof(Order),
+            typeof(PaginatedList<Order>) != typeof(PaginatedList<SharedOrder>),
+            Repository.holdsType(typeof(PaginatedList<SharedOrder>)),
+        ];
 
     public static bool holdsType(Class<PaginatedList<SharedOrder>> type)
     {
@@ -232,15 +242,15 @@ public class Repository
 
     // Each use of a static that `Fragile<Order>`'s throw left unset, by its number.
     public static int fragileUse(int use) => match (use) {
-        0 => Fragile<Order>.brokenRead(),
-        1 => Fragile<Order>.afterRead(),
-        2 => Fragile<Order>.brokenAdded(),
-        3 => Fragile<Order>.brokenStepped(),
-        4 => Fragile<Order>.watchedRead(),
-        5 => Fragile<Order>.watchedAdded(),
-        6 => Fragile<Order>.brokenSet(),
-        default => Fragile<Order>.watchedSet(),
-    };
+            0 => Fragile<Order>.brokenRead(),
+            1 => Fragile<Order>.afterRead(),
+            2 => Fragile<Order>.brokenAdded(),
+            3 => Fragile<Order>.brokenStepped(),
+            4 => Fragile<Order>.watchedRead(),
+            5 => Fragile<Order>.watchedAdded(),
+            6 => Fragile<Order>.brokenSet(),
+            default => Fragile<Order>.watchedSet(),
+        };
 
     // A generic subclass's header reaches the statics of the type arguments the access gives it, and a type parameter
     // reaches its bound's.
@@ -249,7 +259,12 @@ public class Repository
         Counter<List<Shelf>>.count = 6;
         Wrapped<Shelf>.count += 1;
         Counter<Order>.count = 11;
-        return [Wrapped<Shelf>.count, Counter<List<Shelf>>.count, Repository.counted<Orders>(), Repository.counted<Counter<Order>>()];
+        return [
+            Wrapped<Shelf>.count,
+            Counter<List<Shelf>>.count,
+            Repository.counted<Orders>(),
+            Repository.counted<Counter<Order>>(),
+        ];
     }
 
     public static int counted<TCounter : Counter<Order>>() => TCounter.count;

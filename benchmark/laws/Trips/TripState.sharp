@@ -16,8 +16,10 @@ public machine TripState
 
         public TripState.Stalled stall() => TripState.Stalled(this.visited());
 
-        private List<int> visited()
-            => this.stopIds.count() > 0 ? this.stopIds : throw new ValueError("An underway trip stands on the stops it visited, and this one holds none.");
+        private List<int> visited() =>
+            this.stopIds.count() > 0
+                ? this.stopIds
+                : throw new ValueError("An underway trip stands on the stops it visited, and this one holds none.");
     }
 
     [Key("stalled")]
@@ -33,9 +35,11 @@ public machine TripState
 
     public bool stalled() => this is TripState.Stalled;
 
-    law onlyAStalledTripIsStalled(int stopId, Instant stallsAt, Instant at)
-        => TripState.begun(stopId, stallsAt).stall().stalled()
-            && !TripState.begun(stopId, stallsAt).stalled()
-            && !TripState.begun(stopId, stallsAt).finish(at).stalled()
-            && !TripState.begun(stopId, stallsAt).drop(at).stalled();
+    law onlyAStalledTripIsStalled(int stopId, Instant stallsAt, Instant at) => TripState
+        .begun(stopId, stallsAt)
+        .stall()
+        .stalled()
+        && !TripState.begun(stopId, stallsAt).stalled()
+        && !TripState.begun(stopId, stallsAt).finish(at).stalled()
+        && !TripState.begun(stopId, stallsAt).drop(at).stalled();
 }

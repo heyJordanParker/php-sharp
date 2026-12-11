@@ -6,9 +6,17 @@ import Lib.Entity;
 // storage through it, as they reach an auto-property's.
 public class Tally
 {
-    public Map<string, int> read { [Entity("read")] get; set; } = [:];
+    public Map<string, int> read {
+        [Entity("read")]
+        get;
+        set;
+    } = [:];
 
-    public Map<string, int> written { get; [Entity("written")] set; } = [:];
+    public Map<string, int> written {
+        get;
+        [Entity("written")]
+        set;
+    } = [:];
 
     public int count()
     {

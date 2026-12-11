@@ -6,10 +6,13 @@ import Sharp.Time.TimeZone;
 // A user's home zone follows its region's daylight saving, so it takes no zone whose clocks never change.
 public struct HomeZone
 {
-    public HomeZone(public TimeZone zone { get; })
-    {
+    public HomeZone(
+        public TimeZone zone { get; },
+    ) {
         if (zone.fixedOffset is Duration offset) {
-            throw new ValueError(`A home zone follows its region's daylight saving, and the clocks of "${zone.name}" stay ${offset.minutes} minutes from UTC.`);
+            throw new ValueError(
+                `A home zone follows its region's daylight saving, and the clocks of "${zone.name}" stay ${offset.minutes} minutes from UTC.`,
+            );
         }
     }
 }

@@ -6,14 +6,14 @@ public static class Report
     public static List<Any?> method() => [typeof(Billing).method("resume"), typeof(Billing).methods()[1]];
 
     // The property and the field `Class<T>.property` and `Class<T>.field` give, by name.
-    public static List<string> named()
-        => [typeof(Billing).property("balance")?.name ?? "none", typeof(Billing).field("balance")?.name ?? "none"];
+    public static List<string> named() =>
+        [typeof(Billing).property("balance")?.name ?? "none", typeof(Billing).field("balance")?.name ?? "none"];
 
     // A name no member has.
-    public static List<Any?> absent()
-        => [typeof(Billing).method("missing"), typeof(Billing).property("missing"), typeof(Billing).field("missing")];
+    public static List<Any?> absent() =>
+        [typeof(Billing).method("missing"), typeof(Billing).property("missing"), typeof(Billing).field("missing")];
 
     // A type that is no class, whose lists are `[]`.
-    public static List<Any?> noClass()
-        => [typeof(int).method("pause"), typeof(int).property("balance"), typeof(int).field("balance")];
+    public static List<Any?> noClass() =>
+        [typeof(int).method("pause"), typeof(int).property("balance"), typeof(int).field("balance")];
 }

@@ -28,6 +28,10 @@ internal final class Ticker
         const previous = Ticker.lastNext;
         Ticker.lastNext = value;
 
-        return match (previous) { int value2 => value2, null => null, default => throw new TypeError("Return value must be of type ?int") };
+        return match (previous) {
+            int value2 => value2,
+            null => null,
+            default => throw new TypeError("Return value must be of type ?int"),
+        };
     }
 }

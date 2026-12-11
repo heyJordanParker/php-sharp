@@ -2,7 +2,9 @@ namespace App.Shop;
 
 public class Till
 {
-    public Till(private Catalog catalog) { }
+    public Till(
+        private Catalog catalog,
+    ) {}
 
     public int price(string item) => this.catalog.prices().get(item) ?? 0;
 

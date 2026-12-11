@@ -2542,12 +2542,15 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// An event is a final class, whose constructor promotes each parameter to a `public readonly` property, with its
     /// header as its interface list, as php-src's grammar builds
     /// `final class OrderPaid implements \App\OrderEvent { public function __construct(public readonly int $orderId) {} }`.
-    /// The constructor spans the event's name and parameters.
+    /// The constructor spans the event's name and parameters. Like a case that carries data, it has the `#fields`, `parse`
+    /// and `#json` that store it and read it back, spec section 15.
     fn event(&mut self, event: &Event) -> u32 {
         self.class = self.names.get(&event.name);
         let line = self.line(&event.parameter_list);
         let mut members = self.trait_members(event.inheritance.as_ref(), event.parameter_list.span());
         members.extend(self.promoted_constructor(event.name.span, &event.parameter_list));
+        members.extend(self.parse_methods(&Sequence::empty(), event.name.span));
+        members.extend(self.json_encoding(event.name.span));
         members.extend(self.string_conversion(&[], event.parameter_list.span(), event.terminator.span()));
         members.extend(self.class_metadata(word(self.class), self.line(event.name), &[]));
         let members = self.node(SHARP_AST_STMT_LIST, 0, line, &members);

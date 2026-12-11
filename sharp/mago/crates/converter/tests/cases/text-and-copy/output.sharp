@@ -4,9 +4,9 @@ namespace App;
 // (spec sections 10 and 18). `with` runs as PHP's `clone`, so a class's `__clone` runs on the copy.
 internal class Sku
 {
-    public Sku(private string code)
-    {
-    }
+    public Sku(
+        private string code,
+    ) {}
 
     public virtual string toString()
     {
@@ -15,11 +15,11 @@ internal class Sku
 
     internal virtual Sku copy()
     {
-        return this with { };
+        return this with {  };
     }
 
     internal virtual Stamp stamped(Stamp stamp)
     {
-        return stamp with { };
+        return stamp with {  };
     }
 }

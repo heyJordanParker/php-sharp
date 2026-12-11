@@ -6,7 +6,9 @@ import Sharp.System.ExitCode;
 // The handler of the `orders:prune` command.
 internal class OrderPruner
 {
-    public OrderPruner(private Console console) { }
+    public OrderPruner(
+        private Console console,
+    ) {}
 
     public ExitCode prune(PruneOptions options)
     {

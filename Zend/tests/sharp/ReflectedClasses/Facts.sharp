@@ -6,20 +6,25 @@ import Lib.Field;
 public static class Facts
 {
     // Its base and interfaces, applied, and what kind of class it is.
-    public static List<Any?> shape()
-        => [
+    public static List<Any?> shape() =>
+        [
             typeof(Dictionary).baseType()?.name(),
             typeof(Dictionary).interfaces().map(type => type.name()),
             typeof(ValueList).baseType(),
-            [typeof(ValueList).isAbstract(), typeof(ValueList).isInterface(), typeof(ValueList).isStruct(), typeof(ValueList).isEnum()],
+            [
+                typeof(ValueList).isAbstract(),
+                typeof(ValueList).isInterface(),
+                typeof(ValueList).isStruct(),
+                typeof(ValueList).isEnum(),
+            ],
             [typeof(Labeled).isAbstract(), typeof(Labeled).isInterface()],
             [typeof(Point).isStruct(), typeof(Point).isAbstract()],
             [typeof(Level).isEnum(), typeof(Dictionary).isEnum()],
         ];
 
     // An enum's backing type and cases.
-    public static List<Any?> cases()
-        => [
+    public static List<Any?> cases() =>
+        [
             typeof(Level).enumBackingType() == typeof(int),
             typeof(Dictionary).enumBackingType(),
             typeof(Level).enumCases().map(found => found.name),
@@ -31,11 +36,12 @@ public static class Facts
     // A generic type made from its definition, and the arguments it refuses.
     public static List<Any?> made()
     {
-        List<Any?> facts = [
-            typeof(List).makeGenericType([typeof(Level)]) == typeof(List<Level>),
-            typeof(List).makeGenericType([typeof(int)]) == typeof(List<int>),
-            typeof(ValueList).makeGenericType([typeof(int)]).name(),
-        ];
+        List<Any?> facts =
+            [
+                typeof(List).makeGenericType([typeof(Level)]) == typeof(List<Level>),
+                typeof(List).makeGenericType([typeof(int)]) == typeof(List<int>),
+                typeof(ValueList).makeGenericType([typeof(int)]).name(),
+            ];
         try {
             typeof(List).makeGenericType([typeof(int), typeof(int)]);
         } catch (InvalidArgumentException failure) {
@@ -60,19 +66,20 @@ public static class Facts
 
     // What writes each property: its set visibility, null for a get-only one, and whether it has an `init`. A field is
     // no property.
-    public static List<string> writers()
-        => typeof(Dictionary).properties().map(
-            property => `${property.name}: ${Facts.reach(property.setVisibility)} init=${property.isInitOnly ? "yes" : "no"}`
+    public static List<string> writers() =>
+        typeof(Dictionary).properties().map(
+            property => `${property.name}: ${Facts.reach(property.setVisibility)} init=${property.isInitOnly
+     ? "yes"
+     : "no"}`,
         );
 
-    private static string reach(Visibility? visibility) => match (visibility)
-    {
-        Visibility.Public => "public",
-        Visibility.Internal => "internal",
-        Visibility.Protected => "protected",
-        Visibility.Private => "private",
-        null => "none",
-    };
+    private static string reach(Visibility? visibility) => match (visibility) {
+            Visibility.Public => "public",
+            Visibility.Internal => "internal",
+            Visibility.Protected => "protected",
+            Visibility.Private => "private",
+            null => "none",
+        };
 
     // A void and a never method's result type, which a local holds and a Map keys as any class value.
     public static List<bool> results()
@@ -105,7 +112,8 @@ public static class Facts
         List<Any?> facts =
             [which.isStatic, which.createInvoker<Function<Any?(List<Any?>)>>()([]), which.declaringClass.name()];
         try {
-            typeof(Dictionary).methods()
+            typeof(Dictionary)
+                .methods()
                 .first(method => method.name == "label")
                 .createInvoker<Function<Any?(List<Any?>)>>();
         } catch (ValueError failure) {

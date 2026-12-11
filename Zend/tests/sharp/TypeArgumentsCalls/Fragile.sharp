@@ -11,7 +11,10 @@ public class Fragile<T>
 
     private static int after = Fragile<T>.count + 1;
 
-    private static int watched { get; set => field = value * 2; } = Fragile<T>.count + 2;
+    private static int watched {
+        get;
+        set => field = value * 2;
+    } = Fragile<T>.count + 2;
 
     public static int brokenRead() => Fragile<T>.broken;
 

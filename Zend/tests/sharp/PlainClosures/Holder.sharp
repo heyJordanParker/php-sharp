@@ -22,7 +22,8 @@ public class Holder
 
     public static string testAny(Any? value) => value is Function<Item?() uses none> f ? "matched" : "not matched";
 
-    public static string testDatabase(Any? value) => value is Function<Item?() uses Database> ? "matched" : "not matched";
+    public static string testDatabase(Any? value) =>
+        value is Function<Item?() uses Database> ? "matched" : "not matched";
 
     public static string testAnyResult(Any? value) => value is Function<Any?()> ? "matched" : "not matched";
 

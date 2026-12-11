@@ -4,5 +4,5 @@ import Exception;
 
 public class BadPayload : Exception
 {
-    public BadPayload(string field) : super(field) { }
+    public BadPayload(string field) : super(field) {}
 }

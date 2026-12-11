@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // A plain PHP array arrives as a List or a Map by its keys, spec section 12: each line Messages.read() gives.
 public class PlainListOrMap
 {
-    public PlainListOrMap(private Console console) { }
+    public PlainListOrMap(
+        private Console console,
+    ) {}
 
     public void main()
     {

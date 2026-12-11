@@ -1474,6 +1474,31 @@ fn a_group_s_filter_runs_before_its_routes_and_can_stop_them() {
 }
 
 #[test]
+fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
+    let server = routed();
+    let origin = "https://app.example";
+    let send = |method: &str, headers: &[(&str, &str)]| {
+        request(&mut server.connection(), method, "/cross/orders", headers, &[])
+    };
+
+    let preflight = send("OPTIONS", &[("Origin", origin), ("Access-Control-Request-Method", "POST")]);
+    let allowed = send("POST", &[("Origin", origin), ("Content-Type", "text/plain")]);
+    let other = send("POST", &[("Origin", "https://other.example"), ("Content-Type", "text/plain")]);
+
+    assert_eq!((preflight.status, preflight.body.as_str()), (204, ""));
+    assert_eq!(preflight.header("access-control-allow-origin"), Some(origin));
+    assert_eq!(preflight.header("access-control-allow-methods"), Some("GET, POST"));
+    assert_eq!(preflight.header("access-control-allow-headers"), Some("content-type"));
+    assert_eq!(preflight.header("access-control-max-age"), Some("600"));
+    assert_eq!(preflight.header("vary"), Some("Origin"));
+    assert_eq!((allowed.status, allowed.body.as_str()), (201, "made"));
+    assert_eq!(allowed.header("access-control-allow-origin"), Some(origin));
+    assert_eq!(allowed.header("vary"), Some("Origin"));
+    assert_eq!((other.status, other.body.as_str()), (201, "made"));
+    assert!(other.headers.iter().all(|(name, _)| !name.to_ascii_lowercase().starts_with("access-control-")));
+}
+
+#[test]
 fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
     let server = Server::start();
 

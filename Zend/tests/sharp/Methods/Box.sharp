@@ -14,5 +14,5 @@ public class Box<TItem : Order> : Crate
     private Map<string, TItem> index() => [:];
 
     [Field("tagging")]
-    public void tag([Field] string label) { }
+    public void tag([Field] string label) {}
 }

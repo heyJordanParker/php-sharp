@@ -31,7 +31,11 @@ public class Report
 
     public int tallied(Bag<Order> bag) => this.tally(bag);
 
-    public int paid(Bag<Order> bag) => bag.filter(o => o.paid).toList().count();
+    public int paid(Bag<Order> bag) =>
+        bag
+            .filter(o => o.paid)
+            .toList()
+            .count();
 
     public string first(Bag<Order> bag) => bag.map(o => o.number).take(1).toList()[0];
 

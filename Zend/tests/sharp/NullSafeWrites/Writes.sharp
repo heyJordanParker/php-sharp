@@ -2,9 +2,14 @@ namespace NullSafeWrites;
 
 public class Writes
 {
-    public int fees { get; private set; } = 0;
+    public int fees {
+        get;
+        private set;
+    } = 0;
 
-    public Writes(private Orders orders) { }
+    public Writes(
+        private Orders orders,
+    ) {}
 
     public void block(int id, Item item)
     {
@@ -58,10 +63,11 @@ public class Writes
     public void cleared(Order? start)
     {
         Order? order = start;
-        const clear = () => {
-            order = null;
-            return "cleared";
-        };
+        const clear =
+            () => {
+                order = null;
+                return "cleared";
+            };
         order?.note = clear();
     }
 

@@ -7,7 +7,9 @@ import Titles.Report;
 // with dots.
 public class NamesOfMembersAndClasses
 {
-    public NamesOfMembersAndClasses(private Console console) { }
+    public NamesOfMembersAndClasses(
+        private Console console,
+    ) {}
 
     public void main()
     {

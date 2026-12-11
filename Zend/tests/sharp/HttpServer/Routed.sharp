@@ -1,24 +1,33 @@
 namespace Served;
 
 import Sharp.Net.Authentication;
+import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
+import Sharp.Time.Duration;
 
 // php-http's front controller that maps its routes with `Routes`, in sapi/http/tests.
 public class Routed
 {
-    public Routed(private Authorize authorize, private Orders orders, private Authentication authentication) { }
+    public Routed(
+        private Authorize authorize,
+        private Orders orders,
+        private Authentication authentication,
+    ) {}
 
     public void main(HttpContext context)
     {
         new Routes(context)
-            .group("/orders", this.authorize.check, (Routes orders) => orders
-                .get("/{id}", this.orders.show))
+            .group("/orders", this.authorize.check, (Routes orders) => orders.get("/{id}", this.orders.show))
+            .group("/cross", this.cors, (Routes cross) => cross.post("/orders", (
+                HttpContext c,
+                HealthRoute route,
+            ) => HttpResponse.text("made", 201)))
             .get("/signin", this.signIn)
             .get("/signout", this.signOut)
-            .group("/account", this.authentication.required, (Routes account) => account
-                .get("/{id}", this.account))
+            .group("/account", this.authentication.required, (Routes account) => account.get("/{id}", this.account))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
 
@@ -36,6 +45,16 @@ public class Routed
         return HttpResponse.text("signed out");
     }
 
-    public HttpResponse account(HttpContext context, OrderRoute route)
-        => HttpResponse.text(this.authentication.user(context) ?? "");
+    public HttpResponse account(HttpContext context, OrderRoute route) =>
+        HttpResponse.text(this.authentication.user(context) ?? "");
+
+    public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
+        Cors.allow(
+            context,
+            next,
+            ["https://app.example"],
+            [HttpMethod.Get, HttpMethod.Post],
+            ["content-type"],
+            Duration.ofMinutes(10),
+        );
 }

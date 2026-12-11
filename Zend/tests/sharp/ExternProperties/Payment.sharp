@@ -7,5 +7,6 @@ public class Payment : Model
     [Key("total_cents")]
     public extern int totalCents { get; set; }
 
-    public static Property property(string name) => typeof(Payment).properties().filter(property => property.name == name)[0];
+    public static Property property(string name) =>
+        typeof(Payment).properties().filter(property => property.name == name)[0];
 }

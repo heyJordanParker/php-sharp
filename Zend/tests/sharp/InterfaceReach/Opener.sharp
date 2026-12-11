@@ -4,7 +4,10 @@ namespace InterfaceReach;
 // runs them.
 public interface Opener
 {
-    void openBox(Box box) { box.open(); }
+    void openBox(Box box)
+    {
+        box.open();
+    }
 
     int sealOf(Box box) => box.seal;
 }

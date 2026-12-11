@@ -2,6 +2,4 @@ namespace Demo;
 
 import Lib.Record;
 
-public class Post : Record
-{
-}
+public class Post : Record {}

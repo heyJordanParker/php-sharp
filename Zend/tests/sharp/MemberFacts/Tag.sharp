@@ -5,8 +5,9 @@ public class Tag
 {
     public static int made { get; set; } = 0;
 
-    public Tag(internal string label { get; })
-    {
+    public Tag(
+        internal string label { get; },
+    ) {
         Tag.made += 1;
     }
 }

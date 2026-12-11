@@ -4,9 +4,10 @@ namespace App;
 // where a property holds no value binds it with `is not`, and the statements after it read the name.
 internal final class Job
 {
-    public Job(private Logger? logger = null, private Job? next = null)
-    {
-    }
+    public Job(
+        private Logger? logger = null,
+        private Job? next = null,
+    ) {}
 
     internal string log(string message)
     {

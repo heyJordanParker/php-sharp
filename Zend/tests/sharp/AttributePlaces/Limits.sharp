@@ -14,7 +14,8 @@ public class Limits
     {
         let count = 0;
 
-        return [Field("on the block lambda")] () => {
+        return [Field("on the block lambda")]
+        () => {
             count += 1;
             return count;
         };

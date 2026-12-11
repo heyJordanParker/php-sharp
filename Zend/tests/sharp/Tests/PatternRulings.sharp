@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // x is int? matches an int or null, not binds tighter than or, and a match statement takes expression arms.
 public class PatternRulings
 {
-    public PatternRulings(private Console console) { }
+    public PatternRulings(
+        private Console console,
+    ) {}
 
     public void main()
     {

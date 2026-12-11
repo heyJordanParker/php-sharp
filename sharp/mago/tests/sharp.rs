@@ -1182,7 +1182,7 @@ fn format_staged_fails_with_git_s_reason_when_git_refuses_to_re_stage() {
 
 #[cfg(unix)]
 #[test]
-fn lint_format_and_guard_never_read_a_discovered_sharp_file() {
+fn lint_and_guard_never_read_a_discovered_sharp_file() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = workspace(&valid_report());
@@ -1192,7 +1192,7 @@ fn lint_format_and_guard_never_read_a_discovered_sharp_file() {
         return;
     }
 
-    for (command, arguments) in [("lint", &[][..]), ("fmt", &["--check"][..]), ("guard", &[][..])] {
+    for (command, arguments) in [("lint", &[][..]), ("guard", &[][..])] {
         let output = run(directory.path(), command, arguments);
         let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -1239,21 +1239,43 @@ fn lint_skips_a_named_sharp_file_with_a_warning_and_exits_by_the_php_files() {
     }
 }
 
+/// A PHP# class whose members sit at 6 spaces, which the one style of `mago fmt` puts at 4.
+const MISLAID: &str = "namespace Demo;\n\npublic class Report\n{\n      public int total() => 1;\n}\n";
+
+/// [`MISLAID`] in the one style.
+const LAID: &str = "namespace Demo;\n\npublic class Report\n{\n    public int total() => 1;\n}\n";
+
 #[test]
-fn format_and_guard_refuse_a_sharp_file_named_on_the_command_line() {
-    let directory = workspace(REPORT);
+fn format_writes_a_sharp_file_in_the_one_style_and_guard_refuses_it() {
+    let directory = workspace(MISLAID);
 
-    for (command, arguments, message) in [
-        ("fmt", &["src/Demo/Report.sharp"][..], "`mago format` does not support PHP# files yet"),
-        ("guard", &["src/Demo/Report.sharp"][..], "`mago guard` does not support PHP# files yet"),
-    ] {
-        let output = run(directory.path(), command, arguments);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run(directory.path(), "fmt", &["src/Demo/Report.sharp"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert!(!output.status.success(), "{command} {arguments:?} succeeded: {stderr}");
-        assert!(stderr.contains(&format!("{message}: src/Demo/Report.sharp")), "{command} {arguments:?}: {stderr}");
-        assert_eq!(report(directory.path()), REPORT, "{command} {arguments:?} changed the file");
-    }
+    assert!(output.status.success(), "fmt: {stderr}");
+    assert_eq!(report(directory.path()), LAID);
+
+    let output = run(directory.path(), "guard", &["src/Demo/Report.sharp"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "guard succeeded: {stderr}");
+    assert!(stderr.contains("`mago guard` does not support PHP# files yet: src/Demo/Report.sharp"), "guard: {stderr}");
+    assert_eq!(report(directory.path()), LAID, "guard changed the file");
+}
+
+#[test]
+fn format_check_fails_on_a_sharp_file_not_in_the_one_style_and_passes_on_one_in_it() {
+    let directory = workspace(MISLAID);
+
+    let output = run(directory.path(), "fmt", &["--check"]);
+
+    assert!(!output.status.success(), "fmt --check passed: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(report(directory.path()), MISLAID, "fmt --check changed the file");
+
+    let directory = workspace(LAID);
+    let output = run(directory.path(), "fmt", &["--check"]);
+
+    assert!(output.status.success(), "fmt --check failed: {}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// A PHP# class whose method returns a string where it declares `int`, with `comment` on the line before.

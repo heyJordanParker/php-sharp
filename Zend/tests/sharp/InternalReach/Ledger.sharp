@@ -8,9 +8,12 @@ public class Ledger
 
     internal int balance { get; set; } = 5;
 
-    public int views { get; internal set; } = 0;
+    public int views {
+        get;
+        internal set;
+    } = 0;
 
-    internal Ledger() { }
+    internal Ledger() {}
 
     public static Ledger open() => new Ledger();
 

@@ -607,6 +607,7 @@ pub fn register_event<'arena>(
         scope,
     );
     add_method(codebase, b"__construct", &mut class_like_metadata, constructor);
+    create_parse_methods(codebase, &mut class_like_metadata, span);
 
     finish_registration(codebase, class_like_metadata)
 }

@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# `a ?? b` gives b when a is null.
 public class NullCoalesce
 {
-    public NullCoalesce(private Console console) { }
+    public NullCoalesce(
+        private Console console,
+    ) {}
 
     public void main()
     {

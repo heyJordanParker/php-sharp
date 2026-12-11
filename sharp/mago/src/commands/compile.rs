@@ -1896,16 +1896,6 @@ fn with_packages(mut database: Database<'static>) -> (Database<'static>, HashSet
     (database, included)
 }
 
-/// Each file of `included`, the `.sharp` files [`with_packages`] copied into `database`, that is a Composer package's,
-/// whose extension host issues an analysis leaves out.
-fn package_files(database: &Database<'_>, included: &HashSet<FileId>) -> Vec<FileId> {
-    database
-        .files()
-        .filter(|file| included.contains(&file.id) && package_of(&file.name).is_some())
-        .map(|file| file.id)
-        .collect()
-}
-
 /// A copy of `file` as a file of `file_type` that holds `contents`, as a package's `.sharp` file is copied into a file
 /// of the project, which the compile checks too.
 fn copy_of(file: &File, file_type: FileType, contents: Cow<'static, [u8]>) -> File {
@@ -2592,12 +2582,11 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
     let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
     let (database, included) = with_packages(database.into_static());
-    let package_files = package_files(&database, &included);
     let codex = library_codex(&configuration.source.workspace, &database).map_err(OrchestratorError::General)?;
 
     Ok(Server::new(database, decode_prelude, server_settings(orchestrator))
         .with_library(codex)
-        .with_package_files(package_files))
+        .with_included_files(included))
 }
 
 /// The [`project_server`] with the analysis the last compile of the project left restored while every input of that
@@ -3155,17 +3144,16 @@ fn compiled(
         library_sources(&root, &root, &library)
     });
     let checker = if releases_library { unit::release_checker(VERSION) } else { BUILD_ID };
-    let package_files = package_files(&database, &included);
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
     let server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator))
         .with_library(codex.clone())
         .keeping_lowering_inputs()
-        .with_package_files(package_files);
+        .with_included_files(included.clone());
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
     // analysis's scan of each when it analyzes from scratch.
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
-    // A run that reports this analysis reports in every file but the packages' `.sharp` files, as its own analysis of
+    // A run that reports this analysis reports in every file but the `.sharp` files under `includes`, as its own analysis of
     // the files it loads would. A compile alone needs the node-analysis hooks only in the files it lowers.
     let mut server = if reports {
         server.scoped_to(move |file: &File| !included.contains(&file.id))

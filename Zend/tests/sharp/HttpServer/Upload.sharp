@@ -2,5 +2,7 @@ namespace Served;
 
 public struct Upload
 {
-    public Upload(public string title { get; }) { }
+    public Upload(
+        public string title { get; },
+    ) {}
 }

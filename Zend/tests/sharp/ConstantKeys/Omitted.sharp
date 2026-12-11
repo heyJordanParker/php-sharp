@@ -6,5 +6,9 @@ internal struct Omitted
 {
     private const bool OMIT = true;
 
-    internal Omitted(internal string name { get; }, [Key(omitNull: Omitted.OMIT)] internal string? note { get; } = null) { }
+    internal Omitted(
+        internal string name { get; },
+        [Key(omitNull: Omitted.OMIT)]
+        internal string? note { get; } = null,
+    ) {}
 }
