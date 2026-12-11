@@ -8182,7 +8182,7 @@ app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mag
 - **An edit that keeps a file's declarations keeps every file that reads it current.** A compiled file names the hash of its file's declarations: each type's and member's name and signature, a method's without its body. A file that reads another `.sharp` file of the project, through its declarations as `typeof(Money)` does or by calling its methods as `money.amount()` does, records that hash beside the other file's stamp. After an edit of a method body, the engine runs it while the other file's compiled file names the hash it recorded, reading that compiled file's header and never the edited source, and the next compile leaves its compiled file as it is, unless a return or an effect it took from the edited body changed. The edited file itself is out of date until it compiles. A file keeps the stamp of each plain PHP file and each file in `vendor/` it reads, of each source its laws reach, and of a `.sharp` file that states an `extern` line or declares an event or a struct, so any change to one makes it out of date.
 - **A deploy's build stage runs `vendor/bin/mago publish` and `composer install --no-dev`, and its runtime image copies the app, so the server never compiles:**
 
-```dockerfile
+```text
 FROM ghcr.io/heyjordanparker/php-sharp-dev:0.13 AS build
 WORKDIR /app
 COPY . .
