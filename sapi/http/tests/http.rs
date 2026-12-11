@@ -1482,8 +1482,8 @@ fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
     };
 
     let preflight = send("OPTIONS", &[("Origin", origin), ("Access-Control-Request-Method", "POST")]);
-    let allowed = send("POST", &[("Origin", origin), ("Content-Type", "text/plain")]);
-    let other = send("POST", &[("Origin", "https://other.example"), ("Content-Type", "text/plain")]);
+    let allowed = send("POST", &[("Origin", origin), ("Content-Type", "application/json")]);
+    let other = send("POST", &[("Origin", "https://other.example"), ("Content-Type", "application/json")]);
 
     assert_eq!((preflight.status, preflight.body.as_str()), (204, ""));
     assert_eq!(preflight.header("access-control-allow-origin"), Some(origin));
