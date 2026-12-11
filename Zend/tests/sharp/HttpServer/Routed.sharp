@@ -1,5 +1,6 @@
 namespace Served;
 
+import Sharp.Net.Authentication;
 import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;
@@ -13,6 +14,7 @@ public class Routed
     public Routed(
         private Authorize authorize,
         private Orders orders,
+        private Authentication authentication,
     ) {}
 
     public void main(HttpContext context)
@@ -23,8 +25,28 @@ public class Routed
                 HttpContext c,
                 HealthRoute route,
             ) => HttpResponse.text("made", 201)))
+            .get("/signin", this.signIn)
+            .get("/signout", this.signOut)
+            .group("/account", this.authentication.required, (Routes account) => account.get("/{id}", this.account))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
+
+    public HttpResponse signIn(HttpContext context, HealthRoute route)
+    {
+        this.authentication.signIn(context, "ada");
+
+        return HttpResponse.text("signed in");
+    }
+
+    public HttpResponse signOut(HttpContext context, HealthRoute route)
+    {
+        this.authentication.signOut(context);
+
+        return HttpResponse.text("signed out");
+    }
+
+    public HttpResponse account(HttpContext context, OrderRoute route) =>
+        HttpResponse.text(this.authentication.user(context) ?? "");
 
     public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
         Cors.allow(
