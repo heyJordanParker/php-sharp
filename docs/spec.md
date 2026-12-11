@@ -8183,7 +8183,8 @@ app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mag
 - **A deploy's build stage runs `vendor/bin/mago publish` and `composer install --no-dev`, and its runtime image copies the app, so the server never compiles:**
 
 ```text
-FROM ghcr.io/heyjordanparker/php-sharp-dev:0.13 AS build
+FROM ghcr.io/heyjordanparker/php-sharp:0.13-dev AS build
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 COPY . .
 RUN composer install && vendor/bin/mago publish && composer install --no-dev --classmap-authoritative

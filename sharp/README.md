@@ -259,7 +259,8 @@ docker run -d --name scheduler --restart always --user "$(id -u web):$(id -g web
 Each release is a new build of the app's image. Its build stage compiles the project and keeps only what the runtime reads, and its runtime image copies that, so the server never compiles and never holds the compiler:
 
 ```dockerfile
-FROM ghcr.io/heyjordanparker/php-sharp-dev:0.13 AS build
+FROM ghcr.io/heyjordanparker/php-sharp:0.13-dev AS build
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 COPY . .
 RUN composer install && vendor/bin/mago publish && composer install --no-dev --classmap-authoritative
@@ -316,7 +317,7 @@ A request after an edit waits for one whole `mago compile`. On a project of 79 P
 
 The compile alone took a median of 3.8 s in that container through the mount, and 1.9 s on the Mac itself, with the same `mago` built for macOS.
 
-Production leaves the setting empty. A stale deploy is then refused, loudly, instead of compiled by the first request, which would wait seconds and need a release the PHP user can write. The deploy runs `mago compile` before the code runs, as in [Deploying a release](#deploying-a-release).
+Production leaves the setting empty. A stale deploy is then refused, loudly, instead of compiled by the first request, which would wait seconds and need a release the PHP user can write. The image's build stage runs `vendor/bin/mago publish`, so the server never compiles, as in [Deploying a release](#deploying-a-release).
 
 ## Composer
 
