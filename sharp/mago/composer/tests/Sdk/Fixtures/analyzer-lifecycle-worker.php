@@ -374,7 +374,7 @@ final class LifecycleProofPlugin implements
         $lateReferenceEnabled = $context->codebase->getConstant('ENABLE_LATE_FRAMEWORK_ACTION') !== null;
         $project = $context->analysis;
         $expectedIssueCount =
-            4 + ($frameworkReferenceEnabled ? 0 : 1) + ($lateReferenceEnabled ? 0 : 1) + (count($project->files) * 2);
+            4 + ($frameworkReferenceEnabled ? 0 : 1) + ($lateReferenceEnabled ? 0 : 1) + ($this->projectFileCount() * 2);
         if ($project->issueCount !== $expectedIssueCount) {
             throw new RuntimeException(
                 "The final hook received {$project->issueCount} issues; expected {$expectedIssueCount}.",
@@ -644,6 +644,23 @@ final class LifecycleProofPlugin implements
         }
 
         return $base;
+    }
+
+    /**
+     * The files of the project, as the audit log holds them: each file this plugin's after-file hook ran in, since an
+     * edit hands the after-analysis hook only the files that edit analyzed.
+     */
+    private function projectFileCount(): int
+    {
+        $files = [];
+        foreach (file($this->auditLog, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            [$plugin, $phase, $file] = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+            if ($plugin === $this->plugin && $phase === 'after-file') {
+                $files[$file] = true;
+            }
+        }
+
+        return count($files);
     }
 
     private function record(string $phase, ?string $file): void

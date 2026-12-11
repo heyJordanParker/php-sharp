@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::external::AFTER_FILE_ANALYSIS_BATCH_SIZE;
 use mago_analyzer::external::ExternalAnalyzer;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -883,5 +884,103 @@ fn a_hook_parses_a_text_into_the_source_file_the_analysis_gives_a_loaded_file() 
             "src/Order.sharp parses into 44 nodes and 2 names, and its analyzed source has 44 nodes and 2 names, the same names",
             "src/Route.php parses into 20 nodes and 2 names, and its analyzed source has 20 nodes and 2 names, the same names",
         ]
+    );
+}
+
+/// An extension host whose plugin `counts` has an after-analysis hook that reports a note on each file it is handed,
+/// naming how many files it was handed with it.
+const HOST_REPORTING_ON_EACH_FILE_IT_IS_HANDED: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\AfterAnalysisContext;
+use Mago\Sdk\Analyzer\AfterAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Reporting\Issue;
+use Mago\Sdk\Reporting\Level;
+use Mago\Sdk\SourceLocation;
+use Mago\Sdk\Span;
+use Mago\Sdk\Worker;
+
+final class Counts implements Plugin, AfterAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('counts', 'Counts', 'Reports each file it is handed.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterAnalysisHook($this);
+    }
+
+    public function afterAnalysis(AfterAnalysisContext $context): void
+    {
+        $handed = count($context->analysis->files);
+        foreach ($context->analysis->files as $file) {
+            $context->report(Level::Note, 'handed', Issue::at(
+                sprintf('%s was handed with %d files', $file->file, $handed),
+                new SourceLocation($file->file, new Span(0, 1)),
+            ));
+        }
+    }
+}
+
+(new Worker(new Extension('acme/counts', 'Counts', '1.0.0', analyzerPlugins: [new Counts()])))->run();
+"#;
+
+/// A watch hands the after-analysis hooks the files it analyzed that round, not every file of the project, and keeps
+/// the issues a hook reported in an earlier round on the files it was not handed this time.
+#[test]
+fn a_watch_hands_the_after_analysis_hook_only_the_edited_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
+    let registry = deadline_registry(HOST_REPORTING_ON_EACH_FILE_IT_IS_HANDED, temporary.path(), UNREACHED_BACKSTOP);
+    let mut database = deadline_database();
+    let order = database.add(File::new(
+        Cow::Borrowed(b"src/Order.php"),
+        FileType::Host,
+        None,
+        Cow::Borrowed(b"<?php\n\nfinal class Order {}\n"),
+    ));
+    let mut service = IncrementalAnalysisService::new(
+        database.read_only(),
+        Default::default,
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+    let handed = |result: &AnalysisResult| {
+        let mut handed: Vec<String> = result
+            .issues
+            .iter()
+            .filter(|issue| issue.code.as_deref().is_some_and(|code| code.starts_with("counts/")))
+            .map(|issue| issue.message.clone())
+            .collect();
+        handed.sort_unstable();
+
+        handed
+    };
+
+    let first = service.analyze().expect("the first analysis should succeed");
+    assert_eq!(
+        handed(&first),
+        ["src/Order.php was handed with 2 files", "src/Route.php was handed with 2 files"],
+        "a full analysis hands the hook every file"
+    );
+
+    database.update(order, Cow::Borrowed(b"<?php\n\nfinal class Order { public int $total = 1; }\n"));
+    service.update_database(database.read_only());
+    let edited = service.analyze_incremental(Some(&[order])).expect("the analysis of the edit should succeed");
+
+    assert_eq!(
+        handed(&edited),
+        ["src/Order.php was handed with 1 files", "src/Route.php was handed with 2 files"],
+        "the hook gets the edited file alone, and the issue it reported on the other file stays"
     );
 }
