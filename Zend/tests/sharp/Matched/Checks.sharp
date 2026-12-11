@@ -11,7 +11,9 @@ public static class Checks
         let note = "";
         match (value) {
             0 => note = "zero",
-            default => { note = "other"; },
+            default => {
+                note = "other";
+            },
         }
         return note;
     }

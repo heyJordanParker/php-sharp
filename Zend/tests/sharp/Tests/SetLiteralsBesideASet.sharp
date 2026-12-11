@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // A list literal beside a Set in `??`, `? :` or a `match` is that Set, so adding an element twice keeps it once.
 public class SetLiteralsBesideASet
 {
-    public SetLiteralsBesideASet(private Console console) { }
+    public SetLiteralsBesideASet(
+        private Console console,
+    ) {}
 
     public void main()
     {

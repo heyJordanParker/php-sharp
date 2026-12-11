@@ -2,5 +2,5 @@ namespace Demo;
 
 public class Visitor : Ticketholder
 {
-    public Visitor(int id) : super(id) { }
+    public Visitor(int id) : super(id) {}
 }

@@ -19,7 +19,9 @@ public class CheckoutTest : TestCase
 {
     private string before = "";
 
-    public CheckoutTest(private Checkout checkout) { }
+    public CheckoutTest(
+        private Checkout checkout,
+    ) {}
 
     [Before(priority: 10)]
     public void prepare()

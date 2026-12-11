@@ -2,7 +2,9 @@ namespace Classes;
 
 public abstract class Entity
 {
-    public required Entity(public string row { get; }) { }
+    public required Entity(
+        public string row { get; },
+    ) {}
 
     public static Self fromSchema(string row) => new Self(row);
 

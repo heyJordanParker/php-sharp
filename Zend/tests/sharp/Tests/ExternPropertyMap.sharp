@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // the Map it declares, spec section 14.3, so a Map member reads it.
 public class ExternPropertyMap
 {
-    public ExternPropertyMap(private Console console) { }
+    public ExternPropertyMap(
+        private Console console,
+    ) {}
 
     public void main()
     {

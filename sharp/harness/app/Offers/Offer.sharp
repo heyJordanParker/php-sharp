@@ -2,6 +2,4 @@ namespace App.Offers;
 
 import Illuminate.Database.Eloquent.Model;
 
-public class Offer : Model
-{
-}
+public class Offer : Model {}

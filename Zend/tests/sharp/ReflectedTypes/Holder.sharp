@@ -13,8 +13,8 @@ public class Holder
         Class<Tone> toneClass,
         Box<Tone>|Tone mixed,
         List<Box<Tone>?> boxes,
-        [string method, int count] pair
+        [string method, int count] pair,
     ) => null;
 
-    public void join(Mark & Labeled joined) { }
+    public void join(Mark&Labeled joined) {}
 }

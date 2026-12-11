@@ -10,7 +10,11 @@ public class Report
         for (const stored of typeof(Product).fields()) {
             const arguments = stored.type.typeArguments().map(type => type.name());
             const marks = stored.attributes<Field>().map(mark => `Field(${mark.label ?? ""})`);
-            lines.add(`${stored.name}: ${stored.type.name()} arguments=[${arguments.join(", ")}] attributes=[${marks.join(", ")}]`);
+            lines.add(
+                `${stored.name}: ${stored.type.name()} arguments=[${arguments.join(", ")}] attributes=[${marks.join(
+                    ", ",
+                )}]`,
+            );
         }
         const properties = typeof(Product).properties().map(property => property.name);
         lines.add(`properties: ${properties.join(", ")}`);

@@ -35,6 +35,6 @@ public static class Probe
         return "another value";
     }
 
-    public static Any? invoke(string name, List<Any?> arguments)
-        =>Probe.method(name).createInvoker<Function<Any?(List<Any?>) uses Clock>>()(arguments);
+    public static Any? invoke(string name, List<Any?> arguments) =>
+        Probe.method(name).createInvoker<Function<Any?(List<Any?>) uses Clock>>()(arguments);
 }

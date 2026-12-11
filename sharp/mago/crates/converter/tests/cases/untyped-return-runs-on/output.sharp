@@ -71,7 +71,5 @@ internal final class Inviter
         throw new RuntimeException('no');
     }
 
-    private void notify(string name)
-    {
-    }
+    private void notify(string name) {}
 }

@@ -2,9 +2,9 @@ namespace App;
 
 public class PaginatedList<TItem : DatabaseEntity>
 {
-    public required PaginatedList(public List<TItem> items { get; })
-    {
-    }
+    public required PaginatedList(
+        public List<TItem> items { get; },
+    ) {}
 
     public Self copy() => new Self(this.items);
 

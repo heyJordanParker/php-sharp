@@ -26,13 +26,13 @@ public class Sites
 
     public int defaultOnNull(int? value) => value ?? -1;
 
-    public Map<string, int> returnsMap() => ["a": 1];
+    public Map<string, int> returnsMap() => ["a" : 1];
 
     public List<int> returnsList() => [1];
 
     public Map<string, int> callsInterface(Source source) => source.counts();
 
-    public static Map<string, int> staticMap() => ["b": 2];
+    public static Map<string, int> staticMap() => ["b" : 2];
 
     public Map<string, int> callsStaticMethod() => Sites.staticMap();
 

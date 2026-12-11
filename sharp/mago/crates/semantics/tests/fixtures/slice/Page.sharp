@@ -1,10 +1,13 @@
 namespace App.Tenant;
 
-public class Page<TItem : Record & Sized, TKey : Comparable<Version>> : Listing<TItem>, Source<TItem>, Sized
+public class Page<TItem : Record&Sized, TKey : Comparable<Version>> : Listing<TItem>, Source<TItem>, Sized
 {
     private Map<string, Class<TItem>> kinds = [:];
     private Page<TItem, TKey>? previous = null;
-    public List<TItem> items { get; private set; } = [];
+    public List<TItem> items {
+        get;
+        private set;
+    } = [];
 
     public TItem? first(TKey key, Page<Entry, Version>? fallback = null)
     {

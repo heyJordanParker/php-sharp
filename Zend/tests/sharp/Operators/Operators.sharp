@@ -97,21 +97,21 @@ public class Operators
     public string active(Status status)
     {
         string label = match (status) {
-            Status.Active => "on",
-            Status.Paused => "paused",
-            Status.Closed => "closed",
-        };
+                Status.Active => "on",
+                Status.Paused => "paused",
+                Status.Closed => "closed",
+            };
         return label;
     }
 
     public string size(int n)
     {
         string size = match (n) {
-            200 => "exact",
-            < 10 => "small",
-            >= 1000 and < 10000 => "large",
-            default => "other",
-        };
+                200 => "exact",
+                < 10 => "small",
+                >= 1000 and < 10000 => "large",
+                default => "other",
+            };
         return size;
     }
 
@@ -119,10 +119,10 @@ public class Operators
     {
         const limit = 10;
         const label = match (value) {
-            int n when n == limit => "at the limit",
-            Circle => "a circle",
-            default => "other",
-        };
+                int n when n == limit => "at the limit",
+                Circle => "a circle",
+                default => "other",
+            };
         return label;
     }
 
@@ -192,8 +192,12 @@ public class Operators
 
     public Receipt checkout(Map<string, Any?> payload, string plan, Map<string, Any?> prices)
     {
-        if (payload.get("orderId") is not int orderId) { throw new BadPayload("orderId"); }
-        if (prices.get(plan) is not int price) { return Receipt.unknownPlan(plan); }
+        if (payload.get("orderId") is not int orderId) {
+            throw new BadPayload("orderId");
+        }
+        if (prices.get(plan) is not int price) {
+            return Receipt.unknownPlan(plan);
+        }
         return this.charge(orderId, price);
     }
 

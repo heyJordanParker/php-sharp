@@ -5,8 +5,10 @@ public class Signatures
     private int|string receipt = "unpaid";
     public int|float amount { get; set; } = 0;
 
-    public Signatures(private int|string id, int ...values)
-    {
+    public Signatures(
+        private int|string id,
+        int ...values,
+    ) {
         if (values.count() > 0) {
             this.id = Signatures.sum(...values);
         }

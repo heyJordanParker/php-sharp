@@ -9,9 +9,10 @@ public class SerializedCalls
 
     public static Any? decode(string text) => Serialized.decode(text).ok();
 
-    public static Any? decodeAllowing(string text, List<string> allowedClasses) => Serialized.decode(text, allowedClasses).ok();
+    public static Any? decodeAllowing(string text, List<string> allowedClasses) =>
+        Serialized.decode(text, allowedClasses).ok();
 
     public static string literal(Any? value) => PhpLiteral.of(value);
 
-    public static string mapLiteral() => PhpLiteral.of(["tea": 2, "rows": [["id": "a"]]]);
+    public static string mapLiteral() => PhpLiteral.of(["tea" : 2, "rows" : [["id" : "a"]]]);
 }

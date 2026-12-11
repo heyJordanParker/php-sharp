@@ -2,5 +2,7 @@ namespace AssignableTypes;
 
 public class Box<T>
 {
-    public Box(public T item { get; }) { }
+    public Box(
+        public T item { get; },
+    ) {}
 }

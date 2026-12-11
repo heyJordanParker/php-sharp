@@ -4,7 +4,7 @@ namespace Classes;
 [Loud("shiny")]
 public class Badge
 {
-    public required Badge() { }
+    public required Badge() {}
 
     public static virtual string tag() => "badge";
 

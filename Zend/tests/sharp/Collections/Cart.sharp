@@ -4,7 +4,10 @@ import Illuminate.Support.Collection as SupportCollection;
 
 public class Cart
 {
-    public List<Item> items { get; private set; } = [];
+    public List<Item> items {
+        get;
+        private set;
+    } = [];
     private Map<string, int> counts = [:];
 
     public int fill(List<Item> extra)

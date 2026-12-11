@@ -9,7 +9,9 @@ import Sharp.IO.Console;
 // array is a list too, so JSON's [] fails the Map test and encodes back as [].
 public class ListIsNoMap
 {
-    public ListIsNoMap(private Console console) { }
+    public ListIsNoMap(
+        private Console console,
+    ) {}
 
     public void main()
     {
@@ -19,6 +21,6 @@ public class ListIsNoMap
         for (const line of ListsAsMaps.tests()) {
             this.console.writeLine(line);
         }
-        this.console.writeLine(ListsAsMaps.numericKey(["42": true]));
+        this.console.writeLine(ListsAsMaps.numericKey(["42" : true]));
     }
 }

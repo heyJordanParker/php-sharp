@@ -68,7 +68,7 @@ public class Library
 
     public static List<int> restored(string text) => Base64.decode(text).unwrap().toList();
 
-    public static string encoded(Bytes data) => Json.encode(["data": data]);
+    public static string encoded(Bytes data) => Json.encode(["data" : data]);
 
     public static string made(Function<string()> make) => make();
 

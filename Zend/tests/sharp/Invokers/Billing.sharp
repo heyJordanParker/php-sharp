@@ -5,12 +5,18 @@ namespace App.Invokers;
 // runs code, and a property with a `get` and a `set`.
 public class Billing
 {
-    public Billing(protected Database database, protected Mailer mailer) { }
+    public Billing(
+        protected Database database,
+        protected Mailer mailer,
+    ) {}
 
-    public string note { get => field; set => field = value; } = "none";
+    public string note {
+        get => field;
+        set => field = value;
+    } = "none";
 
-    public string pause(Subscription subscription, VerifiedUser user)
-        => `${subscription.name} paused by ${user.name} in ${this.database.rows()} rows`;
+    public string pause(Subscription subscription, VerifiedUser user) =>
+        `${subscription.name} paused by ${user.name} in ${this.database.rows()} rows`;
 
     public static string create(string name, Plan plan = Plan.Normal) => `${name} on ${plan.name}`;
 

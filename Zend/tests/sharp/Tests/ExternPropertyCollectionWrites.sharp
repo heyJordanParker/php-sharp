@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // as its array cast's JSON, spec section 14.3, so its __get reads each change back.
 public class ExternPropertyCollectionWrites
 {
-    public ExternPropertyCollectionWrites(private Console console) { }
+    public ExternPropertyCollectionWrites(
+        private Console console,
+    ) {}
 
     public void main()
     {

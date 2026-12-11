@@ -15,14 +15,24 @@ public class Row : Entry
 
     public virtual int level { get; set; } = 1;
 
-    public string note { get; set => field = value.trim(); } = "";
+    public string note {
+        get;
+        set => field = value.trim();
+    } = "";
 
     public int doubled => this.total * 2;
 
     public int sum => this.total;
 
-    public static Any? readTotal(Row row) => typeof(Row).fields().first(field => field.name == "total").get(row);
+    public static Any? readTotal(Row row) =>
+        typeof(Row)
+            .fields()
+            .first(field => field.name == "total")
+            .get(row);
 
-    public static void writeTotal(Row row, int value)
-        => typeof(Row).fields().first(field => field.name == "total").set(row, value);
+    public static void writeTotal(Row row, int value) =>
+        typeof(Row)
+            .fields()
+            .first(field => field.name == "total")
+            .set(row, value);
 }

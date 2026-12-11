@@ -5,25 +5,25 @@ import Illuminate.Support.Collection as SupportCollection;
 public class Grid
 {
     public List<List<int>> rows { get; set; } = [[1, 2], [3]];
-    public int writes { get; private set; } = 0;
-    public List<Map<string, int>> tallies
-    {
+    public int writes {
+        get;
+        private set;
+    } = 0;
+    public List<Map<string, int>> tallies {
         get => field;
         set {
             field = value;
             this.writes = this.writes + 1;
         }
-    } = [["a": 1]];
-    public Map<string, int> totals
-    {
+    } = [["a" : 1]];
+    public Map<string, int> totals {
         get => field;
         set {
             field = value;
             this.writes = this.writes + 1;
         }
-    } = ["a": 1];
-    public List<List<int>> table
-    {
+    } = ["a" : 1];
+    public List<List<int>> table {
         get => field;
         set {
             field = value;
@@ -31,8 +31,7 @@ public class Grid
         }
     } = [[1, 2], [3]];
     public List<List<int>?> spare { get; set; } = [[1], null];
-    public List<List<int>?> lines
-    {
+    public List<List<int>?> lines {
         get => field;
         set {
             field = value;
@@ -174,9 +173,16 @@ public class Grid
         groups[0]?.add(1);
         groups[0]?.clear();
         return [
-            rows, rows[0]?.indexOf(1), rows[0]?.last(), rows[0]?.entries(),
-            tables, tables[0]?.remove("a"), tables[0]?.has("a"),
-            groups, groups[0]?.remove(1), groups[0]?.contains(1),
+            rows,
+            rows[0]?.indexOf(1),
+            rows[0]?.last(),
+            rows[0]?.entries(),
+            tables,
+            tables[0]?.remove("a"),
+            tables[0]?.has("a"),
+            groups,
+            groups[0]?.remove(1),
+            groups[0]?.contains(1),
         ];
     }
 
@@ -214,9 +220,9 @@ public class Grid
     public static int? cast(List<int?> sizes, int at) => sizes[at] as int;
 
     public static string matched(List<int?> sizes, int at) => match (sizes[at]) {
-        int size => `size ${size}`,
-        default => "none",
-    };
+            int size => `size ${size}`,
+            default => "none",
+        };
 
     public void linesMissing()
     {

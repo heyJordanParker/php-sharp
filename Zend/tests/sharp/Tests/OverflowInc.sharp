@@ -7,7 +7,9 @@ import Sharp.IO.Path;
 // PHP# throws ArithmeticError when ++ overflows.
 public class OverflowInc
 {
-    public OverflowInc(private Console console) { }
+    public OverflowInc(
+        private Console console,
+    ) {}
 
     public void main()
     {
@@ -35,7 +37,9 @@ public class OverflowInc
             this.console.writeLine(call());
         } catch (Throwable error) {
             this.console.writeLine(
-                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(
+     error.getFile(),
+ )} on line ${error.getLine()}`,
             );
         }
     }

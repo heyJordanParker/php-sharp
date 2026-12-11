@@ -2,5 +2,8 @@ namespace Bags;
 
 public class Order
 {
-    public Order(public string number { get; }, public bool paid { get; }) { }
+    public Order(
+        public string number { get; },
+        public bool paid { get; },
+    ) {}
 }

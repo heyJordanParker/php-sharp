@@ -16,7 +16,7 @@ public static class Counts
     public static List<string> kinds()
     {
         List<int> list = [1, 2];
-        Map<string, int> map = ["a": 1];
+        Map<string, int> map = ["a" : 1];
         Set<int> set = [1];
         return [Counts.kind(list), Counts.kind(map), Counts.kind(set)];
     }

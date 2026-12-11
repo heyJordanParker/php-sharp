@@ -13,11 +13,12 @@ public class Lambdas
         let count = 0;
         const twice = (int a) => a * extra;
         const Function<int(int)> half = b => b / 2;
-        const add = (int step) => {
-            count += step + this.base;
-        };
+        const add =
+            (int step) => {
+                count += step + this.base;
+            };
         const bump = () => count += 1;
-        new Container().call(add, ["step": twice(half(4))]);
+        new Container().call(add, ["step" : twice(half(4))]);
         bump();
         return count;
     }
@@ -33,9 +34,10 @@ public class Lambdas
         let left = times;
         while (left > 0) {
             let seen = left;
-            const mark = () => {
-                seen += 100;
-            };
+            const mark =
+                () => {
+                    seen += 100;
+                };
             mark();
             marks.add(() => seen);
             left -= 1;
@@ -59,7 +61,8 @@ public class Lambdas
         ];
     }
 
-    public static int total(List<int> numbers) => numbers.sumOf(n => n * 2) + numbers.first(n => n > 2) + (numbers.any(n => n > 9) ? 1 : 0);
+    public static int total(List<int> numbers) =>
+        numbers.sumOf(n => n * 2) + numbers.first(n => n > 2) + (numbers.any(n => n > 9) ? 1 : 0);
 
     public static List<string> failures(List<int> numbers)
     {
@@ -80,10 +83,11 @@ public class Lambdas
     public static List<int> captured(List<int> numbers)
     {
         let seen = numbers;
-        const kept = seen.filter(n => {
-            seen.add(n);
-            return true;
-        });
+        const kept =
+            seen.filter(n => {
+                seen.add(n);
+                return true;
+            });
         const grown = seen.count();
         const size = () => seen.count();
         seen.add(0);
@@ -92,10 +96,11 @@ public class Lambdas
 
     public int nested(int extra)
     {
-        const outer = (int a) => {
-            const Function<int(int)> inner = b => a + b + extra + this.base;
-            return inner(1);
-        };
+        const outer =
+            (int a) => {
+                const Function<int(int)> inner = b => a + b + extra + this.base;
+                return inner(1);
+            };
         return outer(2);
     }
 

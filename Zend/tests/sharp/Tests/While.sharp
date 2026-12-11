@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# runs while and do … while, whose body runs at least once.
 public class While
 {
-    public While(private Console console) { }
+    public While(
+        private Console console,
+    ) {}
 
     public void main()
     {

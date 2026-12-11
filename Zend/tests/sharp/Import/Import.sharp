@@ -6,9 +6,10 @@ import Sharp.IO.Files;
 
 public class Import
 {
-    public Import(private List<Row> pending, private Row latest)
-    {
-    }
+    public Import(
+        private List<Row> pending,
+        private Row latest,
+    ) {}
 
     public static Iterable<List<string>> rows(Files files, string path)
     {

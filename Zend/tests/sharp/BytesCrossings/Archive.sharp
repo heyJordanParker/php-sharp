@@ -14,8 +14,7 @@ public static class Archive
 
     public static string listed(Bytes data) => Streams.described([data, data.slice(0, 1)]);
 
-    public static string mapped(Bytes data) => Streams.described(["whole": data, "first": data.slice(0, 1)]);
+    public static string mapped(Bytes data) => Streams.described(["whole" : data, "first" : data.slice(0, 1)]);
 
     public static string read(Stream stream, int length) => Hex.encode(stream.read(length));
-
 }

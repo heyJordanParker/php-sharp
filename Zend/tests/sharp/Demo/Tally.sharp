@@ -2,7 +2,10 @@ namespace Demo;
 
 public class Tally
 {
-    public static int count { get; private set; } = 0;
+    public static int count {
+        get;
+        private set;
+    } = 0;
 
     public static int postInc(int start)
     {

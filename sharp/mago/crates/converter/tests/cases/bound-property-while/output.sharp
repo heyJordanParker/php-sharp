@@ -5,9 +5,9 @@ namespace App;
 // property after the body's reads writes the property itself.
 internal final class Walker
 {
-    public Walker(private Node? node = null)
-    {
-    }
+    public Walker(
+        private Node? node = null,
+    ) {}
 
     internal int sum()
     {

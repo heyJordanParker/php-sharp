@@ -4,7 +4,7 @@ public static class Registry
 {
     public static string handlers()
     {
-        Map<Class<Any?>, string> handlers = [typeof(Box<int>): "ints", typeof(Box<string>): "strings"];
+        Map<Class<Any?>, string> handlers = [typeof(Box<int>) : "ints", typeof(Box<string>) : "strings"];
         handlers[typeof(Box<int>)] = "numbers";
 
         return `${handlers.count()} ${handlers[typeof(Box<int>)] ?? ""} ${handlers[typeof(Box<string>)] ?? ""}`;
@@ -19,5 +19,6 @@ public static class Registry
 
     public static bool held<T : Equatable>(List<T> values, T value) => values.contains(value);
 
-    public static bool found() => Registry.held([typeof(Box<int>)], typeof(Box<int>)) && !Registry.held([typeof(Box<int>)], typeof(Box<string>));
+    public static bool found() =>
+        Registry.held([typeof(Box<int>)], typeof(Box<int>)) && !Registry.held([typeof(Box<int>)], typeof(Box<string>));
 }

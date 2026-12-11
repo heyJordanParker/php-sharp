@@ -6,12 +6,15 @@ import Sharp.Encoding.Serialized;
 
 public class Carton
 {
-    public Map<string, int> payload { get; set; } = ["b": 2, "a": 1];
+    public Map<string, int> payload { get; set; } = ["b" : 2, "a" : 1];
 
     public Set<string> codes { get; set; } = ["b", "a"];
 
     public string payloadText() =>
-        `${Probe.className(this.payload)} ${Probe.join(",", this.payload.keys())}=${Probe.join(",", this.payload.values())}`;
+        `${Probe.className(this.payload)} ${Probe.join(",", this.payload.keys())}=${Probe.join(
+            ",",
+            this.payload.values(),
+        )}`;
 
     public string codesText() => `${Probe.className(this.codes)} ${Probe.join(",", this.codes.toList())}`;
 
@@ -26,12 +29,12 @@ public class Carton
 
     public void replacePayload()
     {
-        this.payload = ["z": 26];
+        this.payload = ["z" : 26];
     }
 
     public Carton copied() => this with { codes: ["c"] };
 
-    public Map<Level, int> levels { get; set; } = [Level.Low: 1];
+    public Map<Level, int> levels { get; set; } = [Level.Low : 1];
 
     public int putLevel()
     {
@@ -65,7 +68,10 @@ public class Carton
 
     // What PHP# reads from each Map and Set plain PHP writes into: each key and value, or element, with its type.
     public string entriesText() =>
-        `${Probe.join(",", this.payload.keys())}=${Probe.join(",", this.payload.values())} ${this.levels.count()} ${this.levels[Level.High] ?? -1} ${Probe.join(",", this.numbers.toList())}`;
+        `${Probe.join(",", this.payload.keys())}=${Probe.join(
+            ",",
+            this.payload.values(),
+        )} ${this.levels.count()} ${this.levels[Level.High] ?? -1} ${Probe.join(",", this.numbers.toList())}`;
 
     public int secondDoubled() => this.counts[1] * 2;
 
@@ -83,11 +89,11 @@ public class Carton
         return this.counts[1];
     }
 
-    public Map<string, int> tallies { get; set; } = ["top": 9223372036854775807, "low": 1];
+    public Map<string, int> tallies { get; set; } = ["top" : 9223372036854775807, "low" : 1];
 
     public string talliesText() => `${Probe.join(",", this.tallies.keys())}=${Probe.join(",", this.tallies.values())}`;
 
-    public Map<string, List<string>> shelves { get; set; } = ["k": ["a"]];
+    public Map<string, List<string>> shelves { get; set; } = ["k" : ["a"]];
 
     public string shelvesText() => Probe.join(",", this.shelves["k"] ?? []);
 
@@ -114,15 +120,16 @@ public class Carton
 
     public string shelvesSerialized() => Serialized.encode(this.shelves);
 
-    public Map<string, Map<string, int>> nested { get; set; } = ["k": ["n": 1]];
+    public Map<string, Map<string, int>> nested { get; set; } = ["k" : ["n" : 1]];
 
     public string nestedText() => Probe.join(",", (this.nested["k"] ?? [:]).values());
 
     public string tagsText() => Probe.join(",", (this.tags["a"] ?? []).toList());
 
-    public static Map<string, int> stock { get; set; } = ["a": 1];
+    public static Map<string, int> stock { get; set; } = ["a" : 1];
 
-    public static string stockText() => `${Probe.join(",", Carton.stock.keys())}=${Probe.join(",", Carton.stock.values())}`;
+    public static string stockText() =>
+        `${Probe.join(",", Carton.stock.keys())}=${Probe.join(",", Carton.stock.values())}`;
 
     public static int bumpTotal()
     {
@@ -134,7 +141,7 @@ public class Carton
     // Each Map PHP# code makes, handed to plain PHP as the object, which writes `value` under `key` into it.
     public void handLiteral(string key, Any? value)
     {
-        Probe.put(["a": 1], key, value);
+        Probe.put(["a" : 1], key, value);
     }
 
     public void handGrouped(string key, Any? value)
@@ -255,7 +262,10 @@ public class Carton
 
     public string laterText() => Probe.join(",", this.later);
 
-    public Set<string>|int picked { get; set => field = value; } = 0;
+    public Set<string>|int picked {
+        get;
+        set => field = value;
+    } = 0;
 
     public string pickedText()
     {

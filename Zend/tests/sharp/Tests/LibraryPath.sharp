@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // A PHP# class calls every method of Sharp.IO.Path, none of which can fail.
 public class LibraryPath
 {
-    public LibraryPath(private Console console) { }
+    public LibraryPath(
+        private Console console,
+    ) {}
 
     public void main()
     {

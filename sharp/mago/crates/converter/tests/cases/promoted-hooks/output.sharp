@@ -6,11 +6,12 @@ internal final class Badge
 {
     public Badge(
         internal string label {
-            get; private set => field = value + '!';
+            get;
+            private set => field = value + '!';
         } = 'guest',
         private int level {
-            get => field * 10; set;
+            get => field * 10;
+            set;
         } = 1,
-    ) {
-    }
+    ) {}
 }

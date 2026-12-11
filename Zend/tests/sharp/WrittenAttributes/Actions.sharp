@@ -6,14 +6,14 @@ public class Actions
 {
     [Access(Level.Edit)]
     [Access(typeof(System))]
-    public void publish() { }
+    public void publish() {}
 
     [Access(level: Level.Edit)]
-    public void review() { }
+    public void review() {}
 
     [Route("/offers", method: "GET")]
-    public void offers() { }
+    public void offers() {}
 
     [Noisy]
-    public void shout() { }
+    public void shout() {}
 }

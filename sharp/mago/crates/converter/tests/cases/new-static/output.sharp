@@ -4,9 +4,9 @@ namespace App;
 // constructor `required`, which `new Self(…)` calls on it and on every subclass.
 internal class Money
 {
-    public required Money(private int cents { get; })
-    {
-    }
+    public required Money(
+        private int cents { get; },
+    ) {}
 
     internal virtual Self doubled()
     {

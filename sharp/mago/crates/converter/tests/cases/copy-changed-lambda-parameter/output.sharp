@@ -6,13 +6,19 @@ internal final class Steps
 {
     internal int next(int start)
     {
-        const step = (int count) => { let changedCount = count; changedCount += 1; return changedCount; };
-        const grow = (int count) => {
-            let changedCount = count;
-            changedCount *= 2;
+        const step =
+            (int count) => {
+                let changedCount = count;
+                changedCount += 1;
+                return changedCount;
+            };
+        const grow =
+            (int count) => {
+                let changedCount = count;
+                changedCount *= 2;
 
-            return changedCount;
-        };
+                return changedCount;
+            };
 
         return grow(step(start));
     }

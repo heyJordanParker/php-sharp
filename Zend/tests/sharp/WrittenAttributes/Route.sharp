@@ -8,6 +8,6 @@ public class Route
     public Route(
         public string path { get; },
         public string method { get; } = "POST",
-        public int priority { get; } = 0
-    ) { }
+        public int priority { get; } = 0,
+    ) {}
 }

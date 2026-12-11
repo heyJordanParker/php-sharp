@@ -7,7 +7,7 @@ import Lib.Standing;
 public class Headcount
 {
     private Map<Standing, int> counts = [:];
-    private Map<Standing, int> seeded = [Standing.Active: 0];
+    private Map<Standing, int> seeded = [Standing.Active : 0];
 
     public Map<Standing, int> seededCounts()
     {
@@ -36,7 +36,7 @@ public class Headcount
 
     public static Map<Size, string> sizes(Size small, Size large)
     {
-        return [small: "small", large: "large"];
+        return [small : "small", large : "large"];
     }
 
     public static Map<Code, int> codes(Code code)

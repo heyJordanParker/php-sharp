@@ -26,7 +26,7 @@ public class FunctionValues
     public List<Any?> calls()
     {
         List<Function<int(int)>> steps = [(int n) => n + 1, (int n) => n * 2];
-        Map<string, Function<int(int)>> named = ["negate": (int n) => -n];
+        Map<string, Function<int(int)>> named = ["negate" : (int n) => -n];
         const adder = (int a) => (int b) => a + b;
         bool doubles = true;
         FunctionShelf<int>.keep(21);
@@ -53,7 +53,7 @@ public class FunctionValues
     public List<Any?> methodValues()
     {
         List<int> allowed = [1, 3];
-        Map<string, int> prices = ["tea": 4];
+        Map<string, int> prices = ["tea" : 4];
         Set<int> seen = [2];
         Iterable<int> numbers = [1, 2, 3];
         const has = allowed.contains;
@@ -92,8 +92,12 @@ public class FunctionValues
     {
         List<Function<int()>> seen = [];
         for (let i = 0; i < 6; i++) {
-            if (i == 1) { continue; }
-            if (i == 4) { break; }
+            if (i == 1) {
+                continue;
+            }
+            if (i == 4) {
+                break;
+            }
             seen.add(() => i);
         }
         return seen.map(f => f());
@@ -103,7 +107,10 @@ public class FunctionValues
     {
         List<Function<int()>> seen = [];
         for (let i = 0; i < 6; i++) {
-            const skip = () => { i += 1; };
+            const skip =
+                () => {
+                    i += 1;
+                };
             skip();
             seen.add(() => i);
         }
@@ -115,13 +122,21 @@ public class FunctionValues
     {
         List<Function<int()>> seen = [];
         for (let i = 0; i < 4; i++) {
-            if (i == 2) { continue; }
+            if (i == 2) {
+                continue;
+            }
             for (let j = 0; j < 4; j++) {
-                if (j == 1) { continue; }
-                if (j == 3) { break; }
+                if (j == 1) {
+                    continue;
+                }
+                if (j == 3) {
+                    break;
+                }
                 seen.add(() => i * 10 + j);
             }
-            if (i == 3) { break; }
+            if (i == 3) {
+                break;
+            }
         }
         return seen.map(f => f());
     }
@@ -134,8 +149,8 @@ public class FunctionValues
         const container = new Container();
         return [
             this.doubler(4),
-            container.call(this.plus, ["value": 3]),
-            (container.call(Support.seconds, ["seconds": 4]) as CarbonInterval)?.totalSeconds,
+            container.call(this.plus, ["value" : 3]),
+            (container.call(Support.seconds, ["seconds" : 4]) as CarbonInterval)?.totalSeconds,
         ];
     }
 
@@ -143,7 +158,7 @@ public class FunctionValues
     public List<Any> described()
     {
         List<int> allowed = [1, 3];
-        Map<string, int> prices = ["tea": 4];
+        Map<string, int> prices = ["tea" : 4];
         return ["hey".exclaim, allowed.contains, prices.has];
     }
 

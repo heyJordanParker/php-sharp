@@ -9,22 +9,26 @@ public static class Report
     {
         const whole = type.nonNullable();
         const text = match (whole.kind()) {
-            TypeKind.Named => whole.typeArguments().isEmpty()
-                ? whole.name()
-                : `${whole.genericDefinition()?.name() ?? "?"}<${whole.typeArguments().map(argument => Report.spell(argument)).join(", ")}>`,
-            TypeKind.Union => whole.unionMembers().map(member => Report.spell(member)).join("|"),
-            TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member)).join(" & "),
-            TypeKind.Tuple => `[${whole.tupleElements().map(element => Report.element(element)).join(", ")}]`,
-            TypeKind.Function => whole.name() == "callable"
-                ? "callable"
-                : `Function<${Report.spell(whole.returnType())}(${whole.parameterTypes().map(parameter => Report.spell(parameter)).join(", ")})>`,
-            TypeKind.TypeParameter => `${whole.name()} : ${Report.spell(whole.bound())}`,
-        };
+                TypeKind.Named => whole.typeArguments().isEmpty()
+                    ? whole.name()
+                    : `${whole.genericDefinition()?.name() ?? "?"}<${whole.typeArguments().map(
+                        argument => Report.spell(argument),
+                    ).join(", ")}>`,
+                TypeKind.Union => whole.unionMembers().map(member => Report.spell(member)).join("|"),
+                TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member)).join(" & "),
+                TypeKind.Tuple => `[${whole.tupleElements().map(element => Report.element(element)).join(", ")}]`,
+                TypeKind.Function => whole.name() == "callable"
+                    ? "callable"
+                    : `Function<${Report.spell(whole.returnType())}(${whole.parameterTypes().map(
+                        parameter => Report.spell(parameter),
+                    ).join(", ")})>`,
+                TypeKind.TypeParameter => `${whole.name()} : ${Report.spell(whole.bound())}`,
+            };
         return type.isNullable() ? `(${text})?` : text;
     }
 
-    private static string element(TupleElement element)
-        => element.name is string name ? `${Report.spell(element.type)} ${name}` : Report.spell(element.type);
+    private static string element(TupleElement element) =>
+        element.name is string name ? `${Report.spell(element.type)} ${name}` : Report.spell(element.type);
 
     // Each property of the class, then each method's result and parameters, spelled.
     public static List<string> members(Class<Object> type)
@@ -34,7 +38,8 @@ public static class Report
             lines.add(`${property.name}: ${Report.spell(property.type)}`);
         }
         for (const method of type.methods()) {
-            const parameters = method.parameters().map(parameter => `${parameter.name}: ${Report.spell(parameter.type)}`);
+            const parameters =
+                method.parameters().map(parameter => `${parameter.name}: ${Report.spell(parameter.type)}`);
             lines.add(`${method.name}(${parameters.join(", ")}): ${Report.spell(method.type)}`);
         }
         return lines;
@@ -73,9 +78,9 @@ public static class Report
             typeof(Crate).typeParameters()[0].bound() == typeof(Mark),
             typeof(Crate<Mark>).properties()[0].type == typeof(Mark?),
             typeof(Crate).typeArguments() == [],
-            typeof(Mark & Labeled).kind() == TypeKind.Intersection,
-            typeof(Mark & Labeled).intersectionMembers() == [typeof(Labeled), typeof(Mark)],
-            typeof(Mark & Labeled).unionMembers() == [],
+            typeof(Mark&Labeled).kind() == TypeKind.Intersection,
+            typeof(Mark&Labeled).intersectionMembers() == [typeof(Labeled), typeof(Mark)],
+            typeof(Mark&Labeled).unionMembers() == [],
             typeof(Mark).intersectionMembers() == [],
         ];
     }

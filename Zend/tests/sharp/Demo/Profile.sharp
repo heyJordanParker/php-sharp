@@ -2,10 +2,16 @@ namespace Demo;
 
 public class Profile
 {
-    public int views { get; private set; } = 0;
+    public int views {
+        get;
+        private set;
+    } = 0;
     public string name { get; set; } = "guest";
     public int id { get; }
-    public float score { get; private set; }
+    public float score {
+        get;
+        private set;
+    }
 
     public Profile(int id)
     {

@@ -6,7 +6,9 @@ import Sharp.IO.Console;
 // PHP# runs for loops with a let counter or with expressions.
 public class For
 {
-    public For(private Console console) { }
+    public For(
+        private Console console,
+    ) {}
 
     public void main()
     {

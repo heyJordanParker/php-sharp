@@ -4,7 +4,7 @@ import Illuminate.Database.Eloquent.Model;
 
 public class Invoice : Model
 {
-    protected override Map<string, string> casts { get; set; } = ["paid": "bool"];
+    protected override Map<string, string> casts { get; set; } = ["paid" : "bool"];
 
     public string? castOf(string key) => this.casts.get(key);
 

@@ -18,11 +18,19 @@ internal final class Finder
 
     internal string label(Class<Order> kind)
     {
-        return kind.methods().first(method => method.name == nameof(Order.label)).createInvoker<Function<string(List<Any?>) uses Database>>()([7]);
+        return kind
+            .methods()
+            .first(method => method.name == nameof(Order.label))
+            .createInvoker<Function<string(List<Any?>) uses Database>>()([7]);
     }
 
     internal string code(Class<Order> kind)
     {
-        return kind.methods().first(method => method.name == nameof(Order.code)).createInvoker<Function<Any?(List<Any?>)>>()([7]) as string ?? throw new TypeError("Return value must be of type string");
+        return kind
+            .methods()
+            .first(method => method.name == nameof(Order.code))
+            .createInvoker<Function<Any?(List<Any?>)>>()([7]) as string ?? throw new TypeError(
+            "Return value must be of type string",
+        );
     }
 }
