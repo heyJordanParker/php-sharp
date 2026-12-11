@@ -4044,7 +4044,11 @@ impl IncrementalAnalysisService {
                 kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
             self.native_symbol_references =
                 kept_when_equal(previous_native_symbol_references, native_symbol_references);
-            self.lifecycle_issues = std::mem::take(&mut analysis_result.issues);
+            self.lifecycle_issues = after_round(
+                std::mem::take(&mut self.lifecycle_issues),
+                std::mem::take(&mut analysis_result.issues),
+                &snapshots,
+            );
             self.analysis_snapshots.retain(|file_id, _| current_file_ids.contains(file_id));
             for snapshot in snapshots {
                 self.analysis_snapshots.insert(snapshot.file_id(), snapshot);
@@ -4440,7 +4444,11 @@ impl IncrementalAnalysisService {
         self.late_symbol_references =
             kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
         self.native_symbol_references = kept_when_equal(previous_native_symbol_references, native_symbol_references);
-        self.lifecycle_issues = std::mem::take(&mut analysis_result.issues);
+        self.lifecycle_issues = after_round(
+            std::mem::take(&mut self.lifecycle_issues),
+            std::mem::take(&mut analysis_result.issues),
+            &snapshots,
+        );
         self.analysis_snapshots.retain(|file_id, _| current_file_ids.contains(file_id));
         for snapshot in snapshots {
             self.analysis_snapshots.insert(snapshot.file_id(), snapshot);
@@ -5278,20 +5286,7 @@ impl IncrementalAnalysisService {
         let codebase_issues = if self.scan_only { IssueCollection::default() } else { codebase.take_issues(true) };
 
         if after_analysis {
-            let analyzed = snapshots.iter().map(|snapshot| snapshot.file_id()).collect::<HashSet<_>>();
-            let current = self
-                .database
-                .files()
-                .filter(|file| file.file_type == FileType::Host)
-                .map(|file| file.id)
-                .collect::<HashSet<_>>();
-            let mut project_files = self
-                .analysis_snapshots
-                .iter()
-                .filter(|(file_id, _)| current.contains(file_id) && !analyzed.contains(file_id))
-                .map(|(_, snapshot)| Arc::clone(snapshot))
-                .collect::<Vec<_>>();
-            project_files.extend(snapshots.iter().cloned());
+            let mut project_files = snapshots.clone();
             project_files.sort_unstable_by_key(|snapshot| snapshot.file_id());
 
             let late_reconciler = (!late_symbol_references.is_empty())
@@ -5383,6 +5378,27 @@ impl IncrementalAnalysisService {
             lowering_inputs,
         })
     }
+}
+
+/// The lifecycle issues after a round of an analysis kept between edits: `earlier`, those of the rounds before, less
+/// each on a file of `snapshots`, which this round handed the after-analysis hooks and so reports again, and those
+/// `round` repeats, with `round`'s own. An issue in no file stays until the next full analysis replaces them all.
+fn after_round(
+    earlier: IssueCollection,
+    round: IssueCollection,
+    snapshots: &[Arc<FileAnalysisSnapshot>],
+) -> IssueCollection {
+    let handed = snapshots.iter().map(|snapshot| snapshot.file_id()).collect::<HashSet<_>>();
+    let mut issues: IssueCollection = earlier
+        .into_iter()
+        .filter(|issue| {
+            !issue.primary_span().is_some_and(|span| handed.contains(&span.file_id))
+                && !round.iter().any(|new| new == issue)
+        })
+        .collect();
+    issues.extend(round);
+
+    issues
 }
 
 /// Whether the code an analysis recorded `references` of reaches a PHP# extension member, which the extensions of its
