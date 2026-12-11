@@ -1,6 +1,7 @@
 namespace Served;
 
 import Sharp.Net.Authentication;
+import Sharp.Net.Authorization;
 import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;
@@ -17,23 +18,33 @@ public class Routed
         private Orders orders,
         private Authentication authentication,
         private RateLimits limits,
+        private Authorization authorization,
     ) {}
 
     public void main(HttpContext context)
     {
         new Routes(context)
-            .group("/orders", this.authorize.check, (Routes orders) => orders.get("/{id}", this.orders.show))
+            .group("/orders", this.signedIn, (Routes orders) => orders.get("/{id}", this.orders.show))
+            .group("/admin", this.adminsOnly, (Routes admin) => admin.get("/{id}", this.account))
             .group("/cross", this.cors, (Routes cross) => cross.post("/orders", (
                 HttpContext c,
                 HealthRoute route,
             ) => HttpResponse.text("made", 201)))
             .group("/limited", this.limit, (Routes limited) => limited
                 .get("/ping", (HttpContext c, HealthRoute route) => HttpResponse.text("pong")))
+            .get("/invoices/{id}", this.invoice)
             .get("/signin", this.signIn)
+            .get("/signin/guest", this.signInGuest)
             .get("/signout", this.signOut)
             .group("/account", this.authentication.required, (Routes account) => account.get("/{id}", this.account))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
+
+    public HttpResponse signedIn(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
+        this.authorization.requires(context, next, this.authorize.anyone);
+
+    public HttpResponse adminsOnly(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
+        this.authorization.requires(context, next, this.authorize.admins);
 
     public HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next)
         => this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
@@ -41,6 +52,13 @@ public class Routed
     public HttpResponse signIn(HttpContext context, HealthRoute route)
     {
         this.authentication.signIn(context, "ada");
+
+        return HttpResponse.text("signed in");
+    }
+
+    public HttpResponse signInGuest(HttpContext context, HealthRoute route)
+    {
+        this.authentication.signIn(context, "bob");
 
         return HttpResponse.text("signed in");
     }
@@ -54,6 +72,11 @@ public class Routed
 
     public HttpResponse account(HttpContext context, OrderRoute route) =>
         HttpResponse.text(this.authentication.user(context) ?? "");
+
+    public HttpResponse invoice(HttpContext context, OrderRoute route) =>
+        this.authorization.allows(context, this.authorize.owns, route)
+            ? HttpResponse.text("invoice")
+            : HttpResponse.statusCode(403);
 
     public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
         Cors.allow(
