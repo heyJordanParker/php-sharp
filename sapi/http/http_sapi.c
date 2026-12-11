@@ -1143,13 +1143,22 @@ void http_take_build(const char *ref, size_t length) {
   free(path);
 }
 
-/* An empty response of `status`. */
-static void respond_empty(http_response *response, int status) {
+#define PROBLEM_TYPE "\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.6."
+#define PROBLEM_HEADERS "content-type: application/problem+json\n"
+
+/* The response of a request that failed, with `status` 500 or 504: the one header application/problem+json and the
+ * default problem details of that status, as ASP.NET Core's exception handler writes them. */
+static void respond_problem(http_response *response, int status) {
+  static const char internal_error[] =
+      "{" PROBLEM_TYPE "1\",\"title\":\"An error occurred while processing your request.\",\"status\":500}";
+  static const char gateway_timeout[] = "{" PROBLEM_TYPE "5\",\"title\":\"Gateway Timeout\",\"status\":504}";
+  const char *body = status == 504 ? gateway_timeout : internal_error;
+
   response->status = status;
-  response->headers = "";
-  response->headers_len = 0;
-  response->body = "";
-  response->body_len = 0;
+  response->headers = PROBLEM_HEADERS;
+  response->headers_len = sizeof(PROBLEM_HEADERS) - 1;
+  response->body = body;
+  response->body_len = status == 504 ? sizeof(gateway_timeout) - 1 : sizeof(internal_error) - 1;
 }
 
 /* SIGURG's handler, which does nothing: its arrival alone makes the worker's blocking call return EINTR. */
@@ -1213,14 +1222,16 @@ void http_time_out(void *worker_timer) {
  * scope of its own, spec section 32, then the request's shutdown. An exit, an uncaught throw, a fatal error or the
  * memory budget ends the worker's PHP request, so the next request starts a new one and finds clean state. The response
  * is what the request sent, or a 500 when such an end sent nothing, or when the worker's PHP request fails to start,
- * and a 504 for an end that sent nothing because the request ran past request-timeout. A panic, the uncaught throw, fatal error or memory budget that ends a program with 101 as spec section 27 says, answers
- * 500 with an empty body unless the request flushed its response, and its report goes to stderr only. Returns whether
+ * and a 504 for an end that sent nothing because the request ran past request-timeout, each with problem details and
+ * none of the request's headers. A panic, the uncaught throw, fatal error or memory budget that ends a program with
+ * 101 as spec section 27 says, answers 500 with problem details unless the request flushed its response, and its
+ * report goes to stderr only. Returns whether
  * the worker's PHP request is open after it. */
 bool http_handle(const http_request *request, http_response *response) {
   if (!request_open) {
     request_open = open_request();
     if (!request_open) {
-      respond_empty(response, 500);
+      respond_problem(response, 500);
       return false;
     }
   }
@@ -1231,7 +1242,7 @@ bool http_handle(const http_request *request, http_response *response) {
   EG(exit_status) = 0;
   if (worker_request_startup() == FAILURE) {
     current_request = NULL;
-    respond_empty(response, 500);
+    respond_problem(response, 500);
     return request_open;
   }
 
@@ -1271,11 +1282,15 @@ bool http_handle(const http_request *request, http_response *response) {
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
   bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);
-  response->status = ended && !sent ? (atomic_load(&timer.fired) ? 504 : 500) : response_status;
-  response->headers = response_headers.s ? ZSTR_VAL(response_headers.s) : "";
-  response->headers_len = response_headers.s ? ZSTR_LEN(response_headers.s) : 0;
-  response->body = response_body.s ? ZSTR_VAL(response_body.s) : "";
-  response->body_len = response_body.s ? ZSTR_LEN(response_body.s) : 0;
+  if (ended && !sent) {
+    respond_problem(response, atomic_load(&timer.fired) ? 504 : 500);
+  } else {
+    response->status = response_status;
+    response->headers = response_headers.s ? ZSTR_VAL(response_headers.s) : "";
+    response->headers_len = response_headers.s ? ZSTR_LEN(response_headers.s) : 0;
+    response->body = response_body.s ? ZSTR_VAL(response_body.s) : "";
+    response->body_len = response_body.s ? ZSTR_LEN(response_body.s) : 0;
+  }
   current_request = NULL;
 
   return request_open;

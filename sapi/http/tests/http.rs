@@ -14,6 +14,13 @@ use bytes::Bytes;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
+/// The problem details a failed request answers with status 500.
+const PROBLEM_500: &str = r#"{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.1","title":"An error occurred while processing your request.","status":500}"#;
+
+/// The problem details a request past `request-timeout` answers with status 504.
+const PROBLEM_504: &str =
+    r#"{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.5","title":"Gateway Timeout","status":504}"#;
+
 /// A php-http process, stopped when the test ends, and the lines it wrote to standard output and stderr so far.
 struct Server {
     child: Child,
@@ -488,7 +495,7 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     project.compile();
     let served = within_two_seconds(|| server.get("/", &[]), |served| served.status == 200);
 
-    assert_eq!((refused.status, refused.body.as_str()), (500, ""));
+    assert_eq!((refused.status, refused.body.as_str()), (500, PROBLEM_500));
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
@@ -683,7 +690,7 @@ fn a_service_build_that_installs_a_handler_and_throws_answers_500_and_serves_aft
         "{}",
         server.stderr.lock().expect("the stderr buffer")
     );
-    assert_eq!((throwing.status, throwing.body.as_str()), (500, ""));
+    assert_eq!((throwing.status, throwing.body.as_str()), (500, PROBLEM_500));
     assert!(handled, "{}", server.stderr.lock().expect("the stderr buffer"));
     assert_eq!((fixed.status, fixed.body.as_str()), (200, "booted 1 fixed"));
 }
@@ -1132,7 +1139,7 @@ fn a_request_past_its_timeout_answers_504() {
     let replies = server.get_each(&["/?spin", "/"]);
 
     let replies: Vec<_> = replies.iter().map(|reply| (reply.status, reply.body.as_str())).collect();
-    assert_eq!(replies, [(504, ""), (200, "Hello")]);
+    assert_eq!(replies, [(504, PROBLEM_504), (200, "Hello")]);
 }
 
 /// A front controller that answers "Hello", and with `?sleep` first waits 3 s in PHP's `usleep`, one call no opcode
@@ -1476,27 +1483,38 @@ fn an_exit_ends_its_request_with_what_it_sent() {
 }
 
 #[test]
-fn an_uncaught_throw_ends_only_its_request() {
-    ends_only_its_request("throw", 500, "");
+fn an_uncaught_throw_ends_only_its_request_and_answers_problem_details() {
+    ends_only_its_request("throw", 500, PROBLEM_500);
 }
 
 #[test]
-fn a_fatal_error_ends_only_its_request() {
-    ends_only_its_request("fatal", 500, "");
+fn a_fatal_error_ends_only_its_request_and_answers_problem_details() {
+    ends_only_its_request("fatal", 500, PROBLEM_500);
 }
 
 #[test]
-fn a_throw_after_writing_answers_500_with_an_empty_body() {
-    ends_only_its_request("write-then-throw", 500, "");
+fn a_throw_after_writing_answers_500_with_problem_details() {
+    ends_only_its_request("write-then-throw", 500, PROBLEM_500);
 }
 
 #[test]
-fn a_fatal_error_answers_500_with_an_empty_body() {
+fn a_throw_answers_500_with_problem_details_and_none_of_its_headers() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=cookie-then-throw", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (500, PROBLEM_500));
+    assert_eq!(reply.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")).count(), 0);
+    assert_eq!(reply.header("content-type"), Some("application/problem+json"));
+}
+
+#[test]
+fn a_fatal_error_answers_500_with_problem_details() {
     let server = Server::start();
 
     let reply = server.get("/?do=fatal", &[]);
 
-    assert_eq!((reply.status, reply.body.as_str()), (500, ""));
+    assert_eq!((reply.status, reply.body.as_str()), (500, PROBLEM_500));
     assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
@@ -1527,7 +1545,7 @@ public class Index
 /// Each `grow` request adds to a list until the process holds more than its 64 MiB budget, `[server]`'s
 /// `heap-hard-limit`.
 #[test]
-fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
+fn a_request_past_the_memory_budget_answers_500_with_problem_details_and_the_server_keeps_serving() {
     let project = Project::new("memory-budget", &[("app/Index.sharp", GROWING)]);
     project.write(
         "mago.toml",
@@ -1540,7 +1558,7 @@ fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
         let grown = server.get("/?grow", &[]);
         let next = server.get("/", &[]);
 
-        assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
+        assert_eq!((grown.status, grown.body.as_str()), (500, PROBLEM_500), "round {round}");
         assert_eq!((next.status, next.body.as_str()), (200, "Hello"), "round {round}");
     }
 

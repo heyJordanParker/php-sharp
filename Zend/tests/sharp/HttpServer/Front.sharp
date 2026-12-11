@@ -59,7 +59,10 @@ public class Front
         } else if (action == "write-then-throw") {
             response.write("written\n");
             throw new RuntimeException("thrown");
-        } else if (action == "fatal") {
+        } else if (action == "cookie-then-throw") {
+      response.header("Set-Cookie", "a=b");
+      throw new RuntimeException("thrown");
+  } else if (action == "fatal") {
             Php.fail("stopped", 256);
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
