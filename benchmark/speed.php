@@ -69,13 +69,13 @@ declare(strict_types=1);
 const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
-// MEMORY_GROWTH is twice the largest move of the edit's peak_rss_bytes between two builds of one source, as SPEED compares
-// a pull request's mago with its baseline's, counted with HEAP_STATS in the php-sharp-linux test image on the Mac
-// Studio (#2386): the test-run mago of b291bb3ba54 built twice, the second with the third-party crates installed from
-// the first's package, 3 rounds each. The first build's rounds held 444,596,224, 444,491,366 and 444,491,366 bytes, and
-// the second's 444,386,509, 444,491,366 and 444,491,366, so the largest move is 209,715 bytes, 0.047%. 20,000,000 more
-// bytes held to exit moved it 16.0 MiB (#1843).
-const MEMORY_GROWTH = 1.00095;
+// MEMORY_GROWTH is twice the larger move of the edit's peak_rss_bytes between two binaries of one source, as CI's SPEED
+// counts a pull request's mago and its baseline's in one job (#2386). Run 48872944920, on an AMD EPYC 7763, counted
+// 435,054,182 and 441,240,781 bytes, 1.014 times, and run 48876903154, on an Intel Xeon 6975P-C, 435,159,040 and
+// 438,829,056 bytes, 1.008 times, for the mago-Linux of push run 48854552869 and of the pull request, which differ in
+// no ELF section's size but .strtab's, by 7 bytes. The larger move is 1.42%. 20,000,000 more bytes held to exit moved
+// it 16.0 MiB (#1843).
+const MEMORY_GROWTH = 1.029;
 /**
  * What the edit's counted run sets: mimalloc prints its statistics at exit, and purges nothing, so no timer decides
  * when pages go back.
