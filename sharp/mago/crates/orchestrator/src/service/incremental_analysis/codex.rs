@@ -157,7 +157,10 @@ impl LibraryCodex {
     /// # Panics
     ///
     /// Panics when the bytes at `offset` are no `T`, which only a codex damaged inside its entries can hold.
-    fn entry<T: serde::de::DeserializeOwned>(&self, offset: u32) -> T {
+    fn entry<T>(&self, offset: u32) -> T
+    where
+        T: serde::de::DeserializeOwned,
+    {
         self.entries
             .get(offset as usize..)
             .and_then(|bytes| bincode::serde::decode_from_slice::<T, _>(bytes, bincode::config::standard()).ok())
@@ -311,7 +314,10 @@ impl LibraryForms for LibraryCodex {
 }
 
 /// Appends `value`, encoded, to `entries`, and gives the offset it starts at.
-fn append<T: serde::Serialize>(entries: &mut Vec<u8>, value: &T) -> u32 {
+fn append<T>(entries: &mut Vec<u8>, value: &T) -> u32
+where
+    T: serde::Serialize,
+{
     let offset = u32::try_from(entries.len()).unwrap_or_else(|_| panic!("The library's entries exceed 4 GiB."));
     entries.extend(
         bincode::serde::encode_to_vec(value, bincode::config::standard())
