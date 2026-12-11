@@ -1633,7 +1633,6 @@ impl IncrementalAnalysisService {
                 }
             }
         }
-        let kept_names: HashSet<&[u8]> = kept.iter().map(|(name, _)| name.as_slice()).collect();
         let summaries: Vec<EffectSummaries> = owners
             .iter()
             .map(|(_, state)| state.effect_summaries.clone())
@@ -1643,7 +1642,7 @@ impl IncrementalAnalysisService {
             .collect();
         // Each part by its name and its head, with the entries it holds and the hosts' copy of them, its file's place
         // among the owners, and the part itself for the [`SHARED`] part, which the rest gave already.
-        let named: Vec<Named> = owners
+        let mut named: Vec<Named> = owners
             .iter()
             .zip(hosted_files)
             .zip(entries)
@@ -1660,8 +1659,11 @@ impl IncrementalAnalysisService {
                     .zip(std::iter::once(shared))
                     .map(|(entries, shared)| (SHARED.to_vec(), None, entries, None, keys.len(), Some(shared))),
             )
-            .filter(|(name, ..)| !kept_names.contains(name.as_slice()))
             .collect();
+        if !kept.is_empty() {
+            let kept_names: HashSet<&[u8]> = kept.iter().map(|(name, _)| name.as_slice()).collect();
+            named.retain(|(name, ..)| !kept_names.contains(name.as_slice()));
+        }
         let previous = &*last;
         let batch = objects.batch().map_err(not_stored)?;
         let mut stored: Vec<(Vec<u8>, StoredPart, bool)> = named
