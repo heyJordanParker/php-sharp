@@ -13,7 +13,7 @@ use mago_orchestrator::error::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::Part;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
-use mago_orchestrator::service::incremental_analysis::compile::Compilation;
+use mago_orchestrator::service::incremental_analysis::compile::Compilation as Outcome;
 use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_reporting::Issue;
@@ -192,9 +192,19 @@ fn uncompiled(_: &File) -> Result<Option<Vec<u8>>, DatabaseError> {
     Ok(None)
 }
 
-/// The bytes of a compiled file, which a compile into no folder gives back as they are.
-fn unwritten(_: &File, bytes: Vec<u8>) -> Vec<u8> {
-    bytes
+/// The bytes of an accepted file's compiled file and of the inputs file beside it, which a compile into no folder gives
+/// back as they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Made {
+    code: Vec<u8>,
+    inputs: Vec<u8>,
+}
+
+/// What a compile of these tests makes of a file.
+type Compilation = Outcome<Made>;
+
+fn unwritten(_: &File, code: Vec<u8>, inputs: Vec<u8>) -> Made {
+    Made { code, inputs }
 }
 
 /// Each compilation of a compile of `service` that keeps no file, as the first compile of a project runs.
@@ -245,7 +255,18 @@ fn accepted<'compiled>(
     name: &str,
 ) -> &'compiled [u8] {
     match compiled.get(name) {
-        Some(Compilation::Accepted(bytes)) => bytes,
+        Some(Compilation::Accepted(made)) => &made.code,
+        other => panic!("{name} is not accepted: {other:?}"),
+    }
+}
+
+/// The `.sharpc.inputs` bytes of the accepted file `name`.
+fn accepted_inputs<'compiled>(
+    compiled: &'compiled std::collections::BTreeMap<String, Compilation>,
+    name: &str,
+) -> &'compiled [u8] {
+    match compiled.get(name) {
+        Some(Compilation::Accepted(made)) => &made.inputs,
         other => panic!("{name} is not accepted: {other:?}"),
     }
 }
@@ -254,31 +275,9 @@ fn compiled_key(bytes: &[u8]) -> [u8; 16] {
     header(bytes).expect("the header is valid").key
 }
 
-/// Each input a `.sharpc` file lists, read at the offsets `sharp_unit.h` gives.
+/// Each input a `.sharpc.inputs` file lists.
 fn inputs(bytes: &[u8]) -> Vec<Input> {
-    let word = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-    let (count, nodes, children) = (
-        word(std::mem::offset_of!(sharp_unit_header, input_count)),
-        word(std::mem::offset_of!(sharp_unit_header, node_count)),
-        word(std::mem::offset_of!(sharp_unit_header, children_count)),
-    );
-    let header = size_of::<sharp_unit_header>();
-    let texts = header + 56 * count + 56 * nodes + 4 * children;
-
-    (0..count)
-        .map(|index| {
-            let input = header + 56 * index;
-            let (offset, length) = (word(input), word(input + 4));
-
-            Input {
-                path: bytes[texts + offset..texts + offset + length].to_vec(),
-                size: u64::from_le_bytes(bytes[input + 8..input + 16].try_into().unwrap()),
-                mtime_ns: i64::from_le_bytes(bytes[input + 16..input + 24].try_into().unwrap()),
-                hash: bytes[input + 24..input + 40].try_into().unwrap(),
-                declarations_hash: bytes[input + 40..input + 56].try_into().unwrap(),
-            }
-        })
-        .collect()
+    unit::inputs(bytes).expect("an inputs file this bridge reads")
 }
 
 fn input_paths(bytes: &[u8]) -> Vec<String> {
@@ -310,7 +309,7 @@ fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
             .expect("the compile runs")
             .into_iter()
             .map(|(file_id, compilation)| match compilation {
-                Compilation::Accepted(bytes) => (file_id, bytes),
+                Compilation::Accepted(made) => (file_id, made),
                 _ => panic!("{file_id:?} is not accepted"),
             })
             .collect::<Vec<_>>()
@@ -332,11 +331,11 @@ fn an_accepted_file_compiles_to_bytes_whose_header_names_its_source() {
     let compiled = fresh(&mut service, empty_stamp, proved, &library, |issues| issues).expect("the compile runs");
 
     assert_eq!(compiled.len(), 1, "{compiled:?}");
-    let (file_id, Compilation::Accepted(bytes)) = &compiled[0] else {
+    let (file_id, Compilation::Accepted(made)) = &compiled[0] else {
         panic!("app/Order.sharp is refused: {compiled:?}");
     };
     assert_eq!(*file_id, FileId::new(b"app/Order.sharp"));
-    let header = header(bytes).expect("the header is valid");
+    let header = header(&made.code).expect("the header is valid");
     assert_eq!(header.source_hash, source_hash(ORDER.as_bytes()));
     assert_eq!(header.source_size, ORDER.len() as u64);
 }
@@ -632,11 +631,14 @@ fn a_file_names_its_source_its_namespaces_module_files_and_each_file_whose_edit_
     let compiled = compile(&mut service, empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Order.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Order.sharp")),
         ["app/Module.sharp", "app/Money.sharp", "app/Order.sharp", "lib/Rate.php"],
         "a vendor file is left to composer.lock"
     );
-    assert_eq!(input_paths(accepted(&compiled, "app/Unrelated.sharp")), ["app/Module.sharp", "app/Unrelated.sharp"]);
+    assert_eq!(
+        input_paths(accepted_inputs(&compiled, "app/Unrelated.sharp")),
+        ["app/Module.sharp", "app/Unrelated.sharp"]
+    );
 }
 
 #[test]
@@ -646,7 +648,7 @@ fn a_standard_library_file_names_its_own_source_alone() {
     let compiled = compile(&mut analyzed(&database), empty_stamp);
 
     // PHP# compiles the library at its release, so its file is stale only when its own source changes.
-    assert_eq!(input_paths(accepted(&compiled, TEXT_PATH)), [TEXT_PATH]);
+    assert_eq!(input_paths(accepted_inputs(&compiled, TEXT_PATH)), [TEXT_PATH]);
 }
 
 #[test]
@@ -656,7 +658,7 @@ fn an_input_no_file_is_at_is_stored_absent_as_an_all_zero_stamp() {
     let compiled = compile(&mut analyzed(&database), database_stamp(&database));
 
     assert_eq!(
-        inputs(accepted(&compiled, "app/Order.sharp")),
+        inputs(accepted_inputs(&compiled, "app/Order.sharp")),
         [
             absent(b"app/Module.sharp"),
             Input {
@@ -685,9 +687,9 @@ fn an_edit_to_a_source_changes_only_its_own_input_in_its_compiled_file() {
     let before_compiled = compile(&mut analyzed(&before), database_stamp(&before));
     let after_compiled = compile(&mut analyzed(&after), database_stamp(&after));
 
-    let changed: Vec<Input> = inputs(accepted(&after_compiled, "app/Order.sharp"))
+    let changed: Vec<Input> = inputs(accepted_inputs(&after_compiled, "app/Order.sharp"))
         .into_iter()
-        .filter(|input| !inputs(accepted(&before_compiled, "app/Order.sharp")).contains(input))
+        .filter(|input| !inputs(accepted_inputs(&before_compiled, "app/Order.sharp")).contains(input))
         .collect();
     assert_eq!(
         changed,
@@ -715,10 +717,13 @@ fn a_file_that_declares_a_class_alias_is_an_input_of_each_file_that_reads_the_al
     let compiled = compile(&mut service, empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Paced.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Paced.sharp")),
         ["app/Module.sharp", "app/Paced.sharp", "lib/Rate.php", "lib/aliases.php"]
     );
-    assert_eq!(input_paths(accepted(&compiled, "app/Unrelated.sharp")), ["app/Module.sharp", "app/Unrelated.sharp"]);
+    assert_eq!(
+        input_paths(accepted_inputs(&compiled, "app/Unrelated.sharp")),
+        ["app/Module.sharp", "app/Unrelated.sharp"]
+    );
 }
 
 /// A PHP# file that names `Lib\Pace` only as a parameter type.
@@ -737,11 +742,11 @@ fn a_file_that_reads_an_alias_of_an_alias_lists_the_file_of_each_alias_and_of_th
     let compiled = compile(&mut service, empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Paced.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Paced.sharp")),
         ["app/Module.sharp", "app/Paced.sharp", "lib/Rate.php", "lib/aliases.php", "lib/rapid.php"]
     );
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Fitted.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Fitted.sharp")),
         ["app/Fitted.sharp", "app/Module.sharp", "lib/Rate.php", "lib/aliases.php", "lib/rapid.php"]
     );
 }
@@ -768,11 +773,11 @@ fn a_file_that_names_an_alias_of_its_own_namespace_with_no_import_lists_the_file
     let compiled = compile(&mut service, empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Bare.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Bare.sharp")),
         ["app/Bare.sharp", "app/Module.sharp", "lib/Rate.php", "lib/aliases.php"]
     );
     assert_eq!(
-        input_paths(accepted(&compiled, "app/BareFit.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/BareFit.sharp")),
         ["app/BareFit.sharp", "app/Module.sharp", "lib/Rate.php", "lib/aliases.php"]
     );
 }
@@ -809,7 +814,7 @@ fn a_polyfill_of_a_built_in_function_is_no_input_and_one_of_a_library_function_i
     let compiled = compile(&mut analyzed(&database), empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Prefix.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Prefix.sharp")),
         ["app/*.sharp", "app/Externs.sharp", "app/Module.sharp", "app/Prefix.sharp", "lib/helpers.php"]
     );
 }
@@ -881,7 +886,7 @@ fn a_class_lists_the_files_of_its_header_traits_and_of_its_interfaces_default_bo
     let compiled = compile(&mut analyzed(&database), empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Page.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Page.sharp")),
         ["app/HasDesign.sharp", "app/HasSlug.php", "app/Module.sharp", "app/Page.sharp"]
     );
 }
@@ -934,10 +939,30 @@ fn a_body_edit_that_keeps_the_return_refreshes_the_dependents_stamps_and_keeps_t
     let order_before = accepted(&before_compiled, "app/Order.sharp");
     let order_after = accepted(&after_compiled, "app/Order.sharp");
     assert_eq!(compiled_key(order_before), compiled_key(order_after));
-    let money =
-        |bytes: &[u8]| inputs(bytes).into_iter().find(|input| input.path == b"app/Money.sharp").map(|input| input.hash);
-    assert_ne!(money(order_before), money(order_after));
-    assert_eq!(money(order_after), Some(source_hash(MONEY.replace("return 1;", "return 2;").as_bytes())));
+    let money = |compiled: &BTreeMap<String, Compilation>| {
+        inputs(accepted_inputs(compiled, "app/Order.sharp"))
+            .into_iter()
+            .find(|input| input.path == b"app/Money.sharp")
+            .map(|input| input.hash)
+    };
+    assert_ne!(money(&before_compiled), money(&after_compiled));
+    assert_eq!(money(&after_compiled), Some(source_hash(MONEY.replace("return 1;", "return 2;").as_bytes())));
+}
+
+/// A body edit to a file others read changes the stamp each of them records of it and nothing in their code, so it
+/// rewrites their inputs files and leaves their compiled files as they were.
+#[test]
+fn a_body_edit_of_a_file_others_read_keeps_their_compiled_code() {
+    let before = shop_project(&shop(MONEY, RATE));
+    let after = shop_project(&shop(&MONEY.replace("return 1;", "return 2;"), RATE));
+
+    let before_compiled = compile(&mut analyzed(&before), database_stamp(&before));
+    let after_compiled = compile(&mut analyzed(&after), database_stamp(&after));
+
+    for name in ["app/Order.sharp", "app/Rates.sharp"] {
+        assert_eq!(accepted(&before_compiled, name), accepted(&after_compiled, name), "{name}'s compiled code");
+        assert_ne!(accepted_inputs(&before_compiled, name), accepted_inputs(&after_compiled, name), "{name}'s inputs");
+    }
 }
 
 #[test]
@@ -954,7 +979,7 @@ fn an_inherited_member_is_read_from_the_class_that_declares_it() {
     let before = compile(&mut analyzed(&before), empty_stamp);
     let after = compile(&mut analyzed(&after), empty_stamp);
 
-    assert!(input_paths(accepted(&before, "app/Reader.sharp")).contains(&"app/Money.sharp".to_string()));
+    assert!(input_paths(accepted_inputs(&before, "app/Reader.sharp")).contains(&"app/Money.sharp".to_string()));
     assert_ne!(compiled_key(accepted(&before, "app/Reader.sharp")), compiled_key(accepted(&after, "app/Reader.sharp")));
 }
 
@@ -1158,7 +1183,8 @@ fn a_body_edit_two_calls_away_that_changes_its_effects_changes_the_callers_funct
         let clean_compiled = compile(&mut analyzed(after), empty_stamp);
 
         let desk = accepted(&warm_compiled, "app/Desk.sharp");
-        assert!(input_paths(desk).contains(&"app/Ledger.sharp".to_string()), "{:?}", input_paths(desk));
+        let desk_inputs = accepted_inputs(&warm_compiled, "app/Desk.sharp");
+        assert!(input_paths(desk_inputs).contains(&"app/Ledger.sharp".to_string()), "{:?}", input_paths(desk_inputs));
         assert!(spells(desk, text), "{}", String::from_utf8_lossy(text));
         assert_ne!(compiled_key(accepted(&before_compiled, "app/Desk.sharp")), compiled_key(desk));
         assert_eq!(bodies(&warm_compiled), bodies(&clean_compiled));
@@ -1634,7 +1660,7 @@ fn the_files_whose_inputs_name_an_edited_file_hold_every_file_the_edit_reaches_a
         let naming: HashSet<&str> = compiled
             .iter()
             .filter(|(_, compilation)| {
-                matches!(compilation, Compilation::Accepted(bytes) if input_paths(bytes).iter().any(|path| path == edit.edited))
+                matches!(compilation, Compilation::Accepted(made) if input_paths(&made.inputs).iter().any(|path| path == edit.edited))
             })
             .map(|(name, _)| name.as_str())
             .collect();
@@ -1652,7 +1678,7 @@ fn the_files_whose_inputs_name_an_edited_file_hold_every_file_the_edit_reaches_a
                 messages(before) != messages(after)
             }
             (Some(Compilation::Accepted(before)), Some(Compilation::Accepted(after))) => {
-                compiled_key(before) != compiled_key(after)
+                compiled_key(&before.code) != compiled_key(&after.code)
             }
             (_, None) => false,
             _ => true,
@@ -1801,7 +1827,7 @@ fn compile_keeping_checked(
     let compiled = |file: &File| {
         let name = String::from_utf8_lossy(&file.name).into_owned();
         let bytes = match previous.get(&name) {
-            Some(Compilation::Accepted(bytes)) => Some(bytes.clone()),
+            Some(Compilation::Accepted(made)) => Some(made.code.clone()),
             _ => None,
         };
         asked.lock().unwrap().insert(name);
@@ -1995,27 +2021,27 @@ fn a_compile_after_an_edit_that_fixes_a_refused_file_gives_what_a_clean_compile_
 fn standing<'compiled>(
     compiled: &'compiled BTreeMap<String, Compilation>,
     previous: &'compiled BTreeMap<String, Compilation>,
-) -> BTreeMap<&'compiled str, Result<&'compiled [u8], Vec<String>>> {
+) -> BTreeMap<&'compiled str, Result<Vec<u8>, Vec<String>>> {
     compiled
         .iter()
         .map(|(name, compilation)| {
             let outcome = match compilation {
-                Compilation::Accepted(bytes) => Ok(bytes.as_slice()),
+                Compilation::Accepted(made) => Ok([made.code.as_slice(), made.inputs.as_slice()].concat()),
                 Compilation::Refused(issues) => Err(messages(issues)),
-                Compilation::Kept => Ok(accepted(previous, name)),
+                Compilation::Kept => Ok([accepted(previous, name), accepted_inputs(previous, name)].concat()),
             };
             (name.as_str(), outcome)
         })
         .collect()
 }
 
-/// Each compiled file's bytes, and each refused file's messages.
-fn whole(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<&[u8], Vec<String>>> {
+/// Each compiled file's bytes and its inputs file's, and each refused file's messages.
+fn whole(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<Vec<u8>, Vec<String>>> {
     compiled
         .iter()
         .map(|(name, compilation)| {
             let outcome = match compilation {
-                Compilation::Accepted(bytes) => Ok(bytes.as_slice()),
+                Compilation::Accepted(made) => Ok([made.code.as_slice(), made.inputs.as_slice()].concat()),
                 Compilation::Refused(issues) => Err(messages(issues)),
                 Compilation::Kept => panic!("{name} was kept unread"),
             };
@@ -2048,7 +2074,7 @@ fn a_compile_that_keeps_each_file_whose_key_holds_matches_a_clean_compile_after_
             .iter()
             .filter(|(name, compilation)| match (compilation, clean.get(*name)) {
                 (Compilation::Accepted(before), Some(Compilation::Accepted(after))) => {
-                    compiled_key(before) == compiled_key(after)
+                    compiled_key(&before.code) == compiled_key(&after.code)
                 }
                 _ => false,
             })
@@ -2259,7 +2285,7 @@ fn an_edit_of_a_plain_php_file_a_file_never_reads_leaves_its_compiled_file_curre
     let mut warm = analyzed(&base);
     let (before, last, _) =
         compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
-    let inputs = input_paths(accepted(&before, "app/Order.sharp"));
+    let inputs = input_paths(accepted_inputs(&before, "app/Order.sharp"));
     assert!(!inputs.iter().any(|input| input.starts_with("tests/")), "{inputs:?}");
 
     let edited = files(&test(
@@ -2296,8 +2322,9 @@ fn a_compile_keeps_unread_each_intact_file_whose_inputs_kept_their_stamps() {
         .into_iter()
         .map(|(name, compilation)| match compilation {
             Compilation::Kept => {
-                let bytes = accepted(&before, &name).to_vec();
-                (name, Compilation::Accepted(bytes))
+                let made =
+                    Made { code: accepted(&before, &name).to_vec(), inputs: accepted_inputs(&before, &name).to_vec() };
+                (name, Compilation::Accepted(made))
             }
             compilation => (name, compilation),
         })
@@ -2335,7 +2362,7 @@ fn a_body_edit_keeps_unread_each_file_that_reads_the_edited_file() {
     let (before, last, _) =
         compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
     let money = |compiled: &BTreeMap<String, Compilation>, name: &str| {
-        inputs(accepted(compiled, name)).into_iter().find(|input| input.path == b"app/Money.sharp")
+        inputs(accepted_inputs(compiled, name)).into_iter().find(|input| input.path == b"app/Money.sharp")
     };
     let money_declarations = header(accepted(&before, "app/Money.sharp")).unwrap().declarations_hash;
     assert_ne!(money_declarations, [0; 16]);
@@ -2511,7 +2538,7 @@ fn an_import_added_to_a_module_makes_each_file_below_it_stale() {
     let declarations = header(accepted(&after, "app/Module.sharp")).unwrap().declarations_hash;
     assert_ne!(declarations, header(accepted(&before, "app/Module.sharp")).unwrap().declarations_hash);
     for name in ["app/Money.sharp", "app/Order.sharp", "app/Cash.sharp", "app/Rates.sharp", "app/Unrelated.sharp"] {
-        let module = inputs(accepted(&after, name)).into_iter().find(|input| input.path == b"app/Module.sharp");
+        let module = inputs(accepted_inputs(&after, name)).into_iter().find(|input| input.path == b"app/Module.sharp");
         assert_eq!(module.map(|input| input.declarations_hash), Some(declarations), "{name}");
     }
 }
@@ -2523,9 +2550,8 @@ fn engine_view(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<String, Com
     compiled
         .iter()
         .map(|(name, compilation)| match compilation {
-            Compilation::Accepted(bytes) => {
-                let header = header(bytes).expect("the header is valid");
-                let inputs: Vec<Input> = inputs(bytes)
+            Compilation::Accepted(made) => {
+                let inputs: Vec<Input> = inputs(&made.inputs)
                     .into_iter()
                     .map(|input| {
                         if input.declarations_hash == [0; 16] {
@@ -2535,8 +2561,10 @@ fn engine_view(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<String, Com
                         }
                     })
                     .collect();
-                let bytes = unit::restamp(bytes, header.declarations_hash, &inputs).expect("a compiled file restamps");
-                (name.clone(), Compilation::Accepted(bytes))
+                (
+                    name.clone(),
+                    Compilation::Accepted(Made { code: made.code.clone(), inputs: unit::encode_inputs(&inputs) }),
+                )
             }
             Compilation::Refused(issues) => (name.clone(), Compilation::Refused(issues.clone())),
             Compilation::Kept => (name.clone(), Compilation::Kept),
@@ -2718,7 +2746,7 @@ fn a_law_file_lists_every_source_its_law_reaches_as_inputs() {
 
     let compiled = compile(&mut service, empty_stamp);
 
-    let money = input_paths(accepted(&compiled, "app/Shared/Money.sharp"));
+    let money = input_paths(accepted_inputs(&compiled, "app/Shared/Money.sharp"));
     for input in ["app/Shared/Rounding.sharp", "app/Shared/Digits.sharp"] {
         assert!(money.iter().any(|path| path == input), "{input} is missing from {money:?}");
     }
@@ -2860,7 +2888,7 @@ fn a_module_test_module_or_listener_file_names_the_module_files_it_resolves_serv
     let compiled = compile(&mut analyzed(&database), database_stamp(&database));
     // Each module file the inputs of `name` name, and whether a file is at it, as its stamp says.
     let modules = |name: &str| -> Vec<(String, bool)> {
-        inputs(accepted(&compiled, name))
+        inputs(accepted_inputs(&compiled, name))
             .into_iter()
             .filter(|input| input.path.ends_with(b".sharp"))
             .filter(|input| input.path.starts_with(b"Module.") || input.path.windows(8).any(|w| w == b"/Module."))
@@ -2943,7 +2971,7 @@ fn an_edit_to_a_module_makes_stale_each_program_of_its_namespace_wherever_its_fi
     let mut warm = analyzed(&base);
     let (before, last, _) =
         compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
-    let link = input_paths(accepted(&before, "tests/lib/Link.sharp"));
+    let link = input_paths(accepted_inputs(&before, "tests/lib/Link.sharp"));
     assert!(link.contains(&"app/Module.sharp".to_owned()), "{link:?}");
 
     let edited = shop_project(&testing_link("singleton Runtime = QuietRuntime;"));
@@ -2961,8 +2989,9 @@ fn an_edit_to_a_module_makes_stale_each_program_of_its_namespace_wherever_its_fi
         .into_iter()
         .map(|(name, compilation)| match compilation {
             Compilation::Kept => {
-                let bytes = accepted(&before, &name).to_vec();
-                (name, Compilation::Accepted(bytes))
+                let made =
+                    Made { code: accepted(&before, &name).to_vec(), inputs: accepted_inputs(&before, &name).to_vec() };
+                (name, Compilation::Accepted(made))
             }
             compilation => (name, compilation),
         })
@@ -2992,7 +3021,7 @@ fn a_program_names_the_module_file_each_folder_of_its_namespaces_would_hold() {
 
     let compiled = compile(&mut analyzed(&database), database_stamp(&database));
 
-    let modules: Vec<(String, bool)> = inputs(accepted(&compiled, "tests/lib/Link.sharp"))
+    let modules: Vec<(String, bool)> = inputs(accepted_inputs(&compiled, "tests/lib/Link.sharp"))
         .into_iter()
         .filter(|input| input.path.ends_with(b"Module.sharp"))
         .map(|input| (String::from_utf8_lossy(&input.path).into_owned(), input.hash != [0; 16]))
@@ -3114,7 +3143,7 @@ fn outcomes(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<[
         .iter()
         .map(|(name, compilation)| {
             let outcome = match compilation {
-                Compilation::Accepted(bytes) => Ok(compiled_key(bytes)),
+                Compilation::Accepted(made) => Ok(compiled_key(&made.code)),
                 Compilation::Refused(issues) => Err(messages(issues)),
                 Compilation::Kept => panic!("{name} was kept unread"),
             };
@@ -3237,7 +3266,7 @@ fn a_read_of_a_constant_through_its_namespace_lists_the_file_that_declares_it_as
     let compiled = compile(&mut analyzed(&database), empty_stamp);
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/Shop/Report.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/Shop/Report.sharp")),
         ["app/Module.sharp", "app/Shop/Module.sharp", "app/Shop/Report.sharp", "lib/Pdf.php", "lib/version.php"]
     );
 }
@@ -3467,10 +3496,11 @@ fn a_file_reads_each_class_it_imports() {
     let after = compile(&mut analyzed(&shop_project(&files(&gained))), empty_stamp);
 
     let reader = accepted(&before, "app/Reader.sharp");
+    let reader_inputs = accepted_inputs(&before, "app/Reader.sharp");
     assert!(
-        input_paths(reader).contains(&"app/Wallets/WalletExtensions.sharp".to_string()),
+        input_paths(reader_inputs).contains(&"app/Wallets/WalletExtensions.sharp".to_string()),
         "{:?}",
-        input_paths(reader)
+        input_paths(reader_inputs)
     );
     assert_ne!(compiled_key(reader), compiled_key(accepted(&after, "app/Reader.sharp")));
 }
@@ -3560,16 +3590,20 @@ fn a_compile_after_a_class_an_extension_receiver_is_gains_or_loses_its_member_ma
     }
 }
 
-/// The bytes after the header of each accepted file's compiled file, and the messages of each refused file. A warm
-/// key can differ from a clean one while these match: incremental analysis keeps the references a method it
-/// analyzes again made before, so a warm compile reads members a clean one does not, and compiles its file again
-/// once more than it needs to.
-fn bodies(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<&[u8], Vec<String>>> {
+/// The bytes from the declarations hash of each accepted file's compiled file, then its inputs file's, and the messages
+/// of each refused file. A warm key can differ from a clean one while these match: incremental analysis keeps the
+/// references a method it analyzes again made before, so a warm compile reads members a clean one does not, and
+/// compiles its file again once more than it needs to.
+fn bodies(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<Vec<u8>, Vec<String>>> {
     compiled
         .iter()
         .map(|(name, compilation)| {
             let outcome = match compilation {
-                Compilation::Accepted(bytes) => Ok(&bytes[104..]),
+                Compilation::Accepted(made) => Ok([
+                    &made.code[std::mem::offset_of!(sharp_unit_header, declarations_hash)..],
+                    made.inputs.as_slice(),
+                ]
+                .concat()),
                 Compilation::Refused(issues) => Err(messages(issues)),
                 Compilation::Kept => panic!("{name} was kept unread"),
             };
@@ -3798,9 +3832,9 @@ fn a_default_class_name_lists_the_files_its_namespace_would_declare_it_in_as_abs
 
     let compiled = compile(&mut analyzed(&database), database_stamp(&database));
 
-    assert_eq!(input_paths(accepted(&compiled, packaged)), [packaged]);
+    assert_eq!(input_paths(accepted_inputs(&compiled, packaged)), [packaged]);
 
-    let inputs = inputs(accepted(&compiled, "app/App/Here.sharp"));
+    let inputs = inputs(accepted_inputs(&compiled, "app/App/Here.sharp"));
     assert_eq!(
         inputs.iter().map(|input| String::from_utf8_lossy(&input.path)).collect::<Vec<_>>(),
         ["app/App/Here.sharp", "app/App/Module.sharp", "app/App/Position.php", "app/App/Position.sharp"]
@@ -3839,7 +3873,7 @@ fn a_file_whose_code_reaches_an_extension_lists_the_sharp_files_of_its_folder_as
     let compiled = compile(&mut analyzed(&database), database_stamp(&database));
 
     assert_eq!(
-        input_paths(accepted(&compiled, "app/App/Report.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/App/Report.sharp")),
         [
             "app/App/*.sharp",
             "app/App/Listed.sharp",
@@ -3849,12 +3883,12 @@ fn a_file_whose_code_reaches_an_extension_lists_the_sharp_files_of_its_folder_as
         ]
     );
     assert_eq!(
-        input_paths(accepted(&compiled, "app/App/Plain.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/App/Plain.sharp")),
         ["app/App/Module.sharp", "app/App/Plain.sharp"]
     );
     assert_eq!(
-        input_paths(accepted(&compiled, "app/App/Listed.sharp")),
+        input_paths(accepted_inputs(&compiled, "app/App/Listed.sharp")),
         ["app/App/Listed.sharp", "app/App/Module.sharp"]
     );
-    assert_eq!(input_paths(accepted(&compiled, packaged)), [packaged]);
+    assert_eq!(input_paths(accepted_inputs(&compiled, packaged)), [packaged]);
 }

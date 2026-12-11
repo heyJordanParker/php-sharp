@@ -721,7 +721,7 @@ impl<'configuration> Session<'configuration> {
                 last: CompiledFiles::default(),
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
-                write: &|_, _| (),
+                write: &|_, _, _| (),
             },
             None,
             |path| stamps.stamp(path),

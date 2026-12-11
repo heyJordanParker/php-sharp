@@ -84,7 +84,8 @@ bool sharp_generation_file(sharp_native_str generation, sharp_native_str relativ
 SHARP_KINDS(SHARP_KIND_IS_ZEND_KIND)
 ZEND_STATIC_ASSERT(SHARP_T_FILE == T_FILE, "SHARP_T_FILE differs from T_FILE");
 
-ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 120, "a .sharpc header is 120 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 112, "a .sharpc header is 112 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_inputs_header) == 32, "a .sharpc.inputs header is 32 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 76, "a generation's header is 76 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_input) == 56, "a .sharpc input is 56 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_node) == 56, "a .sharpc node is 56 bytes");
@@ -440,6 +441,9 @@ typedef struct {
 	 * generation's record, and how many. */
 	const zend_string *every_file;
 	uint32_t every_file_count;
+	/* The bytes of the inputs file beside the compiled file, which sharp_check reads when the generation is not
+	 * trusted, and whose texts the path of the input that changed points into. */
+	zend_string *inputs;
 } sharp_compiled;
 
 static int64_t sharp_mtime_ns(const zend_stat_t *status)
@@ -933,8 +937,8 @@ static bool sharp_find_root(const zend_string *source, size_t *root_length)
 	return true;
 }
 
-/* The bytes of the compiled file at the source's path under its root, ending in c, or NULL when there is none. */
-static zend_string *sharp_read_compiled_at(const char *source, size_t length, size_t root_length,
+/* The bytes of the file at the source's path under its root with suffix added, or NULL when there is none. */
+static zend_string *sharp_read_beside_at(const char *source, size_t length, size_t root_length, const char *suffix,
 	sharp_generation **generation)
 {
 	zend_string *folder = sharp_compiled_folder(source, length, root_length, generation);
@@ -943,12 +947,19 @@ static zend_string *sharp_read_compiled_at(const char *source, size_t length, si
 	if (!folder) {
 		return NULL;
 	}
-	relative = zend_strpprintf(0, "%.*sc", (int) (length - root_length - 1), source + root_length + 1);
+	relative = zend_strpprintf(0, "%.*s%s", (int) (length - root_length - 1), source + root_length + 1, suffix);
 	bytes = sharp_compiled_read(folder, ZSTR_VAL(relative), ZSTR_LEN(relative));
 	zend_string_release(relative);
 	zend_string_release(folder);
 
 	return bytes;
+}
+
+/* The bytes of the compiled file at the source's path under its root, ending in c, or NULL when there is none. */
+static zend_string *sharp_read_compiled_at(const char *source, size_t length, size_t root_length,
+	sharp_generation **generation)
+{
+	return sharp_read_beside_at(source, length, root_length, "c", generation);
 }
 
 /* The bytes of the compiled file of the source, from the generation it gets, or NULL when there is none. */
@@ -1075,9 +1086,9 @@ static bool sharp_input_holds(zend_string *path, size_t root_length, uint64_t si
 /* Whether an input is as it was compiled. mago compile records an input inside the project by its path under the root,
  * and one outside it, as a file of an includes folder that is a symlink to a folder elsewhere, by its absolute path,
  * which it reads as is, so the engine does too. */
-static bool sharp_input_current(const sharp_compiled *compiled, const sharp_input *input)
+static bool sharp_input_current(const sharp_compiled *compiled, const char *texts, const sharp_input *input)
 {
-	const char *recorded = compiled->unit.texts + input->path.offset;
+	const char *recorded = texts + input->path.offset;
 	zend_string *path = IS_ABSOLUTE_PATH(recorded, input->path.len)
 		? zend_string_init(recorded, input->path.len, 0)
 		: zend_string_concat3(ZSTR_VAL(compiled->source), compiled->root_length, "/", 1, recorded, input->path.len);
@@ -1234,7 +1245,7 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < header->input_count; i++) {
 			if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
 				verdict = SHARP_GENERATION_UNLISTED;
-			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, &inputs[i])) {
+			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, compiled.unit.texts, &inputs[i])) {
 				verdict = SHARP_GENERATION_STALE;
 			}
 		}
@@ -1424,11 +1435,50 @@ static bool sharp_tree_fits(const sharp_unit_header *header, const sharp_unit *u
 	return tree;
 }
 
+/* Whether the inputs file beside the compiled file lists inputs that are as they were compiled: not compiled when the
+ * file is missing or is no inputs file this engine reads, out of date, with the path of the input that changed, when one
+ * isn't. */
+static sharp_state sharp_check_inputs(sharp_compiled *compiled)
+{
+	const sharp_inputs_header *header;
+	const sharp_input *inputs;
+	const char *texts;
+
+	if (compiled->inputs) {
+		zend_string_release(compiled->inputs);
+	}
+	compiled->inputs = sharp_read_beside_at(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source),
+		compiled->root_length, "c.inputs", NULL);
+	if (!compiled->inputs || ZSTR_LEN(compiled->inputs) < sizeof(sharp_inputs_header)) {
+		return SHARP_NOT_COMPILED;
+	}
+	header = (const sharp_inputs_header *) ZSTR_VAL(compiled->inputs);
+	if (memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) != 0
+			|| memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) != 0
+			|| sizeof(sharp_inputs_header) + sizeof(sharp_input) * (uint64_t) header->input_count
+				+ header->texts_size != ZSTR_LEN(compiled->inputs)) {
+		return SHARP_NOT_COMPILED;
+	}
+	inputs = (const sharp_input *) (ZSTR_VAL(compiled->inputs) + sizeof(sharp_inputs_header));
+	texts = (const char *) (inputs + header->input_count);
+	for (uint32_t i = 0; i < header->input_count; i++) {
+		if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
+			return SHARP_NOT_COMPILED;
+		}
+		if (!sharp_input_current(compiled, texts, &inputs[i])) {
+			compiled->changed = texts + inputs[i].path.offset;
+			compiled->changed_length = inputs[i].path.len;
+			return SHARP_OUT_OF_DATE;
+		}
+	}
+
+	return SHARP_CURRENT;
+}
+
 static sharp_state sharp_check(sharp_compiled *compiled, const char *source, size_t source_length)
 {
 	const char *bytes;
 	const sharp_unit_header *header;
-	const sharp_input *inputs;
 
 	if (!compiled->rooted || !compiled->bytes || ZSTR_LEN(compiled->bytes) < sizeof(sharp_unit_header)) {
 		return SHARP_NOT_COMPILED;
@@ -1440,15 +1490,13 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		return SHARP_OTHER_ENGINE;
 	}
 	if (sizeof(sharp_unit_header)
-			+ sizeof(sharp_input) * (uint64_t) header->input_count
 			+ sizeof(sharp_node) * (uint64_t) header->node_count
 			+ sizeof(uint32_t) * (uint64_t) header->children_count
 			+ header->texts_size != ZSTR_LEN(compiled->bytes)) {
 		return SHARP_NOT_COMPILED;
 	}
 
-	inputs = (const sharp_input *) (bytes + sizeof(sharp_unit_header));
-	compiled->unit.nodes = (const sharp_node *) (inputs + header->input_count);
+	compiled->unit.nodes = (const sharp_node *) (bytes + sizeof(sharp_unit_header));
 	compiled->unit.children = (const uint32_t *) (compiled->unit.nodes + header->node_count);
 	compiled->unit.texts = (const char *) (compiled->unit.children + header->children_count);
 	compiled->unit.root = header->root;
@@ -1474,7 +1522,7 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 
 		listed.unit.texts = (const char *) (every_file + compiled->every_file_count);
 		for (uint32_t i = 0; i < compiled->every_file_count; i++) {
-			if (!sharp_input_current(&listed, &every_file[i])) {
+			if (!sharp_input_current(&listed, listed.unit.texts, &every_file[i])) {
 				compiled->changed = listed.unit.texts + every_file[i].path.offset;
 				compiled->changed_length = every_file[i].path.len;
 				return SHARP_OUT_OF_DATE;
@@ -1491,14 +1539,11 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 			return SHARP_OUT_OF_DATE;
 		}
 	}
-	for (uint32_t i = 0; i < header->input_count; i++) {
-		if (!sharp_text_fits(header, inputs[i].path)) {
-			return SHARP_NOT_COMPILED;
-		}
-		if (!compiled->trusted && !sharp_input_current(compiled, &inputs[i])) {
-			compiled->changed = compiled->unit.texts + inputs[i].path.offset;
-			compiled->changed_length = inputs[i].path.len;
-			return SHARP_OUT_OF_DATE;
+	if (!compiled->trusted) {
+		sharp_state inputs_state = sharp_check_inputs(compiled);
+
+		if (inputs_state != SHARP_CURRENT) {
+			return inputs_state;
 		}
 	}
 	/* The revision opcache asks for reads no node, so only a compile pays for these. */
@@ -1543,6 +1588,9 @@ static void sharp_release(sharp_compiled *compiled)
 	}
 	if (compiled->library_version) {
 		zend_string_release(compiled->library_version);
+	}
+	if (compiled->inputs) {
+		zend_string_release(compiled->inputs);
 	}
 }
 

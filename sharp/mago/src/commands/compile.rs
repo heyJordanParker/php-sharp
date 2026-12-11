@@ -1368,10 +1368,13 @@ fn host_writes<'a, 'objects: 'a>(
     generation: &'a Path,
     root: &'a Path,
     sources: &'a BTreeMap<String, Found>,
-) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
-    move |file: &File, bytes: Vec<u8>| {
+) -> impl Fn(&File, Vec<u8>, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
+    move |file: &File, bytes: Vec<u8>, inputs: Vec<u8>| {
         let wrote = match in_hosts_generation(generation, &hosts.current, root, sources, file)? {
-            Some(compiled) => hosts.write(&compiled, &bytes)?,
+            Some(compiled) => {
+                hosts.write(&unit::inputs_path(&compiled), &inputs)?;
+                hosts.write(&compiled, &bytes)?
+            }
             None => false,
         };
 
@@ -2030,7 +2033,8 @@ fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdict
     output.filter(|_| is_unchanged(path, output, verdicts)).map(|(_, hash)| *hash)
 }
 
-/// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them.
+/// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them. The
+/// inputs file beside it is written too, and changes nothing here: an edit of an input rewrites that file alone.
 #[derive(Debug)]
 struct Written {
     /// The hash of the bytes, as the record keeps it.
@@ -2056,9 +2060,9 @@ fn read_errors(database: &impl DatabaseReader) -> IssueCollection {
         .collect()
 }
 
-/// Whether `path` is a compiled file's, whose inputs a generation lists.
-fn is_unit(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "sharpc")
+/// Whether `path` is a compiled file's inputs file, whose inputs a generation lists.
+fn is_inputs(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().ends_with(b".sharpc.inputs")
 }
 
 /// The generation of the `.sharp` folder a compile writes, as Git writes a commit: each file is a blob and each folder a
@@ -2142,7 +2146,7 @@ impl<'objects> Generation<'objects> {
     ///
     /// Returns the error of writing the blob.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
-        if is_unit(path) {
+        if is_inputs(path) {
             self.record_inputs(unit::inputs(bytes));
         }
         let relative = self.relative(path);
@@ -2162,19 +2166,21 @@ impl<'objects> Generation<'objects> {
         Ok(!unchanged)
     }
 
-    /// Keeps the newest generation's file at `path`, under the newest generation, in the generation, whose inputs the
-    /// compile's record gives [`Generation::record_inputs`].
+    /// Keeps the newest generation's compiled file at `path`, and the inputs file beside it, under the newest
+    /// generation, in the generation, whose inputs the compile's record gives [`Generation::record_inputs`].
     ///
     /// # Errors
     ///
-    /// Returns an error when the newest generation holds no file at `path`.
+    /// Returns an error when the newest generation holds no file at `path`, or none beside it.
     fn keep(&self, path: &Path) -> Result<(), DatabaseError> {
-        let relative = self.relative(path);
-        let Some((_, number)) = self.held.get(relative) else {
-            return Err(DatabaseError::io(IOAction::ReadFile, path, std::io::ErrorKind::NotFound.into()));
-        };
-        self.seen[*number].store(true, Ordering::Relaxed);
-        self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
+        for path in [path.to_path_buf(), unit::inputs_path(path)] {
+            let relative = self.relative(&path);
+            let Some((_, number)) = self.held.get(relative) else {
+                return Err(DatabaseError::io(IOAction::ReadFile, &path, std::io::ErrorKind::NotFound.into()));
+            };
+            self.seen[*number].store(true, Ordering::Relaxed);
+            self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
+        }
 
         Ok(())
     }
@@ -2196,9 +2202,10 @@ impl<'objects> Generation<'objects> {
         Ok(Some(EveryFile { inputs: every_file, checker: header.checker, library: header.library }))
     }
 
-    /// Whether the newest generation holds a file at `path`, under the newest generation.
+    /// Whether the newest generation holds a compiled file at `path`, and the inputs file beside it, under the newest
+    /// generation.
     fn holds(&self, path: &Path) -> bool {
-        self.held.contains_key(self.relative(path))
+        self.held.contains_key(self.relative(path)) && self.held.contains_key(self.relative(&unit::inputs_path(path)))
     }
 
     /// Keeps every file of the newest generation in the generation, whatever the compile writes or keeps, as a compile
@@ -3256,9 +3263,12 @@ fn compiled(
     // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
-    let write = |file: &File, bytes: Vec<u8>| {
+    let write = |file: &File, bytes: Vec<u8>, inputs: Vec<u8>| {
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
-            (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
+            (Some(compiled), Some(generation)) => {
+                generation.write(&unit::inputs_path(&compiled), &inputs)?;
+                generation.write(&compiled, &bytes)?
+            }
             _ => false,
         };
 

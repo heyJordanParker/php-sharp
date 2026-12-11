@@ -70,6 +70,7 @@ use mago_sharp_bridge::unit::Read;
 use mago_sharp_bridge::unit::Reads;
 use mago_sharp_bridge::unit::SOURCE_LISTING;
 use mago_sharp_bridge::unit::encode;
+use mago_sharp_bridge::unit::encode_inputs;
 use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_lean::Reach;
@@ -104,7 +105,7 @@ const MODULE_FILE: &str = "Module.sharp";
 /// engine would refuse to link.
 #[derive(Debug)]
 pub enum Compilation<Written = Vec<u8>> {
-    /// What its folder's [`Folder::write`] gave for the bytes of its `.sharpc` file.
+    /// What its folder's [`Folder::write`] gave for the bytes of its `.sharpc` file and of the inputs file beside it.
     Accepted(Written),
     /// Its error-level issues, which stop it from running.
     Refused(IssueCollection),
@@ -131,17 +132,17 @@ pub struct Folder<'folder, Written = Vec<u8>> {
     /// Whether a file's compiled file in the folder is the one the last compile wrote, as the caller knows from the
     /// file's status.
     pub intact: &'folder mut dyn FnMut(&File) -> bool,
-    /// Takes the bytes of an accepted file's compiled file the moment the compile makes them, from any of its threads,
-    /// and gives what [`Compilation::Accepted`] holds of it, a failed write included, so no file's bytes wait on
-    /// another file's.
+    /// Takes the bytes of an accepted file's compiled file and of the inputs file beside it the moment the compile makes
+    /// them, from any of its threads, and gives what [`Compilation::Accepted`] holds of them, a failed write included,
+    /// so no file's bytes wait on another file's.
     pub write: &'folder CompiledWriter<'folder, Written>,
 }
 
 /// What gives a file's compiled file in a [`Folder`], or none when no file is there, from any thread.
 pub type CompiledReader<'folder> = dyn Fn(&File) -> Result<Option<Vec<u8>>, DatabaseError> + Sync + 'folder;
 
-/// What takes the bytes of a file's compiled file in a [`Folder`], from any thread.
-pub type CompiledWriter<'folder, Written> = dyn Fn(&File, Vec<u8>) -> Written + Sync + 'folder;
+/// What takes the bytes of a file's compiled file, then the bytes of its inputs file, in a [`Folder`], from any thread.
+pub type CompiledWriter<'folder, Written> = dyn Fn(&File, Vec<u8>, Vec<u8>) -> Written + Sync + 'folder;
 
 /// What [`IncrementalAnalysisService::compile`] made of each file of one folder, and the [`CompiledFiles`] the next
 /// compile into the folder keeps files by.
@@ -1936,13 +1937,13 @@ impl IncrementalAnalysisService {
                             ))
                         })?,
                     };
-                    let Some(bytes) = unit::restamp(&bytes, declarations_hash, &inputs) else {
+                    let Some(bytes) = unit::with_declarations_hash(&bytes, declarations_hash) else {
                         unreachable!("a compiled file the compile keeps is one `unit::is_stale` read");
                     };
 
                     return Ok((
                         file,
-                        Compilation::Accepted(write(file, bytes)),
+                        Compilation::Accepted(write(file, bytes, encode_inputs(&inputs))),
                         Some(Record::Accepted(StoredFile::made(next))),
                     ));
                 }
@@ -1986,11 +1987,11 @@ impl IncrementalAnalysisService {
                 let paths = paths.unwrap_or_default();
                 let inputs = stamped(&paths);
                 let stamps = stamps_hash(declarations_hash, &inputs);
-                let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs);
+                let bytes = encode(unit, file.contents(), key, declarations_hash);
 
                 Ok((
                     file,
-                    Compilation::Accepted(write(file, bytes)),
+                    Compilation::Accepted(write(file, bytes, encode_inputs(&inputs))),
                     Some(Record::Accepted(StoredFile::made(CompiledFile {
                         stamps,
                         inputs: own_inputs(&paths),
