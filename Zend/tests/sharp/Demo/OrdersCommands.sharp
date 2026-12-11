@@ -1,0 +1,22 @@
+namespace Demo;
+
+import Sharp.IO.Console;
+import Sharp.System.Commands;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+// A program that maps one console command, as a Laravel app maps an Artisan command.
+public class OrdersCommands
+{
+    private OrderPruner orders;
+
+    public OrdersCommands(private Environment environment, private Console console)
+    {
+        this.orders = new OrderPruner(console);
+    }
+
+    public ExitCode main()
+        => new Commands(this.environment, this.console)
+            .add("orders:prune", "Deletes orders older than --days days.", this.orders.prune)
+            .run();
+}

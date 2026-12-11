@@ -1,0 +1,17 @@
+namespace Demo;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+// The handler of the `orders:prune` command.
+internal class OrderPruner
+{
+    public OrderPruner(private Console console) { }
+
+    public ExitCode prune(PruneOptions options)
+    {
+        this.console.writeLine(`days=${options.days} dryRun=${options.dryRun}`);
+
+        return ExitCode.success;
+    }
+}

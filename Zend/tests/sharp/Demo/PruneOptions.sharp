@@ -1,0 +1,7 @@
+namespace Demo;
+
+// What `Commands` reads from `orders:prune`'s options.
+internal struct PruneOptions
+{
+    public PruneOptions(public int days { get; } = 30, public bool dryRun { get; } = false) { }
+}
