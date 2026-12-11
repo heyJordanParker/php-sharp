@@ -689,9 +689,7 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
         return Vec::new();
     }
     let place = |parameter: Word| {
-        codebase
-            .get_method(class, method)
-            .and_then(|own| own.parameters.iter().position(|own| own.name.0 == parameter))
+        codebase.get_method(class, method).and_then(|own| own.parameters.iter().position(|own| own.name.0 == parameter))
     };
     codebase
         .get_class_like(class)

@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use mago_analyzer::effects::Body;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
-use mago_analyzer::effects::Body;
 use mago_hash::HashMap;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
@@ -76,7 +76,13 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
     let whole = LibraryCodex::default().encode("1.2.3", [7; 16]).unwrap();
     let config = bincode::config::standard();
     let empty_head = bincode::serde::encode_to_vec(
-        (CodebaseMetadata::default(), Vec::<(Body, u32)>::new(), Vec::<(Vec<u8>, u32)>::new(), Vec::<(Body, Vec<Body>)>::new(), 0_u64),
+        (
+            CodebaseMetadata::default(),
+            Vec::<(Body, u32)>::new(),
+            Vec::<(Vec<u8>, u32)>::new(),
+            Vec::<(Body, Vec<Body>)>::new(),
+            0u64,
+        ),
         config,
     )
     .unwrap();
@@ -86,10 +92,10 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
     let head = bincode::serde::encode_to_vec(
         (
             CodebaseMetadata::default(),
-            vec![(body, 0_u32)],
-            vec![(b"Sharp\\Part0::value".to_vec(), 1_u32)],
+            vec![(body, 0u32)],
+            vec![(b"Sharp\\Part0::value".to_vec(), 1u32)],
             Vec::<(Body, Vec<Body>)>::new(),
-            2_u64,
+            2u64,
         ),
         config,
     )
