@@ -5,18 +5,18 @@ import Lib.Entity;
 // An attribute target names the part of a declaration its list goes on, spec section 1, and an accessor carries its
 // attributes on its hook, or on the hidden method a static property's accessor runs as. An observer's go on the `set`
 // it runs inside, after the `set`'s own.
-[Entity("ledger")]
+[type: Entity("ledger")]
 public class Ledger
 {
-    [Entity("limit")]
+    [field: Entity("limit")]
     public const int LIMIT = 3;
 
-    [Entity("total")]
+    [property: Entity("total")]
     public int total {
         [Entity("read")]
         get;
-        [Entity("write")]
-        [Entity("amount")]
+        [method: Entity("write")]
+        [param: Entity("amount")]
         set;
     } = 0;
 
@@ -34,7 +34,7 @@ public class Ledger
     public static int counter {
         [Entity("counted")]
         get;
-        [Entity("next")]
+        [param: Entity("next")]
         set;
     } = 0;
 
@@ -49,7 +49,7 @@ public class Ledger
         set;
         [Entity("checked")]
         willSet => this.count();
-        [Entity("logged")]
+        [method: Entity("logged")]
         didSet => this.count();
     } = 0;
 
@@ -68,8 +68,8 @@ public class Ledger
     private static int ticks = 0;
 
     public Ledger(
-        [Entity("given")]
-        [Entity("kept")]
+        [param: Entity("given")]
+        [property: Entity("kept")]
         public int id { get; },
         public int stock {
             [Entity("stocked")]
@@ -80,8 +80,8 @@ public class Ledger
         this.code = `L${id}`;
     }
 
-    [Entity("run")]
-    public int run([Entity("times")] int times) => times;
+    [method: Entity("run")]
+    public int run([param: Entity("times")] int times) => times;
 
     private void count()
     {
