@@ -521,8 +521,11 @@ def upstream_engine():
 def archive_finished():
     """Moves each intake entry that left intake to intake-archive.md, so intake holds only the queue: on 11-24 it held
     150 entries, 89 of them finished (loop.md section 2: an entry leaves intake when every box that applies is checked). An
-    entry has left when its heading says `(left intake`, or every box it carries is checked and its heading marks no
-    entry still being worked. Only finished entries move, so the queue's order and its one entry in progress stay."""
+    entry has left when its heading says `(left intake`, or it names no issue, every box it carries is checked and its
+    heading marks no entry still being worked. An entry that names an issue leaves only once its issues close, as
+    backlog() moves it: a brief needs every box checked, so on 12-11 03:5xZ this moved #2323, #2325, #2326, #2329 and
+    #2333 out while their pull requests waited for REVIEW, and the gate checks only intake's edits, so their diff boxes and
+    Brief update rulings would have been written into the archive unchecked."""
     intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
@@ -532,7 +535,9 @@ def archive_finished():
 
     def finished(entry):
         heading, boxes = entry.split("\n", 1)[0], re.findall(r"(?m)^\s*- \[([ x])\]", entry)
-        return "(left intake" in heading or (bool(boxes) and " " not in boxes and not any(w in heading for w in working))
+        names_issue = re.search(r"(?m)^\s*- \[[ x]\] issue: [^\n]*#\d", entry)
+        return "(left intake" in heading or (not names_issue and bool(boxes) and " " not in boxes
+                                             and not any(w in heading for w in working))
 
     done = [entry for entry in entries if finished(entry)]
     if not done:

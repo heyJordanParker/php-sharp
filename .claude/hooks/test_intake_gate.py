@@ -302,9 +302,12 @@ class ResearchLimit(unittest.TestCase):
 
 
 class PostedBriefs(unittest.TestCase):
-    def refusal(self, minutes: int, dispatched: bool) -> str:
+    def refusal(self, minutes: int, dispatched: bool, queued: str = "none") -> str:
         # 12-09: about 135 lane-minutes idle between a brief's post and its dispatch (retro 23:2xZ, finding 2).
         with tempfile.TemporaryDirectory() as home:
+            state = Path(home, ".claude/orchestrate/php-sharp/state.md")
+            state.parent.mkdir(parents=True)
+            state.write_text(f"- laws: agent 8e208644 php-sharp-builder | now: #6@01:00 | next: {queued}\n")
             posted = Path(home, "brief.md")
             posted.write_text(f"{LINE}\n\n## Research brief\n")
             at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
@@ -327,6 +330,11 @@ class PostedBriefs(unittest.TestCase):
     def test_a_dispatched_brief_or_one_posted_a_minute_ago_lets_the_command_through(self):
         self.assertEqual(self.refusal(3, True), "")
         self.assertEqual(self.refusal(1, False), "")
+
+    def test_a_brief_queued_as_a_working_lanes_next_waits_for_its_report(self):
+        # The language owner, 12-11: "an agent that already got work, shouldn't be interrupted unless that specific
+        # work got changed".
+        self.assertEqual(self.refusal(3, False, "#7@01:11"), "")
 
 
 class ExperimentsSearch(unittest.TestCase):
@@ -410,6 +418,27 @@ class ReviewStatus(unittest.TestCase):
 
     def test_another_pull_request_comment_passes(self):
         self.assertEqual(self.refusal("gh pr comment 2266 --repo heyJordanParker/php-sharp --body \"Counts read.\""), "")
+
+
+class ArchiveFinished(unittest.TestCase):
+    def archived(self, entry: str) -> str:
+        """What maintain_tick.py's archive_finished moves out of an intake holding `entry`."""
+        with tempfile.TemporaryDirectory() as home:
+            intake = Path(home, ".claude/orchestrate/php-sharp/intake.md")
+            intake.parent.mkdir(parents=True)
+            intake.write_text(f"# Intake\n\n{entry}")
+            script = (f"import sys; sys.path.insert(0, {str(GATE.parent)!r}); import maintain_tick; "
+                      "maintain_tick.archive_finished()")
+            subprocess.run([sys.executable, "-c", script], check=True, timeout=60, env={**os.environ, "HOME": home})
+            archive = intake.with_name("intake-archive.md")
+            return archive.read_text() if archive.exists() else ""
+
+    def test_a_briefed_entry_stays_while_its_issue_is_open(self):
+        # 12-11 03:5xZ: #2323, #2325, #2326, #2329 and #2333 left intake once briefed, and REVIEW had no diff box to read.
+        self.assertEqual(self.archived("## Server: a brief\n- [x] issue: #2326\n- [x] design: done\n"), "")
+
+    def test_a_finished_retro_entry_leaves(self):
+        self.assertIn("## Retro", self.archived("## Retro 12-11: findings\n- [x] finding 1: fixed\n"))
 
 
 if __name__ == "__main__":

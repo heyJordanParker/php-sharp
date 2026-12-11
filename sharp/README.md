@@ -244,6 +244,8 @@ php-http serves plain HTTP on port 8080. It loads the app once, runs the front c
 
 A front controller keeps each visitor's values in `Sharp.Net.Sessions`, and signs a user in with `Sharp.Net.Authentication`: the cookies `.Sharp.Session` and `.Sharp.Auth` hold their values encrypted under `SHARP_KEYS`, so the app's runtime sets it.
 
+A route's struct, `new Routes(context).get("/users/{email}", this.create)`, reads its values from the pattern's `{name}` segments, then the URL's query, then the body's fields, a form's or an `application/json` object's, and the first source that holds a name wins. A request whose values the struct can't read gets a 400 `application/problem+json` body, RFC 9457, whose `errors` names each invalid field and its problems, before the handler runs.
+
 php-http, the queue worker and the scheduler each run as their own container of the app's image, here `app-php`:
 
 ```sh
