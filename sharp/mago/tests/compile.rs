@@ -42,6 +42,7 @@ use crate::common::compiling::counting_cache;
 use crate::common::compiling::files_under;
 use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_files;
+use crate::common::compiling::install_standard_library;
 use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
 use crate::common::compiling::library_project;
@@ -3644,6 +3645,26 @@ fn a_copied_project_s_first_edit_restores_its_analysis() {
     assert!(in_the_copy.status.success(), "{}", printed(&in_the_copy));
     let log = String::from_utf8_lossy(&in_the_copy.stderr);
     assert!(log.contains("Restored the analysis of 3 files"), "the edit in the copy analyzed from scratch: {log}");
+}
+
+/// An edit takes the declarations of the standard library from its codex, which the release wrote, so it hashes none of
+/// the library files' declarations.
+#[test]
+fn an_edit_reads_the_library_declarations_id_from_the_codex() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    install_standard_library(root);
+    compile_succeeds(root);
+    let mut edited = std::fs::read(root.join("app/Order.sharp")).unwrap();
+    edited.push(b'\n');
+    std::fs::write(root.join("app/Order.sharp"), edited).unwrap();
+
+    let edit = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
+
+    assert!(edit.status.success(), "{}", printed(&edit));
+    let log = String::from_utf8_lossy(&edit.stderr);
+    assert!(log.contains("Restored the analysis of 3 files"), "the edit analyzed from scratch: {log}");
+    assert!(!log.contains("Hashed the declarations of"), "the edit hashed the library's declarations: {log}");
 }
 
 /// The number of threads changes nothing a compile writes, so runs with their own `--threads`, as an editor's and a
