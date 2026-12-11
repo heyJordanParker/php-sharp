@@ -20273,6 +20273,83 @@ fn a_struct_parses_each_field_from_its_key_and_creates_itself_through_its_main_c
     );
 }
 
+/// Spec section 15: an event is a final class that stores and reads like a case that carries data: the engine reads it by
+/// the rows of its `#fields`, one for its parameter, and its `parse` and `#json` follow its constructor.
+#[test]
+fn an_event_lowers_with_its_fields_and_parse() {
+    let lowered = Lowered::new("namespace App;\n\npublic event Paid(int orderId);\n");
+
+    assert_eq!(
+        lowered
+            .nodes()
+            .iter()
+            .filter(|node| node.kind == sharp_kind::SHARP_AST_METHOD)
+            .map(|node| lowered.text(node.text))
+            .collect::<Vec<_>>(),
+        ["__construct", "#fields", "parse", "#json"]
+    );
+    assert_eq!(
+        [lowered.declared("#fields"), lowered.declared("parse")].join("\n"),
+        indoc! {r##"
+            METHOD [17] "#fields" @3-3
+              PARAM_LIST
+              null
+              STMT_LIST
+                RETURN
+                  ARRAY [3]
+                    ARRAY_ELEM
+                      ARRAY [3]
+                        ARRAY_ELEM
+                          ZVAL "orderId"
+                          null
+                        ARRAY_ELEM
+                          ZVAL "orderId"
+                          null
+                        ARRAY_ELEM
+                          ZVAL "int"
+                          null
+                        ARRAY_ELEM
+                          ZVAL true
+                          null
+                        ARRAY_ELEM
+                          ZVAL false
+                          null
+                        ARRAY_ELEM
+                          ZVAL "App\\Paid"
+                          null
+                      null
+              null
+              null
+
+            METHOD [17] "parse" @3-3
+              PARAM_LIST
+                PARAM
+                  TYPE_UNION
+                    TYPE [7]
+                    ZVAL [1] "object"
+                  ZVAL "value"
+                  null
+                  null
+                  null
+                  null
+              null
+              STMT_LIST
+                RETURN
+                  CALL
+                    ZVAL "Sharp\\Internal\\parseAs"
+                    ARG_LIST
+                      ZVAL "App\\Paid"
+                      VAR
+                        ZVAL "value"
+                      ZVAL false
+              SHARP_TYPE_ARGS
+                ZVAL "Sharp\\Result"
+                ZVAL "Function<Sharp.Result<App.Paid, Sharp.ParseError>(Map<string, Any?>|Object)>"
+              null
+        "##}
+    );
+}
+
 /// Spec section 10: no input holds a function, so a struct with a function field, also in a list or a tuple, lowers
 /// with no `parse`, which the checker refuses where it is called. A struct with a pure enum field keeps it, as the enum
 /// has a type text, and the checker refuses that call too.

@@ -3443,6 +3443,17 @@ const tagged = new OrderTagged(1, ["vip", "new", "vip"]);
 tagged.tags.count();                 // 2: the literal became a Set, which holds "vip" once
 ```
 
+**An event is stored and read back as a class is.** `typeof(OrderPaid).encode(paid)` gives its stored form, with a key for each parameter, and `typeof(OrderPaid).parse(value)` builds the event from it again, or gives an `Err` that names each key the value lacks (section 10):
+
+<!-- example event-stored-form: statements
+public event OrderPaid(int orderId);
+-->
+```csharp
+const stored = typeof(OrderPaid).encode(new OrderPaid(7));
+const back = typeof(OrderPaid).parse(stored);        // Ok: an OrderPaid with orderId 7
+const missing = typeof(OrderPaid).parse([:]);        // Err: orderId is missing
+```
+
 **No type nests.** Every type, events and interfaces included, is declared at file level in its own file (section 27). An interface that several events share, such as `OrderEvent`, is declared the same way. An event lives in the namespace of the code it describes:
 
 <!-- example standalone-event -->
