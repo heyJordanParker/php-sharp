@@ -388,6 +388,35 @@ class OwnNumbers(unittest.TestCase):
                 self.assertNotIn("9.9", gate["REFUSALS"][-1])
 
 
+class PrescribedCalls(unittest.TestCase):
+    def gate(self, command: str) -> dict:
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        now = f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%S.000}Z"
+        gate["session_results"] = lambda event: [{"at": now, "name": "Bash", "input": {"command": command}}]
+        return gate
+
+    def refused(self, gate: dict, check: str, text: str) -> bool:
+        try:
+            gate[check]({}, "1", text)
+            return False
+        except gate["Refused"]:
+            return True
+
+    def test_an_update_that_calls_a_member_no_command_read_or_compiled_is_refused(self):
+        # 12-11: #2362's Brief update 2 told the worker to decode with `Class<T>.parse`, which read no event, and no
+        # command read or compiled it (retro 14:52Z, finding 2); #2337's brief named a `Declaration` field no search
+        # printed (retro 11:06Z, finding 3).
+        update = f"{LINE}\n\nBrief update: decode with `Class<T>.parse(value)` and keep its `Declaration`."
+        unread = self.gate("gh issue view 2362")
+        self.assertTrue(self.refused(unread, "require_searched_symbols", update))
+        self.assertTrue(self.refused(unread, "require_compiled_programs", update))
+        read = self.gate("trace grep --revision origin/master -n 'parse|Declaration' sharp; mago --threads 4 compile")
+        self.assertFalse(self.refused(read, "require_searched_symbols", update))
+        self.assertFalse(self.refused(read, "require_compiled_programs", update))
+
+
 class Dispatches(unittest.TestCase):
     def context(self, skill: str, args: str) -> str:
         event = {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": skill, "args": args},
