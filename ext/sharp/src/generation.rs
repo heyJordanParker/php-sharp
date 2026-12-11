@@ -127,9 +127,11 @@ pub fn generation_has_files<'a>(
     relatives: impl IntoIterator<Item = &'a Path>,
 ) -> io::Result<bool> {
     Ok(files(generation)?.is_some_and(|files| {
-        relatives
-            .into_iter()
-            .all(|relative| files.blobs.contains_key(relative.as_os_str().as_encoded_bytes()))
+        relatives.into_iter().all(|relative| {
+            files
+                .blobs
+                .contains_key(relative.as_os_str().as_encoded_bytes())
+        })
     }))
 }
 
