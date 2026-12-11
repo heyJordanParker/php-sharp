@@ -191,6 +191,7 @@ impl<'config> DatabaseWatcher<'config> {
         }
 
         let glob_excludes = glob_builder.build()?;
+        let skipped = ExcludedFolders::from_configuration(config)?;
 
         let path_excludes: HashSet<PathBuf> = all_exclusions
             .iter()
@@ -266,6 +267,7 @@ impl<'config> DatabaseWatcher<'config> {
                         &workspace,
                         &glob_excludes,
                         &path_excludes,
+                        &skipped,
                         &extensions,
                         &explicit_watch_paths,
                     )
@@ -383,6 +385,7 @@ impl<'config> DatabaseWatcher<'config> {
         workspace: &Path,
         glob_excludes: &GlobSet,
         path_excludes: &HashSet<PathBuf>,
+        skipped: &ExcludedFolders,
         extensions: &HashSet<Vec<u8>>,
         explicit_watch_paths: &[PathBuf],
     ) -> Option<Report> {
@@ -435,6 +438,17 @@ impl<'config> DatabaseWatcher<'config> {
                 }
 
                 if should_skip {
+                    continue;
+                }
+
+                // Check if the file is in another checkout below the workspace, as the loader leaves it out
+                if path
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|ancestor| ancestor.starts_with(workspace) && *ancestor != workspace)
+                    .any(|ancestor| skipped.is_nested_checkout(ancestor))
+                {
+                    tracing::debug!("Skipping path in a nested checkout: {}", path.display());
                     continue;
                 }
             }
@@ -1319,6 +1333,7 @@ mod tests {
     use notify::event::Flag;
 
     use super::*;
+    use crate::GlobSettings;
     use crate::clock::FakeClock;
     use crate::clock::WATCH_DEADLINE;
     use crate::clock::poll_until;
@@ -1738,6 +1753,16 @@ mod tests {
         let (changes, received) = mpsc::channel();
         let workspace = root.to_path_buf();
         let extensions: HashSet<Vec<u8>> = std::iter::once(b"php".to_vec()).collect();
+        let skipped = ExcludedFolders::from_configuration(&DatabaseConfiguration {
+            workspace: Cow::Owned(root.to_path_buf()),
+            paths: vec![],
+            includes: vec![],
+            patches: vec![],
+            excludes: vec![],
+            extensions: vec![],
+            glob: GlobSettings::default(),
+        })
+        .expect("the exclusions of an empty configuration build");
         let handler = move |result: notify::Result<Event>| {
             if let Ok(event) = result
                 && let Some(Report::Changed(changed)) = DatabaseWatcher::handle_event(
@@ -1745,6 +1770,7 @@ mod tests {
                     &workspace,
                     &GlobSet::empty(),
                     &HashSet::new(),
+                    &skipped,
                     &extensions,
                     &[],
                 )
