@@ -8026,6 +8026,8 @@ public class Cart
 }
 ```
 
+A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user and the end of the sign-in, 14 days on, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended, and it signs the visitor in again once fewer than 7 days are left. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
+
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 
 | The program | Exits with |
@@ -9216,6 +9218,21 @@ public struct OrderRoute
 {
     public OrderRoute(public int id { get; }) { }
 }
+```
+
+A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
+
+<!-- example cors-filter: members in Front
+import Sharp.Net.Cors;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Time.Duration;
+public Front() { }
+-->
+```csharp
+public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
 ```
 
 <!-- example function-effects: statements in Carts<T>

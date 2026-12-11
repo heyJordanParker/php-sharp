@@ -117,12 +117,11 @@ impl Server {
         self
     }
 
-    /// Leave the extension host issues of `package_files` out of each analysis: the packages' `.sharp` files a compile
-    /// checks as files of the workspace, which a host reports on no more than on any other file outside the
-    /// configuration's `paths`.
+    /// Keep the extension hosts from analyzing or reporting on `included_files`: the `.sharp` files under `includes` a
+    /// compile checks as files of the workspace, which a host skips as it skips a `.php` include.
     #[must_use]
-    pub fn with_package_files(mut self, package_files: impl IntoIterator<Item = FileId>) -> Self {
-        self.service = self.service.with_package_files(package_files);
+    pub fn with_included_files(mut self, included_files: impl IntoIterator<Item = FileId>) -> Self {
+        self.service = self.service.with_included_files(included_files);
         self
     }
 

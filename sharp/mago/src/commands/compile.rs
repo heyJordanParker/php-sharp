@@ -1794,16 +1794,24 @@ fn write_hosts_reach(
     generation_of_hosts.keep_all();
     let every_file = generation_of_hosts.keep_inputs()?;
     let generation = stamps.generation();
-    let (compiled, write) = (
+    let (compiled, mut intact, write) = (
         host_compiled(&generation_of_hosts, &generation, root, sources),
+        host_holds(&generation_of_hosts, &generation, root, sources),
         host_writes(&generation_of_hosts, &generation, root, sources),
+    );
+    // What the folder's last compile kept of each file, so a file whose key it holds keeps its compiled file and only a
+    // changed or new file is lowered again.
+    let last = CompiledFiles::decode(
+        held_compiled_files(folder).as_deref().unwrap_or_default(),
+        BUILD_ID,
+        configuration_hash(configuration),
     );
     // A file whose errors the lowering does not survive is refused, whatever panic message its lowering printed, and the
     // compile of the whole project reports it.
     let printing = std::panic::take_hook();
     std::panic::set_hook(Box::new(|panic| tracing::debug!("{panic}")));
     let compilations = server.compile(
-        Folder { last: CompiledFiles::default(), compiled: &compiled, intact: &mut |_: &File| false, write: &write },
+        Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
         None,
         |path| stamps.stamp(path),
         |_, _, _| Ok(Default::default()),
@@ -1811,12 +1819,18 @@ fn write_hosts_reach(
         |_| IssueCollection::default(),
     );
     std::panic::set_hook(printing);
-    drop((compiled, write));
+    drop((compiled, intact, write));
     let ((compilations, compiled_files), _) = compilations?;
     let mut refused = IssueCollection::default();
+    #[cfg(test)]
+    let mut lowered = BTreeSet::new();
     for (file_id, compilation) in compilations {
         match compilation {
             Compilation::Accepted(written) => {
+                #[cfg(test)]
+                if let Ok(file) = held.get_ref(&file_id) {
+                    lowered.insert(String::from_utf8_lossy(&file.name).into_owned());
+                }
                 if written?.wrote {
                     reach.written.push(file_id);
                 }
@@ -1825,6 +1839,8 @@ fn write_hosts_reach(
             Compilation::Kept => {}
         }
     }
+    #[cfg(test)]
+    HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), lowered));
     generation_of_hosts.record_inputs(compiled_files.inputs());
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
@@ -1894,16 +1910,6 @@ fn with_packages(mut database: Database<'static>) -> (Database<'static>, HashSet
     }
 
     (database, included)
-}
-
-/// Each file of `included`, the `.sharp` files [`with_packages`] copied into `database`, that is a Composer package's,
-/// whose extension host issues an analysis leaves out.
-fn package_files(database: &Database<'_>, included: &HashSet<FileId>) -> Vec<FileId> {
-    database
-        .files()
-        .filter(|file| included.contains(&file.id) && package_of(&file.name).is_some())
-        .map(|file| file.id)
-        .collect()
 }
 
 /// A copy of `file` as a file of `file_type` that holds `contents`, as a package's `.sharp` file is copied into a file
@@ -2101,6 +2107,11 @@ static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 /// Each file whose bytes a check read to hash, as the tests of what a run reads count.
 #[cfg(test)]
 static HASHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The root of each compile [`write_hosts_reach`] ran and the names of the files it lowered, which the tests of what an
+/// edit lowers compare.
+#[cfg(test)]
+static HOSTS_LOWERED: Mutex<Vec<(PathBuf, BTreeSet<String>)>> = Mutex::new(Vec::new());
 
 /// The root of each walk of [`hosts_reach`] and the names of the files it reached, which the tests of what the
 /// hosts load compare.
@@ -2592,12 +2603,11 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
     let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
     let (database, included) = with_packages(database.into_static());
-    let package_files = package_files(&database, &included);
     let codex = library_codex(&configuration.source.workspace, &database).map_err(OrchestratorError::General)?;
 
     Ok(Server::new(database, decode_prelude, server_settings(orchestrator))
         .with_library(codex)
-        .with_package_files(package_files))
+        .with_included_files(included))
 }
 
 /// The [`project_server`] with the analysis the last compile of the project left restored while every input of that
@@ -3155,17 +3165,16 @@ fn compiled(
         library_sources(&root, &root, &library)
     });
     let checker = if releases_library { unit::release_checker(VERSION) } else { BUILD_ID };
-    let package_files = package_files(&database, &included);
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
     let server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator))
         .with_library(codex.clone())
         .keeping_lowering_inputs()
-        .with_package_files(package_files);
+        .with_included_files(included.clone());
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
     // analysis's scan of each when it analyzes from scratch.
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
-    // A run that reports this analysis reports in every file but the packages' `.sharp` files, as its own analysis of
+    // A run that reports this analysis reports in every file but the `.sharp` files under `includes`, as its own analysis of
     // the files it loads would. A compile alone needs the node-analysis hooks only in the files it lowers.
     let mut server = if reports {
         server.scoped_to(move |file: &File| !included.contains(&file.id))
@@ -5314,6 +5323,36 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert_eq!(checked("app/Paced.sharp"), vec![(hosts.clone(), true)], "an edit of a file no host reaches");
         assert_eq!(checked("app/Order.sharp"), vec![(hosts.clone(), false)], "an edit of the file the host reaches");
+    }
+
+    /// A fresh `mago analyze` after an edit of one file lowers that file alone into the hosts' folder, and keeps the
+    /// compiled file of each other file the hosts reach. Both `App\Order` and `App\Paced` are named by the host, which
+    /// Composer loads from `app/`.
+    #[test]
+    fn a_fresh_analyze_after_a_one_file_edit_lowers_only_that_file() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(
+            &root,
+            "tools/host.php",
+            &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\\App\\Paced::class;\n\n(new Worker"),
+        );
+        let lowered = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+            let mut compiles = HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner);
+            let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
+            compiles.retain(|(compiled, _)| *compiled != root);
+
+            names
+        };
+
+        let cold = lowered().expect("the first compile lowers what the hosts reach");
+        append_newline(&root, "app/Order.sharp");
+        let edit = lowered();
+
+        assert!(cold.contains("app/Order.sharp") && cold.contains("app/Paced.sharp"), "{cold:?}");
+        assert_eq!(edit, Some(BTreeSet::from(["app/Order.sharp".to_owned()])), "the edit lowers the edited file alone");
     }
 
     /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to

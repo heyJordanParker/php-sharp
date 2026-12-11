@@ -333,7 +333,7 @@
 2	sharp/mago/tests/main.rs::compile::an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is
 2	sharp/mago/tests/main.rs::compile::compile_refuses_a_class_beside_a_folder_of_its_name_with_or_without_a_law
 2	sharp/mago/tests/main.rs::compile::compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import
-2	sharp/mago/tests/main.rs::compile::compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor
+2	sharp/mago/tests/main.rs::compile::compile_reports_no_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor
 2	sharp/mago/tests/main.rs::compile::compile_runs_again_after_another_build_of_the_checker_compiled
 2	sharp/mago/tests/main.rs::compile::compile_warns_again_until_the_cause_of_its_warning_is_gone
 2	sharp/mago/tests/main.rs::compile::compiles_of_one_tree_write_the_same_record_on_any_number_of_threads
