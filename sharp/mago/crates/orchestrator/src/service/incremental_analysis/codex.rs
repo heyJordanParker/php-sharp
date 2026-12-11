@@ -9,11 +9,13 @@ use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::LibrarySummaries;
 use mago_analyzer::effects::overridden_bodies;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::signature::FileSignature;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_objects::ObjectId;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::LibraryForms;
+use mago_sharp_bridge::unit;
 use mago_sharp_lean::Translation;
 use mago_word::Word;
 
@@ -53,6 +55,9 @@ pub struct LibraryCodex {
     /// The ID of the blob of the effect summaries, which every edit's effects name starts from, so no edit encodes and
     /// hashes the whole library's summaries again.
     pub(crate) summaries: ObjectId,
+    /// The ID of the blob of the declarations of each library file, in file order, which every edit's declarations name
+    /// starts from, so no edit hashes a library file's declarations again.
+    pub(crate) declarations: ObjectId,
     /// The encoded effect summaries and inline forms, each at the offset its table names.
     entries: Vec<u8>,
     summary_table: Vec<(Body, u32)>,
@@ -117,9 +122,12 @@ impl LibraryCodex {
             }
         }
 
+        let declarations = declarations_blob(&metadata);
+
         Self::assembled(
             metadata,
             ObjectId::of_blob(&summaries_blob(&effect_summaries)),
+            declarations,
             entries,
             (summary_table, form_table, overriders),
             Vec::new(),
@@ -131,6 +139,7 @@ impl LibraryCodex {
     fn assembled(
         metadata: CodebaseMetadata,
         summaries: ObjectId,
+        declarations: ObjectId,
         entries: Vec<u8>,
         (summary_table, form_table, overriders): Tables,
         stored: Vec<u8>,
@@ -139,6 +148,7 @@ impl LibraryCodex {
         Self {
             metadata,
             summaries,
+            declarations,
             summary_index: summary_table.iter().enumerate().map(|(slot, (body, _))| (*body, slot)).collect(),
             summary_cells: summary_table.iter().map(|_| OnceLock::new()).collect(),
             form_index: form_table.iter().enumerate().map(|(slot, (name, _))| (name.clone(), slot)).collect(),
@@ -233,6 +243,7 @@ impl LibraryCodex {
         bytes.push(b'\n');
         bytes.extend(sources);
         bytes.extend(self.summaries.as_bytes());
+        bytes.extend(self.declarations.as_bytes());
         let encoded = |error| OrchestratorError::General(format!("The library's codex does not encode: {error}."));
         bytes.extend(
             bincode::serde::encode_to_vec(
@@ -269,6 +280,7 @@ impl LibraryCodex {
         }
         let (sources, rest) = rest.split_first_chunk::<16>().ok_or(CodexError::Unreadable)?;
         let (summaries, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
+        let (declarations, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
         let ((metadata, summary_table, form_table, overriders, entries_size), read) =
             bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard())
@@ -285,6 +297,7 @@ impl LibraryCodex {
             Self::assembled(
                 metadata,
                 ObjectId::from_bytes(*summaries),
+                ObjectId::from_bytes(*declarations),
                 entries.to_vec(),
                 (summary_table, form_table, overriders),
                 stored.to_vec(),
@@ -313,6 +326,21 @@ impl LibraryForms for LibraryCodex {
     fn forms(&self) -> Vec<(&[u8], &InlineForm)> {
         self.form_table.iter().enumerate().map(|(slot, (name, _))| (name.as_slice(), self.form_at(slot))).collect()
     }
+}
+
+/// The ID of the blob of the declarations of each file `metadata` holds, in file order.
+#[allow(clippy::little_endian_bytes)]
+fn declarations_blob(metadata: &CodebaseMetadata) -> ObjectId {
+    let mut signatures: Vec<(&FileId, &FileSignature)> = metadata.file_signatures.iter().collect();
+    signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
+    tracing::debug!("Hashed the declarations of {} library files.", signatures.len());
+    let mut bytes = Vec::with_capacity(signatures.len() * 24);
+    for (file_id, signature) in signatures {
+        bytes.extend(file_id.as_u64().to_le_bytes());
+        bytes.extend(unit::declarations_hash(signature));
+    }
+
+    ObjectId::of_blob(&bytes)
 }
 
 /// Appends `value`, encoded, to `entries`, and gives the offset it starts at.
