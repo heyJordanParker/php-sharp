@@ -323,8 +323,11 @@ def session_results(event: dict, last: int = 600) -> list:
 def require_briefs_dispatched(event: dict) -> None:
     """Refuses a shell command while a brief this session posted over 2 minutes ago waits for its `/implement`: on 12-09
     about 135 lane-minutes went idle between a brief's post and its dispatch, the longest while the language owner's
-    messages held the turn (retro 23:2xZ, finding 2)."""
+    messages held the turn (retro 23:2xZ, finding 2). A brief state.md queues as a lane's `next:` waits there, since a
+    working lane gets its next batch only when it reports the last finished or blocked: the language owner, 12-11, "an
+    agent that already got work, shouldn't be interrupted unless that specific work got changed"."""
     results = session_results(event)
+    queued = " ".join(re.findall(r"\bnext: ([^|\n]*)", STATE.read_text())) if STATE.is_file() else ""
     now = datetime.datetime.now(datetime.timezone.utc)
     for at, result in enumerate(results):
         posted = re.search(r"\bgh issue comment (\d+)\b.*--body-file (\S+)", (result.get("input") or {}).get("command", ""))
@@ -341,7 +344,7 @@ def require_briefs_dispatched(event: dict) -> None:
             continue
         sent = "\n".join((later.get("input") or {}).get("message", "") for later in results[at + 1:]
                          if later.get("name") == "SendMessage")
-        if f"#{posted.group(1)}@" not in sent:
+        if f"#{posted.group(1)}@" not in sent and f"#{posted.group(1)}@" not in queued:
             deny(f"#{posted.group(1)}'s brief was posted {age / 60:.0f} min ago and no `/implement #{posted.group(1)}@<HH:MM>` "
                  "has gone to its lane. Send that dispatch now (loop.md section 6).")
 

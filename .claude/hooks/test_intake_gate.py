@@ -302,9 +302,12 @@ class ResearchLimit(unittest.TestCase):
 
 
 class PostedBriefs(unittest.TestCase):
-    def refusal(self, minutes: int, dispatched: bool) -> str:
+    def refusal(self, minutes: int, dispatched: bool, queued: str = "none") -> str:
         # 12-09: about 135 lane-minutes idle between a brief's post and its dispatch (retro 23:2xZ, finding 2).
         with tempfile.TemporaryDirectory() as home:
+            state = Path(home, ".claude/orchestrate/php-sharp/state.md")
+            state.parent.mkdir(parents=True)
+            state.write_text(f"- laws: agent 8e208644 php-sharp-builder | now: #6@01:00 | next: {queued}\n")
             posted = Path(home, "brief.md")
             posted.write_text(f"{LINE}\n\n## Research brief\n")
             at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
@@ -327,6 +330,11 @@ class PostedBriefs(unittest.TestCase):
     def test_a_dispatched_brief_or_one_posted_a_minute_ago_lets_the_command_through(self):
         self.assertEqual(self.refusal(3, True), "")
         self.assertEqual(self.refusal(1, False), "")
+
+    def test_a_brief_queued_as_a_working_lanes_next_waits_for_its_report(self):
+        # The language owner, 12-11: "an agent that already got work, shouldn't be interrupted unless that specific
+        # work got changed".
+        self.assertEqual(self.refusal(3, False, "#7@01:11"), "")
 
 
 class ExperimentsSearch(unittest.TestCase):
