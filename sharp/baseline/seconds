@@ -330,7 +330,7 @@
 2	sharp/mago/tests/main.rs::compile::a_watch_keeps_a_worker_that_never_loaded_the_edited_class
 2	sharp/mago/tests/main.rs::compile::a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes
 2	sharp/mago/tests/main.rs::compile::a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_watching
-2	sharp/mago/tests/main.rs::compile::an_edit_to_a_module_writes_again_each_program_of_its_namespace_wherever_its_file_is
+2	sharp/mago/tests/main.rs::compile::an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is
 2	sharp/mago/tests/main.rs::compile::compile_refuses_a_class_beside_a_folder_of_its_name_with_or_without_a_law
 2	sharp/mago/tests/main.rs::compile::compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import
 2	sharp/mago/tests/main.rs::compile::compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor
