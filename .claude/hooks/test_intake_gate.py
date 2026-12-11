@@ -420,5 +420,26 @@ class ReviewStatus(unittest.TestCase):
         self.assertEqual(self.refusal("gh pr comment 2266 --repo heyJordanParker/php-sharp --body \"Counts read.\""), "")
 
 
+class ArchiveFinished(unittest.TestCase):
+    def archived(self, entry: str) -> str:
+        """What maintain_tick.py's archive_finished moves out of an intake holding `entry`."""
+        with tempfile.TemporaryDirectory() as home:
+            intake = Path(home, ".claude/orchestrate/php-sharp/intake.md")
+            intake.parent.mkdir(parents=True)
+            intake.write_text(f"# Intake\n\n{entry}")
+            script = (f"import sys; sys.path.insert(0, {str(GATE.parent)!r}); import maintain_tick; "
+                      "maintain_tick.archive_finished()")
+            subprocess.run([sys.executable, "-c", script], check=True, timeout=60, env={**os.environ, "HOME": home})
+            archive = intake.with_name("intake-archive.md")
+            return archive.read_text() if archive.exists() else ""
+
+    def test_a_briefed_entry_stays_while_its_issue_is_open(self):
+        # 12-11 03:5xZ: #2323, #2325, #2326, #2329 and #2333 left intake once briefed, and REVIEW had no diff box to read.
+        self.assertEqual(self.archived("## Server: a brief\n- [x] issue: #2326\n- [x] design: done\n"), "")
+
+    def test_a_finished_retro_entry_leaves(self):
+        self.assertIn("## Retro", self.archived("## Retro 12-11: findings\n- [x] finding 1: fixed\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
