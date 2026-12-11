@@ -4955,16 +4955,13 @@ impl IncrementalAnalysisService {
             codebase.safe_symbols.clear();
             codebase.safe_symbol_members.clear();
         }
-        // The effects solve reads the body of every PHP# file `mago compile` checks, the `.sharp` files under `includes`
-        // among them, so a call into one has the effects of what it runs, spec section 29. Such a file is only
+        // The effects solve reads the body of every PHP# file `mago compile` checks, a package's `.sharp` files among
+        // them, so a call into a package has the effects of what it runs, spec section 29. Such a file is only
         // summarized: its issues, its uses and the hooks' view of it stay out of the project's analysis.
         let summarized_files: HashSet<FileId> = self
             .database
             .files()
-            .filter(|file| {
-                (file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
-                    || self.included_files.contains(&file.id)
-            })
+            .filter(|file| file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
             .map(|file| file.id)
             .collect();
         let host_files: Vec<_> = self
@@ -5041,7 +5038,8 @@ impl IncrementalAnalysisService {
                 let semantics_checker = SemanticsChecker::new(settings.version);
                 let mut analyzer =
                     Analyzer::new(arena, &source_file, &resolved_names, codebase, plugin_registry, settings.clone());
-                if let Some(requirements) = node_analysis_requirements.as_ref() {
+                let hosted = !self.included_files.contains(&file_id);
+                if hosted && let Some(requirements) = node_analysis_requirements.as_ref() {
                     analyzer = analyzer.with_node_analysis_requirements(requirements);
                 }
                 if let Some(session) = external_session.as_deref() {
@@ -5094,7 +5092,7 @@ impl IncrementalAnalysisService {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let snapshot_start = (trace_enabled && (after_file || after_analysis)).then(Instant::now);
-                let snapshot = if after_file || after_analysis {
+                let snapshot = if hosted && (after_file || after_analysis) {
                     Some(Arc::new(
                         FileAnalysisSnapshot::new(
                             &source_file,
