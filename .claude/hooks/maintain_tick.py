@@ -877,11 +877,7 @@ def main():
         event = json.load(sys.stdin)
         with open(STATE, encoding="utf-8") as fh:
             maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
-        # A turn this hook already held ends on its next stop, as Claude Code's docs ask of a Stop hook through
-        # `stop_hook_active`: on 12-11 the same unchanged list held the turn about 50 times while every item waited on one
-        # pull request's CI, and each reply filled the context with nothing.
-        if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)) \
-                or event.get("stop_hook_active"):
+        if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
             return 0
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
