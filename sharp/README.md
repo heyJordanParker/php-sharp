@@ -242,6 +242,8 @@ memory_limit = 256M
 
 php-http serves plain HTTP on port 8080. It loads the app once, runs the front controller's `main()` for each request, and serves a file beside the front controller whose type it knows as itself. php-http serves HTTPS from `[server.certificate]`, and HTTP/2 to each client that offers it over TLS; HTTP/3 and compression come from a proxy or a load balancer in front of it.
 
+A route's struct, `new Routes(context).get("/users/{email}", this.create)`, reads its values from the pattern's `{name}` segments, then the URL's query, then the body's fields, a form's or an `application/json` object's, and the first source that holds a name wins. A request whose values the struct can't read, or whose constructor refuses one with a `ValueError`, gets a 400 `application/problem+json` body, RFC 9457, whose `errors` names each invalid field and its problems, before the handler runs.
+
 php-http, the queue worker and the scheduler each run as their own container of the app's image, here `app-php`:
 
 ```sh
