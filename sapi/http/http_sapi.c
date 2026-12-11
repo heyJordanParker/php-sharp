@@ -13,6 +13,7 @@
 #include <php_main.h>
 #include <php_output.h>
 #include <php_variables.h>
+#include <rfc1867.h>
 #include <pthread.h>
 #include <sapi/embed/php_embed.h>
 #include <signal.h>
@@ -76,7 +77,7 @@ static __thread zend_string *front_class;
  * request looks a class up: the front class and its main, and the Sharp.Net types of the request's HttpContext. Each is
  * NULL in a worker whose start failed. */
 static __thread struct {
-  zend_class_entry *front, *method, *request, *writer, *context;
+  zend_class_entry *front, *method, *request, *writer, *context, *form_file;
   zend_function *main;
 } kept;
 
@@ -625,8 +626,8 @@ static void worker_request_shutdown(void) {
 }
 
 /* The server's INI defaults, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override:
- * expose_php off; post_max_size 0, no limit, since the server answers a body past its own limit with 413 before the
- * app runs, so that limit is the one a body meets; each error report logged, with no error_log, to stderr through
+ * expose_php off; post_max_size and upload_max_filesize 0, no limit, since the server answers a body past its own limit
+ * with 413 before the app runs, so that limit is the one a body and an uploaded file meet; each error report logged, with no error_log, to stderr through
  * the embed SAPI's log_message, and never displayed in a response; and opcache.revalidate_freq 0, so a worker's PHP
  * request that starts on a new build checks each script's revision as it loads it, once per PHP request. */
 static void http_ini_defaults(HashTable *configuration_hash) {
@@ -635,6 +636,8 @@ static void http_ini_defaults(HashTable *configuration_hash) {
   zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
   ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
   zend_hash_str_update(configuration_hash, "post_max_size", sizeof("post_max_size") - 1, &value);
+  ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
+  zend_hash_str_update(configuration_hash, "upload_max_filesize", sizeof("upload_max_filesize") - 1, &value);
   ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
   zend_hash_str_update(configuration_hash, "display_errors", sizeof("display_errors") - 1, &value);
   ZVAL_NEW_STR(&value, zend_string_init("1", 1, 1));
@@ -647,6 +650,113 @@ static void http_ini_defaults(HashTable *configuration_hash) {
  * or the constructor throws. */
 static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments) {
   return ce != NULL && object_init_with_constructor(object, ce, count, arguments, NULL) == SUCCESS;
+}
+
+/* The refusal of an upload that PHP's form reader failed: 500 for a failure of the server's temporary folder, which no
+ * request caused, and 400 for any other. */
+#define UPLOAD_REFUSED_BY_SERVER 500
+#define UPLOAD_REFUSED_BY_REQUEST 400
+
+/* The refusal of the request's last request_of, 0 when its uploads read. */
+static __thread int upload_refusal;
+
+/* Appends to `list` the Sharp.Net.FormFile of each uploaded file `name`, `type`, `tmp_name`, `error` and `size` hold,
+ * which are the values of one $_FILES entry of `field`, or the arrays of them that a `field[]` input gives, walked
+ * together. An entry with no file chosen, error PHP_UPLOAD_ERROR_D, gives none, and a failed one sets `refusal`. */
+static void uploaded_files(zval *list, zend_string *field, zval *name, zval *type, zval *tmp_name, zval *error, zval *size,
+                           int *refusal) {
+  if (Z_TYPE_P(name) == IS_ARRAY) {
+    zval *others[4] = {type, tmp_name, error, size};
+    zend_string *key;
+    zend_ulong index;
+    zval *child;
+    ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(name), index, key, child) {
+      zval *parts[4];
+      bool found = true;
+      for (size_t i = 0; i < 4; i++) {
+        parts[i] = Z_TYPE_P(others[i]) != IS_ARRAY ? NULL
+                   : key != NULL                   ? zend_hash_find(Z_ARRVAL_P(others[i]), key)
+                                                   : zend_hash_index_find(Z_ARRVAL_P(others[i]), index);
+        found = found && parts[i] != NULL;
+      }
+      if (found) {
+        uploaded_files(list, field, child, parts[0], parts[1], parts[2], parts[3], refusal);
+      }
+    }
+    ZEND_HASH_FOREACH_END();
+    return;
+  }
+  if (Z_TYPE_P(error) != IS_LONG) {
+    return;
+  }
+  zend_long code = Z_LVAL_P(error);
+  if (code == PHP_UPLOAD_ERROR_D) {
+    return;
+  }
+  if (code == PHP_UPLOAD_ERROR_E || code == PHP_UPLOAD_ERROR_F) {
+    *refusal = UPLOAD_REFUSED_BY_SERVER;
+    return;
+  }
+  if (code != PHP_UPLOAD_ERROR_OK) {
+    if (*refusal == 0) {
+      *refusal = UPLOAD_REFUSED_BY_REQUEST;
+    }
+    return;
+  }
+  if (Z_TYPE_P(name) != IS_STRING || Z_TYPE_P(type) != IS_STRING || Z_TYPE_P(tmp_name) != IS_STRING ||
+      Z_TYPE_P(size) != IS_LONG || kept.form_file == NULL) {
+    return;
+  }
+  zval arguments[5], file;
+  ZVAL_STR_COPY(&arguments[0], field);
+  ZVAL_COPY(&arguments[1], name);
+  ZVAL_COPY(&arguments[2], type);
+  ZVAL_COPY(&arguments[3], size);
+  ZVAL_COPY(&arguments[4], tmp_name);
+  bool made = built(&file, kept.form_file, 5, arguments);
+  for (size_t i = 0; i < 5; i++) {
+    zval_ptr_dtor(&arguments[i]);
+  }
+  if (made) {
+    add_next_index_zval(list, &file);
+  }
+}
+
+/* The request's form as PHP's reader filled it: `fields`, the $_POST array, and `files`, a list of the Sharp.Net.FormFile
+ * of each uploaded file of $_FILES. The upload refusal of 400 or 500 that a failed upload gives, else 0. */
+static int form_of(zval *fields, zval *files) {
+  zend_is_auto_global_str(ZEND_STRL("_POST"));
+  zend_is_auto_global_str(ZEND_STRL("_FILES"));
+  zval *posted = &PG(http_globals)[TRACK_VARS_POST];
+  if (Z_TYPE_P(posted) == IS_ARRAY) {
+    ZVAL_COPY(fields, posted);
+  } else {
+    array_init(fields);
+  }
+  array_init(files);
+  int refusal = 0;
+  zval *uploaded = &PG(http_globals)[TRACK_VARS_FILES];
+  if (Z_TYPE_P(uploaded) != IS_ARRAY) {
+    return refusal;
+  }
+  zend_string *field;
+  zval *entry;
+  ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(uploaded), field, entry) {
+    if (field == NULL || Z_TYPE_P(entry) != IS_ARRAY) {
+      continue;
+    }
+    zval *name = zend_hash_str_find(Z_ARRVAL_P(entry), ZEND_STRL("name"));
+    zval *type = zend_hash_str_find(Z_ARRVAL_P(entry), ZEND_STRL("type"));
+    zval *tmp_name = zend_hash_str_find(Z_ARRVAL_P(entry), ZEND_STRL("tmp_name"));
+    zval *error = zend_hash_str_find(Z_ARRVAL_P(entry), ZEND_STRL("error"));
+    zval *size = zend_hash_str_find(Z_ARRVAL_P(entry), ZEND_STRL("size"));
+    if (name != NULL && type != NULL && tmp_name != NULL && error != NULL && size != NULL) {
+      uploaded_files(files, field, name, type, tmp_name, error, size, &refusal);
+    }
+  }
+  ZEND_HASH_FOREACH_END();
+
+  return refusal;
 }
 
 /* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
@@ -663,7 +773,7 @@ static bool request_of(const http_request *r, zval *request) {
     return false;
   }
 
-  zval arguments[4];
+  zval arguments[7];
   ZVAL_OBJ_COPY(&arguments[0], method);
   smart_str url = {0};
   smart_str_appends(&url, r->scheme);
@@ -710,9 +820,24 @@ static bool request_of(const http_request *r, zval *request) {
   } else {
     ZVAL_NULL(&arguments[3]);
   }
+  ZVAL_NULL(&arguments[4]);
+  zval form_fields;
+  upload_refusal = form_of(&form_fields, &arguments[6]);
+  zend_string *form_types = zend_string_init(ZEND_STRL("int|string, Any?"), false);
+  zend_object *form = sharp_map_of(Z_ARRVAL(form_fields), form_types);
+  zend_string_release(form_types);
+  zval_ptr_dtor(&form_fields);
+  if (form == NULL) {
+    for (size_t i = 0; i < 4; i++) {
+      zval_ptr_dtor(&arguments[i]);
+    }
+    zval_ptr_dtor(&arguments[6]);
+    return false;
+  }
+  ZVAL_OBJ(&arguments[5], form);
 
-  bool made = built(request, kept.request, 4, arguments);
-  for (size_t i = 0; i < 4; i++) {
+  bool made = built(request, kept.request, 7, arguments);
+  for (size_t i = 0; i < 7; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
   return made;
@@ -753,6 +878,16 @@ static ZEND_FUNCTION(http_front_controller) {
     if (!EG(exception)) {
       zend_throw_error(NULL, "php-http could not build the request's Sharp.Net.HttpContext");
     }
+    return;
+  }
+  if (upload_refusal == UPLOAD_REFUSED_BY_SERVER) {
+    zval_ptr_dtor(&context);
+    zend_throw_error(NULL, "php-http could not keep the request's uploaded files: PHP's temporary folder is unusable");
+    return;
+  }
+  if (upload_refusal == UPLOAD_REFUSED_BY_REQUEST) {
+    zval_ptr_dtor(&context);
+    SG(sapi_headers).http_response_code = UPLOAD_REFUSED_BY_REQUEST;
     return;
   }
   sharp_run_program(kept.front, &context);
@@ -938,6 +1073,7 @@ static void keep_classes(void) {
   kept.request = class_named(ZEND_STRL("Sharp\\Net\\HttpRequest"));
   kept.writer = class_named(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"));
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
+  kept.form_file = class_named(ZEND_STRL("Sharp\\Net\\FormFile"));
 }
 
 /* Drops the headers a PHP request's shutdown sent through http_send_headers, which no HTTP response carries. */

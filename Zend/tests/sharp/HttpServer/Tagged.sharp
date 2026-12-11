@@ -1,0 +1,6 @@
+namespace Served;
+
+public struct Tagged
+{
+    public Tagged(public string title { get; }, public List<string> tags { get; }) { }
+}

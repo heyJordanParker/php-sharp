@@ -2385,3 +2385,61 @@ fn a_session_cookie_the_keys_did_not_encrypt_counts_as_none() {
     assert_eq!((plain.status, plain.body.as_str()), (200, "cart=-"));
     assert_eq!((forged.status, forged.body.as_str()), (200, "cart=-"));
 }
+
+/// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.
+fn uploads() -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Uploads.sharp"));
+
+    Server::serving(front, &[])
+}
+
+/// A `multipart/form-data` body of the text field `title` and the file field `avatar`, whose `file` bytes it holds.
+fn multipart(boundary: &str, title: &str, file: &[u8]) -> Vec<u8> {
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n{title}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(file);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[test]
+fn a_handler_reads_a_form_s_fields_and_its_uploaded_file() {
+    let server = uploads();
+    let body = multipart("XBOUNDARYX", "Hello", &b"ABCD".repeat(256));
+
+    let reply = server.post("/?do=upload", "multipart/form-data; boundary=XBOUNDARYX", &body);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "title=Hello;avatar|a.txt|text/plain|1024|ABCD"));
+}
+
+#[test]
+fn a_urlencoded_form_s_list_field_parses() {
+    let server = uploads();
+
+    let reply = server.post("/?do=tags", "application/x-www-form-urlencoded", b"title=Hello&tags[]=a&tags[]=b");
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "title=Hello;tags=a,b;files=0"));
+}
+
+#[test]
+fn a_3_mb_upload_reaches_the_handler() {
+    let server = uploads();
+    let body = multipart("XBOUNDARYX", "Hello", &vec![b'x'; 3_145_728]);
+
+    let reply = server.post("/?do=size", "multipart/form-data; boundary=XBOUNDARYX", &body);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "size=3145728"));
+}
+
+#[test]
+fn an_upload_that_arrives_cut_short_answers_400() {
+    let server = uploads();
+    let mut body = multipart("XBOUNDARYX", "Hello", &b"ABCD".repeat(256));
+    body.truncate(body.len() - 200);
+
+    let reply = server.post("/?do=upload", "multipart/form-data; boundary=XBOUNDARYX", &body);
+
+    assert_eq!((reply.status, reply.body.as_str()), (400, ""));
+}
