@@ -609,6 +609,22 @@ def retro_starts():
             if call.get("name") == "Agent" and re.search(r"\bretro\b", (call.get("input") or {}).get("description", ""),
                                                          re.IGNORECASE):
                 starts.append(datetime.datetime.fromisoformat(call["at"].replace("Z", "+00:00")))
+    # A retro started as a session of its own makes no Agent call here, so the 21:58Z and 22:46Z retros on 12-10 and the
+    # 00:50Z one on 12-11 left "RETRO LATE 12.8 h" (retro 12-10 22:00Z, finding 1). Each retro's intake entry is headed
+    # `## Retro <from> to <to>`, and its `to` is when it ran.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for name in ("intake.md", "intake-archive.md"):
+        path = os.path.expanduser(f"~/.claude/orchestrate/php-sharp/{name}")
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            headers = re.findall(r"(?m)^## Retro (\d\d)-(\d\d) (\d\d:\d\d)Z to (?:(\d\d)-(\d\d) )?(\d\d):(\d\d)Z", fh.read())
+        for month, day, begin, to_month, to_day, hour, minute in headers:
+            at = now.replace(month=int(to_month or month), day=int(to_day or day), hour=int(hour), minute=int(minute),
+                             second=0, microsecond=0)
+            if not to_month and f"{hour}:{minute}" < begin:
+                at += datetime.timedelta(days=1)
+            starts.append(at if at <= now else at.replace(year=now.year - 1))
     return starts
 
 
@@ -1040,6 +1056,16 @@ def main():
             held = (f"RELEASE BLOCKED: release run {failed[0]} failed" + (f", {', '.join(drafts)} drafts behind it" if drafts
                     else "") + ": read its failed step, give its fix to the lane whose commit caused it, first in that "
                     "lane's batch, and name the run in that lane's line in state.md.\n" + held)
+        # The hook holds a turn on the loop's own cadence, once each 30 minutes, as the tick does: on 12-11 it held every turn
+        # end, about 50 in an hour, each with the same list while every item waited on one pull request's CI, and each held
+        # turn filled the context with nothing. The block it gives still names every open item.
+        held_at = os.path.expanduser("~/.local/state/php-sharp/stop-held")
+        if (held or idle) and os.path.exists(held_at) and time.time() - os.path.getmtime(held_at) < 30 * 60:
+            return 0
+        if held or idle:
+            os.makedirs(os.path.dirname(held_at), exist_ok=True)
+            with open(held_at, "w", encoding="utf-8"):
+                pass
         if held:
             print(json.dumps({"decision": "block", "reason": held.strip()}))
         elif idle:
