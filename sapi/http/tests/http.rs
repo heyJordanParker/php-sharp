@@ -890,6 +890,30 @@ fn an_https_requests_url_has_the_https_scheme() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "https://localhost/orders?id=7"));
 }
 
+/// Spec section 29: a request that runs a plain PHP file through `PhpGlobals.include` ends its worker's PHP request after
+/// it answers, so the next request on that worker declares the file's class again, as PHP-FPM's every request does.
+#[test]
+fn a_request_after_one_that_included_a_php_file_declaring_a_class_answers_200() {
+    let project = Project::new("include-class", &[]);
+    project.write("legacy/site.php", "<?php\n\nclass LegacySite\n{\n}\n");
+    let legacy = project.root.join("legacy/site.php");
+    let index = format!(
+        "namespace App;\n\nimport Sharp.Interop.PhpGlobals;\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+         public Index(private PhpGlobals globals) {{ }}\n\n    public void main(HttpContext context)\n    {{\n        \
+         this.globals.include(\"{}\");\n        context.response.write(\"Hello\");\n    }}\n}}\n",
+        legacy.display()
+    );
+    project.write("app/Index.sharp", &index);
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let replies = server.get_each(&["/", "/", "/"]);
+
+    for reply in &replies {
+        assert_eq!((reply.status, reply.body.as_str()), (200, "Hello"), "{reply:?}");
+    }
+}
+
 /// A front controller that prints "logged", then answers with its request's url.
 const ECHOING: &str = r#"namespace App;
 

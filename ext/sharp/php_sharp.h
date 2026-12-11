@@ -511,6 +511,11 @@ ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_argumen
  * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
 ZEND_API bool sharp_build_program(zend_string *name);
 
+/* Spec section 29: whether Sharp_Internal_includeGlobal ran in this PHP request, which declared the file's classes and
+ * functions in it. php-http ends its worker's PHP request after a request for which this is true, so the next request
+ * declares them again, as each request of PHP-FPM does. */
+ZEND_API bool sharp_included_global(void);
+
 /* Trusts the generation whose ref is at `ref`, of `length` bytes, `<root>/.sharp/generations/<number>`, for the process:
  * each file the process loads from it runs as compiled, never compared with its source or the inputs it records. A
  * server calls it for the build it runs, which a compile wrote whole. */
