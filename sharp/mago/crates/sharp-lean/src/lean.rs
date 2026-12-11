@@ -521,12 +521,8 @@ fn scripted(law: &Law, program: &Program<'_>) -> Option<String> {
     let (reached, recursive) = program.definitions(&law.statement);
     let held: Vec<String> =
         reached.iter().filter(|key| program.has_held(key)).map(|key| format!("{key}.«$held»")).collect();
-    let plain: Vec<&str> = reached
-        .iter()
-        .copied()
-        .filter(|key| !program.has_held(key))
-        .chain(held.iter().map(String::as_str))
-        .collect();
+    let plain: Vec<&str> =
+        reached.iter().copied().filter(|key| !program.has_held(key)).chain(held.iter().map(String::as_str)).collect();
     let split = &law.proof.split;
     if let Some(opening) = &law.proof.opening {
         let steps = steps(&[], &plain, &recursive);
