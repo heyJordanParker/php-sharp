@@ -1,8 +1,9 @@
 //! The `.sharpc` compiled file the engine runs.
 //!
-//! A file is a header, then the inputs, the tree and the texts, each section starting where the one before it ends.
-//! `ext/sharp` reads a file by casting its bytes, so every field and section is aligned for its type, padding is zero,
-//! and the file is little-endian.
+//! A file is a header, then the paths of the inputs it read, the tree, the texts, and the texts of those paths, each
+//! section starting where the one before it ends. It names its inputs and holds no stamp of them: a generation's
+//! [`GENERATION_INPUTS`] file stamps each input once. `ext/sharp` reads a file by casting its bytes, so every field and
+//! section is aligned for its type, padding is zero, and the file is little-endian.
 
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
 
@@ -97,14 +98,17 @@ pub struct sharp_unit_header {
     pub key: [u8; 16],
     pub source_hash: [u8; 16],
     pub source_size: u64,
-    pub input_count: u32,
     pub node_count: u32,
     pub children_count: u32,
     /// A `SHARP_AST_STMT_LIST`.
     pub root: u32,
     pub texts_size: u32,
-    /// The hash of every byte after the header: the inputs, the tree and the texts. The engine refuses a file whose
-    /// sections changed after it was written, as a damaged or partly written one.
+    /// How many [`sharp_input_path`] entries follow the header.
+    pub input_count: u32,
+    /// The size of the texts of those entries' paths, the file's last section.
+    pub input_texts_size: u32,
+    /// The hash of every byte after the header. The engine refuses a file whose sections changed after it was
+    /// written, as a damaged or partly written one.
     pub sections_hash: [u8; 16],
     /// The hash of the file's declarations, as [`declarations_hash`] gives it, which each file that reads this one
     /// records and the engine compares instead of the source's stamp.
@@ -135,7 +139,20 @@ pub struct sharp_generation_header {
     pub every_file_count: u32,
 }
 
-/// A file whose edit makes the compiled file's source due for a check.
+/// A file a compiled file read, which its generation's [`GENERATION_INPUTS`] file stamps.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct sharp_input_path {
+    /// Workspace-relative, with `/` separators, in the file's `input_texts_size` bytes of texts.
+    pub path: sharp_str,
+    /// Whether the file read it through its declarations, so its stamp is the input of the generation that names a
+    /// `declarations_hash`, or by its stamp, which is the input that names none. Zero or one.
+    pub by_declarations: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+/// The stamp of a file the compiled files of a generation read, as the generation's inputs list holds it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct sharp_input {
@@ -156,13 +173,16 @@ const _: () = {
     assert!(offset_of!(sharp_unit_header, key) == 24, "key is at 24");
     assert!(offset_of!(sharp_unit_header, source_hash) == 40, "source_hash is at 40");
     assert!(offset_of!(sharp_unit_header, source_size) == 56, "source_size is at 56");
-    assert!(offset_of!(sharp_unit_header, input_count) == 64, "input_count is at 64");
-    assert!(offset_of!(sharp_unit_header, node_count) == 68, "node_count is at 68");
-    assert!(offset_of!(sharp_unit_header, children_count) == 72, "children_count is at 72");
-    assert!(offset_of!(sharp_unit_header, root) == 76, "root is at 76");
-    assert!(offset_of!(sharp_unit_header, texts_size) == 80, "texts_size is at 80");
-    assert!(offset_of!(sharp_unit_header, sections_hash) == 84, "sections_hash is at 84");
-    assert!(offset_of!(sharp_unit_header, declarations_hash) == 100, "declarations_hash is at 100");
+    assert!(offset_of!(sharp_unit_header, node_count) == 64, "node_count is at 64");
+    assert!(offset_of!(sharp_unit_header, children_count) == 68, "children_count is at 68");
+    assert!(offset_of!(sharp_unit_header, root) == 72, "root is at 72");
+    assert!(offset_of!(sharp_unit_header, texts_size) == 76, "texts_size is at 76");
+    assert!(offset_of!(sharp_unit_header, input_count) == 80, "input_count is at 80");
+    assert!(offset_of!(sharp_unit_header, input_texts_size) == 84, "input_texts_size is at 84");
+    assert!(offset_of!(sharp_unit_header, sections_hash) == 88, "sections_hash is at 88");
+    assert!(offset_of!(sharp_unit_header, declarations_hash) == 104, "declarations_hash is at 104");
+    assert!(size_of::<sharp_input_path>() == 16, "an input path is 16 bytes");
+    assert!(offset_of!(sharp_input_path, by_declarations) == 8, "an input path's by_declarations is at 8");
     assert!(size_of::<sharp_generation_header>() == 76, "the generation's header is 76 bytes");
     assert!(offset_of!(sharp_generation_header, abi) == 8, "a generation's abi is at 8");
     assert!(offset_of!(sharp_generation_header, checker) == 24, "a generation's checker is at 24");
@@ -193,6 +213,15 @@ pub struct Input {
     /// As `sharp_input` holds it: the `declarations_hash` of the compiled file of a `.sharp` file the compiled file
     /// reads, or all zero.
     pub declarations_hash: [u8; 16],
+}
+
+/// A file a compiled file read, as it names it: no stamp, since the generation stamps each input once.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NamedInput {
+    /// Workspace-relative, with `/` separators.
+    pub path: Vec<u8>,
+    /// Whether the compiled file reads it through its declarations, as `sharp_input_path` holds it.
+    pub by_declarations: bool,
 }
 
 /// One declaration a check read, and the fingerprint of what it read. Its name is the interned `Word` the codebase
@@ -264,7 +293,7 @@ pub enum FormatError {
     Abi,
     /// The file's length differs from the length its header gives.
     Length,
-    /// The file's inputs, tree or texts differ from the ones its header's `sections_hash` names.
+    /// The file's tree or texts differ from the ones its header's `sections_hash` names.
     Sections,
 }
 
@@ -336,7 +365,7 @@ pub fn declarations_hash(signature: &FileSignature) -> [u8; 16] {
     hasher.digest128().to_be_bytes()
 }
 
-/// The bytes of the `.sharpc` file for `unit`, lowered from `source`.
+/// The bytes of the `.sharpc` file for `unit`, lowered from `source`, which read `inputs`.
 ///
 /// Its header names `declarations_hash`, the hash of the source's declarations. The same arguments always give the
 /// same bytes.
@@ -345,127 +374,85 @@ pub fn declarations_hash(signature: &FileSignature) -> [u8; 16] {
 ///
 /// Panics when a section holds more than a 32-bit size can say.
 #[must_use]
-pub fn encode(unit: &Unit, source: &[u8], key: [u8; 16], declarations_hash: [u8; 16], inputs: &[Input]) -> Vec<u8> {
-    let mut nodes =
-        Vec::with_capacity(size_of::<sharp_node>() * unit.nodes.len() + size_of::<u32>() * unit.children.len());
-    for node in &unit.nodes {
-        nodes.extend_from_slice(&node_bytes(node));
-    }
-    for child in &unit.children {
-        nodes.extend_from_slice(&child.to_le_bytes());
-    }
-    let code = Code {
+pub fn encode(
+    unit: &Unit,
+    source: &[u8],
+    key: [u8; 16],
+    declarations_hash: [u8; 16],
+    inputs: &[NamedInput],
+) -> Vec<u8> {
+    let header = sharp_unit_header {
+        magic: SHARP_UNIT_MAGIC,
+        abi: SHARP_UNIT_ABI,
         key,
         source_hash: source_hash(source),
         source_size: source.len() as u64,
         node_count: size("nodes", unit.nodes.len()),
         children_count: size("children", unit.children.len()),
         root: unit.root,
-        tree: &nodes,
-        texts: &unit.texts,
+        texts_size: size("texts", unit.texts.len()),
+        input_count: 0,
+        input_texts_size: 0,
+        sections_hash: [0; 16],
+        declarations_hash,
     };
-
-    code.encode(declarations_hash, inputs)
-}
-
-/// The bytes of the compiled file `bytes` with new declarations and inputs.
-///
-/// `declarations_hash` is the hash of its source's declarations and `inputs` its inputs.
-///
-/// They are the bytes [`encode`] gives the unit `bytes` holds, with its key and its source. None when `bytes` is no
-/// compiled file this bridge reads.
-///
-/// A compile keeps the code of each file whose key holds, and only what the file holds beside its code can differ from
-/// the compile that wrote it.
-///
-/// # Panics
-///
-/// Panics when a section holds more than a 32-bit size can say.
-#[must_use]
-pub fn restamp(bytes: &[u8], declarations_hash: [u8; 16], inputs: &[Input]) -> Option<Vec<u8>> {
-    let header = header(bytes).ok()?;
-    let word = |offset: usize| -> u32 {
-        let mut word = [0; 4];
-        word.copy_from_slice(&bytes[offset..offset + 4]);
-        u32::from_le_bytes(word)
-    };
-    let (input_count, node_count, children_count) = (
-        word(offset_of!(sharp_unit_header, input_count)) as usize,
-        word(offset_of!(sharp_unit_header, node_count)),
-        word(offset_of!(sharp_unit_header, children_count)),
-    );
-    let tree = size_of::<sharp_unit_header>() + size_of::<sharp_input>() * input_count;
-    let texts = tree + size_of::<sharp_node>() * node_count as usize + size_of::<u32>() * children_count as usize;
-    // `Code::encode` stores each input's path right after the unit's own texts.
-    let own_texts = if input_count == 0 {
-        word(offset_of!(sharp_unit_header, texts_size))
-    } else {
-        word(size_of::<sharp_unit_header>() + offset_of!(sharp_input, path) + offset_of!(sharp_str, offset))
-    } as usize;
-    let code = Code {
-        key: header.key,
-        source_hash: header.source_hash,
-        source_size: header.source_size,
-        node_count,
-        children_count,
-        root: word(offset_of!(sharp_unit_header, root)),
-        tree: &bytes[tree..texts],
-        texts: &bytes[texts..texts + own_texts],
-    };
-
-    Some(code.encode(declarations_hash, inputs))
-}
-
-/// The code a compiled file holds apart from its declarations' hash and its inputs: its key, its
-/// source's hash and size, and its tree, the nodes then the children as the file lays them out, with the texts they
-/// point into.
-struct Code<'code> {
-    key: [u8; 16],
-    source_hash: [u8; 16],
-    source_size: u64,
-    node_count: u32,
-    children_count: u32,
-    root: u32,
-    tree: &'code [u8],
-    texts: &'code [u8],
-}
-
-impl Code<'_> {
-    /// The compiled file of this code, with `declarations_hash` and `inputs`.
-    fn encode(&self, declarations_hash: [u8; 16], inputs: &[Input]) -> Vec<u8> {
-        let mut texts = self.texts.to_vec();
-        let inputs = stored_inputs(&mut texts, inputs);
-
-        let header = sharp_unit_header {
-            magic: SHARP_UNIT_MAGIC,
-            abi: SHARP_UNIT_ABI,
-            key: self.key,
-            source_hash: self.source_hash,
-            source_size: self.source_size,
-            input_count: size("inputs", inputs.len()),
-            node_count: self.node_count,
-            children_count: self.children_count,
-            root: self.root,
-            texts_size: size("texts", texts.len()),
-            sections_hash: [0; 16],
-            declarations_hash,
-        };
-
-        let mut bytes = Vec::with_capacity(length(&header) as usize);
-        bytes.extend_from_slice(&header_bytes(&header));
-        for input in &inputs {
-            bytes.extend_from_slice(&input_bytes(input));
-        }
-        bytes.extend_from_slice(self.tree);
-        bytes.extend_from_slice(&texts);
-        let sections_hash = sections_hash(&bytes);
-        put(&mut bytes, offset_of!(sharp_unit_header, sections_hash), &sections_hash);
-
-        bytes
+    let mut code = Vec::with_capacity(code_length(&header) as usize);
+    for node in &unit.nodes {
+        code.extend_from_slice(&node_bytes(node));
     }
+    for child in &unit.children {
+        code.extend_from_slice(&child.to_le_bytes());
+    }
+    code.extend_from_slice(&unit.texts);
+
+    assembled(header, &code, inputs)
 }
 
-/// Each of `inputs` as a compiled file's or a generation's inputs table holds it, its path stored in `texts`.
+/// The bytes of the compiled file `bytes` with `declarations_hash` and `inputs`, or none when it is no file this bridge
+/// reads.
+///
+/// They are the bytes [`encode`] gives the unit `bytes` holds with them. A compile keeps the code of each file whose
+/// key holds, and only the file's declarations hash and the paths of its inputs can differ from the compile that wrote
+/// it.
+#[must_use]
+pub fn with_inputs(bytes: &[u8], declarations_hash: [u8; 16], inputs: &[NamedInput]) -> Option<Vec<u8>> {
+    header(bytes).ok()?;
+    let mut header = decode_header(&bytes[..size_of::<sharp_unit_header>()]);
+    let code_at = size_of::<sharp_unit_header>() + size_of::<sharp_input_path>() * header.input_count as usize;
+    let code = &bytes[code_at..code_at + code_length(&header) as usize];
+    header.declarations_hash = declarations_hash;
+
+    Some(assembled(header, code, inputs))
+}
+
+/// The file whose header is `header`, whose tree and texts are `code`, and whose inputs are `inputs`: the header, the
+/// inputs' entries, `code`, then the texts of the inputs' paths.
+fn assembled(mut header: sharp_unit_header, code: &[u8], inputs: &[NamedInput]) -> Vec<u8> {
+    let mut texts = Vec::new();
+    let entries: Vec<sharp_input_path> = inputs
+        .iter()
+        .map(|input| sharp_input_path {
+            path: store_text(&mut texts, &input.path),
+            by_declarations: u32::from(input.by_declarations),
+            reserved: 0,
+        })
+        .collect();
+    header.input_count = size("inputs", entries.len());
+    header.input_texts_size = size("input texts", texts.len());
+    let mut bytes = Vec::with_capacity(length(&header) as usize);
+    bytes.extend_from_slice(&header_bytes(&header));
+    for entry in &entries {
+        bytes.extend_from_slice(&input_path_bytes(entry));
+    }
+    bytes.extend_from_slice(code);
+    bytes.extend_from_slice(&texts);
+    let sections_hash = sections_hash(&bytes);
+    put(&mut bytes, offset_of!(sharp_unit_header, sections_hash), &sections_hash);
+
+    bytes
+}
+
+/// Each of `inputs` as a generation's inputs table holds it, its path stored in `texts`.
 fn stored_inputs(texts: &mut Vec<u8>, inputs: &[Input]) -> Vec<sharp_input> {
     inputs
         .iter()
@@ -513,48 +500,6 @@ pub fn header(bytes: &[u8]) -> Result<Header, FormatError> {
     Ok(Header::of(&header))
 }
 
-/// The header of the compiled file at `path` and the inputs it records.
-///
-/// None when it is no compiled file this bridge reads: its magic or its ABI differs, its length isn't the one its
-/// header gives, or an input's path doesn't fit in its texts.
-///
-/// They are read from its header, its inputs and its texts from the first input's path on, where [`encode`] stores the
-/// inputs' paths after the unit's own texts, so none of its tree is read and its sections aren't hashed: whether its
-/// tree is intact is the engine's to check as it loads the file.
-///
-/// # Errors
-///
-/// Returns the error of opening or reading the file.
-pub fn read_header(path: &Path) -> Result<Option<(Header, Vec<Input>)>, DatabaseError> {
-    use std::io::Read as _;
-    use std::io::Seek as _;
-
-    let failed = |error| DatabaseError::io(IOAction::ReadFile, path, error);
-    let mut file = std::fs::File::open(path).map_err(failed)?;
-    let mut fixed = [0; size_of::<sharp_unit_header>()];
-    if file.read_exact(&mut fixed).is_err() || fixed[..SHARP_UNIT_MAGIC.len()] != SHARP_UNIT_MAGIC {
-        return Ok(None);
-    }
-    let header = decode_header(&fixed);
-    if header.abi != SHARP_UNIT_ABI || file.metadata().map_err(failed)?.len() != length(&header) {
-        return Ok(None);
-    }
-    let tree = size_of::<sharp_node>() as u64 * u64::from(header.node_count)
-        + size_of::<u32>() as u64 * u64::from(header.children_count);
-    let mut table = vec![0; size_of::<sharp_input>() * header.input_count as usize];
-    file.read_exact(&mut table).map_err(failed)?;
-    let paths_at =
-        table.get(..4).map_or(header.texts_size, |offset| u32::from_le_bytes(offset.try_into().unwrap_or_default()));
-    let Some(paths_size) = header.texts_size.checked_sub(paths_at) else {
-        return Ok(None);
-    };
-    let mut paths = vec![0; paths_size as usize];
-    file.seek(std::io::SeekFrom::Current((tree + u64::from(paths_at)) as i64)).map_err(failed)?;
-    file.read_exact(&mut paths).map_err(failed)?;
-
-    Ok(decode_inputs(&table, &paths, paths_at as usize).map(|inputs| (Header::of(&header), inputs)))
-}
-
 /// The fields of `fixed`, the first bytes of a compiled file, as many as its header holds, whose magic is the bridge's.
 fn decode_header(fixed: &[u8]) -> sharp_unit_header {
     let hash = |offset: usize| -> [u8; 16] {
@@ -576,11 +521,12 @@ fn decode_header(fixed: &[u8]) -> sharp_unit_header {
         key: hash(offset_of!(sharp_unit_header, key)),
         source_hash: hash(offset_of!(sharp_unit_header, source_hash)),
         source_size: u64::from_le_bytes(source_size),
-        input_count: word(offset_of!(sharp_unit_header, input_count)),
         node_count: word(offset_of!(sharp_unit_header, node_count)),
         children_count: word(offset_of!(sharp_unit_header, children_count)),
         root: word(offset_of!(sharp_unit_header, root)),
         texts_size: word(offset_of!(sharp_unit_header, texts_size)),
+        input_count: word(offset_of!(sharp_unit_header, input_count)),
+        input_texts_size: word(offset_of!(sharp_unit_header, input_texts_size)),
         sections_hash: hash(offset_of!(sharp_unit_header, sections_hash)),
         declarations_hash: hash(offset_of!(sharp_unit_header, declarations_hash)),
     }
@@ -943,18 +889,31 @@ pub fn inputs_changed(stamps: &Stamps, inputs: &[Input]) -> Result<bool, Databas
     Ok(false)
 }
 
-/// The inputs the compiled file `bytes` records, or none when its header and inputs don't fit in it.
+/// The inputs the compiled file `bytes` read, or none when it is no compiled file this bridge reads or an input's path
+/// doesn't fit in its texts.
 #[must_use]
-pub fn inputs(bytes: &[u8]) -> Option<Vec<Input>> {
-    let word = |offset: usize| -> Option<usize> {
-        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
-    };
-    let count = word(offset_of!(sharp_unit_header, input_count))?;
-    let texts_size = word(offset_of!(sharp_unit_header, texts_size))?;
-    let texts = bytes.get(bytes.len().checked_sub(texts_size)?..)?;
-    let table = bytes.get(size_of::<sharp_unit_header>()..)?.get(..size_of::<sharp_input>() * count)?;
+pub fn input_paths(bytes: &[u8]) -> Option<Vec<NamedInput>> {
+    header(bytes).ok()?;
+    let header = decode_header(&bytes[..size_of::<sharp_unit_header>()]);
+    let table = size_of::<sharp_unit_header>()
+        ..size_of::<sharp_unit_header>() + size_of::<sharp_input_path>() * header.input_count as usize;
+    let texts = &bytes[bytes.len() - header.input_texts_size as usize..];
 
-    decode_inputs(table, texts, 0)
+    bytes[table]
+        .chunks_exact(size_of::<sharp_input_path>())
+        .map(|entry| {
+            let word =
+                |offset: usize| u32::from_le_bytes(entry[offset..offset + 4].try_into().unwrap_or_default()) as usize;
+            let path_at = offset_of!(sharp_input_path, path);
+            let start = word(path_at + offset_of!(sharp_str, offset));
+            let path = texts.get(start..start + word(path_at + offset_of!(sharp_str, len)))?;
+
+            Some(NamedInput {
+                path: path.to_vec(),
+                by_declarations: word(offset_of!(sharp_input_path, by_declarations)) == 1,
+            })
+        })
+        .collect()
 }
 
 /// The inputs of the inputs table `table`, whose paths are in `texts`, which starts at the offset `base` of the
@@ -1002,18 +961,12 @@ pub fn generation_inputs(
     every_file.sort_by(|a, b| a.path.cmp(&b.path));
     every_file.dedup();
     inputs.retain(|input| !every_file.contains(input));
+    let declared = |input: &Input| input.declarations_hash != [0; 16];
+    inputs.sort_by(|a, b| (&a.path, declared(a)).cmp(&(&b.path, declared(b))));
+    inputs.dedup_by(|a, b| a.path == b.path && declared(a) == declared(b));
     let every_file_count = size("every-file inputs", every_file.len());
     every_file.extend(inputs);
-    let mut inputs = every_file;
-    inputs[every_file_count as usize..].sort_by(|a, b| {
-        (&a.path, a.size, a.mtime_ns, a.hash, a.declarations_hash).cmp(&(
-            &b.path,
-            b.size,
-            b.mtime_ns,
-            b.hash,
-            b.declarations_hash,
-        ))
-    });
+    let inputs = every_file;
     let mut texts = Vec::new();
     let library_version = store_text(&mut texts, &library.version);
     let inputs = stored_inputs(&mut texts, &inputs);
@@ -1100,8 +1053,14 @@ fn compiled_declarations(generation: &Path, root: &Path, path: &[u8]) -> Result<
 /// The length of the file `header` describes.
 fn length(header: &sharp_unit_header) -> u64 {
     size_of::<sharp_unit_header>() as u64
-        + size_of::<sharp_input>() as u64 * u64::from(header.input_count)
-        + size_of::<sharp_node>() as u64 * u64::from(header.node_count)
+        + size_of::<sharp_input_path>() as u64 * u64::from(header.input_count)
+        + code_length(header)
+        + u64::from(header.input_texts_size)
+}
+
+/// The length of the tree and the texts of the file `header` describes.
+fn code_length(header: &sharp_unit_header) -> u64 {
+    size_of::<sharp_node>() as u64 * u64::from(header.node_count)
         + size_of::<u32>() as u64 * u64::from(header.children_count)
         + u64::from(header.texts_size)
 }
@@ -1118,13 +1077,23 @@ fn header_bytes(header: &sharp_unit_header) -> [u8; size_of::<sharp_unit_header>
     put(&mut bytes, offset_of!(sharp_unit_header, key), &header.key);
     put(&mut bytes, offset_of!(sharp_unit_header, source_hash), &header.source_hash);
     put(&mut bytes, offset_of!(sharp_unit_header, source_size), &header.source_size.to_le_bytes());
-    put(&mut bytes, offset_of!(sharp_unit_header, input_count), &header.input_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, node_count), &header.node_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, children_count), &header.children_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, root), &header.root.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, texts_size), &header.texts_size.to_le_bytes());
+    put(&mut bytes, offset_of!(sharp_unit_header, input_count), &header.input_count.to_le_bytes());
+    put(&mut bytes, offset_of!(sharp_unit_header, input_texts_size), &header.input_texts_size.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, sections_hash), &header.sections_hash);
     put(&mut bytes, offset_of!(sharp_unit_header, declarations_hash), &header.declarations_hash);
+
+    bytes
+}
+
+fn input_path_bytes(input: &sharp_input_path) -> [u8; size_of::<sharp_input_path>()] {
+    let mut bytes = [0; size_of::<sharp_input_path>()];
+    put_text(&mut bytes, offset_of!(sharp_input_path, path), input.path);
+    put(&mut bytes, offset_of!(sharp_input_path, by_declarations), &input.by_declarations.to_le_bytes());
+    put(&mut bytes, offset_of!(sharp_input_path, reserved), &input.reserved.to_le_bytes());
 
     bytes
 }

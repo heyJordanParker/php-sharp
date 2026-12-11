@@ -1244,7 +1244,6 @@ fn write_hosts(
     let mut refused = IssueCollection::default();
     let mut accepted = HashSet::new();
     let mut recompiled = HashSet::new();
-    let mut kept_files = Vec::new();
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
         let Some(compiled) = in_hosts_generation(&generation, &current, root, sources, file)? else {
@@ -1259,7 +1258,6 @@ fn write_hosts(
             }
             Compilation::Kept => {
                 hosts.keep(&compiled)?;
-                kept_files.push(file_id);
                 accepted.insert(file_id);
             }
             Compilation::Refused(errors) => {
@@ -1305,7 +1303,7 @@ fn write_hosts(
     }
     hosts.write(&current.join(REPORT), &refusal_report(database.read_only(), refused)?)?;
     hosts.write(&current.join(COMPILED_FILES), &compiled_files.encode(BUILD_ID, configuration_hash(configuration))?)?;
-    hosts.record_inputs(Some(compiled_files.inputs(kept_files)));
+    hosts.record_inputs(compiled_files.inputs());
     let changed = hosts.changes();
     hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
     let newest = unit::newest_generation(folder);
@@ -1814,7 +1812,7 @@ fn write_hosts_reach(
     );
     std::panic::set_hook(printing);
     drop((compiled, write));
-    let ((compilations, _), _) = compilations?;
+    let ((compilations, compiled_files), _) = compilations?;
     let mut refused = IssueCollection::default();
     for (file_id, compilation) in compilations {
         match compilation {
@@ -1827,6 +1825,7 @@ fn write_hosts_reach(
             Compilation::Kept => {}
         }
     }
+    generation_of_hosts.record_inputs(compiled_files.inputs());
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
@@ -2056,11 +2055,6 @@ fn read_errors(database: &impl DatabaseReader) -> IssueCollection {
         .collect()
 }
 
-/// Whether `path` is a compiled file's, whose inputs a generation lists.
-fn is_unit(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "sharpc")
-}
-
 /// The generation of the `.sharp` folder a compile writes, as Git writes a commit: each file is a blob and each folder a
 /// tree of the folder's [`sharp::OBJECTS`] store, all written through one batch, so a compile adds one pack and its
 /// index whatever it changed. The root tree is published as a new [`unit::GENERATIONS`] ref once the pack is in place,
@@ -2085,9 +2079,10 @@ struct Generation<'objects> {
     /// The blob of each file the compile wrote with other bytes than the newest generation's, by the bytes of its path
     /// under it, with `/` separators.
     changed: Mutex<BTreeMap<Vec<u8>, ObjectId>>,
-    /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
+    /// Every input the generation's compiled files name, each once by its path and whether a file reads it through its
+    /// declarations, with the stamp the compile gave it, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
-    inputs: Mutex<HashSet<unit::Input>>,
+    inputs: Mutex<HashMap<(Vec<u8>, bool), unit::Input>>,
 }
 
 /// What a generation's [`unit::GENERATION_INPUTS`] names for every file: the inputs each one reads beside its own, the
@@ -2142,9 +2137,6 @@ impl<'objects> Generation<'objects> {
     ///
     /// Returns the error of writing the blob.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
-        if is_unit(path) {
-            self.record_inputs(unit::inputs(bytes));
-        }
         let relative = self.relative(path);
         let id = ObjectId::of_blob(bytes);
         let held = self.held.get(relative);
@@ -2162,8 +2154,8 @@ impl<'objects> Generation<'objects> {
         Ok(!unchanged)
     }
 
-    /// Keeps the newest generation's file at `path`, under the newest generation, in the generation, whose inputs the
-    /// compile's record gives [`Generation::record_inputs`].
+    /// Keeps the newest generation's compiled file at `path` under the newest generation, in the generation, whose
+    /// inputs the compile's record gives [`Generation::record_inputs`].
     ///
     /// # Errors
     ///
@@ -2191,12 +2183,12 @@ impl<'objects> Generation<'objects> {
             return Ok(None);
         };
         let every_file = inputs.drain(..header.every_file_count as usize).collect();
-        self.record_inputs(Some(inputs));
+        self.record_inputs(inputs);
 
         Ok(Some(EveryFile { inputs: every_file, checker: header.checker, library: header.library }))
     }
 
-    /// Whether the newest generation holds a file at `path`, under the newest generation.
+    /// Whether the newest generation holds a compiled file at `path`, under the newest generation.
     fn holds(&self, path: &Path) -> bool {
         self.held.contains_key(self.relative(path))
     }
@@ -2216,9 +2208,13 @@ impl<'objects> Generation<'objects> {
             || self.seen.iter().any(|seen| !seen.load(Ordering::Relaxed))
     }
 
-    /// Adds the inputs of a compiled file of the generation, none when they don't fit in it.
-    fn record_inputs(&self, inputs: Option<Vec<unit::Input>>) {
-        self.inputs.lock().unwrap_or_else(PoisonError::into_inner).extend(inputs.unwrap_or_default());
+    /// Lists `inputs` in the generation, each in place of the stamp the generation lists for its path and way of being
+    /// read.
+    fn record_inputs(&self, inputs: Vec<unit::Input>) {
+        let mut listed = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        for input in inputs {
+            listed.insert((input.path.clone(), input.declarations_hash != [0; 16]), input);
+        }
     }
 
     /// Writes the generation's [`unit::GENERATION_INPUTS`] file, which lists `every_file`, the inputs every compiled
@@ -2238,7 +2234,7 @@ impl<'objects> Generation<'objects> {
         library: &unit::Library,
     ) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
-        let listed = unit::generation_inputs(every_file, inputs.into_iter().collect(), checker, library);
+        let listed = unit::generation_inputs(every_file, inputs.into_values().collect(), checker, library);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
         let Self { objects, batch, root, held, seen, changed, .. } = self;
@@ -3339,8 +3335,6 @@ fn compiled(
     let mut refused_files = 0;
     let mut refused_php_files = 0;
     let mut packaged_refusals = Vec::new();
-    // Each file that keeps its compiled file, whose inputs the record gives the generation.
-    let mut kept_files = Vec::new();
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
         let name = String::from_utf8_lossy(&file.name);
@@ -3367,7 +3361,6 @@ fn compiled(
                 if let Some(generation) = &generation {
                     generation.keep(&compiled)?;
                 }
-                kept_files.push(file_id);
                 if let Some(hash) = hash {
                     published.push((compiled, hash));
                 }
@@ -3428,7 +3421,7 @@ fn compiled(
             generation.write(&report, &bytes)?;
             published.push((report, unit::source_hash(&bytes)));
         }
-        generation.record_inputs(Some(compiled_files.inputs(kept_files)));
+        generation.record_inputs(compiled_files.inputs());
         published.push(generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?);
     }
     if let Some(record) = record.as_mut() {
@@ -3929,6 +3922,7 @@ impl Record {
                     let codex = format!("vendor/{package}/{}/{LIBRARY_CODEX}", unit::COMPILED_FOLDER);
                     if !library_codex_stamped {
                         inputs.push(stamp(codex.as_bytes())?);
+                        inputs.push(stamp(format!("vendor/{package}/native.php").as_bytes())?);
                         library_codex_stamped = true;
                     }
                 }
