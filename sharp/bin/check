@@ -719,6 +719,59 @@ relocation() {
     return 1
   fi
 }
+# A pull request that changes the benchmark gets the baseline run's mago beside its speed.json, and one that doesn't gets
+# the speed.json alone (#2329). Each folder under sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for:
+# the merge base with master (`merge-base`), the commits before it (`commits`), the push runs that succeeded (`runs`),
+# the speed artifacts as `<commit> <run>` (`artifacts`), and the files that differ from the baseline run's commit
+# (`changed`). A gh on the PATH answers each call from them and writes a downloaded artifact as a file of its name.
+speed_baseline_counts_the_changed_benchmark() {
+  local case folder printed
+  mkdir -p "$TMPDIR/speed-baseline-bin"
+  cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "run list") cat "$SPEED_BASELINE_FIXTURE/runs" ;;
+  "run download")
+    shift 3
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --name) name=$2; shift 2 ;;
+        --dir) dir=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    mkdir -p "$dir"
+    echo "$name" > "$dir/$name"
+    ;;
+  "api --paginate")
+    case "$3" in
+      *actions/artifacts*) cat "$SPEED_BASELINE_FIXTURE/artifacts" ;;
+      *compare/*) cat "$SPEED_BASELINE_FIXTURE/changed" ;;
+    esac
+    ;;
+  api\ repos*)
+    case "$2" in
+      *compare/master...*) cat "$SPEED_BASELINE_FIXTURE/merge-base" ;;
+      *commits?sha=*) cat "$SPEED_BASELINE_FIXTURE/commits" ;;
+    esac
+    ;;
+esac
+GH
+  chmod +x "$TMPDIR/speed-baseline-bin/gh"
+  for case in benchmark-changed benchmark-unchanged; do
+    folder="$TMPDIR/speed-baseline-$case"
+    mkdir -p "$folder"
+    printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline/$case" \
+      "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
+    if [[ ! -e $folder/speed ]] \
+      || { [[ $case == benchmark-changed ]] && [[ ! -e $folder/mago-Linux ]]; } \
+      || { [[ $case == benchmark-unchanged ]] && [[ -e $folder/mago-Linux ]]; }; then
+      echo "speed_baseline_counts_the_changed_benchmark: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline/$case, left '$(cd "$folder" && echo *)' in its folder, where the benchmark-changed case holds speed and mago-Linux and the benchmark-unchanged case holds speed only, and printed:" >&2
+      echo "$printed" >&2
+      return 1
+    fi
+  done
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -730,6 +783,7 @@ gate_workflows() {
   step declared_test_parts
   step ci_cost_package_builds
   step ci_cost_wall_is_reported
+  step speed_baseline_counts_the_changed_benchmark
   step relocation
 }
 
