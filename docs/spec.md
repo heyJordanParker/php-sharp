@@ -7997,6 +7997,20 @@ public class Cart
 }
 ```
 
+A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances.
+
+<!-- example rate-limit-filter: members in Front
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RateLimits;
+import Sharp.Time.Duration;
+public Front(private RateLimits limits) { }
+-->
+```csharp
+public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    => this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+```
+
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 
 | The program | Exits with |

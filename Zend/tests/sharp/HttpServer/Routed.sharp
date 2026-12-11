@@ -2,18 +2,25 @@ namespace Served;
 
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
+import Sharp.Net.RateLimits;
 import Sharp.Net.Routes;
+import Sharp.Time.Duration;
 
 // php-http's front controller that maps its routes with `Routes`, in sapi/http/tests.
 public class Routed
 {
-    public Routed(private Authorize authorize, private Orders orders) { }
+    public Routed(private Authorize authorize, private Orders orders, private RateLimits limits) { }
 
     public void main(HttpContext context)
     {
         new Routes(context)
             .group("/orders", this.authorize.check, (Routes orders) => orders
                 .get("/{id}", this.orders.show))
+            .group("/limited", this.limit, (Routes limited) => limited
+                .get("/ping", (HttpContext c, HealthRoute route) => HttpResponse.text("pong")))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
+
+    public HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next)
+        => this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 }
