@@ -518,7 +518,11 @@ fn proof_key(
 /// [`CONDITION_LEMMAS`] and the program's own definitions it uses, then closes each case of each branch it takes.
 /// A law over an enum runs them on each case of each enum, after the law's split.
 fn scripted(law: &Law, program: &Program<'_>) -> Option<String> {
-    let (plain, recursive) = program.definitions(&law.statement);
+    let (reached, recursive) = program.definitions(&law.statement);
+    let held: Vec<String> =
+        reached.iter().filter(|key| program.has_held(key)).map(|key| format!("{key}.«$held»")).collect();
+    let plain: Vec<&str> =
+        reached.iter().copied().filter(|key| !program.has_held(key)).chain(held.iter().map(String::as_str)).collect();
     let split = &law.proof.split;
     if let Some(opening) = &law.proof.opening {
         let steps = steps(&[], &plain, &recursive);
