@@ -3623,6 +3623,35 @@ public class ImportScreen
 
 **Timing:** the default dispatcher runs listeners immediately, before `emit` returns. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. An `emit` inside a `Database.transaction` reaches the dispatcher once the transaction commits, and never when it rolls back (section 29).
 
+**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database, which the first statement `Jobs` runs makes, and inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported.
+
+<!-- example enqueue-event: members
+import Sharp.Jobs.Jobs;
+public event OrderPaid(int orderId, Money amount);
+-->
+```csharp
+public class Checkout
+{
+    public Checkout(private Jobs jobs) { }
+
+    public void paid(int orderId, Money amount)
+    {
+        this.jobs.enqueue(new OrderPaid(orderId, amount));   // its listeners run in a worker
+    }
+}
+```
+
+<!-- example enqueue-errors: members
+import Sharp.Jobs.Jobs;
+public event OrderPaid(int orderId, Money amount);
+-->
+```csharp
+public void paid(Jobs jobs, Money amount)
+{
+    jobs.enqueue(amount);                                   // compile error: enqueue takes an event, and Money is not one
+}
+```
+
 The app's top module binds `Dispatcher`, its binding serves every `emit`, and a binding of it in any other module of the app is a compile error. A test module still replaces it:
 
 <!-- example one-dispatcher
@@ -7997,6 +8026,8 @@ public class Cart
 }
 ```
 
+A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user and the end of the sign-in, 14 days on, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended, and it signs the visitor in again once fewer than 7 days are left. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
+
 A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances.
 
 <!-- example rate-limit-filter: members in Front
@@ -9204,6 +9235,21 @@ public struct OrderRoute
 }
 ```
 
+A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
+
+<!-- example cors-filter: members in Front
+import Sharp.Net.Cors;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Time.Duration;
+public Front() { }
+-->
+```csharp
+public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
+```
+
 <!-- example function-effects: statements in Carts<T>
 List<Cart> carts = [new Cart()];
 private PaymentGateway gateway = new StripeGateway();
@@ -9504,26 +9550,22 @@ module
 
 **The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one.
 
-**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job. Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
+**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job, as `Jobs.work` does (section 15). Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
 
 <!-- example host-scope -->
 ```csharp
 // app/Jobs/Worker.sharp
 namespace App.Jobs;
 
-import Sharp.Scope;
+import Sharp.Jobs.Jobs;
+import Sharp.Jobs.WorkOptions;
+import Sharp.System.ExitCode;
 
 public class Worker
 {
-    public Worker(private JobQueue queue) { }
+    public Worker(private Jobs jobs) { }
 
-    public void work()
-    {
-        for (const job of this.queue.pending())
-        {
-            Scope.run(() => job.handle());   // each job gets its own scoped services
-        }
-    }
+    public ExitCode work() => this.jobs.work(new WorkOptions());   // each job gets its own scoped services
 }
 ```
 

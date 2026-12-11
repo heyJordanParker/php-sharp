@@ -9,7 +9,9 @@ import Sharp.Net.HttpContext;
 // what the request does.
 public class Uploads
 {
-    public Uploads(private Files files) { }
+    public Uploads(
+        private Files files,
+    ) {}
 
     public void main(HttpContext context)
     {
@@ -20,7 +22,9 @@ public class Uploads
             const form = Form.parse<Upload>(request).unwrap();
             const file = request.files[0];
             const start = this.files.readBytes(file.path)?.slice(0, 4).toText() ?? "-";
-            response.write(`title=${form.title};${file.name}|${file.fileName}|${file.contentType}|${file.size}|${start}`);
+            response.write(
+                `title=${form.title};${file.name}|${file.fileName}|${file.contentType}|${file.size}|${start}`,
+            );
         } else if (action == "tags") {
             const form = Form.parse<Tagged>(request).unwrap();
             response.write(`title=${form.title};tags=${form.tags.join(",")};files=${request.files.count()}`);

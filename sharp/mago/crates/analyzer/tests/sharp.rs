@@ -26428,6 +26428,33 @@ fn emit_takes_an_event() {
     );
 }
 
+/// Spec section 15: a method that takes an event marks its parameter `TakesEvent`, as `Jobs.enqueue` does, and its
+/// argument is checked as `emit`'s value is: an event, which `event` declares, passes, and an interface its events share,
+/// a class and an `int` are refused with the method's name.
+#[test]
+fn enqueue_takes_only_an_event() {
+    let [order_event, order_paid] = ORDER_EVENTS;
+    let queue = (
+        "app/Shop/Queue.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Internal.TakesEvent;\n\npublic class Queue\n{\n    public void enqueue([TakesEvent] Any job) { }\n}\n",
+    );
+    let money = ("app/Shop/Money.sharp", "namespace App.Shop;\n\npublic class Money\n{\n}\n");
+    let raiser = (
+        "app/Shop/Raiser.sharp",
+        "namespace App.Shop;\n\npublic class Raiser\n{\n    public void raise(Queue queue, OrderPaid paid, OrderEvent family, Money amount, int count)\n    {\n        queue.enqueue(new OrderPaid(1));\n        queue.enqueue(paid);\n        queue.enqueue(family);\n        queue.enqueue(amount);\n        queue.enqueue(count);\n    }\n}\n",
+    );
+    let note = "An event is a class that `event` declares, or a plain PHP class that `extern event` marks.";
+
+    assert_eq!(
+        worded(raiser, &[order_event, order_paid, queue, money]),
+        [
+            format!("9:23 invalid-event `enqueue` takes an event, and `OrderEvent` is not one. | Given here. | {note}"),
+            format!("10:23 invalid-event `enqueue` takes an event, and `Money` is not one. | Given here. | {note}"),
+            format!("11:23 invalid-event `enqueue` takes an event, and `int` is not one. | Given here. | {note}"),
+        ]
+    );
+}
+
 /// Spec section 15: "An app replaces the dispatcher once at startup", so the app's top module that binds `Dispatcher`
 /// is the one that binds it. A binding in a module below it is refused, and so is each of two top modules of the same
 /// depth. An environment module of the top namespace, a test module and a package's module bind it freely.

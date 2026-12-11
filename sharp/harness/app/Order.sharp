@@ -7,13 +7,19 @@ public class Order : DatabaseEntity
     public bool paid { get; set; } = true;
     public bool isTest { get; set; } = false;
     public Status status { get; set; } = Status.from("paid");
-    public List<Line> lines { get; private set; } = [];
+    public List<Line> lines {
+        get;
+        private set;
+    } = [];
 
-    public required Order(int id = 1) { }
+    public required Order(int id = 1) {}
 
     public static OrderQuery query() => new OrderQuery();
 
-    public void markPaid() { this.paid = true; }
+    public void markPaid()
+    {
+        this.paid = true;
+    }
 
     public Receipt receipt() => new Receipt();
 }

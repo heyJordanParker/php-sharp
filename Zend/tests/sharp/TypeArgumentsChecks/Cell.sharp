@@ -2,9 +2,9 @@ namespace Checks;
 
 public class Cell<T>
 {
-    public Cell(private T value)
-    {
-    }
+    public Cell(
+        private T value,
+    ) {}
 
     public void put(T value)
     {

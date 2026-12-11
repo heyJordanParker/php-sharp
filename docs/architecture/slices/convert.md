@@ -134,7 +134,7 @@ The next `mago compile` writes `src/Shop/Shelf.php` again, as decision 081's dis
 
 ### What a converted file loses
 
-`mago lint`, `mago guard` and `mago fmt` skip `.sharp` files through `skip_sharp_files`. A converted file leaves each project lint rule and each guard rule, as a layer boundary, until those tools read PHP#. The command's summary names this, and the proof lists the lint and guard issues the converted files had before.
+`mago lint` and `mago guard` skip `.sharp` files through `skip_sharp_files`, and `mago fmt` writes them in the one PHP# style. A converted file leaves each project lint rule and each guard rule, as a layer boundary, until those tools read PHP#. The command's summary names this, and the proof lists the lint and guard issues the converted files had before.
 
 ## Every construct, by spec section
 

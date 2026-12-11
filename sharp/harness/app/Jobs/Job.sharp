@@ -2,5 +2,5 @@ namespace App.Jobs;
 
 public class Job
 {
-    public void handle() { }
+    public void handle() {}
 }

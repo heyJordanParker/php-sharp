@@ -6,7 +6,10 @@ import Sharp.System.Process;
 
 public class Exits
 {
-    public Exits(private Process process, private Console console) { }
+    public Exits(
+        private Process process,
+        private Console console,
+    ) {}
 
     public void stop(int code)
     {

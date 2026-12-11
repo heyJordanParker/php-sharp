@@ -8,7 +8,9 @@ import Sharp.IO.Console;
 // with its own and a call through a function value with the declaration's.
 public class CallerPositionFields
 {
-    public CallerPositionFields(private Console console) { }
+    public CallerPositionFields(
+        private Console console,
+    ) {}
 
     public void main()
     {

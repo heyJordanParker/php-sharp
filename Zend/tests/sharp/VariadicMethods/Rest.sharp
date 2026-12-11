@@ -5,6 +5,10 @@ public static class Rest
 {
     public static int join(string ...parts) => parts.count();
 
-    public static List<string> parameters()
-        => typeof(Rest).methods().first(method => method.name == "join").parameters().map(parameter => parameter.name);
+    public static List<string> parameters() =>
+        typeof(Rest)
+            .methods()
+            .first(method => method.name == "join")
+            .parameters()
+            .map(parameter => parameter.name);
 }

@@ -1,5 +1,3 @@
 namespace App.Billing;
 
-public class Money
-{
-}
+public class Money {}

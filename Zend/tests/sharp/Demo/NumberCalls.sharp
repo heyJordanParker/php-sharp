@@ -26,5 +26,6 @@ public class NumberCalls
 
     public static string formattedFloat(float value, int decimals) => value.format(decimals);
 
-    public static string formattedIn(float value, int decimals, string point, string separator) => value.format(decimals, point, separator);
+    public static string formattedIn(float value, int decimals, string point, string separator) =>
+        value.format(decimals, point, separator);
 }

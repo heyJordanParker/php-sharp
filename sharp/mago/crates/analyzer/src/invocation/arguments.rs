@@ -36,6 +36,7 @@ use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
 use mago_names::ResolvedNames;
+use mago_names::TAKES_EVENT;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -59,6 +60,7 @@ use crate::invocation::InvocationTargetParameter;
 use crate::invocation::analyzer::adjust_offset_for_variadic;
 use crate::resolver::extension::is_collection_member;
 use crate::statement::function_like::rejected_nullable_parameter::writes_null;
+use crate::statement::report_not_an_event;
 use crate::utils::expression::get_literal_array_key;
 use crate::utils::expression::is_referenceable;
 use crate::utils::get_type_diff;
@@ -481,6 +483,19 @@ pub fn verify_argument_type<'arena>(
         );
 
         return false;
+    }
+
+    if context.dialect.is_sharp()
+        && let Some(InvocationTargetParameter::FunctionLike(parameter)) =
+            invocation_target.get_parameter(argument_offset)
+        && parameter
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TAKES_EVENT.as_bytes()))
+    {
+        let target_name = invocation_target.guess_name(context);
+        let taker = target_name.rsplit(['.', ':']).next().unwrap_or(&target_name);
+        report_not_an_event(context, input_type, input_expression.span(), taker, "Given here.");
     }
 
     // A refused parameter type, as a type parameter whose bound the checker refused, takes any value, null too, and its

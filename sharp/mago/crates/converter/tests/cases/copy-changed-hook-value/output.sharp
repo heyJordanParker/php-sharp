@@ -5,11 +5,16 @@ namespace App;
 internal final class Counter
 {
     private int count {
-        get; set { let changedValue = value; field = ++changedValue; }
+        get;
+        set {
+            let changedValue = value;
+            field = ++changedValue;
+        }
     } = 0;
 
     private int twice {
-        get; set {
+        get;
+        set {
             let changedValue = value;
             changedValue = changedValue * 2;
             field = changedValue;

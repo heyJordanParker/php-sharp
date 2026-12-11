@@ -5,10 +5,15 @@ import Sharp.Data.Database;
 // Reads rows through the Database its constructor takes, as PHP# code does.
 public class Ledger
 {
-    public Ledger(private Database database) { }
+    public Ledger(
+        private Database database,
+    ) {}
 
-    public List<string> skus()
-        => this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get("sku") is string sku ? sku : "");
+    public List<string> skus() => this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get(
+            "sku",
+        ) is string sku
+                ? sku
+                : "");
 
     public int? cheapest()
     {

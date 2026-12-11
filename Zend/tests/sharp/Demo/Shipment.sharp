@@ -2,7 +2,10 @@ namespace Demo;
 
 public class Shipment
 {
-    public Stage status { get; private set; }
+    public Stage status {
+        get;
+        private set;
+    }
 
     public Shipment(Stage status = Stage.Active)
     {

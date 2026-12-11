@@ -2,7 +2,7 @@ namespace Paging;
 
 public abstract class DatabaseEntity
 {
-    public DatabaseEntity(public int id { get; })
-    {
-    }
+    public DatabaseEntity(
+        public int id { get; },
+    ) {}
 }

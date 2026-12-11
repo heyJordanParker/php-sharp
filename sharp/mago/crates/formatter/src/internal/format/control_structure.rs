@@ -38,6 +38,19 @@ use mago_syntax::cst::While;
 use mago_syntax::cst::WhileBody;
 use mago_syntax::cst::WhileColonDelimitedBody;
 
+use mago_syntax::cst::ForOf;
+use mago_syntax::cst::ForOfTarget;
+use mago_syntax::cst::ForOfUnpackTarget;
+use mago_syntax::cst::ForOfVariable;
+use mago_syntax::cst::Label;
+use mago_syntax::cst::LocalIdentifier;
+use mago_syntax::cst::MatchGuard;
+use mago_syntax::cst::PatternMatch;
+use mago_syntax::cst::PatternMatchArm;
+use mago_syntax::cst::PatternMatchArmBody;
+use mago_syntax::cst::PatternMatchDefaultArm;
+use mago_syntax::cst::PatternMatchPatternArm;
+
 use crate::document::Document;
 use crate::document::Group;
 use crate::document::Line;
@@ -234,6 +247,7 @@ impl<'arena> Format<'arena> for DoWhile<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, DoWhile, {
             Document::Group(Group::new(vec_in![f.arena;
+                print_loop_label(f, self.label.as_ref()),
                 self.r#do.format(f),
                 misc::print_clause(f, self.statement),
                 self.r#while.format(f),
@@ -253,6 +267,7 @@ impl<'arena> Format<'arena> for For<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, For, {
             let mut contents = vec_in![f.arena;
+                print_loop_label(f, self.label.as_ref()),
                 self.r#for.format(f),
                 Document::space(),
                 format_token(f, self.left_parenthesis, b"("),
@@ -288,8 +303,13 @@ impl<'arena> Format<'arena> for For<'arena> {
             contents.push(Document::Group(Group::new(vec_in![f.arena;
                 Document::Indent(vec_in![f.arena;
                     Document::Line(Line::soft()),
-                    format_expressions(f, self.initializations.as_slice()),
-                    Document::String(b";"),
+                    match &self.declaration {
+                        Some(declaration) => declaration.format(f),
+                        None => Document::Array(vec_in![f.arena;
+                            format_expressions(f, self.initializations.as_slice()),
+                            Document::String(b";"),
+                        ]),
+                    },
                     if self.conditions.is_empty() { Document::empty() } else { Document::Line(Line::default()) },
                     format_expressions(f, self.conditions.as_slice()),
                     Document::String(b";"),
@@ -464,10 +484,23 @@ impl<'arena> Format<'arena> for SwitchCaseSeparator {
     }
 }
 
+fn print_loop_label<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    label: Option<&'arena Label<'arena>>,
+) -> Document<'arena> {
+    match label {
+        Some(label) => Document::Array(
+            vec_in![f.arena; label.name.format(f), format_token(f, label.colon, b":"), Document::space()],
+        ),
+        None => Document::empty(),
+    }
+}
+
 impl<'arena> Format<'arena> for While<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, While, {
             Document::Array(vec_in![f.arena;
+                print_loop_label(f, self.label.as_ref()),
                 self.r#while.format(f),
                 misc::print_condition(
                     f,
@@ -504,6 +537,7 @@ impl<'arena> Format<'arena> for Foreach<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Foreach, {
             Document::Array(vec_in![f.arena;
+                print_loop_label(f, self.label.as_ref()),
                 self.foreach.format(f),
                 Document::space(),
                 format_token(f, self.left_parenthesis, b"("),
@@ -515,6 +549,151 @@ impl<'arena> Format<'arena> for Foreach<'arena> {
                 format_token(f, self.right_parenthesis, b")"),
                 self.body.format(f),
             ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ForOf<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ForOf, {
+            Document::Array(vec_in![f.arena;
+                print_loop_label(f, self.label.as_ref()),
+                self.r#for.format(f),
+                Document::space(),
+                format_token(f, self.left_parenthesis, b"("),
+                self.keyword.format(f),
+                Document::space(),
+                self.target.format(f),
+                Document::space(),
+                self.of.format(f),
+                Document::space(),
+                self.expression.format(f),
+                format_token(f, self.right_parenthesis, b")"),
+                misc::print_clause(f, self.body),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ForOfTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ForOfTarget, {
+            match self {
+                ForOfTarget::Value(target) => target.format(f),
+                ForOfTarget::Unpack(target) => target.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ForOfVariable<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ForOfVariable, {
+            match &self.hint {
+                Some(hint) => Document::Array(vec_in![f.arena; hint.format(f), Document::space(), self.name.format(f)]),
+                None => self.name.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for ForOfUnpackTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, ForOfUnpackTarget, {
+            Document::Array(vec_in![f.arena;
+                format_token(f, self.left_bracket, b"["),
+                self.first.format(f),
+                format_token(f, self.comma, b","),
+                Document::space(),
+                self.second.format(f),
+                format_token(f, self.right_bracket, b"]"),
+            ])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PatternMatch<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PatternMatch, {
+            let keyword = self.r#match.format(f);
+            let condition = misc::print_condition(f, self.left_parenthesis, self.expression, self.right_parenthesis);
+            let left_brace = format_token(f, self.left_brace, b"{");
+            let mut arms = vec_in![f.arena];
+            for arm in &self.arms {
+                arms.push(Document::Line(Line::hard()));
+                arms.push(arm.format(f));
+                arms.push(Document::String(b","));
+            }
+            let mut contents =
+                vec_in![f.arena; keyword, condition, Document::space(), left_brace, Document::Indent(arms)];
+            if !self.arms.is_empty() {
+                contents.push(Document::Line(Line::hard()));
+            }
+            contents.push(format_token(f, self.right_brace, b"}"));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PatternMatchArm<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PatternMatchArm, {
+            match self {
+                PatternMatchArm::Pattern(arm) => arm.format(f),
+                PatternMatchArm::Default(arm) => arm.format(f),
+            }
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PatternMatchPatternArm<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PatternMatchPatternArm, {
+            let mut contents = vec_in![f.arena; self.pattern.format(f)];
+            if let Some(guard) = &self.guard {
+                contents.push(Document::space());
+                contents.push(guard.format(f));
+            }
+            contents.push(Document::space());
+            contents.push(format_token(f, self.arrow, b"=>"));
+            contents.push(Document::space());
+            contents.push(self.body.format(f));
+
+            Document::Group(Group::new(contents))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PatternMatchDefaultArm<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PatternMatchDefaultArm, {
+            Document::Group(Group::new(vec_in![f.arena;
+                self.default.format(f),
+                Document::space(),
+                format_token(f, self.arrow, b"=>"),
+                Document::space(),
+                self.body.format(f),
+            ]))
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for MatchGuard<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, MatchGuard, {
+            Document::Array(vec_in![f.arena; self.when.format(f), Document::space(), self.condition.format(f)])
+        })
+    }
+}
+
+impl<'arena> Format<'arena> for PatternMatchArmBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
+        wrap!(f, self, PatternMatchArmBody, {
+            match self {
+                PatternMatchArmBody::Expression(expression) => expression.format(f),
+                PatternMatchArmBody::Block(block) => block.format(f),
+            }
         })
     }
 }
@@ -572,11 +751,17 @@ impl<'arena> Format<'arena> for ForeachColonDelimitedBody<'arena> {
 fn print_jump_statement<'arena>(
     f: &mut FormatterState<'_, 'arena>,
     keyword: Document<'arena>,
+    label: Option<&'arena LocalIdentifier<'arena>>,
     level: Option<&'arena Expression<'arena>>,
     terminator: &'arena Terminator<'arena>,
 ) -> Document<'arena> {
     Document::Group(Group::new(vec_in![f.arena;
         keyword,
+        if let Some(label) = label {
+            Document::Array(vec_in![f.arena; Document::space(), label.format(f)])
+        } else {
+            Document::empty()
+        },
         if let Some(level) = level {
             Document::Array(vec_in![f.arena; Document::space(), level.format(f)])
         } else {
@@ -591,7 +776,7 @@ impl<'arena> Format<'arena> for Continue<'arena> {
         wrap!(f, self, Continue, {
             let keyword = self.r#continue.format(f);
 
-            print_jump_statement(f, keyword, self.level, &self.terminator)
+            print_jump_statement(f, keyword, self.label.as_ref(), self.level, &self.terminator)
         })
     }
 }
@@ -601,7 +786,7 @@ impl<'arena> Format<'arena> for Break<'arena> {
         wrap!(f, self, Break, {
             let keyword = self.r#break.format(f);
 
-            print_jump_statement(f, keyword, self.level, &self.terminator)
+            print_jump_statement(f, keyword, self.label.as_ref(), self.level, &self.terminator)
         })
     }
 }

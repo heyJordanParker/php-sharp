@@ -7,6 +7,7 @@ use mago_database::file::HasFileId;
 use mago_php_version::PHPVersion;
 use mago_php_version::feature::Feature;
 use mago_span::Span;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Program;
 use mago_syntax::cst::Trivia;
@@ -108,6 +109,7 @@ pub struct FormatterState<'ctx, 'arena> {
     file: &'ctx File,
     php_version: PHPVersion,
     settings: FormatSettings,
+    sharp: bool,
     stack: BumpVec<'arena, Node<'arena, 'arena>, LocalArena>,
     all_comments: &'arena [Trivia<'arena>],
     next_comment_index: usize,
@@ -157,6 +159,7 @@ impl<'ctx, 'arena> FormatterState<'ctx, 'arena> {
             source_text: program.source_text,
             php_version,
             settings,
+            sharp: program.dialect.is_sharp(),
             stack: BumpVec::new_in(arena),
             all_comments,
             next_comment_index: 0,
@@ -499,6 +502,14 @@ impl<'ctx, 'arena> FormatterState<'ctx, 'arena> {
     /// Returns the ignore region that contains this offset, if any.
     pub(crate) fn get_ignore_region_for(&self, offset: u32) -> Option<&IgnoreRegion> {
         self.ignore_regions.iter().find(|r| offset >= r.start && offset < r.end)
+    }
+
+    pub(crate) fn unwrap_parenthesized<'ast>(&self, expression: &'ast Expression<'arena>) -> &'ast Expression<'arena> {
+        if self.sharp { expression } else { crate::internal::utils::unwrap_parenthesized(expression) }
+    }
+
+    pub(crate) fn token(&self, span: Span, php: &'arena [u8]) -> &'arena [u8] {
+        if self.sharp { self.get_source_slice(span.start.offset, span.end.offset) } else { php }
     }
 
     /// Get source text slice for a given range.

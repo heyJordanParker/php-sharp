@@ -27,7 +27,6 @@ use crate::internal::format::format_token;
 use crate::internal::format::misc;
 use crate::internal::utils::is_at_call_like_expression;
 use crate::internal::utils::is_at_callee;
-use crate::internal::utils::unwrap_parenthesized;
 
 /// An internal-only enum to represent operators that should be formatted
 /// like binary operators. This allows us to reuse the same complex formatting
@@ -132,8 +131,8 @@ pub(super) fn print_binaryish_expression<'arena>(
     right: &'arena Expression<'arena>,
 ) -> Document<'arena> {
     let original_right = right;
-    let left = unwrap_parenthesized(left);
-    let right = unwrap_parenthesized(right);
+    let left = f.unwrap_parenthesized(left);
+    let right = f.unwrap_parenthesized(right);
 
     let preserves_breaking_layout = f.settings.preserve_breaking_binary_expression
         && misc::has_new_line_in_range(f.source_text, left.end_offset(), original_right.start_offset());
@@ -348,9 +347,9 @@ fn print_binaryish_expression_parts<'arena>(
     is_inside_parenthesis: bool,
     is_nested: bool,
 ) -> Vec<'arena, Document<'arena>, LocalArena> {
-    let left = unwrap_parenthesized(left);
+    let left = f.unwrap_parenthesized(left);
     let original_right = right;
-    let right = unwrap_parenthesized(right);
+    let right = f.unwrap_parenthesized(right);
     let is_original_right_parenthesized = !std::ptr::eq(original_right, right);
     let should_break = f.has_placed_trailing_line_comment(left.span())
         || f.has_placed_trailing_line_comment(right.span())
@@ -460,7 +459,7 @@ fn print_null_coalesce_chain_parts<'arena>(
     while let Some(part) = pending.pop() {
         match part {
             NullCoalescePart::Expression(expression) => {
-                let expression = unwrap_parenthesized(expression);
+                let expression = f.unwrap_parenthesized(expression);
                 if let Expression::Binary(binary) = expression
                     && binary.operator.is_null_coalesce()
                 {
@@ -615,7 +614,7 @@ fn push_binaryish_operation<'arena>(
 }
 
 pub(super) fn should_inline_binary_expression(f: &FormatterState<'_, '_>, expression: &Expression) -> bool {
-    match unwrap_parenthesized(expression) {
+    match f.unwrap_parenthesized(expression) {
         Expression::Binary(operation) => {
             if operation.lhs.is_binary() || operation.rhs.is_binary() {
                 return false;
@@ -688,7 +687,7 @@ fn should_inline_binary_rhs_expression(
 
     let always_inline_operator = operator.is_null_coalesce() || operator.is_equality() || operator.is_comparison();
 
-    match unwrap_parenthesized(rhs) {
+    match f.unwrap_parenthesized(rhs) {
         Expression::Assignment(_) => true,
         Expression::Array(Array { elements, .. })
         | Expression::List(List { elements, .. })
@@ -707,7 +706,7 @@ fn should_inline_binary_rhs_expression(
 }
 
 fn has_placed_leading_comment_in_leftmost(f: &FormatterState<'_, '_>, expr: &Expression) -> bool {
-    let expr = unwrap_parenthesized(expr);
+    let expr = f.unwrap_parenthesized(expr);
 
     if f.has_placed_leading_own_line_comment(expr.span()) {
         return true;
@@ -723,18 +722,18 @@ fn has_placed_leading_comment_in_leftmost(f: &FormatterState<'_, '_>, expr: &Exp
 }
 
 fn has_own_line_comment_in_left_chain(f: &FormatterState<'_, '_>, expr: &Expression) -> bool {
-    let expr = unwrap_parenthesized(expr);
+    let expr = f.unwrap_parenthesized(expr);
     match expr {
         Expression::Binary(binary) => {
-            let lhs = unwrap_parenthesized(binary.lhs);
-            let rhs = unwrap_parenthesized(binary.rhs);
+            let lhs = f.unwrap_parenthesized(binary.lhs);
+            let rhs = f.unwrap_parenthesized(binary.rhs);
             f.has_placed_trailing_line_comment(lhs.span())
                 || f.has_placed_leading_own_line_comment(rhs.span())
                 || has_own_line_comment_in_left_chain(f, binary.lhs)
         }
         Expression::Conditional(Conditional { then: None, condition, r#else, .. }) => {
-            let cond = unwrap_parenthesized(condition);
-            let else_expr = unwrap_parenthesized(r#else);
+            let cond = f.unwrap_parenthesized(condition);
+            let else_expr = f.unwrap_parenthesized(r#else);
             f.has_placed_trailing_line_comment(cond.span())
                 || f.has_placed_leading_own_line_comment(else_expr.span())
                 || has_own_line_comment_in_left_chain(f, condition)

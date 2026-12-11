@@ -33,13 +33,24 @@ public class SortedQueries
         const stock = SortedQueries.stock();
 
         return [
-            `${stock.count()} ${stock.isEmpty()} ${stock.isNotEmpty()} ${stock.get("fig") ?? -1} ${stock.get("kiwi") ?? -1} ${stock["apple"] ?? -1}`,
-            `${stock.has("banana")} ${stock.has("kiwi")} ${stock.keys().join(",")} ${stock.values().map((int n) => `${n}`).join(",")}`,
-            `${stock.first()} ${stock.first((int n) => n > 4)} ${stock.firstOrNull((int n) => n > 9) ?? -1} ${stock.last()} ${stock.any((int n) => n == 0)}`,
-            `${stock.floor("cherry") ?? "none"} ${stock.ceiling("cherry") ?? "none"} ${stock.floor("apple") ?? "none"} ${stock.floor("a") ?? "none"} ${stock.ceiling("zebra") ?? "none"}`,
-            `${SortedQueries.entries(stock.range("b", "p")).join(",")} ${SortedQueries.entries(stock.filter((int n) => n > 2)).join(",")}`,
-            `${stock.sumOf((int n) => n)} ${stock.map((int n) => n * 10).map((int n) => `${n}`).join(",")} ${stock.sortedBy((int n) => -n).map((int n) => `${n}`).join(",")}`,
-            `${stock.toList().map(([string key, int count] entry) => `${entry.key}:${entry.count}`).join(",")} ${stock.groupBy((int n) => n > 2).count()} ${stock.associateBy((int n) => n).count()}`,
+            `${stock.count()} ${stock.isEmpty()} ${stock.isNotEmpty()} ${stock.get("fig") ?? -1} ${stock.get("kiwi")
+     ?? -1} ${stock["apple"] ?? -1}`,
+            `${stock.has("banana")} ${stock.has("kiwi")} ${stock.keys().join(",")} ${stock.values().map(
+     (int n) => `${n}`,
+ ).join(",")}`,
+            `${stock.first()} ${stock.first((int n) => n > 4)} ${stock.firstOrNull((int n) => n > 9)
+     ?? -1} ${stock.last()} ${stock.any((int n) => n == 0)}`,
+            `${stock.floor("cherry") ?? "none"} ${stock.ceiling("cherry") ?? "none"} ${stock.floor("apple")
+     ?? "none"} ${stock.floor("a") ?? "none"} ${stock.ceiling("zebra") ?? "none"}`,
+            `${SortedQueries.entries(stock.range("b", "p")).join(",")} ${SortedQueries.entries(stock.filter(
+     (int n) => n > 2,
+ )).join(",")}`,
+            `${stock.sumOf((int n) => n)} ${stock.map((int n) => n * 10).map((int n) => `${n}`).join(
+     ",",
+ )} ${stock.sortedBy((int n) => -n).map((int n) => `${n}`).join(",")}`,
+            `${stock.toList().map(([string key, int count] entry) => `${entry.key}:${entry.count}`).join(
+                ",",
+            )} ${stock.groupBy((int n) => n > 2).count()} ${stock.associateBy((int n) => n).count()}`,
         ];
     }
 
@@ -62,7 +73,11 @@ public class SortedQueries
         releases.set(new Version(0, 9), "beta");
         releases.set(new Version(1, 2), "two again");
 
-        return [releases.keys().map((Version v) => v.toString()).join(","), releases.values().join(","), releases.floor(new Version(1, 5))?.toString() ?? "none"];
+        return [
+            releases.keys().map((Version v) => v.toString()).join(","),
+            releases.values().join(","),
+            releases.floor(new Version(1, 5))?.toString() ?? "none",
+        ];
     }
 
     public static List<string> descending()
@@ -89,12 +104,39 @@ public class SortedQueries
         }
 
         return [
-            `${added.map((bool b) => b ? "added" : "held").join(",")} ${written.join(",")} ${numbers.count()} ${numbers.contains(9)} ${numbers.contains(2)}`,
-            `${numbers.first()} ${numbers.first((int n) => n > 3)} ${numbers.last()} ${numbers.floor(4) ?? -1} ${numbers.ceiling(4) ?? -1} ${numbers.floor(0) ?? -1} ${numbers.ceiling(10) ?? -1}`,
-            `${numbers.range(3, 9).toList().map((int n) => `${n}`).join(",")} ${numbers.range(9, 3).count()} ${numbers.filter((int n) => n > 1).toList().map((int n) => `${n}`).join(",")}`,
-            `${numbers.union(others).toList().map((int n) => `${n}`).join(",")} ${numbers.intersect(others).toList().map((int n) => `${n}`).join(",")} ${numbers.subtract(others).toList().map((int n) => `${n}`).join(",")}`,
-            `${numbers.intersect(others).isSubsetOf(others)} ${numbers.isSubsetOf(others)} ${numbers.remove(9)} ${numbers.remove(9)} ${numbers.sumOf((int n) => n)} ${numbers.any((int n) => n > 4)}`,
-            `${numbers.firstOrNull((int n) => n > 7) ?? -1} ${numbers.map((int n) => n * 2).map((int n) => `${n}`).join(",")} ${numbers.sortedBy((int n) => -n).map((int n) => `${n}`).join(",")} ${numbers.isNotEmpty()}`,
+            `${added.map((bool b) => b
+                ? "added"
+                : "held").join(",")} ${written.join(",")} ${numbers.count()} ${numbers.contains(9)} ${numbers.contains(2)}`,
+            `${numbers.first()} ${numbers.first((int n) => n > 3)} ${numbers.last()} ${numbers.floor(4)
+     ?? -1} ${numbers.ceiling(4) ?? -1} ${numbers.floor(0) ?? -1} ${numbers.ceiling(10) ?? -1}`,
+            `${numbers
+                .range(3, 9)
+                .toList()
+                .map((int n) => `${n}`)
+                .join(",")} ${numbers.range(9, 3).count()} ${numbers
+     .filter((int n) => n > 1)
+     .toList()
+     .map((int n) => `${n}`)
+     .join(",")}`,
+            `${numbers
+                .union(others)
+                .toList()
+                .map((int n) => `${n}`)
+                .join(",")} ${numbers
+     .intersect(others)
+     .toList()
+     .map((int n) => `${n}`)
+     .join(",")} ${numbers
+     .subtract(others)
+     .toList()
+     .map((int n) => `${n}`)
+     .join(",")}`,
+            `${numbers.intersect(others).isSubsetOf(others)} ${numbers.isSubsetOf(others)} ${numbers.remove(
+     9,
+ )} ${numbers.remove(9)} ${numbers.sumOf((int n) => n)} ${numbers.any((int n) => n > 4)}`,
+            `${numbers.firstOrNull((int n) => n > 7) ?? -1} ${numbers.map((int n) => n * 2).map((int n) => `${n}`).join(
+     ",",
+ )} ${numbers.sortedBy((int n) => -n).map((int n) => `${n}`).join(",")} ${numbers.isNotEmpty()}`,
         ];
     }
 

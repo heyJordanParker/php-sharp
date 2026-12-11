@@ -3,5 +3,8 @@ namespace Served;
 // What `Orders.show` answers for `/orders/{id}`.
 public struct Order
 {
-    public Order(public int id { get; }, public string name { get; }) { }
+    public Order(
+        public int id { get; },
+        public string name { get; },
+    ) {}
 }

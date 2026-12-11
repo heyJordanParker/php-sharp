@@ -4,7 +4,7 @@ namespace App;
 // and 22).
 internal abstract class Shape
 {
-    public Shape(internal int sides { get; })
-    {
-    }
+    public Shape(
+        internal int sides { get; },
+    ) {}
 }

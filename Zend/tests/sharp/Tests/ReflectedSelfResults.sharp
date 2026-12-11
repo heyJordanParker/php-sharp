@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // type arguments: an inherited one as the subclass, as static binds in PHP, inside a nullable and a List too.
 public class ReflectedSelfResults
 {
-    public ReflectedSelfResults(private Console console) { }
+    public ReflectedSelfResults(
+        private Console console,
+    ) {}
 
     public void main()
     {

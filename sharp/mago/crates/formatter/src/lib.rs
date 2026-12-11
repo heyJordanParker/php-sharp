@@ -118,7 +118,7 @@ impl<'arena> Formatter<'arena> {
     pub fn format<'ctx>(&self, file: &'ctx File, program: &'arena Program<'arena>) -> &'arena [u8] {
         let document = self.build(file, program);
 
-        self.print(document, Some(file.size as usize))
+        self.print_with(self.settings_for(program), document, Some(file.size as usize))
     }
 
     /// Converts a program's CST into a structured [`Document`] model.
@@ -134,7 +134,19 @@ impl<'arena> Formatter<'arena> {
             return Document::String(program.source_text);
         }
 
-        program.format(&mut FormatterState::new(self.arena, program, file, self.php_version, self.settings))
+        program.format(&mut FormatterState::new(
+            self.arena,
+            program,
+            file,
+            self.php_version,
+            self.settings_for(program),
+        ))
+    }
+
+    /// The settings a `program` is formatted with: PHP# has one style and no options, so a PHP# file takes the
+    /// defaults whatever the project's settings say.
+    fn settings_for(&self, program: &Program<'_>) -> FormatSettings {
+        if program.dialect.is_sharp() { FormatSettings::default() } else { self.settings }
     }
 
     /// Renders a [`Document`] model into a formatted string.
@@ -152,7 +164,16 @@ impl<'arena> Formatter<'arena> {
     ///
     /// A formatted string representation of the document.
     pub fn print(&self, document: Document<'arena>, capacity_hint: Option<usize>) -> &'arena [u8] {
-        Printer::new(self.arena, document, capacity_hint.unwrap_or(0), self.settings).build()
+        self.print_with(self.settings, document, capacity_hint)
+    }
+
+    fn print_with(
+        &self,
+        settings: FormatSettings,
+        document: Document<'arena>,
+        capacity_hint: Option<usize>,
+    ) -> &'arena [u8] {
+        Printer::new(self.arena, document, capacity_hint.unwrap_or(0), settings).build()
     }
 }
 

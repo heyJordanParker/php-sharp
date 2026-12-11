@@ -8,11 +8,15 @@ import Sharp.IO.Console;
 // `for`-`of`, `while` and `do` loops, and a plain `break` leaves the innermost loop.
 public class LoopNames
 {
-    public LoopNames(private Console console) { }
+    public LoopNames(
+        private Console console,
+    ) {}
 
     public void main()
     {
-        this.console.writeLine(`from for-of: ${Json.encode(Walks.orders([[1, 2], [3, 0, 4], [5, -1, 6], [7, 99, 8], [9]], 50))}`);
+        this.console.writeLine(
+            `from for-of: ${Json.encode(Walks.orders([[1, 2], [3, 0, 4], [5, -1, 6], [7, 99, 8], [9]], 50))}`,
+        );
         this.console.writeLine(`from for: ${Json.encode(Walks.counters(5))}`);
         this.console.writeLine(`from while: ${Json.encode(Walks.whiles(5))}`);
         this.console.writeLine(`from do: ${Json.encode(Walks.dos(5))}`);

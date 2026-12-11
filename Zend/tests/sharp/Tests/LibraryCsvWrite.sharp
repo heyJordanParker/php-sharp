@@ -9,18 +9,21 @@ import Sharp.IO.Console;
 // parseCsv reads each record back to its fields.
 public class LibraryCsvWrite
 {
-    public LibraryCsvWrite(private Console console) { }
+    public LibraryCsvWrite(
+        private Console console,
+    ) {}
 
     public void main()
     {
-        List<List<string>> records = [
-            ["sku", "name", "price"],
-            ["A-1", "Mug, large", "12.50"],
-            ["B-2", "The \"best\" pen", ""],
-            ["C-3", "two\nlines", "carriage\rreturn"],
-            [" padded ", "\"", ","],
-            [""],
-        ];
+        List<List<string>> records =
+            [
+                ["sku",      "name",             "price"],
+                ["A-1",      "Mug, large",       "12.50"],
+                ["B-2",      "The \"best\" pen", ""],
+                ["C-3",      "two\nlines",       "carriage\rreturn"],
+                [" padded ", "\"",               ","],
+                [""],
+            ];
         for (const fields of records) {
             const written = EncodingQueries.toCsv(fields);
             const read = EncodingQueries.parseCsv(written);

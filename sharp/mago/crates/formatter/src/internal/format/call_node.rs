@@ -138,30 +138,55 @@ pub(super) fn print_call_like_node<'arena>(
         CallLikeNode::Call(c) => match c {
             Call::Function(c) => vec_in![f.arena; c.function.format(f)],
             Call::NullSafeFunction(c) => vec_in![f.arena; c.function.format(f), Document::String(b"?.")],
-            Call::StaticMethod(c) => vec_in![f.arena; c.class.format(f), Document::String(b"::"), c.method.format(f)],
+            Call::StaticMethod(c) => {
+                vec_in![f.arena; c.class.format(f), Document::String(f.token(c.double_colon, b"::")), c.method.format(f)]
+            }
             _ => {
                 return print_access_call_node(f, c);
             }
         },
-        CallLikeNode::Instantiation(i) => vec_in![f.arena; i.new.format(f), Document::space(), i.class.format(f)],
+        CallLikeNode::Instantiation(i) => {
+            let mut parts = vec_in![f.arena; i.new.format(f), Document::space(), i.class.format(f)];
+            if let Some(type_arguments) = &i.type_arguments {
+                parts.push(type_arguments.format(f));
+            }
+            if let Some(constructor) = &i.constructor {
+                parts.push(constructor.format(f));
+            }
+
+            parts
+        }
         CallLikeNode::Attribute(a) => vec_in![f.arena; a.name.format(f)],
         CallLikeNode::DieConstruct(d) => vec_in![f.arena; d.die.format(f)],
         CallLikeNode::ExitConstruct(e) => vec_in![f.arena; e.exit.format(f)],
     };
 
     parts.push(print_call_arguments(f, node));
+    if let CallLikeNode::Instantiation(i) = node
+        && let Some(initializer) = &i.initializer
+    {
+        parts.push(Document::space());
+        parts.push(initializer.format(f));
+    }
 
     Document::Group(Group::new(parts))
 }
 
 fn print_access_call_node<'arena>(f: &mut FormatterState<'_, 'arena>, node: &'arena Call<'arena>) -> Document<'arena> {
-    let (base, operator, operator_str, selector) = match node {
-        Call::Method(method_call) => (&method_call.object, method_call.arrow, b"->" as &[u8], &method_call.method),
+    let (base, operator, operator_str, selector, type_arguments) = match node {
+        Call::Method(method_call) => (
+            &method_call.object,
+            method_call.arrow,
+            b"->" as &[u8],
+            &method_call.method,
+            method_call.type_arguments.as_ref(),
+        ),
         Call::NullSafeMethod(null_safe_method_call) => (
             &null_safe_method_call.object,
             null_safe_method_call.question_mark_arrow,
             b"?->" as &[u8],
             &null_safe_method_call.method,
+            null_safe_method_call.type_arguments.as_ref(),
         ),
         #[allow(clippy::unreachable)]
         _ => unreachable!(),
@@ -179,6 +204,7 @@ fn print_access_call_node<'arena>(f: &mut FormatterState<'_, 'arena>, node: &'ar
                 Document::Line(Line::hard()),
                 format_access_operator(f, operator, operator_str),
                 selector.format(f),
+                type_arguments.map_or_else(Document::empty, |type_arguments| type_arguments.format(f)),
                 print_call_arguments(f, CallLikeNode::Call(node)),
             ]),
         ]))
@@ -187,6 +213,7 @@ fn print_access_call_node<'arena>(f: &mut FormatterState<'_, 'arena>, node: &'ar
             base.format(f),
             format_access_operator(f, operator, operator_str),
             selector.format(f),
+            type_arguments.map_or_else(Document::empty, |type_arguments| type_arguments.format(f)),
             print_call_arguments(f, CallLikeNode::Call(node)),
         ]))
     }

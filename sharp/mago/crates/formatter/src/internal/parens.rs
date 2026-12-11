@@ -67,7 +67,27 @@ impl<'arena> FormatterState<'_, 'arena> {
     }
 
     pub(crate) fn need_parens(&mut self, node: Node<'arena, 'arena>) -> bool {
+        if self.sharp {
+            return false;
+        }
+
         if matches!(node, Node::Program(_)) || node.is_statement() {
+            return false;
+        }
+
+        if matches!(
+            node,
+            Node::TypeOf(_)
+                | Node::NameOf(_)
+                | Node::SuperOf(_)
+                | Node::GenericClass(_)
+                | Node::Expression(
+                    Expression::TypeOf(_)
+                        | Expression::NameOf(_)
+                        | Expression::SuperOf(_)
+                        | Expression::GenericClass(_)
+                )
+        ) {
             return false;
         }
 
@@ -472,6 +492,13 @@ impl<'arena> FormatterState<'_, 'arena> {
             return false;
         };
 
+        if matches!(
+            expression,
+            Expression::GenericClass(_) | Expression::TypeOf(_) | Expression::NameOf(_) | Expression::SuperOf(_)
+        ) {
+            return false;
+        }
+
         if let Some(Node::PartialApplication(partial_application)) = self.grandparent_node() {
             if let PartialApplication::Function(_) = partial_application {
                 return self.function_callee_expression_need_parenthesis(expression);
@@ -528,6 +555,10 @@ impl<'arena> FormatterState<'_, 'arena> {
         expression: &'arena Expression<'arena>,
         instantiation: bool,
     ) -> bool {
+        if self.sharp {
+            return false;
+        }
+
         if !instantiation && let Expression::Instantiation(i) = expression {
             return self.instantiation_needs_parens(i);
         }

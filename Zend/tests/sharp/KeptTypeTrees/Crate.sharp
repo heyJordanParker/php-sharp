@@ -2,5 +2,7 @@ namespace KeptTypeTrees;
 
 public class Crate<out TAnimal>
 {
-    public Crate(public TAnimal resident { get; }) { }
+    public Crate(
+        public TAnimal resident { get; },
+    ) {}
 }

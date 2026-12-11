@@ -2,7 +2,7 @@ namespace NamedThroughType;
 
 public class Repository<TItem : Record>
 {
-    public Repository() { }
+    public Repository() {}
 
     public TItem load(Map<string, string> json) => new TItem.fromJson(json);
 

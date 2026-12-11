@@ -7,14 +7,23 @@ internal final class Account
 
     protected string label = 'none';
 
-    internal string name { get; private set; } = '';
+    internal string name {
+        get;
+        private set;
+    } = '';
 
     private int id { get; }
 
     private Any? loose = null;
 
-    internal int first { get; private set; } = 1;
-    internal int second { get; private set; } = 2;
+    internal int first {
+        get;
+        private set;
+    } = 1;
+    internal int second {
+        get;
+        private set;
+    } = 2;
 
     private float rate = 1.0;
 

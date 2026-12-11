@@ -36,7 +36,6 @@ use crate::internal::format::misc::is_breaking_expression;
 use crate::internal::format::misc::is_simple_expression;
 use crate::internal::utils;
 use crate::internal::utils::string_width;
-use crate::internal::utils::unwrap_parenthesized;
 
 /// Alignment information for assignment-like constructs.
 #[derive(Debug, Clone, Copy, Default)]
@@ -299,7 +298,8 @@ fn is_member_chain_or_single_arg_call<'arena>(
     f: &FormatterState<'_, 'arena>,
     expr: &'arena Expression<'arena>,
 ) -> bool {
-    let is_chain = |arena, e| collect_member_access_chain(arena, e).is_some_and(|c| c.is_eligible_for_chaining(f));
+    let is_chain =
+        |arena, e| collect_member_access_chain(arena, e, f.sharp).is_some_and(|c| c.is_eligible_for_chaining(f));
 
     if is_chain(f.arena, expr) {
         return true;
@@ -420,18 +420,18 @@ fn should_break_after_operator<'arena>(
                 return false;
             }
 
-            if !matches!(unwrap_parenthesized(lhs), Expression::Access(_) | Expression::Call(_)) {
+            if !matches!(f.unwrap_parenthesized(lhs), Expression::Access(_) | Expression::Call(_)) {
                 return true;
             }
 
-            return !collect_member_access_chain(f.arena, rhs).is_some_and(|c| c.is_eligible_for_chaining(f))
-                && !matches!(unwrap_parenthesized(rhs), Expression::Instantiation(_));
+            return !collect_member_access_chain(f.arena, rhs, f.sharp).is_some_and(|c| c.is_eligible_for_chaining(f))
+                && !matches!(f.unwrap_parenthesized(rhs), Expression::Instantiation(_));
         }
         Expression::Binary(_) if !should_inline_binary_expression(f, rhs_expression) => {
             return true;
         }
         Expression::Conditional(conditional) => {
-            let condition = unwrap_parenthesized(conditional.condition);
+            let condition = f.unwrap_parenthesized(conditional.condition);
 
             if let binary @ Expression::Binary(Binary { lhs, rhs, .. }) = condition {
                 if !lhs.is_binary() || !rhs.is_binary() {
@@ -468,7 +468,7 @@ fn is_poorly_breakable_member_or_call_chain<'arena>(
     f: &FormatterState<'_, 'arena>,
     rhs_expression: &'arena Expression<'arena>,
 ) -> bool {
-    if collect_member_access_chain(f.arena, rhs_expression).is_some_and(|c| c.is_eligible_for_chaining(f)) {
+    if collect_member_access_chain(f.arena, rhs_expression, f.sharp).is_some_and(|c| c.is_eligible_for_chaining(f)) {
         return false;
     }
 

@@ -4,5 +4,7 @@ import Exception;
 
 public class InactiveTenant : Exception
 {
-    public InactiveTenant(public Tenant tenant { get; }) : super("The tenant is inactive.") { }
+    public InactiveTenant(
+        public Tenant tenant { get; },
+    ) : super("The tenant is inactive.") {}
 }

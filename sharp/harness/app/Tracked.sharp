@@ -4,7 +4,10 @@ import Sharp.Behavior;
 
 public class Tracked : Behavior<string>
 {
-    public int writes { get; private set; } = 0;
+    public int writes {
+        get;
+        private set;
+    } = 0;
 
     public string get(string value) => value;
 

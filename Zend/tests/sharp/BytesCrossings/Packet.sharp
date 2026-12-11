@@ -2,7 +2,9 @@ namespace BytesCrossings;
 
 public class Packet
 {
-    public Packet(public Bytes payload { get; }) { }
+    public Packet(
+        public Bytes payload { get; },
+    ) {}
 
     public Bytes? trailer { get; set; } = null;
 

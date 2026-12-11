@@ -5,5 +5,8 @@ import Sharp.Key;
 
 internal struct Spaced
 {
-    internal Spaced([Key(Keys.KIND)] internal string? word { get; } = null) { }
+    internal Spaced(
+        [Key(Keys.KIND)]
+        internal string? word { get; } = null,
+    ) {}
 }

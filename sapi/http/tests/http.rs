@@ -1494,6 +1494,31 @@ fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
 }
 
 #[test]
+fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
+    let server = routed();
+    let origin = "https://app.example";
+    let send = |method: &str, headers: &[(&str, &str)]| {
+        request(&mut server.connection(), method, "/cross/orders", headers, &[])
+    };
+
+    let preflight = send("OPTIONS", &[("Origin", origin), ("Access-Control-Request-Method", "POST")]);
+    let allowed = send("POST", &[("Origin", origin), ("Content-Type", "application/json")]);
+    let other = send("POST", &[("Origin", "https://other.example"), ("Content-Type", "application/json")]);
+
+    assert_eq!((preflight.status, preflight.body.as_str()), (204, ""));
+    assert_eq!(preflight.header("access-control-allow-origin"), Some(origin));
+    assert_eq!(preflight.header("access-control-allow-methods"), Some("GET, POST"));
+    assert_eq!(preflight.header("access-control-allow-headers"), Some("content-type"));
+    assert_eq!(preflight.header("access-control-max-age"), Some("600"));
+    assert_eq!(preflight.header("vary"), Some("Origin"));
+    assert_eq!((allowed.status, allowed.body.as_str()), (201, "made"));
+    assert_eq!(allowed.header("access-control-allow-origin"), Some(origin));
+    assert_eq!(allowed.header("vary"), Some("Origin"));
+    assert_eq!((other.status, other.body.as_str()), (201, "made"));
+    assert!(other.headers.iter().all(|(name, _)| !name.to_ascii_lowercase().starts_with("access-control-")));
+}
+
+#[test]
 fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
     let server = Server::start();
 
@@ -2450,15 +2475,53 @@ fn a_session_cookie_the_keys_did_not_encrypt_counts_as_none() {
     assert_eq!((forged.status, forged.body.as_str()), (200, "cart=-"));
 }
 
+/// The cookie `.Sharp.Auth` holding the JSON `{"expires":"2099-01-01T00:00:00Z","user":"ada"}`, whose fields no key
+/// encrypted.
+const PLAIN_AUTH_COOKIE: &str = ".Sharp.Auth=eyJleHBpcmVzIjoiMjA5OS0wMS0wMVQwMDowMDowMFoiLCJ1c2VyIjoiYWRhIn0";
+
+/// php-http on the routed front controller, Zend/tests/sharp/HttpServer/Routed.sharp, with the key ring that encrypts a
+/// sign-in's cookie.
+fn signing_in() -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Routed.sharp"));
+    Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)])
+}
+
+#[test]
+fn a_visitor_signed_in_reaches_a_group_that_requires_a_user_and_one_signed_out_gets_401() {
+    let server = signing_in();
+
+    let stranger = server.get("/account/7", &[]);
+    let signed_in = server.get("/signin", &[]);
+    let cookie = cookie_to_send(&signed_in, ".Sharp.Auth").expect("a sign-in sends the cookie `.Sharp.Auth`");
+    let user = server.get("/account/7", &[("Cookie", cookie.as_str())]);
+    let signed_out = server.get("/signout", &[("Cookie", cookie.as_str())]);
+
+    assert_eq!(stranger.status, 401);
+    assert_eq!((user.status, user.body.as_str()), (200, "ada"));
+    let deleted = set_cookies(&signed_out);
+    assert!(deleted.iter().any(|line| line.starts_with(".Sharp.Auth=") && line.contains("Max-Age=0")), "{deleted:?}");
+}
+
+#[test]
+fn a_sign_in_cookie_the_keys_did_not_encrypt_counts_as_no_user() {
+    let reply = signing_in().get("/account/7", &[("Cookie", PLAIN_AUTH_COOKIE)]);
+
+    assert_eq!(reply.status, 401);
+}
+
 /// The start of the problem details body RFC 9457 gives a 400, which each test finishes with its `errors`.
 const PROBLEM_DETAILS: &str = "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.1\",\"title\":\"One or more validation errors occurred.\",\"status\":400,\"errors\":";
 
 #[test]
 fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_details() {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Users.sharp"));
-    let server = Server::serving(front, &[]);
+    let server = Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)]);
 
-    let form = server.post("/users", "application/x-www-form-urlencoded", b"email=a@b.c&age=7");
+    let page = server.get("/page", &[]);
+    let cookie = cookie_to_send(&page, "__Host-Antiforgery").expect("a page with a form sends the antiforgery cookie");
+    let token = request_token(&page);
+    let body = format!("email=a@b.c&age=7&__RequestVerificationToken={token}");
+    let form = post_with_cookie(&server, "/users", "application/x-www-form-urlencoded", &cookie, &body);
     let json = server.post("/users", "application/json", br#"{"email":"a@b.c","age":7}"#);
     let query = server.get("/users?email=a@b.c&age=7", &[]);
     let path_first = server.get("/users/a@b.c?email=x@y.z&age=7", &[]);
@@ -2473,6 +2536,68 @@ fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_d
         invalid.body,
         format!("{PROBLEM_DETAILS}{{\"email\":[\"missing\"],\"age\":[\"expected int, got string 'old'\"]}}}}")
     );
+}
+
+/// php-http on the front controller of a page with a form and a route it posts to, Zend/tests/sharp/HttpServer/Forms.sharp,
+/// with the key ring that encrypts the antiforgery cookie.
+fn forms() -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Forms.sharp"));
+    Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)])
+}
+
+/// The request token the page `reply` holds in its hidden input.
+fn request_token(reply: &Reply) -> String {
+    let marker = "name=\"__RequestVerificationToken\" type=\"hidden\" value=\"";
+    let (_, after) = reply.body.split_once(marker).expect("a hidden input");
+    after.split_once('"').expect("the value ends").0.to_owned()
+}
+
+/// One POST of `body` as `content_type` to `target` with `cookie` as its `Cookie`.
+fn post_with_cookie(server: &Server, target: &str, content_type: &str, cookie: &str, body: &str) -> Reply {
+    let headers = [("Content-Type", content_type), ("Cookie", cookie)];
+
+    request(&mut server.connection(), "POST", target, &headers, body.as_bytes())
+}
+
+#[test]
+fn a_form_post_reaches_its_handler_only_with_the_antiforgery_token_of_its_page() {
+    let server = forms();
+
+    let page = server.get("/form", &[]);
+    let cookie = cookie_to_send(&page, "__Host-Antiforgery").expect("a page with a form sends the antiforgery cookie");
+    let form = "application/x-www-form-urlencoded";
+    let token = format!("__RequestVerificationToken={}", request_token(&page));
+    let with_token = post_with_cookie(&server, "/transfer", form, &cookie, &token);
+    let without_token = post_with_cookie(&server, "/transfer", form, &cookie, "to=mallory");
+    let json = post_with_cookie(&server, "/transfer", "application/json", &cookie, r#"{"to":"mallory"}"#);
+
+    assert_eq!((with_token.status, with_token.body.as_str()), (200, "handler ran"));
+    assert_eq!(without_token.status, 400);
+    assert_eq!(without_token.header("content-type"), Some("application/problem+json"));
+    assert_eq!(
+        without_token.body,
+        "{\"type\":\"https://tools.ietf.org/html/rfc9110#section-15.5.1\",\"title\":\"The antiforgery token is missing or invalid.\",\"status\":400}"
+    );
+    assert_eq!((json.status, json.body.as_str()), (200, "handler ran"));
+    let sent = set_cookies(&page).into_iter().find(|line| line.starts_with("__Host-Antiforgery=")).expect("the cookie");
+    let sent = sent.to_ascii_lowercase();
+    for attribute in ["secure", "httponly", "path=/", "samesite=strict"] {
+        assert!(sent.contains(attribute), "{sent}");
+    }
+    assert!(!sent.contains("domain"), "{sent}");
+}
+
+#[test]
+fn a_form_post_with_the_request_token_of_another_visitor_answers_400() {
+    let server = forms();
+
+    let mine = server.get("/form", &[]);
+    let theirs = server.get("/form", &[]);
+    let cookie = cookie_to_send(&mine, "__Host-Antiforgery").expect("the antiforgery cookie");
+    let token = format!("__RequestVerificationToken={}", request_token(&theirs));
+    let reply = post_with_cookie(&server, "/transfer", "application/x-www-form-urlencoded", &cookie, &token);
+
+    assert_eq!(reply.status, 400);
 }
 
 /// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.

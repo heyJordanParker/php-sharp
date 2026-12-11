@@ -35,7 +35,9 @@ public machine ParcelState
                 throw new ValueError("A refund takes between 1 and the amount the parcel settled.");
             }
 
-            return cents == amount ? ParcelState.Returned(this.receipt) : ParcelState.PartlyReturned(cents, this.receipt);
+            return cents == amount
+                ? ParcelState.Returned(this.receipt)
+                : ParcelState.PartlyReturned(cents, this.receipt);
         }
 
         public ParcelState.Contested contest() => ParcelState.Contested(0, this.receipt);
@@ -70,10 +72,13 @@ public machine ParcelState
     public static ParcelState.Awaiting opened(Receipt receipt) => ParcelState.Awaiting(receipt);
 
     public bool fullyReturned() => match (this) {
-        ParcelState.Returned => true,
-        ParcelState.Awaiting or ParcelState.Held or ParcelState.Settled or ParcelState.PartlyReturned or ParcelState.Contested or ParcelState.Declined or ParcelState.Dropped or ParcelState.Voided => false,
-    };
+            ParcelState.Returned => true,
+            ParcelState.Awaiting or ParcelState.Held or ParcelState.Settled or ParcelState.PartlyReturned or ParcelState.Contested or ParcelState.Declined or ParcelState.Dropped or ParcelState.Voided => false,
+        };
 
-    law aFullRefundFullyReturnsTheParcel(Receipt receipt, int amount) when amount > 0
-        => ParcelState.opened(receipt).settle(receipt).refund(amount, amount).fullyReturned();
+    law aFullRefundFullyReturnsTheParcel(Receipt receipt, int amount) when amount > 0 => ParcelState
+        .opened(receipt)
+        .settle(receipt)
+        .refund(amount, amount)
+        .fullyReturned();
 }

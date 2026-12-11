@@ -6,15 +6,17 @@ import App.PaginatedList;
 
 public class Inspection<TItem : DatabaseEntity>
 {
-    public Inspection()
-    {
-    }
+    public Inspection() {}
 
     public bool holds(Any value) => value is TItem;
 
     public TItem? kept(Any value) => value as TItem;
 
-    public string arm(Any value) => match (value) { TItem => "item", Box<TItem> => "box", default => "other" };
+    public string arm(Any value) => match (value) {
+            TItem => "item",
+            Box<TItem> => "box",
+            default => "other",
+        };
 
     public string kind() => typeof(TItem);
 

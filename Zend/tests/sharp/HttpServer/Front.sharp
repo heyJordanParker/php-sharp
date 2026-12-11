@@ -23,8 +23,8 @@ public class Front
         private Visit visit,
         private Page page,
         private Counter counter,
-        private Clock clock
-    ) { }
+        private Clock clock,
+    ) {}
 
     public void main(HttpContext context)
     {
@@ -60,9 +60,9 @@ public class Front
             response.write("written\n");
             throw new RuntimeException("thrown");
         } else if (action == "cookie-then-throw") {
-      response.header("Set-Cookie", "a=b");
-      throw new RuntimeException("thrown");
-  } else if (action == "fatal") {
+            response.header("Set-Cookie", "a=b");
+            throw new RuntimeException("thrown");
+        } else if (action == "fatal") {
             Php.fail("stopped", 256);
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
@@ -115,7 +115,11 @@ public class Front
         } else if (action == "settings") {
             const visit = (this.globals.get("visits") is int visits ? visits : 0) + 1;
             this.globals.set("visits", visit);
-            response.write(`visit ${visit}: precision ${Front.text(Php.setting("precision"))}, timezone ${Front.text(Php.setting("date.timezone"))}`);
+            response.write(
+                `visit ${visit}: precision ${Front.text(Php.setting("precision"))}, timezone ${Front.text(Php.setting(
+                    "date.timezone",
+                ))}`,
+            );
             Php.set("precision", "5");
             Php.set("date.timezone", "Asia/Tokyo");
         } else if (action == "now") {
@@ -165,10 +169,10 @@ public class Front
     private static string? query(HttpRequest request) => request.url.split("?", 2).getOrNull(1);
 
     // The value of the query parameter `key` of the request's url, or `-`.
-    private static string get(HttpRequest request, string key)
-        => Query.values(Front.query(request) ?? "")[key] is string value ? value : "-";
+    private static string get(HttpRequest request, string key) =>
+        Query.values(Front.query(request) ?? "")[key] is string value ? value : "-";
 
     // The value of the form field `key` of the request's urlencoded body, or `-`.
-    private static string field(HttpRequest request, string key)
-        => Query.values(request.body?.toText() ?? "")[key] is string value ? value : "-";
+    private static string field(HttpRequest request, string key) =>
+        Query.values(request.body?.toText() ?? "")[key] is string value ? value : "-";
 }

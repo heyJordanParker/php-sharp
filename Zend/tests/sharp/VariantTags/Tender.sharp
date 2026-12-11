@@ -3,4 +3,4 @@ namespace VariantTags;
 import Sharp.Tag;
 
 [Tag("type")]
-public sealed interface Tender { }
+public sealed interface Tender {}

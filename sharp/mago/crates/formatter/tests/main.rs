@@ -4,3 +4,4 @@
 mod cases;
 mod precedence;
 mod settings;
+mod sharp;

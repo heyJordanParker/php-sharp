@@ -7,7 +7,9 @@ import Sharp.IO.Console;
 // Heap<TItem>, as it does on a Heap<string>.
 public class ExtensionThroughBound
 {
-    public ExtensionThroughBound(private Console console) { }
+    public ExtensionThroughBound(
+        private Console console,
+    ) {}
 
     public void main()
     {

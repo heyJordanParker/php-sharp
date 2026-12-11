@@ -5,20 +5,16 @@ namespace TableChanges;
 public class Registry
 {
     public static int writes { get; set; } = 0;
-    public static Map<string, int> counts
-    {
+    public static Map<string, int> counts {
         get => field;
-        set
-        {
+        set {
             Registry.writes = Registry.writes + 1;
             field = value;
         }
     } = [:];
-    public static Set<string> tags
-    {
+    public static Set<string> tags {
         get => field;
-        set
-        {
+        set {
             Registry.writes = Registry.writes + 1;
             field = value;
         }

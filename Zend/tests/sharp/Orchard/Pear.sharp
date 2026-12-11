@@ -1,5 +1,3 @@
 namespace Orchard;
 
-public class Pear : Fruit
-{
-}
+public class Pear : Fruit {}

@@ -5,5 +5,7 @@ public abstract class Notice
 {
     public string key { get; set; } = "notice";
 
-    public Notice(public string message { get; set; }) { }
+    public Notice(
+        public string message { get; set; },
+    ) {}
 }
