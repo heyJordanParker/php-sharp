@@ -27,6 +27,7 @@ export default defineConfig({
     'sharp/block-builder-deletes': 'error',
     'sharp/block-builder-fingerprint-moves': 'error',
     'sharp/block-pushes-after-green': 'error',
+    'sharp/require-checks-before-push': 'error',
     'sharp/block-builder-trash-empties': 'error',
     'sharp/block-maintainer-lane-tree-git': 'error',
     'sharp/block-edit-last-comments': 'error',
