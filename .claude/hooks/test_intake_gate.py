@@ -186,6 +186,40 @@ class StudioOutage(unittest.TestCase):
                 self.assertEqual(refused, waits)
 
 
+class IdleLanes(unittest.TestCase):
+    def run_gate(self, event: dict, intake: str) -> str:
+        """The gate's refusal of `event`, run beside a maintain_tick.py whose `lanes` shows every lane idle 30 minutes."""
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home, ".claude/orchestrate/php-sharp/intake.md")
+            path.parent.mkdir(parents=True)
+            path.write_text(intake)
+            hooks = Path(home, "hooks")
+            hooks.mkdir()
+            Path(hooks, "intake_gate.py").write_text(GATE.read_text())
+            Path(hooks, "maintain_tick.py").write_text(
+                "import importlib.util, sys\n"
+                f"spec = importlib.util.spec_from_file_location('tick', {str(GATE.with_name('maintain_tick.py'))!r})\n"
+                "tick = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(tick)\n"
+                "STUDIO_ONLY = tick.STUDIO_ONLY\n"
+                "if __name__ == '__main__' and sys.argv[1:] == ['lanes']:\n"
+                "    for lane in ('engine', 'laws', 'speed'):\n"
+                "        print(f'  {lane}    dc38da66 php-sharp-builder idle 30 min')\n")
+            out = subprocess.run([sys.executable, str(Path(hooks, "intake_gate.py"))], input=json.dumps(event),
+                                 capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": str(GATE.parents[2])}).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def test_filing_an_issue_and_editing_a_hook_pass_while_every_lane_idles(self):
+        # 12-11: the gate refused both while lanes idled, the only two ways an idle lane gets work, and engine, laws and
+        # speed idled about 95 lane-minutes (retro 12-11 00:50Z, finding 1).
+        filed = {"tool_name": "Bash", "tool_input": {"command": 'gh issue create --repo heyJordanParker/php-sharp '
+                                                                '--title "A lane idles" --body-file body.md'}}
+        self.assertEqual(self.run_gate(filed, "# Intake\n\n## A lane idles\n- [ ] issue:\n"), "")
+        hook = str(GATE.with_name("watch_pr.sh"))
+        edited = {"tool_name": "Edit", "tool_input": {"file_path": hook, "old_string": "a", "new_string": "b"}}
+        self.assertNotIn("idle", self.run_gate(edited, "# Intake\n"))
+
+
 class PrecedentLock(unittest.TestCase):
     def test_another_systems_line_needs_a_reason_after_system_changed(self):
         # 12-09 18:2xZ: #2153's ruling cited the speed measurement's line for routing under `system changed: none` (retro
