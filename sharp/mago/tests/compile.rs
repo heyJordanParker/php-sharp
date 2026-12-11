@@ -15,9 +15,8 @@ use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Stamps;
 use mago_sharp_bridge::unit::generation_header;
 use mago_sharp_bridge::unit::header;
-use mago_sharp_bridge::unit::inputs;
+use mago_sharp_bridge::unit::input_paths;
 use mago_sharp_bridge::unit::inputs_changed;
-use mago_sharp_bridge::unit::inputs_path;
 use mago_sharp_bridge::unit::release_checker;
 use mago_sharp_bridge::unit::source_hash;
 use serde_json::json;
@@ -3094,7 +3093,6 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
-            Path::new("generations/vendor/acme/money/src/Money.sharpc.inputs"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -3150,7 +3148,6 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("compiled.bin"),
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
-            Path::new("generations/app/Order.sharpc.inputs"),
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
@@ -3158,6 +3155,23 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("write.lock")
         ]
     );
+}
+
+/// The stamp the newest generation lists for each input the compiled file of `name` names.
+fn inputs_of(root: &Path, name: &str) -> Vec<Input> {
+    let listed = generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap();
+    let (_, rows) = generation_header(&listed).unwrap();
+
+    input_paths(&generation_file(&compiled(root, name)).unwrap())
+        .expect("a compiled file this bridge reads")
+        .into_iter()
+        .map(|named| {
+            rows.iter()
+                .find(|row| row.path == named.path && (row.declarations_hash != [0; 16]) == named.by_declarations)
+                .expect("the generation lists each input a compiled file names")
+                .clone()
+        })
+        .collect()
 }
 
 /// A generation lists the inputs every file reads first, `composer.lock` among them, then every input its compiled files
@@ -3173,7 +3187,7 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     let (every_file, own) = listed.split_at(header.every_file_count as usize);
     let mut recorded: Vec<Input> = ["app/Order.sharp", MONEY_PATH]
         .into_iter()
-        .flat_map(|name| inputs(&generation_file(&inputs_path(&compiled(root, name))).unwrap()).unwrap())
+        .flat_map(|name| inputs_of(root, name))
         .filter(|input| !every_file.contains(input))
         .collect();
     assert!(every_file.iter().any(|input| input.path == b"composer.lock"), "{every_file:?}");
@@ -3402,9 +3416,8 @@ fn every_compiled_file_is_current_after_a_compile() {
     compile_succeeds(root);
 
     for name in ["app/Environment.sharp", "app/Order.sharp", "app/Report.sharp", MONEY_PATH] {
-        let bytes = generation_file(&inputs_path(&compiled(root, name))).unwrap();
         assert!(
-            !inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &inputs(&bytes).unwrap()).unwrap(),
+            !inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &inputs_of(root, name)).unwrap(),
             "{name}"
         );
     }
@@ -3435,13 +3448,7 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
         "namespace App;\n\nimport Lib.Pace;\nimport Lib.Rate;\n\nextern Rate uses none;\n\npublic class Paced\n{\n    public int percent()\n    {\n        return Pace.percent();\n    }\n}\n",
     );
     let root = std::fs::canonicalize(root).unwrap();
-    let stale = |name: &str| {
-        inputs_changed(
-            &Stamps::new(&root),
-            &inputs(&generation_file(&inputs_path(&compiled(&root, name))).unwrap()).unwrap(),
-        )
-        .unwrap()
-    };
+    let stale = |name: &str| inputs_changed(&Stamps::new(&root), &inputs_of(&root, name)).unwrap();
 
     for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
         compile_succeeds(&root);
@@ -4227,10 +4234,11 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
 }
 
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
-/// wherever its file is, so an edit to `app/Module.sharp` writes again the compiled program of `App.Testing.Lib` under
-/// `tests/lib`, and a file added beside the module writes no other compiled file again.
+/// wherever its file is, so an edit to `app/Module.sharp` gives the compiled program of `App.Testing.Lib` under
+/// `tests/lib` the module's new declarations in the generation's stamp of the module, with no new compiled file for it,
+/// and a file added beside the module writes no other compiled file again.
 #[test]
-fn an_edit_to_a_module_writes_again_each_program_of_its_namespace_wherever_its_file_is() {
+fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(
@@ -4260,15 +4268,20 @@ fn an_edit_to_a_module_writes_again_each_program_of_its_namespace_wherever_its_f
         "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(private Runtime runtime) { }\n\n    public void main()\n    {\n    }\n}\n",
     );
     compile_succeeds(root);
-    let link_with_inputs = || {
-        let path = compiled(root, "tests/lib/Link.sharp");
-        (generation_file(&path).unwrap(), generation_file(&inputs_path(&path)).unwrap())
+    let link = compiled_bytes(root, "tests/lib/Link.sharp");
+    let declared = || {
+        inputs_of(root, "tests/lib/Link.sharp")
+            .into_iter()
+            .find(|input| input.path == b"app/Module.sharp")
+            .map(|input| input.declarations_hash)
     };
-    let link = link_with_inputs();
+    let before = declared();
+    assert!(before.is_some_and(|hash| hash != [0; 16]), "Link names App's module by its declarations");
 
     write(root, "app/Module.sharp", &module("QuietRuntime"));
     compile_succeeds(root);
-    assert_ne!(link_with_inputs(), link, "the edit of App's module wrote Link again");
+    assert_eq!(compiled_bytes(root, "tests/lib/Link.sharp"), link, "the edit of App's module wrote Link again");
+    assert_ne!(declared(), before, "the generation stamps the module's new declarations");
 
     let names =
         ["tests/lib/Link.sharp", "app/Module.sharp", "app/Shared/Runtime.sharp", "app/Shared/LiveRuntime.sharp"];

@@ -192,19 +192,55 @@ fn uncompiled(_: &File) -> Result<Option<Vec<u8>>, DatabaseError> {
     Ok(None)
 }
 
-/// The bytes of an accepted file's compiled file and of the inputs file beside it, which a compile into no folder gives
-/// back as they are.
+/// The bytes of an accepted file's compiled file, which a compile into no folder gives back as they are, and the stamp of
+/// each input it names, as the compile's generation lists them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Made {
     code: Vec<u8>,
-    inputs: Vec<u8>,
+    inputs: Vec<Input>,
+}
+
+/// The bytes of `made`: its compiled file's, then those of the generation's inputs list that stamps its inputs.
+fn made_bytes(made: &Made) -> Vec<u8> {
+    [made.code.as_slice(), &unit::generation_inputs(Vec::new(), made.inputs.clone(), [0; 16], &Library::default())]
+        .concat()
+}
+
+/// The stamp each input the compiled file `code` names has among `rows`, the inputs a compile's generation lists.
+fn stamps_in(rows: &[Input], code: &[u8]) -> Vec<Input> {
+    unit::input_paths(code)
+        .expect("a compiled file this bridge reads")
+        .into_iter()
+        .map(|named| {
+            rows.iter()
+                .find(|row| row.path == named.path && (row.declarations_hash != [0; 16]) == named.by_declarations)
+                .expect("the generation lists each input a compiled file names")
+                .clone()
+        })
+        .collect()
+}
+
+/// `compilations` with the stamp of each accepted file's inputs, from `files`, the record the compile that made them kept.
+fn stamped(compilations: Vec<(FileId, Compilation)>, files: &CompiledFiles) -> Vec<(FileId, Compilation)> {
+    let rows = files.inputs(compilations.iter().map(|(file_id, _)| *file_id));
+
+    compilations
+        .into_iter()
+        .map(|(file_id, compilation)| match compilation {
+            Compilation::Accepted(made) => {
+                let inputs = stamps_in(&rows, &made.code);
+                (file_id, Compilation::Accepted(Made { inputs, ..made }))
+            }
+            compilation => (file_id, compilation),
+        })
+        .collect()
 }
 
 /// What a compile of these tests makes of a file.
 type Compilation = Outcome<Made>;
 
-fn unwritten(_: &File, code: Vec<u8>, inputs: Vec<u8>) -> Made {
-    Made { code, inputs }
+fn unwritten(_: &File, code: Vec<u8>) -> Made {
+    Made { code, inputs: Vec::new() }
 }
 
 /// Each compilation of a compile of `service` that keeps no file, as the first compile of a project runs.
@@ -218,7 +254,9 @@ fn fresh(
     let folder =
         Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
-    service.compile(folder, None, stamp, check, standard_library, refusing).map(|((compiled, _), _)| compiled)
+    service
+        .compile(folder, None, stamp, check, standard_library, refusing)
+        .map(|((compiled, files), _)| stamped(compiled, &files))
 }
 
 /// Each compiled file of `service` by its name.
@@ -260,11 +298,11 @@ fn accepted<'compiled>(
     }
 }
 
-/// The `.sharpc.inputs` bytes of the accepted file `name`.
+/// The stamp of each input the accepted file `name` names.
 fn accepted_inputs<'compiled>(
     compiled: &'compiled std::collections::BTreeMap<String, Compilation>,
     name: &str,
-) -> &'compiled [u8] {
+) -> &'compiled [Input] {
     match compiled.get(name) {
         Some(Compilation::Accepted(made)) => &made.inputs,
         other => panic!("{name} is not accepted: {other:?}"),
@@ -275,13 +313,13 @@ fn compiled_key(bytes: &[u8]) -> [u8; 16] {
     header(bytes).expect("the header is valid").key
 }
 
-/// Each input a `.sharpc.inputs` file lists.
-fn inputs(bytes: &[u8]) -> Vec<Input> {
-    unit::inputs(bytes).expect("an inputs file this bridge reads")
+/// Each input stamp of `stamps`.
+fn inputs(stamps: &[Input]) -> Vec<Input> {
+    stamps.to_vec()
 }
 
-fn input_paths(bytes: &[u8]) -> Vec<String> {
-    inputs(bytes).into_iter().map(|input| String::from_utf8_lossy(&input.path).into_owned()).collect()
+fn input_paths(stamps: &[Input]) -> Vec<String> {
+    stamps.iter().map(|input| String::from_utf8_lossy(&input.path).into_owned()).collect()
 }
 
 fn messages(issues: &IssueCollection) -> Vec<String> {
@@ -949,8 +987,8 @@ fn a_body_edit_that_keeps_the_return_refreshes_the_dependents_stamps_and_keeps_t
     assert_eq!(money(&after_compiled), Some(source_hash(MONEY.replace("return 1;", "return 2;").as_bytes())));
 }
 
-/// A body edit to a file others read changes the stamp each of them records of it and nothing in their code, so it
-/// rewrites their inputs files and leaves their compiled files as they were.
+/// A body edit to a file others read changes the stamp the generation lists for it and nothing in their code, so it
+/// leaves their compiled files as they were.
 #[test]
 fn a_body_edit_of_a_file_others_read_keeps_their_compiled_code() {
     let before = shop_project(&shop(MONEY, RATE));
@@ -1837,7 +1875,7 @@ fn compile_keeping_checked(
     let ((compiled, kept), _) =
         service.compile(folder, None, stamp, check, &Library::default(), |issues| issues).expect("the compile runs");
     let database = service.database();
-    let compiled = compiled
+    let compiled = stamped(compiled, &kept)
         .into_iter()
         .map(|(file_id, compilation)| {
             (
@@ -2003,7 +2041,7 @@ fn a_compile_after_an_edit_that_fixes_a_refused_file_gives_what_a_clean_compile_
     service.update_database(edited.read_only());
     service.analyze_incremental(None).expect("the warm path runs");
 
-    let (second, _, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
+    let (second, second_files, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
 
     let (clean, _, _) = compile_keeping_checked(
         &mut analyzed(&edited),
@@ -2014,34 +2052,41 @@ fn a_compile_after_an_edit_that_fixes_a_refused_file_gives_what_a_clean_compile_
         check,
     );
     assert!(matches!(first.get("app/Shelf.sharp"), Some(Compilation::Refused(_))), "{first:?}");
-    assert_eq!(standing(&second, &first), whole(&clean));
+    assert_eq!(standing(&second, &first, &second_files), whole(&clean));
 }
 
 /// [`whole`] of `compiled`, where a kept file is the bytes of `previous` it stands as.
 fn standing<'compiled>(
     compiled: &'compiled BTreeMap<String, Compilation>,
     previous: &'compiled BTreeMap<String, Compilation>,
+    files: &CompiledFiles,
 ) -> BTreeMap<&'compiled str, Result<Vec<u8>, Vec<String>>> {
+    let rows = files.inputs(compiled.keys().map(|name| FileId::new(name.as_bytes())));
+
     compiled
         .iter()
         .map(|(name, compilation)| {
             let outcome = match compilation {
-                Compilation::Accepted(made) => Ok([made.code.as_slice(), made.inputs.as_slice()].concat()),
+                Compilation::Accepted(made) => Ok(made_bytes(made)),
                 Compilation::Refused(issues) => Err(messages(issues)),
-                Compilation::Kept => Ok([accepted(previous, name), accepted_inputs(previous, name)].concat()),
+                Compilation::Kept => {
+                    let code = accepted(previous, name);
+                    let kept = Made { code: code.to_vec(), inputs: stamps_in(&rows, code) };
+                    Ok(made_bytes(&kept))
+                }
             };
             (name.as_str(), outcome)
         })
         .collect()
 }
 
-/// Each compiled file's bytes and its inputs file's, and each refused file's messages.
+/// Each compiled file's bytes and the stamps of its inputs, and each refused file's messages.
 fn whole(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<Vec<u8>, Vec<String>>> {
     compiled
         .iter()
         .map(|(name, compilation)| {
             let outcome = match compilation {
-                Compilation::Accepted(made) => Ok([made.code.as_slice(), made.inputs.as_slice()].concat()),
+                Compilation::Accepted(made) => Ok(made_bytes(made)),
                 Compilation::Refused(issues) => Err(messages(issues)),
                 Compilation::Kept => panic!("{name} was kept unread"),
             };
@@ -2066,10 +2111,10 @@ fn a_compile_that_keeps_each_file_whose_key_holds_matches_a_clean_compile_after_
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
 
-        let (kept_compiled, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
+        let (kept_compiled, kept_files, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
         let clean = compile(&mut analyzed(&edited), empty_stamp);
 
-        assert_eq!(standing(&kept_compiled, &before), whole(&clean), "{}", edit.name);
+        assert_eq!(standing(&kept_compiled, &before, &kept_files), whole(&clean), "{}", edit.name);
         let unchanged: BTreeSet<String> = before
             .iter()
             .filter(|(name, compilation)| match (compilation, clean.get(*name)) {
@@ -2100,10 +2145,10 @@ fn a_newline_edit_computes_the_key_of_the_edited_file_alone() {
     warm.analyze_incremental(None).expect("the warm path runs");
 
     let computed_before = warm.work().current_keys.len();
-    let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
+    let (kept_compiled, kept_files, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
     let keys = warm.work().current_keys.len() - computed_before;
 
-    assert_eq!(standing(&kept_compiled, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+    assert_eq!(standing(&kept_compiled, &before, &kept_files), whole(&compile(&mut analyzed(&edited), empty_stamp)));
     assert_eq!(keys, 1, "the compile computes the key of the edited file alone");
 }
 
@@ -2220,10 +2265,14 @@ fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
         warm.analyze_incremental(None).expect("the warm path runs");
 
         let computed_before = warm.work().current_keys.len();
-        let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
+        let (kept_compiled, kept_files, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
         let keys = warm.work().current_keys[computed_before..].to_vec();
 
-        assert_eq!(standing(&kept_compiled, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)), "{edit}");
+        assert_eq!(
+            standing(&kept_compiled, &before, &kept_files),
+            whole(&compile(&mut analyzed(&edited), empty_stamp)),
+            "{edit}"
+        );
         assert_eq!(keys.contains(&FileId::new(b"app/Desk.sharp")), computed, "{edit}: {keys:?}");
     }
 }
@@ -2267,11 +2316,11 @@ fn a_compile_after_a_vendor_edit_lowers_again_each_file_that_reads_the_edited_de
     warm.update_database(edited.read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
 
-    let (after, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
+    let (after, after_files, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
 
     assert!(!kept.contains("app/Order.sharp"), "{kept:?}");
     assert!(kept.contains("app/Unrelated.sharp"), "{kept:?}");
-    assert_eq!(standing(&after, &before), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+    assert_eq!(standing(&after, &before, &after_files), whole(&compile(&mut analyzed(&edited), empty_stamp)));
 }
 
 /// An edit of a plain PHP file a PHP# file never reads, as a test of another part of the app, is no input of its
@@ -2300,8 +2349,8 @@ fn an_edit_of_a_plain_php_file_a_file_never_reads_leaves_its_compiled_file_curre
 }
 
 /// A compile whose caller vouches that each compiled file is the one the last compile wrote keeps a file whose key
-/// holds and whose inputs kept their stamps without reading it, and reads only a kept file an input of which changed,
-/// to restamp it. Each file then holds the bytes a clean compile of the edited project writes.
+/// holds without reading it, whatever stamp its inputs have. Each file then stands as a clean compile of the edited
+/// project writes it, its inputs stamped as the generation lists them.
 #[test]
 fn a_compile_keeps_unread_each_intact_file_whose_inputs_kept_their_stamps() {
     let base = shop_project(&shop(MONEY, RATE));
@@ -2312,19 +2361,19 @@ fn a_compile_keeps_unread_each_intact_file_whose_inputs_kept_their_stamps() {
     warm.update_database(edited.read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
 
-    let (after, _, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
+    let (after, files, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
     assert!(matches!(after.get("app/Unrelated.sharp"), Some(Compilation::Kept)), "{after:?}");
-    assert!(!read.contains("app/Unrelated.sharp"), "{read:?}");
-    assert!(read.contains("app/Order.sharp"), "Order lists the edited plain PHP Rate as an input: {read:?}");
+    assert!(matches!(after.get("app/Order.sharp"), Some(Compilation::Kept)), "{after:?}");
+    assert!(!read.contains("app/Unrelated.sharp") && !read.contains("app/Order.sharp"), "{read:?}");
     let clean = compile(&mut analyzed(&edited), database_stamp(&edited));
+    let rows = files.inputs(after.keys().map(|name| FileId::new(name.as_bytes())));
     let resolved: BTreeMap<String, Compilation> = after
         .into_iter()
         .map(|(name, compilation)| match compilation {
             Compilation::Kept => {
-                let made =
-                    Made { code: accepted(&before, &name).to_vec(), inputs: accepted_inputs(&before, &name).to_vec() };
-                (name, Compilation::Accepted(made))
+                let code = accepted(&before, &name);
+                (name, Compilation::Accepted(Made { code: code.to_vec(), inputs: stamps_in(&rows, code) }))
             }
             compilation => (name, compilation),
         })
@@ -2528,17 +2577,27 @@ fn a_newline_in_a_module_rewrites_only_that_module_s_compiled_file() {
 }
 
 /// Spec section 32: a module's `imports` line limits what each file of its namespace imports, so one added to
-/// `app/Module.sharp` makes each compiled file below it stale, and each names the module's new declarations.
+/// `app/Module.sharp` gives each compiled file below it the module's new declarations, in the stamp of the module the
+/// generation lists, and writes none of them again.
 #[test]
-fn an_import_added_to_a_module_makes_each_file_below_it_stale() {
+fn an_import_added_to_a_module_gives_each_file_below_it_the_module_s_new_declarations() {
     let module = "    singleton Money = Money;\n";
-    let (before, after, _) =
-        compiled_after_edit(&shop_with_module(module), &shop_with_module(&format!("    imports Acme, Lib;\n{module}")));
+    let base = shop_project(&shop_with_module(module));
+    let mut warm = analyzed(&base);
+    let (before, last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    let edited = shop_project(&shop_with_module(&format!("    imports Acme, Lib;\n{module}")));
+    warm.update_database(edited.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+    let (after, files, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
     let declarations = header(accepted(&after, "app/Module.sharp")).unwrap().declarations_hash;
     assert_ne!(declarations, header(accepted(&before, "app/Module.sharp")).unwrap().declarations_hash);
+    let rows = files.inputs(after.keys().map(|name| FileId::new(name.as_bytes())));
     for name in ["app/Money.sharp", "app/Order.sharp", "app/Cash.sharp", "app/Rates.sharp", "app/Unrelated.sharp"] {
-        let module = inputs(accepted_inputs(&after, name)).into_iter().find(|input| input.path == b"app/Module.sharp");
+        assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
+        let module =
+            stamps_in(&rows, accepted(&before, name)).into_iter().find(|input| input.path == b"app/Module.sharp");
         assert_eq!(module.map(|input| input.declarations_hash), Some(declarations), "{name}");
     }
 }
@@ -2561,10 +2620,7 @@ fn engine_view(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<String, Com
                         }
                     })
                     .collect();
-                (
-                    name.clone(),
-                    Compilation::Accepted(Made { code: made.code.clone(), inputs: unit::encode_inputs(&inputs) }),
-                )
+                (name.clone(), Compilation::Accepted(Made { code: made.code.clone(), inputs }))
             }
             Compilation::Refused(issues) => (name.clone(), Compilation::Refused(issues.clone())),
             Compilation::Kept => (name.clone(), Compilation::Kept),
@@ -2963,22 +3019,30 @@ fn testing_link(module: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
-/// wherever its file is, so an edit to `App`'s module makes stale the program of `App.Testing.Lib` under `tests/lib`,
-/// and a file added beside the module makes nothing else stale.
+/// wherever its file is, so an edit to `App`'s module gives the program of `App.Testing.Lib` under `tests/lib` the
+/// module's new declarations in the generation's stamp of the module, with no new compiled file for it, and a file added
+/// beside the module changes nothing else.
 #[test]
-fn an_edit_to_a_module_makes_stale_each_program_of_its_namespace_wherever_its_file_is() {
+fn an_edit_to_a_module_gives_each_program_of_its_namespace_its_new_declarations_wherever_its_file_is() {
     let base = shop_project(&testing_link("singleton Runtime = LiveRuntime;"));
     let mut warm = analyzed(&base);
     let (before, last, _) =
         compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
     let link = input_paths(accepted_inputs(&before, "tests/lib/Link.sharp"));
     assert!(link.contains(&"app/Module.sharp".to_owned()), "{link:?}");
+    let module = |inputs: &[Input]| {
+        inputs.iter().find(|input| input.path == b"app/Module.sharp").map(|input| input.declarations_hash)
+    };
+    let declared = module(accepted_inputs(&before, "tests/lib/Link.sharp"));
 
     let edited = shop_project(&testing_link("singleton Runtime = QuietRuntime;"));
     warm.update_database(edited.read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
     let (after, last, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
-    assert!(!matches!(after.get("tests/lib/Link.sharp"), Some(Compilation::Kept)), "{after:?}");
+    assert!(matches!(after.get("tests/lib/Link.sharp"), Some(Compilation::Kept)), "{after:?}");
+    let rows = last.inputs(after.keys().map(|name| FileId::new(name.as_bytes())));
+    let redeclared = stamps_in(&rows, accepted(&before, "tests/lib/Link.sharp"));
+    assert_ne!(module(&redeclared), declared, "the module's declarations changed");
 
     let mut files = testing_link("singleton Runtime = QuietRuntime;");
     files.push(("app/Foo.sharp", "namespace App;\n\npublic class Foo\n{\n}\n".to_owned()));
@@ -3590,7 +3654,7 @@ fn a_compile_after_a_class_an_extension_receiver_is_gains_or_loses_its_member_ma
     }
 }
 
-/// The bytes from the declarations hash of each accepted file's compiled file, then its inputs file's, and the messages
+/// The bytes from the declarations hash of each accepted file's compiled file, then the stamps of its inputs, and the messages
 /// of each refused file. A warm key can differ from a clean one while these match: incremental analysis keeps the
 /// references a method it analyzes again made before, so a warm compile reads members a clean one does not, and
 /// compiles its file again once more than it needs to.
@@ -3601,7 +3665,7 @@ fn bodies(compiled: &BTreeMap<String, Compilation>) -> BTreeMap<&str, Result<Vec
             let outcome = match compilation {
                 Compilation::Accepted(made) => Ok([
                     &made.code[std::mem::offset_of!(sharp_unit_header, declarations_hash)..],
-                    made.inputs.as_slice(),
+                    unit::generation_inputs(Vec::new(), made.inputs.clone(), [0; 16], &Library::default()).as_slice(),
                 ]
                 .concat()),
                 Compilation::Refused(issues) => Err(messages(issues)),

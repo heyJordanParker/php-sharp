@@ -74,7 +74,7 @@ $layout = '';
 $sources = dirname(__DIR__) . '/crates/sharp-bridge/src/';
 foreach ([
     'lib.rs' => ['sharp_str', 'sharp_value', 'sharp_node'],
-    'unit.rs' => ['sharp_unit_header', 'sharp_generation_header', 'sharp_inputs_header', 'sharp_input'],
+    'unit.rs' => ['sharp_unit_header', 'sharp_generation_header', 'sharp_input_path', 'sharp_input'],
 ] as $file => $types) {
     $source = file_get_contents($sources . $file);
     if ($source === false) {

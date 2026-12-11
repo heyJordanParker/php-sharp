@@ -12,7 +12,7 @@
 #endif
 
 #define SHARP_UNIT_MAGIC "\x53\x48\x41\x52\x50\x43\x00\x00"
-#define SHARP_UNIT_ABI "\x24\x05\x29\x90\xe2\xf6\xc0\xed\xaa\x4b\x5f\x18\xe7\xd3\x87\x0e"
+#define SHARP_UNIT_ABI "\x37\xb9\x7b\x19\xc5\xd9\x85\xac\x07\xcf\x67\xcc\xca\x3f\xf6\x70"
 
 #define SHARP_KINDS(X) \
   X(ZVAL) \
@@ -323,8 +323,12 @@ typedef struct {
   // A `SHARP_AST_STMT_LIST`.
   uint32_t root;
   uint32_t texts_size;
-  // The hash of every byte after the header: the tree and the texts. The engine refuses a file whose sections
-  // changed after it was written, as a damaged or partly written one.
+  // How many [`sharp_input_path`] entries follow the header.
+  uint32_t input_count;
+  // The size of the texts of those entries' paths, the file's last section.
+  uint32_t input_texts_size;
+  // The hash of every byte after the header. The engine refuses a file whose sections changed after it was
+  // written, as a damaged or partly written one.
   uint8_t sections_hash[16];
   // The hash of the file's declarations, as [`declarations_hash`] gives it, which each file that reads this one
   // records and the engine compares instead of the source's stamp.
@@ -359,20 +363,18 @@ typedef struct {
   uint32_t every_file_count;
 } sharp_generation_header;
 
-// The first bytes of a compiled file's inputs file, `<file>.sharpc.inputs`, the file beside it that lists the inputs
-// the compiled file was compiled from, so an edit of an input rewrites that file and not the compiled code.
-//
-// Its `input_count` [`sharp_input`] entries follow, then their `texts_size` bytes of texts.
+// A file a compiled file read, which its generation's [`GENERATION_INPUTS`] file stamps.
 typedef struct {
-  // `SHARP_UNIT_MAGIC`.
-  uint8_t magic[8];
-  // `SHARP_UNIT_ABI` of the checker that wrote the file.
-  uint8_t abi[16];
-  uint32_t input_count;
-  uint32_t texts_size;
-} sharp_inputs_header;
+  // Workspace-relative, with `/` separators, in the file's `input_texts_size` bytes of texts.
+  sharp_str path;
+  // Whether the file read it through its declarations, so its stamp is the input of the generation that names a
+  // `declarations_hash`, or by its stamp, which is the input that names none. Zero or one.
+  uint32_t by_declarations;
+  // Zero.
+  uint32_t reserved;
+} sharp_input_path;
 
-// A file whose edit makes the compiled file's source due for a check.
+// The stamp of a file the compiled files of a generation read, as the generation's inputs list holds it.
 typedef struct {
   // Workspace-relative, with `/` separators.
   sharp_str path;

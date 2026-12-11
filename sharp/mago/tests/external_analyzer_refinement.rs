@@ -629,7 +629,7 @@ fn compiled_consumer(
                 last: CompiledFiles::default(),
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
-                write: &|_, bytes, _| bytes,
+                write: &|_, bytes| bytes,
             },
             None,
             |path| {
@@ -695,7 +695,7 @@ fn compiled_keeping(
                 last,
                 compiled: &|file| Ok(previous.get(&file.id).cloned()),
                 intact: &mut |_| false,
-                write: &|_, bytes, _| bytes,
+                write: &|_, bytes| bytes,
             },
             None,
             |path| {

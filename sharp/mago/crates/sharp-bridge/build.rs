@@ -33,7 +33,7 @@ fn main() {
             include: vec![
                 "sharp_unit_header".to_owned(),
                 "sharp_generation_header".to_owned(),
-                "sharp_inputs_header".to_owned(),
+                "sharp_input_path".to_owned(),
                 "sharp_input".to_owned(),
                 "sharp_node".to_owned(),
             ],

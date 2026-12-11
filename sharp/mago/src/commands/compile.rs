@@ -1244,7 +1244,6 @@ fn write_hosts(
     let mut refused = IssueCollection::default();
     let mut accepted = HashSet::new();
     let mut recompiled = HashSet::new();
-    let mut kept_files = Vec::new();
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
         let Some(compiled) = in_hosts_generation(&generation, &current, root, sources, file)? else {
@@ -1259,7 +1258,6 @@ fn write_hosts(
             }
             Compilation::Kept => {
                 hosts.keep(&compiled)?;
-                kept_files.push(file_id);
                 accepted.insert(file_id);
             }
             Compilation::Refused(errors) => {
@@ -1305,7 +1303,7 @@ fn write_hosts(
     }
     hosts.write(&current.join(REPORT), &refusal_report(database.read_only(), refused)?)?;
     hosts.write(&current.join(COMPILED_FILES), &compiled_files.encode(BUILD_ID, configuration_hash(configuration))?)?;
-    hosts.record_inputs(Some(compiled_files.inputs(kept_files)));
+    hosts.record_inputs(compiled_files.inputs(accepted.iter().copied()));
     let changed = hosts.changes();
     hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
     let newest = unit::newest_generation(folder);
@@ -1368,13 +1366,10 @@ fn host_writes<'a, 'objects: 'a>(
     generation: &'a Path,
     root: &'a Path,
     sources: &'a BTreeMap<String, Found>,
-) -> impl Fn(&File, Vec<u8>, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
-    move |file: &File, bytes: Vec<u8>, inputs: Vec<u8>| {
+) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
+    move |file: &File, bytes: Vec<u8>| {
         let wrote = match in_hosts_generation(generation, &hosts.current, root, sources, file)? {
-            Some(compiled) => {
-                hosts.write(&unit::inputs_path(&compiled), &inputs)?;
-                hosts.write(&compiled, &bytes)?
-            }
+            Some(compiled) => hosts.write(&compiled, &bytes)?,
             None => false,
         };
 
@@ -1817,19 +1812,22 @@ fn write_hosts_reach(
     );
     std::panic::set_hook(printing);
     drop((compiled, write));
-    let ((compilations, _), _) = compilations?;
+    let ((compilations, compiled_files), _) = compilations?;
     let mut refused = IssueCollection::default();
+    let mut accepted = Vec::new();
     for (file_id, compilation) in compilations {
         match compilation {
             Compilation::Accepted(written) => {
                 if written?.wrote {
                     reach.written.push(file_id);
                 }
+                accepted.push(file_id);
             }
             Compilation::Refused(issues) => refused.extend(issues),
-            Compilation::Kept => {}
+            Compilation::Kept => accepted.push(file_id),
         }
     }
+    generation_of_hosts.record_inputs(compiled_files.inputs(accepted));
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
@@ -2033,8 +2031,7 @@ fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdict
     output.filter(|_| is_unchanged(path, output, verdicts)).map(|(_, hash)| *hash)
 }
 
-/// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them. The
-/// inputs file beside it is written too, and changes nothing here: an edit of an input rewrites that file alone.
+/// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them.
 #[derive(Debug)]
 struct Written {
     /// The hash of the bytes, as the record keeps it.
@@ -2058,11 +2055,6 @@ fn read_errors(database: &impl DatabaseReader) -> IssueCollection {
             )
         })
         .collect()
-}
-
-/// Whether `path` is a compiled file's inputs file, whose inputs a generation lists.
-fn is_inputs(path: &Path) -> bool {
-    path.as_os_str().as_encoded_bytes().ends_with(b".sharpc.inputs")
 }
 
 /// The generation of the `.sharp` folder a compile writes, as Git writes a commit: each file is a blob and each folder a
@@ -2089,9 +2081,10 @@ struct Generation<'objects> {
     /// The blob of each file the compile wrote with other bytes than the newest generation's, by the bytes of its path
     /// under it, with `/` separators.
     changed: Mutex<BTreeMap<Vec<u8>, ObjectId>>,
-    /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
+    /// Every input the generation's compiled files name, each once by its path and whether a file reads it through its
+    /// declarations, with the stamp the compile gave it, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
-    inputs: Mutex<HashSet<unit::Input>>,
+    inputs: Mutex<HashMap<(Vec<u8>, bool), unit::Input>>,
 }
 
 /// What a generation's [`unit::GENERATION_INPUTS`] names for every file: the inputs each one reads beside its own, the
@@ -2146,9 +2139,6 @@ impl<'objects> Generation<'objects> {
     ///
     /// Returns the error of writing the blob.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
-        if is_inputs(path) {
-            self.record_inputs(unit::inputs(bytes));
-        }
         let relative = self.relative(path);
         let id = ObjectId::of_blob(bytes);
         let held = self.held.get(relative);
@@ -2166,21 +2156,19 @@ impl<'objects> Generation<'objects> {
         Ok(!unchanged)
     }
 
-    /// Keeps the newest generation's compiled file at `path`, and the inputs file beside it, under the newest
-    /// generation, in the generation, whose inputs the compile's record gives [`Generation::record_inputs`].
+    /// Keeps the newest generation's compiled file at `path` under the newest generation, in the generation, whose
+    /// inputs the compile's record gives [`Generation::record_inputs`].
     ///
     /// # Errors
     ///
-    /// Returns an error when the newest generation holds no file at `path`, or none beside it.
+    /// Returns an error when the newest generation holds no file at `path`.
     fn keep(&self, path: &Path) -> Result<(), DatabaseError> {
-        for path in [path.to_path_buf(), unit::inputs_path(path)] {
-            let relative = self.relative(&path);
-            let Some((_, number)) = self.held.get(relative) else {
-                return Err(DatabaseError::io(IOAction::ReadFile, &path, std::io::ErrorKind::NotFound.into()));
-            };
-            self.seen[*number].store(true, Ordering::Relaxed);
-            self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
-        }
+        let relative = self.relative(path);
+        let Some((_, number)) = self.held.get(relative) else {
+            return Err(DatabaseError::io(IOAction::ReadFile, path, std::io::ErrorKind::NotFound.into()));
+        };
+        self.seen[*number].store(true, Ordering::Relaxed);
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
 
         Ok(())
     }
@@ -2197,15 +2185,14 @@ impl<'objects> Generation<'objects> {
             return Ok(None);
         };
         let every_file = inputs.drain(..header.every_file_count as usize).collect();
-        self.record_inputs(Some(inputs));
+        self.record_inputs(inputs);
 
         Ok(Some(EveryFile { inputs: every_file, checker: header.checker, library: header.library }))
     }
 
-    /// Whether the newest generation holds a compiled file at `path`, and the inputs file beside it, under the newest
-    /// generation.
+    /// Whether the newest generation holds a compiled file at `path`, under the newest generation.
     fn holds(&self, path: &Path) -> bool {
-        self.held.contains_key(self.relative(path)) && self.held.contains_key(self.relative(&unit::inputs_path(path)))
+        self.held.contains_key(self.relative(path))
     }
 
     /// Keeps every file of the newest generation in the generation, whatever the compile writes or keeps, as a compile
@@ -2223,9 +2210,13 @@ impl<'objects> Generation<'objects> {
             || self.seen.iter().any(|seen| !seen.load(Ordering::Relaxed))
     }
 
-    /// Adds the inputs of a compiled file of the generation, none when they don't fit in it.
-    fn record_inputs(&self, inputs: Option<Vec<unit::Input>>) {
-        self.inputs.lock().unwrap_or_else(PoisonError::into_inner).extend(inputs.unwrap_or_default());
+    /// Lists `inputs` in the generation, each in place of the stamp the generation lists for its path and way of being
+    /// read.
+    fn record_inputs(&self, inputs: Vec<unit::Input>) {
+        let mut listed = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        for input in inputs {
+            listed.insert((input.path.clone(), input.declarations_hash != [0; 16]), input);
+        }
     }
 
     /// Writes the generation's [`unit::GENERATION_INPUTS`] file, which lists `every_file`, the inputs every compiled
@@ -2245,7 +2236,7 @@ impl<'objects> Generation<'objects> {
         library: &unit::Library,
     ) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
-        let listed = unit::generation_inputs(every_file, inputs.into_iter().collect(), checker, library);
+        let listed = unit::generation_inputs(every_file, inputs.into_values().collect(), checker, library);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
         let Self { objects, batch, root, held, seen, changed, .. } = self;
@@ -3263,12 +3254,9 @@ fn compiled(
     // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
-    let write = |file: &File, bytes: Vec<u8>, inputs: Vec<u8>| {
+    let write = |file: &File, bytes: Vec<u8>| {
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
-            (Some(compiled), Some(generation)) => {
-                generation.write(&unit::inputs_path(&compiled), &inputs)?;
-                generation.write(&compiled, &bytes)?
-            }
+            (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
             _ => false,
         };
 
@@ -3349,8 +3337,6 @@ fn compiled(
     let mut refused_files = 0;
     let mut refused_php_files = 0;
     let mut packaged_refusals = Vec::new();
-    // Each file that keeps its compiled file, whose inputs the record gives the generation.
-    let mut kept_files = Vec::new();
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
         let name = String::from_utf8_lossy(&file.name);
@@ -3377,7 +3363,6 @@ fn compiled(
                 if let Some(generation) = &generation {
                     generation.keep(&compiled)?;
                 }
-                kept_files.push(file_id);
                 if let Some(hash) = hash {
                     published.push((compiled, hash));
                 }
@@ -3438,7 +3423,7 @@ fn compiled(
             generation.write(&report, &bytes)?;
             published.push((report, unit::source_hash(&bytes)));
         }
-        generation.record_inputs(Some(compiled_files.inputs(kept_files)));
+        generation.record_inputs(compiled_files.inputs(accepted.iter().copied()));
         published.push(generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?);
     }
     if let Some(record) = record.as_mut() {
