@@ -524,7 +524,8 @@ def archive_finished():
     entry has left when its heading says `(left intake`, or it names no issue, every box it carries is checked and its
     heading marks no entry still being worked. An entry that names an issue leaves only once its issues close, as
     backlog() moves it: a brief needs every box checked, so on 12-11 03:5xZ this moved #2323, #2325, #2326, #2329 and
-    #2333 out while their pull requests waited for REVIEW, whose diff boxes the gate reads in intake."""
+    #2333 out while their pull requests waited for REVIEW, and the gate checks only intake's edits, so their diff boxes and
+    Brief update rulings would have been written into the archive unchecked."""
     intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
