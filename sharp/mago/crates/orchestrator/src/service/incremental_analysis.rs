@@ -561,6 +561,10 @@ fn not_stored(error: std::io::Error) -> OrchestratorError {
 /// after the hosts' key, when [`IncrementalAnalysisService::analyze_with_hosts`] laid one over the analysis without them.
 const HOSTED: &[u8] = b"hosted";
 
+/// The name of the blob of an analysis's tree that holds the files an analysis without the extension hosts changed
+/// since the analysis with them left the [`HOSTED`] blob, which the next analysis with the hosts analyzes again.
+const HOSTED_STALE: &[u8] = b"hosted-stale";
+
 /// A codebase part an analysis's tree holds, as the service last stored or restored it.
 #[derive(Debug)]
 struct StoredPart {
@@ -1136,6 +1140,13 @@ pub struct IncrementalAnalysisService {
     /// Whether [`Self::analyze_with_hosts`] analyzed with the hosts with no analysis without them under it, which
     /// [`Self::persist`] then never stores, since the analysis a compile lowers from never holds what the hosts gave.
     hosted_alone: bool,
+    /// The [`HOSTED`] blob of the tree [`Self::restore`] took without the extension hosts' key, which it can't decode,
+    /// after the state's key, with the files analyses without the hosts changed since, so [`Self::persist`] stores it
+    /// again under its own key beside each part that kept the hosts' copy of its file, and those files.
+    kept_hosted: Mutex<Option<(Vec<u8>, HashSet<FileId>)>>,
+    /// The files [`Self::restore`] read as changed since the analysis with the hosts it took, which
+    /// [`Self::analyze_with_hosts`] analyzes again.
+    stale_hosted: HashSet<FileId>,
     /// The files the last analysis analyzed.
     pub(crate) analyzed_files: HashSet<FileId>,
     /// The class-likes of the codebase that win over a default class-like in their namespace, which every file resolves
@@ -1237,6 +1248,8 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("plain", &self.plain.as_ref().map(|plain| plain.file_states.len()))
             .field("last_change", &self.last_change.as_ref().map(|change| change.deleted.len()))
             .field("hosted_alone", &self.hosted_alone)
+            .field("kept_hosted", &self.kept_hosted.lock().unwrap_or_else(PoisonError::into_inner).is_some())
+            .field("stale_hosted", &self.stale_hosted.len())
             .field("analyzed_files", &self.analyzed_files.len())
             .field("namespace_classes", &self.namespace_classes)
             .field("changing_members", &self.changing_members)
@@ -1381,6 +1394,8 @@ impl IncrementalAnalysisService {
             plain: None,
             last_change: None,
             hosted_alone: false,
+            kept_hosted: Mutex::default(),
+            stale_hosted: HashSet::default(),
             analyzed_files: HashSet::default(),
             namespace_classes: NamespaceClasses::default(),
             changing_members: ChangingMembers::default(),
@@ -1512,6 +1527,8 @@ impl IncrementalAnalysisService {
         self.plain = None;
         self.last_change = None;
         self.hosted_alone = false;
+        *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+        self.stale_hosted.clear();
         self.codebase_scan_files.clear();
         self.refinements.clear();
         self.namespace_classes = NamespaceClasses::default();
@@ -1593,15 +1610,39 @@ impl IncrementalAnalysisService {
             }
             None => (owners.iter().map(|_| None).collect(), None, owners.iter().map(|_| None).collect(), Vec::new()),
         };
+        let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept: Vec<(Vec<u8>, StoredPart)> = Vec::new();
+        let mut kept_hosted = self.kept_hosted.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut behind: Vec<FileId> = Vec::new();
+        if let (None, Some((_, before))) = (plain, kept_hosted.as_ref()) {
+            for ((file_id, state), entries) in owners.iter().zip(&entries) {
+                let name = part_name(**file_id);
+                let unchanged = last
+                    .get(&name)
+                    .is_some_and(|part| part.state.as_ref().is_some_and(|stored| Shared::ptr_eq(stored, state)));
+                if !unchanged || before.contains(*file_id) {
+                    behind.push(**file_id);
+                }
+                let holds = unchanged
+                    && last.get(&name).is_some_and(|part| {
+                        (part.hosted.is_some() || part.hosted_entries.is_some())
+                            && part.entries.shares_entries_with(entries)
+                    });
+                if let Some(part) = last.remove(&name).filter(|_| holds) {
+                    kept.push((name, part));
+                }
+            }
+        }
         let summaries: Vec<EffectSummaries> = owners
             .iter()
             .map(|(_, state)| state.effect_summaries.clone())
             .chain(hosted_files.iter().flatten().filter_map(|file| file.effect_summaries.clone()))
+            .chain(kept.iter().filter_map(|(_, part)| part.hosted.as_ref()?.effect_summaries.clone()))
             .chain(only.iter().map(|(_, state, _)| state.effect_summaries.clone()))
             .collect();
         // Each part by its name and its head, with the entries it holds and the hosts' copy of them, its file's place
         // among the owners, and the part itself for the [`SHARED`] part, which the rest gave already.
-        let named: Vec<Named> = owners
+        let mut named: Vec<Named> = owners
             .iter()
             .zip(hosted_files)
             .zip(entries)
@@ -1619,10 +1660,13 @@ impl IncrementalAnalysisService {
                     .map(|(entries, shared)| (SHARED.to_vec(), None, entries, None, keys.len(), Some(shared))),
             )
             .collect();
-        let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        if !kept.is_empty() {
+            let kept_names: HashSet<&[u8]> = kept.iter().map(|(name, _)| name.as_slice()).collect();
+            named.retain(|(name, ..)| !kept_names.contains(name.as_slice()));
+        }
         let previous = &*last;
         let batch = objects.batch().map_err(not_stored)?;
-        let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
+        let mut stored: Vec<(Vec<u8>, StoredPart, bool)> = named
             .into_par_iter()
             .map(|(name, head, entries, hosted_entries, index, built)| {
                 // The hosts' copy of a part that holds the same copies of its entries is the part itself, and so is one
@@ -1658,6 +1702,7 @@ impl IncrementalAnalysisService {
                 Ok((name, StoredPart { id, state, entries, hosted, hosted_entries }, encoded))
             })
             .collect::<Result<_, OrchestratorError>>()?;
+        stored.extend(kept.into_iter().map(|(name, part)| (name, part, false)));
         let mut queries = self.queries.lock().unwrap_or_else(PoisonError::into_inner);
         let same_store = queries.as_ref().filter(|store| store.objects.folder() == objects.folder());
         let (summaries_tree, summaries_held) = store_summaries(
@@ -1786,6 +1831,14 @@ impl IncrementalAnalysisService {
             hosted.extend(encode_part(&project)?);
             hosted_bytes = hosted.len();
             tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
+        } else if let Some((rest, before)) = kept_hosted.as_mut() {
+            let mut hosted = key.to_vec();
+            hosted.extend(&*rest);
+            tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
+            if !behind.is_empty() {
+                tree.insert(HOSTED_STALE, Kind::Blob, batch.write_blob(&encode_part(&behind)?).map_err(not_stored)?);
+            }
+            *before = behind.iter().copied().collect();
         }
         tracing::debug!(
             "Stored the analysis, encoding {} of its {} codebase parts again, its state of {} bytes and the extension \
@@ -1949,8 +2002,18 @@ impl IncrementalAnalysisService {
         let named: Vec<(Vec<u8>, ObjectId)> = tree
             .iter()
             .filter(|(name, ..)| {
-                ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES]
-                    .contains(name)
+                ![
+                    STATE,
+                    REFERENCES,
+                    HOSTED,
+                    HOSTED_STALE,
+                    EFFECT_SUMMARIES,
+                    EFFECTS,
+                    REACH,
+                    USE_FINDINGS,
+                    REACHED_FILES,
+                ]
+                .contains(name)
             })
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
@@ -2013,6 +2076,24 @@ impl IncrementalAnalysisService {
             stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
             joined.push(part);
         }
+        let behind: HashSet<FileId> = match tree.get(HOSTED_STALE) {
+            Some((_, id)) => {
+                let Some(Ok(behind)) = objects.read_blob(id).ok().map(|bytes| decode_part::<Vec<FileId>>(&bytes))
+                else {
+                    return Ok(false);
+                };
+
+                behind.into_iter().collect()
+            }
+            None => HashSet::default(),
+        };
+        *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            tree.get(HOSTED).filter(|_| hosts.is_none()).and_then(|(_, id)| {
+                let bytes = objects.read_blob(id).ok()?;
+
+                Some((bytes.strip_prefix(key)?.to_vec(), behind.clone()))
+            });
+        self.stale_hosted = if project.is_some() { behind } else { HashSet::default() };
         self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
         self.plain = None;
         self.last_change = None;
@@ -2172,7 +2253,8 @@ impl IncrementalAnalysisService {
         let pass = match hosted {
             Some(hosted) => {
                 let change = change.unwrap_or_default();
-                let again = std::mem::take(&mut self.analyzed_files);
+                let mut again = std::mem::take(&mut self.analyzed_files);
+                again.extend(std::mem::take(&mut self.stale_hosted));
                 self.lay_over(hosted, &mut plain, &change, &again);
                 self.database.extend(served.iter().cloned());
                 self.autoloaded = served;
