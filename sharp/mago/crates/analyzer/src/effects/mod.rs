@@ -97,7 +97,9 @@ impl Changed {
 /// The roots of a value. A value with no root is fresh: the body made it, so changing it changes nothing given.
 pub(crate) type Roots = BTreeSet<Changed>;
 
-/// A PHP# body: a method by its lowercase class and method names, an accessor by its lowercase class, its
+/// A PHP# body.
+///
+/// It is a method by its lowercase class and method names, an accessor by its lowercase class, its
 /// property's PHP name (`$total`) and `get` or `set`, a lambda by the name its function value's `source` gives it, an
 /// initial value that is not constant, which runs in the constructor, or a static's on the first use of its class's
 /// statics, by its lowercase class and its property's PHP name, a parameter's default that is not constant, which
@@ -671,7 +673,9 @@ impl LibrarySummaries for NoLibrary {
     }
 }
 
-/// The bodies `body` overrides, one for each parent class of its class. A call to a method that can be overridden runs
+/// The bodies `body` overrides, one for each parent class of its class.
+///
+/// A call to a method that can be overridden runs
 /// any override, so it reaches every override's body. A call that leaves out an argument runs the default of the
 /// override it reaches at that place, and a parameter an override adds after the method's own is one every call through
 /// the method leaves out. A constructor overrides none: `new Saved()`, `: super()` and `: this()` each run the one
