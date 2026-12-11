@@ -171,6 +171,9 @@ pub(crate) struct Declaration {
     /// A type's Lean text where its own text has a problem and laws only name it: the values of an interface of its
     /// name, of which Lean knows nothing, then its coercions.
     pub(crate) opaque: Option<String>,
+    /// Whether it is a data case's field, which states its value on the constructor it is of in the theorem
+    /// `{key}.«$held»`.
+    pub(crate) held: bool,
 }
 
 /// What a declaration is in Lean.
@@ -760,6 +763,7 @@ impl Translator<'_, '_> {
             role: Role::Constructor,
             measure: None,
             opaque: None,
+            held: false,
         });
     }
 
@@ -822,6 +826,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            held: false,
         });
     }
 
@@ -913,6 +918,9 @@ impl Translator<'_, '_> {
             ]);
             self.translation.receivers.push((key.clone(), true));
             self.declare(body, key, r#enum.name.span, lines.join("\n"), Role::Definition);
+            if let Some(declared) = self.translation.declarations.last_mut() {
+                declared.held = true;
+            }
         }
 
         // Spec section 28: a value of an enum whose cases carry data keeps what each value its case's fields hold keeps.
@@ -1705,6 +1713,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            held: false,
         });
     }
 
@@ -1723,6 +1732,7 @@ impl Translator<'_, '_> {
             role,
             measure: None,
             opaque: None,
+            held: false,
         });
     }
 
@@ -1751,6 +1761,7 @@ impl Translator<'_, '_> {
             role,
             measure: None,
             opaque: Some(opaque),
+            held: false,
         });
     }
 }
@@ -1816,7 +1827,7 @@ fn definition(
         indented(&lines, 2).collect::<Vec<_>>().join("\n")
     );
 
-    Declaration { key, span, text, uses, unmodeled, role: Role::Definition, measure, opaque: None }
+    Declaration { key, span, text, uses, unmodeled, role: Role::Definition, measure, opaque: None, held: false }
 }
 
 /// `parameter` as the binder `(name : Type)`, with its Lean type as `body` translates it.

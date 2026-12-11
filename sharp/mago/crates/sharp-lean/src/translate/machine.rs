@@ -233,6 +233,7 @@ impl Translator<'_, '_> {
                 role: Role::Definition,
                 measure: None,
                 opaque: None,
+                held: false,
             });
             uses.push(self.own_use(&trace, place.clone()));
 
@@ -262,6 +263,7 @@ impl Translator<'_, '_> {
                 role: Role::Definition,
                 measure: None,
                 opaque: None,
+                held: false,
             });
         }
     }
@@ -340,6 +342,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            held: false,
         });
 
         key

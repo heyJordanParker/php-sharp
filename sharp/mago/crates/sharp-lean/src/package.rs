@@ -191,12 +191,10 @@ impl<'program> Program<'program> {
             .partition(|reached| !self.terminating.contains(reached))
     }
 
-    /// Whether the declaration `key` states its value on the constructor it is of, as a data case's field does in the
-    /// theorem `{key}.«$held»`.
+    /// Whether the declaration `key` is a data case's field, which states its value on the constructor it is of in
+    /// the theorem `{key}.«$held»`.
     pub(crate) fn has_held(&self, key: &str) -> bool {
-        self.declarations
-            .get(key)
-            .is_some_and(|(_, declaration)| declaration.text.contains(&format!("theorem {key}.«$held»")))
+        self.declarations.get(key).is_some_and(|(_, declaration)| declaration.held)
     }
 
     /// Why the declaration `key`, or one it reads inside, cannot be written to Lean.
