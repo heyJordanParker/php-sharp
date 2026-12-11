@@ -340,13 +340,13 @@ release() {
 # commit itself. A commit no push ran on, as the merge that brought the queue in (#843), counts its newest ancestor's,
 # and a staging batch that never landed counts none: run 45671195524's SPEED failed when only master's tip counted,
 # while the tip's own run hadn't ended. The artifact names the run, whichever workflow ran SPEED, which moved into
-# sharp.yml with the rest of Mago's jobs (#853). A change to the benchmark is compared on the new benchmark, as
-# rustc-perf compares two compilers on one benchmark: when a file that differs between the baseline run's commit and
-# the commit counted is benchmark/c2k.php, benchmark/speed.php or under benchmark/laws/, the baseline run's mago
-# artifact is downloaded beside its speed.json, and the SPEED gate counts that mago on this checkout's benchmark
-# for the baseline, as the benchmark's own cost is no regression of mago's (#2329).
+# sharp.yml with the rest of Mago's jobs (#853). The baseline run's mago artifact is always downloaded beside its
+# speed.json, and the SPEED gate counts that mago on this checkout's benchmark in the job that counts the pull
+# request's, as rustc-perf compares two compilers on one benchmark and one machine: two runners' counts of one source
+# differ by 0.13 to 0.14%, more than the bar's margin, and a changed benchmark has no cost of its own to charge to
+# mago's (#2329, #2386).
 speed_baseline() {
-  local base found commit run changed
+  local base found commit run
   base="$(cd "$root" && gh api "repos/{owner}/{repo}/compare/master...$2" --jq '.merge_base_commit.sha')"
   found="$(cd "$root" && gh api "repos/{owner}/{repo}/commits?sha=$base&per_page=100" --jq '.[].sha' \
     | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
@@ -362,11 +362,7 @@ speed_baseline() {
   read -r commit run <<< "$found"
   (cd "$root" && gh run download "$run" --name speed --dir "$1")
   echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
-  changed="$(cd "$root" && gh api --paginate "repos/{owner}/{repo}/compare/$commit...$2" --jq '.files[].filename')"
-  if grep -Eq '^benchmark/(c2k\.php|speed\.php|laws/)' <<< "$changed"; then
-    (cd "$root" && gh run download "$run" --name mago-Linux --dir "$1")
-    echo "$commit to $2 changes the benchmark, so run $run's mago-Linux is downloaded into $1 beside its speed.json."
-  fi
+  (cd "$root" && gh run download "$run" --name mago-Linux --dir "$1")
 }
 
 case "${1:-}" in
@@ -719,13 +715,12 @@ relocation() {
     return 1
   fi
 }
-# A pull request that changes the benchmark gets the baseline run's mago beside its speed.json, and one that doesn't gets
-# the speed.json alone (#2329). Each folder under sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for:
-# the merge base with master (`merge-base`), the commits before it (`commits`), the push runs that succeeded (`runs`),
-# the speed artifacts as `<commit> <run>` (`artifacts`), and the files that differ from the baseline run's commit
-# (`changed`). A gh on the PATH answers each call from them and writes a downloaded artifact as a file of its name.
-speed_baseline_counts_the_changed_benchmark() {
-  local case folder printed
+# A pull request gets the baseline run's mago beside its speed.json (#2329, #2386). The folder under
+# sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), the
+# commits before it (`commits`), the push runs that succeeded (`runs`), and the speed artifacts as `<commit> <run>`
+# (`artifacts`). A gh on the PATH answers each call from them and writes a downloaded artifact as a file of its name.
+speed_baseline_downloads_the_baseline_mago() {
+  local folder printed
   mkdir -p "$TMPDIR/speed-baseline-bin"
   cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -746,7 +741,6 @@ case "$1 $2" in
   "api --paginate")
     case "$3" in
       *actions/artifacts*) cat "$SPEED_BASELINE_FIXTURE/artifacts" ;;
-      *compare/*) cat "$SPEED_BASELINE_FIXTURE/changed" ;;
     esac
     ;;
   api\ repos*)
@@ -758,19 +752,15 @@ case "$1 $2" in
 esac
 GH
   chmod +x "$TMPDIR/speed-baseline-bin/gh"
-  for case in benchmark-changed benchmark-unchanged; do
-    folder="$TMPDIR/speed-baseline-$case"
-    mkdir -p "$folder"
-    printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline/$case" \
-      "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-    if [[ ! -e $folder/speed ]] \
-      || { [[ $case == benchmark-changed ]] && [[ ! -e $folder/mago-Linux ]]; } \
-      || { [[ $case == benchmark-unchanged ]] && [[ -e $folder/mago-Linux ]]; }; then
-      echo "speed_baseline_counts_the_changed_benchmark: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline/$case, left '$(cd "$folder" && echo *)' in its folder, where the benchmark-changed case holds speed and mago-Linux and the benchmark-unchanged case holds speed only, and printed:" >&2
-      echo "$printed" >&2
-      return 1
-    fi
-  done
+  folder="$TMPDIR/speed-baseline-folder"
+  mkdir -p "$folder"
+  printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
+    "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
+  if [[ ! -e $folder/speed || ! -e $folder/mago-Linux ]]; then
+    echo "speed_baseline_downloads_the_baseline_mago: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed and mago-Linux belong, and printed:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
 }
 gate_workflows() {
   step unpinned
@@ -783,7 +773,7 @@ gate_workflows() {
   step declared_test_parts
   step ci_cost_package_builds
   step ci_cost_wall_is_reported
-  step speed_baseline_counts_the_changed_benchmark
+  step speed_baseline_downloads_the_baseline_mago
   step relocation
 }
 
@@ -1266,25 +1256,30 @@ gate_plain_php() {
 # from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its fat LTO, as
 # sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
-# which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. When the baseline
-# folder holds a mago, speed_baseline found the benchmark changed since the baseline run, so that mago is counted first
-# on this checkout's benchmark, and its count is the baseline.
+# which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
+# folder's mago is counted first on this checkout's benchmark, and its count is the baseline, so both counts come from
+# one runner, whose CPU model the gate prints first.
 speed() {
   local mago="$target/test-run/mago" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
     return 1
   fi
+  if [[ -r /proc/cpuinfo ]]; then
+    grep -m1 'model name' /proc/cpuinfo
+  fi
   if [[ -z $baseline ]]; then
     baseline="$TMPDIR/speed-baseline"
     speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
   fi
-  if [[ -f $baseline/mago ]]; then
-    chmod +x "$baseline/mago"
-    echo "The baseline is the baseline run's mago counted on this checkout's benchmark."
-    env -u SPEED_PROFILE php "$root/benchmark/speed.php" "$baseline/mago" --write "$baseline/speed.json"
-    echo "The pull request's mago, on the same benchmark:"
+  if [[ ! -f $baseline/mago ]]; then
+    echo "$baseline holds no baseline mago, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
+    return 1
   fi
+  chmod +x "$baseline/mago"
+  echo "The baseline is the baseline run's mago counted on this checkout's benchmark."
+  env -u SPEED_PROFILE php "$root/benchmark/speed.php" "$baseline/mago" --write "$baseline/speed.json"
+  echo "The pull request's mago, on the same benchmark:"
   php "$root/benchmark/speed.php" "$mago" --baseline "$baseline/speed.json" ${SPEED_WRITE:+--write "$SPEED_WRITE"}
 }
 gate_speed() {
