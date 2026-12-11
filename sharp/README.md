@@ -242,6 +242,8 @@ memory_limit = 256M
 
 php-http serves plain HTTP on port 8080. It loads the app once, runs the front controller's `main()` for each request, and serves a file beside the front controller whose type it knows as itself. php-http serves HTTPS from `[server.certificate]`, and HTTP/2 to each client that offers it over TLS; HTTP/3 and compression come from a proxy or a load balancer in front of it.
 
+A front controller keeps each visitor's values in `Sharp.Net.Sessions`, and signs a user in with `Sharp.Net.Authentication`: the cookies `.Sharp.Session` and `.Sharp.Auth` hold their values encrypted under `SHARP_KEYS`, so the app's runtime sets it.
+
 php-http, the queue worker and the scheduler each run as their own container of the app's image, here `app-php`:
 
 ```sh

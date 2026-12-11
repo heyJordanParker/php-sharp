@@ -1,5 +1,6 @@
 namespace Served;
 
+import Sharp.Net.Authentication;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
@@ -7,13 +8,34 @@ import Sharp.Net.Routes;
 // php-http's front controller that maps its routes with `Routes`, in sapi/http/tests.
 public class Routed
 {
-    public Routed(private Authorize authorize, private Orders orders) { }
+    public Routed(private Authorize authorize, private Orders orders, private Authentication authentication) { }
 
     public void main(HttpContext context)
     {
         new Routes(context)
             .group("/orders", this.authorize.check, (Routes orders) => orders
                 .get("/{id}", this.orders.show))
+            .get("/signin", this.signIn)
+            .get("/signout", this.signOut)
+            .group("/account", this.authentication.required, (Routes account) => account
+                .get("/{id}", this.account))
             .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
+
+    public HttpResponse signIn(HttpContext context, HealthRoute route)
+    {
+        this.authentication.signIn(context, "ada");
+
+        return HttpResponse.text("signed in");
+    }
+
+    public HttpResponse signOut(HttpContext context, HealthRoute route)
+    {
+        this.authentication.signOut(context);
+
+        return HttpResponse.text("signed out");
+    }
+
+    public HttpResponse account(HttpContext context, OrderRoute route)
+        => HttpResponse.text(this.authentication.user(context) ?? "");
 }

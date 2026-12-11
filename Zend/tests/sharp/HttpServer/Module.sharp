@@ -2,9 +2,11 @@ namespace Served;
 
 import Sharp.Data.Cache;
 import Sharp.Data.SystemCache;
+import Sharp.Net.Authentication;
 import Sharp.Net.Sessions;
 import Sharp.Random;
 import Sharp.System.Environment;
+import Sharp.Time.Clock;
 
 module
 {
@@ -16,4 +18,5 @@ module
     transient Page = Page;
     singleton Cache(Environment environment) = new SystemCache(environment.variable("SESSION_CACHE") ?? "");
     singleton Sessions(Cache cache, Random random) = new Sessions(cache, random);
+    singleton Authentication(Clock clock) = new Authentication(clock);
 }

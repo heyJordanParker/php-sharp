@@ -2386,6 +2386,40 @@ fn a_session_cookie_the_keys_did_not_encrypt_counts_as_none() {
     assert_eq!((forged.status, forged.body.as_str()), (200, "cart=-"));
 }
 
+/// The cookie `.Sharp.Auth` holding the JSON `{"expires":"2099-01-01T00:00:00Z","user":"ada"}`, whose fields no key
+/// encrypted.
+const PLAIN_AUTH_COOKIE: &str = ".Sharp.Auth=eyJleHBpcmVzIjoiMjA5OS0wMS0wMVQwMDowMDowMFoiLCJ1c2VyIjoiYWRhIn0";
+
+/// php-http on the routed front controller, Zend/tests/sharp/HttpServer/Routed.sharp, with the key ring that encrypts a
+/// sign-in's cookie.
+fn signing_in() -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Routed.sharp"));
+    Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)])
+}
+
+#[test]
+fn a_visitor_signed_in_reaches_a_group_that_requires_a_user_and_one_signed_out_gets_401() {
+    let server = signing_in();
+
+    let stranger = server.get("/account/7", &[]);
+    let signed_in = server.get("/signin", &[]);
+    let cookie = cookie_to_send(&signed_in, ".Sharp.Auth").expect("a sign-in sends the cookie `.Sharp.Auth`");
+    let user = server.get("/account/7", &[("Cookie", cookie.as_str())]);
+    let signed_out = server.get("/signout", &[("Cookie", cookie.as_str())]);
+
+    assert_eq!(stranger.status, 401);
+    assert_eq!((user.status, user.body.as_str()), (200, "ada"));
+    let deleted = set_cookies(&signed_out);
+    assert!(deleted.iter().any(|line| line.starts_with(".Sharp.Auth=") && line.contains("Max-Age=0")), "{deleted:?}");
+}
+
+#[test]
+fn a_sign_in_cookie_the_keys_did_not_encrypt_counts_as_no_user() {
+    let reply = signing_in().get("/account/7", &[("Cookie", PLAIN_AUTH_COOKIE)]);
+
+    assert_eq!(reply.status, 401);
+}
+
 /// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.
 fn uploads() -> Server {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Uploads.sharp"));
