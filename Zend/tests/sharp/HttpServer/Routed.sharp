@@ -30,8 +30,10 @@ public class Routed
                 HttpContext c,
                 HealthRoute route,
             ) => HttpResponse.text("made", 201)))
-            .group("/limited", this.limit, (Routes limited) => limited
-                .get("/ping", (HttpContext c, HealthRoute route) => HttpResponse.text("pong")))
+            .group("/limited", this.limit, (Routes limited) => limited.get("/ping", (
+                HttpContext c,
+                HealthRoute route,
+            ) => HttpResponse.text("pong")))
             .get("/invoices/{id}", this.invoice)
             .get("/signin", this.signIn)
             .get("/signin/guest", this.signInGuest)
@@ -46,8 +48,8 @@ public class Routed
     public HttpResponse adminsOnly(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
         this.authorization.requires(context, next, this.authorize.admins);
 
-    public HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+    public HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
+        this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 
     public HttpResponse signIn(HttpContext context, HealthRoute route)
     {
