@@ -597,16 +597,15 @@ impl CompiledFiles {
         }
     }
 
-    /// Every input the compiled files of `kept` name in their headers, each once, from [`Self::paths`]: each path with
-    /// the stamp it holds there, and the hash of the declarations a file reads through it, or all zero where a file
+    /// Every input the compiled files of this record name in their headers, each once, from [`Self::paths`]: each path
+    /// with the stamp it holds there, and the hash of the declarations a file reads through it, or all zero where a file
     /// counts it by its stamp, as the header names it. The inputs every file reads, which [`Self::every_file_inputs`]
-    /// gives, are among them only where a kept file names one itself.
-    pub fn inputs(&self, kept: impl IntoIterator<Item = FileId>) -> Vec<Input> {
-        let kept: HashSet<FileId> = kept.into_iter().collect();
-        // Whether a kept file names each path by its stamp, then through its declarations.
+    /// gives, are among them only where a file names one itself.
+    #[must_use]
+    pub fn inputs(&self) -> Vec<Input> {
+        // Whether a file names each path by its stamp, then through its declarations.
         let mut named = vec![[false; 2]; self.paths.len()];
-        let files = self.files.iter().filter(|(name, _)| kept.contains(&FileId::new(name)));
-        for (place, by_declarations) in files.flat_map(|(_, file)| &file.inputs) {
+        for (place, by_declarations) in self.files.values().flat_map(|file| &file.inputs) {
             if let Some(named) = named.get_mut(*place as usize) {
                 named[usize::from(*by_declarations)] = true;
             }

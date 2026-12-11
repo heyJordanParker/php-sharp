@@ -63,8 +63,10 @@ use crate::common::compiling::write;
 /// compile.
 #[test]
 fn compile_names_the_installed_standard_library_in_its_generation() {
-    let directory = project(ORDER, MONEY);
+    let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
+    write(root, "mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
+    write(root, "composer.json", "{\"type\": \"library\"}\n");
     let library = "vendor/heyjordanparker/php-sharp-composer";
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
     write(
@@ -124,8 +126,10 @@ fn compile_names_the_installed_standard_library_in_its_generation() {
 /// whose installed library is another release, naming both. A Composer dev version names no release, so it compiles.
 #[test]
 fn compile_refuses_a_standard_library_of_another_release() {
-    let directory = project(ORDER, MONEY);
+    let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
+    write(root, "mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
+    write(root, "composer.json", "{\"type\": \"library\"}\n");
     let library = "vendor/heyjordanparker/php-sharp-composer";
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
     write(
@@ -3172,6 +3176,36 @@ fn inputs_of(root: &Path, name: &str) -> Vec<Input> {
                 .clone()
         })
         .collect()
+}
+
+/// Each input a compiled file names is in its generation's list, a standard library file's too, so the engine finds
+/// each one when it checks the file.
+#[test]
+fn a_generation_lists_each_input_a_standard_library_file_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
+    write(root, "composer.json", "{\"type\": \"library\"}\n");
+    let library = "vendor/heyjordanparker/php-sharp-composer";
+    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}");
+    let words = format!("{library}/library/Sharp/Text/Words.sharp");
+    write(
+        root,
+        &words,
+        "namespace Sharp.Text;\n\npublic static class Words\n{\n    extension(string text)\n    {\n        public string shout() => \"default\";\n    }\n}\n",
+    );
+    write(
+        root,
+        "app/Report.sharp",
+        "namespace App;\n\npublic class Report\n{\n    public static string text(string name) => name.shout();\n}\n",
+    );
+    compile_succeeds(root);
+
+    for name in [words.as_str(), "app/Report.sharp"] {
+        let stamped = inputs_of(root, name);
+        let named = input_paths(&generation_file(&compiled(root, name)).unwrap()).unwrap();
+        assert_eq!(stamped.len(), named.len(), "{name}");
+    }
 }
 
 /// A generation lists the inputs every file reads first, `composer.lock` among them, then every input its compiled files

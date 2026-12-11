@@ -222,7 +222,7 @@ fn stamps_in(rows: &[Input], code: &[u8]) -> Vec<Input> {
 
 /// `compilations` with the stamp of each accepted file's inputs, from `files`, the record the compile that made them kept.
 fn stamped(compilations: Vec<(FileId, Compilation)>, files: &CompiledFiles) -> Vec<(FileId, Compilation)> {
-    let rows = files.inputs(compilations.iter().map(|(file_id, _)| *file_id));
+    let rows = files.inputs();
 
     compilations
         .into_iter()
@@ -2061,7 +2061,7 @@ fn standing<'compiled>(
     previous: &'compiled BTreeMap<String, Compilation>,
     files: &CompiledFiles,
 ) -> BTreeMap<&'compiled str, Result<Vec<u8>, Vec<String>>> {
-    let rows = files.inputs(compiled.keys().map(|name| FileId::new(name.as_bytes())));
+    let rows = files.inputs();
 
     compiled
         .iter()
@@ -2367,7 +2367,7 @@ fn a_compile_keeps_unread_each_intact_file_whose_inputs_kept_their_stamps() {
     assert!(matches!(after.get("app/Order.sharp"), Some(Compilation::Kept)), "{after:?}");
     assert!(!read.contains("app/Unrelated.sharp") && !read.contains("app/Order.sharp"), "{read:?}");
     let clean = compile(&mut analyzed(&edited), database_stamp(&edited));
-    let rows = files.inputs(after.keys().map(|name| FileId::new(name.as_bytes())));
+    let rows = files.inputs();
     let resolved: BTreeMap<String, Compilation> = after
         .into_iter()
         .map(|(name, compilation)| match compilation {
@@ -2593,7 +2593,7 @@ fn an_import_added_to_a_module_gives_each_file_below_it_the_module_s_new_declara
 
     let declarations = header(accepted(&after, "app/Module.sharp")).unwrap().declarations_hash;
     assert_ne!(declarations, header(accepted(&before, "app/Module.sharp")).unwrap().declarations_hash);
-    let rows = files.inputs(after.keys().map(|name| FileId::new(name.as_bytes())));
+    let rows = files.inputs();
     for name in ["app/Money.sharp", "app/Order.sharp", "app/Cash.sharp", "app/Rates.sharp", "app/Unrelated.sharp"] {
         assert!(matches!(after.get(name), Some(Compilation::Kept)), "{name}: {after:?}");
         let module =
@@ -3040,7 +3040,7 @@ fn an_edit_to_a_module_gives_each_program_of_its_namespace_its_new_declarations_
     warm.analyze_incremental(None).expect("the warm path runs");
     let (after, last, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
     assert!(matches!(after.get("tests/lib/Link.sharp"), Some(Compilation::Kept)), "{after:?}");
-    let rows = last.inputs(after.keys().map(|name| FileId::new(name.as_bytes())));
+    let rows = last.inputs();
     let redeclared = stamps_in(&rows, accepted(&before, "tests/lib/Link.sharp"));
     assert_ne!(module(&redeclared), declared, "the module's declarations changed");
 

@@ -1303,7 +1303,7 @@ fn write_hosts(
     }
     hosts.write(&current.join(REPORT), &refusal_report(database.read_only(), refused)?)?;
     hosts.write(&current.join(COMPILED_FILES), &compiled_files.encode(BUILD_ID, configuration_hash(configuration))?)?;
-    hosts.record_inputs(compiled_files.inputs(accepted.iter().copied()));
+    hosts.record_inputs(compiled_files.inputs());
     let changed = hosts.changes();
     hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
     let newest = unit::newest_generation(folder);
@@ -1814,20 +1814,18 @@ fn write_hosts_reach(
     drop((compiled, write));
     let ((compilations, compiled_files), _) = compilations?;
     let mut refused = IssueCollection::default();
-    let mut accepted = Vec::new();
     for (file_id, compilation) in compilations {
         match compilation {
             Compilation::Accepted(written) => {
                 if written?.wrote {
                     reach.written.push(file_id);
                 }
-                accepted.push(file_id);
             }
             Compilation::Refused(issues) => refused.extend(issues),
-            Compilation::Kept => accepted.push(file_id),
+            Compilation::Kept => {}
         }
     }
-    generation_of_hosts.record_inputs(compiled_files.inputs(accepted));
+    generation_of_hosts.record_inputs(compiled_files.inputs());
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
@@ -3423,7 +3421,7 @@ fn compiled(
             generation.write(&report, &bytes)?;
             published.push((report, unit::source_hash(&bytes)));
         }
-        generation.record_inputs(compiled_files.inputs(accepted.iter().copied()));
+        generation.record_inputs(compiled_files.inputs());
         published.push(generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?);
     }
     if let Some(record) = record.as_mut() {
