@@ -1220,7 +1220,9 @@ void http_time_out(void *worker_timer) {
 
 /* One HTTP request: the worker's PHP request started first when it isn't open, the last request's superglobals released, the request's startup, the front controller's main in a
  * scope of its own, spec section 32, then the request's shutdown. An exit, an uncaught throw, a fatal error or the
- * memory budget ends the worker's PHP request, so the next request starts a new one and finds clean state. The response
+ * memory budget ends the worker's PHP request, so the next request starts a new one and finds clean state, and so does a
+ * request that ran a plain PHP file through PhpGlobals.include, whose classes and functions the next request declares
+ * again, as each request of PHP-FPM does. The response
  * is what the request sent, or a 500 when such an end sent nothing, or when the worker's PHP request fails to start,
  * and a 504 for an end that sent nothing because the request ran past request-timeout, each with problem details and
  * none of the request's headers. A panic, the uncaught throw, fatal error or memory budget that ends a program with
@@ -1265,7 +1267,7 @@ bool http_handle(const http_request *request, http_response *response) {
   zend_end_try();
 
   bool panicked = ended && EG(exit_status) == 101;
-  if (ended) {
+  if (ended || sharp_included_global()) {
     if (EG(exception)) {
       zend_clear_exception();
     }
