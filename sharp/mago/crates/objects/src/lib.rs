@@ -526,6 +526,19 @@ impl Objects {
         Ok(deleted)
     }
 
+    /// Packs every object the trees of `roots` reach into one pack and deletes every other object, loose or packed, and
+    /// each file a write left behind, whatever the `gc.auto` limits say, as `git gc --prune=now` does, while nothing
+    /// else writes to the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading an object, or of listing, writing or deleting a file.
+    pub fn keep_only(&self, roots: &[ObjectId]) -> io::Result<()> {
+        self.repack(&self.reached(roots)?)?;
+
+        Ok(())
+    }
+
     /// Whether the store holds more loose objects than Git's `gc.auto`, as the entries of the fan-out folder
     /// [`GC_AUTO_SAMPLE`] estimate them, or more packs than its `gc.autoPackLimit`.
     fn over_gc_auto(&self) -> io::Result<bool> {

@@ -164,15 +164,15 @@ const SERVER_SETTINGS: &str = "server.json";
 
 /// The script in the `.sharp` folder that requires the project's Composer autoloader, spec section 27, which a program
 /// loads before it builds its class.
-const AUTOLOAD: &str = "autoload.php";
+pub(crate) const AUTOLOAD: &str = "autoload.php";
 
 /// The class map in the `.sharp` folder, which the PHP# package's `autoload.php` reads at its first class lookup: each
 /// class the project's compiled files and the standard library run as, mapped to its `.sharp` source.
-const CLASSES: &str = "classes.php";
+pub(crate) const CLASSES: &str = "classes.php";
 
 /// The script in the `.sharp` folder that declares each global function an `[Export("name")]` method gives, spec
 /// section 23, which the PHP# package's `autoload.php` requires as it loads.
-const EXPORTS: &str = "exports.php";
+pub(crate) const EXPORTS: &str = "exports.php";
 
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A

@@ -30,6 +30,7 @@
 //! - **`lint`** ([`LintCommand`]): Run linting rules on PHP code
 //! - **`analyze`** ([`AnalyzeCommand`]): Perform static analysis
 //! - **`compile`** ([`CompileCommand`]): Compile every PHP# file into the `.sharp` folder
+//! - **`publish`** ([`PublishCommand`]): Compile the project and keep only what the runtime reads
 //! - **`move`** ([`MoveCommand`]): Move a PHP# class, or every class of a namespace, into another namespace
 //! - **`machine`** ([`MachineCommand`]): Print a PHP# machine's graph as a Mermaid state diagram
 //! - **`effects`** ([`EffectsCommand`]): Check each `extern` line's `uses` against what a test run's calls ran
@@ -82,6 +83,7 @@ use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
 use crate::commands::r#move::MoveCommand;
 use crate::commands::outline::OutlineCommand;
+use crate::commands::publish::PublishCommand;
 use crate::commands::self_update::SelfUpdateCommand;
 use crate::error::Error;
 
@@ -107,6 +109,7 @@ pub mod machine;
 pub mod r#move;
 mod outcome;
 pub mod outline;
+pub mod publish;
 pub mod self_update;
 pub mod stdin_input;
 
@@ -248,6 +251,17 @@ pub enum MagoCommand {
     /// **Usage**: `mago compile`
     #[command(name = "compile")]
     Compile(CompileCommand),
+
+    /// Compile the project and keep only what the runtime reads.
+    ///
+    /// Compiles as `mago compile` does. When every file is accepted, it leaves the `.sharp`
+    /// folder with `autoload.php`, `classes.php`, `exports.php`, the newest generation and
+    /// the objects that generation reaches, and exits 0. When a file is refused, it prints
+    /// the refusals as `mago compile` does, exits 1 and deletes nothing.
+    ///
+    /// **Usage**: `mago publish`
+    #[command(name = "publish")]
+    Publish(PublishCommand),
 
     /// Raise plain PHP class files into PHP#, in place.
     ///
