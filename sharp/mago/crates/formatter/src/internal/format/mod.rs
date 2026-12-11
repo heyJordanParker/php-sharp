@@ -1547,6 +1547,13 @@ impl<'arena> Format<'arena> for Hint<'arena> {
                     nullable_hint.hint.format(f),
                     format_token(f, nullable_hint.question_mark, b"?"),
                 ]),
+                Hint::Intersection(intersection_hint) if f.sharp => Document::Array(vec_in![f.arena;
+                    intersection_hint.left.format(f),
+                    Document::space(),
+                    format_token(f, intersection_hint.ampersand, b"&"),
+                    Document::space(),
+                    intersection_hint.right.format(f),
+                ]),
                 Hint::Union(union_hint) if f.sharp => Document::Array(vec_in![f.arena;
                     union_hint.left.format(f),
                     format_token(f, union_hint.pipe, b"|"),

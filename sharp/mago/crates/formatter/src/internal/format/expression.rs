@@ -518,6 +518,15 @@ impl<'arena> Format<'arena> for ArrayElement<'arena> {
 impl<'arena> Format<'arena> for KeyValueArrayElement<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, KeyValueArrayElement, {
+            if f.sharp {
+                return Document::Group(Group::new(vec_in![f.arena;
+                    self.key.format(f),
+                    format_token(f, self.double_arrow, f.token(self.double_arrow, b":")),
+                    Document::space(),
+                    self.value.format(f),
+                ]));
+            }
+
             let lhs = self.key.format(f);
             let operator = Document::String(f.token(self.double_arrow, b"=>"));
 
