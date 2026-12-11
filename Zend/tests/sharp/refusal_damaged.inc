@@ -11,8 +11,8 @@ $compiled = 'Shop.sharpc';
 $bytes = zend_test_sharp_generation_read($root, $compiled);
 $listed = zend_test_sharp_generation_read($root, 'generation.inputs');
 $header = unit_layout('sharp_unit_header');
-['inputs' => $inputs, 'nodes' => $nodes, 'children' => $children, 'root' => $top] = unpack('Vinputs/Vnodes/Vchildren/Vroot', $bytes, $header['input_count']);
-$first_node = $header['size'] + 56 * $inputs;
+['nodes' => $nodes, 'children' => $children, 'root' => $top, 'inputs' => $inputs] = unpack('Vnodes/Vchildren/Vroot/x4/Vinputs', $bytes, $header['node_count']);
+$first_node = $header['size'] + 16 * $inputs;
 $first_child = $first_node + 56 * $nodes;
 $texts = $first_child + 4 * $children;
 // The fields of node $index the cases change: its kind, its children, its value's tag and its text.
