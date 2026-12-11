@@ -4462,3 +4462,48 @@ fn a_law_true_after_every_move_but_false_of_a_decoded_case_is_not_proven_and_nam
     assert!(printed(&output).contains("error[law-unproven]: law paidIsFive is not proven\n"), "{}", printed(&output));
     assert!(printed(&output).contains(" = fails for: paid = Order.Paid(1), x = 0\n"), "{}", printed(&output));
 }
+
+/// `app/Note.sharp` and `app/M.sharp`, a machine of `variants` cases whose first holds an `int` and a `Note`, with the
+/// move `refund` that sums the `int` and keeps the `Note`, and the law that the moved value keeps the `Note`'s id.
+fn refunding_machine(variants: usize) -> [(String, String); 2] {
+    let mut machine = String::from(
+        "namespace App;\n\npublic machine M\n{\n    case V0(int amount, Note note)\n    {\n        public M.V0 refund(int c, int amount) => M.V0(this.amount + c, this.note);\n    }\n\n    public static M.V0 open0() => M.V0(0, new Note(0));\n",
+    );
+    for variant in 1..variants {
+        machine.push_str(&format!(
+            "\n    case V{variant}(int x{variant})\n    {{\n        public M.V{variant} bump{variant}() => M.V{variant}(this.x{variant} + 1);\n    }}\n\n    public static M.V{variant} open{variant}() => M.V{variant}(0);\n"
+        ));
+    }
+    machine.push_str("\n    law refundKeepsNote(M.V0 v, int c, int amount) when c > 0 && v.amount + c <= amount\n        => v.refund(c, amount).note.id == v.note.id;\n}\n");
+    let note = "namespace App;\n\npublic class Note\n{\n    public Note(public int id { get; }) { }\n}\n";
+
+    [("app/M.sharp".to_owned(), machine), ("app/Note.sharp".to_owned(), note.to_owned())]
+}
+
+/// The thousands of heartbeats `mago compile`'s log gives the law `refundKeepsNote` of a machine of `variants` cases.
+fn refund_law_heartbeats(variants: usize) -> u64 {
+    let files = refunding_machine(variants);
+    let directory = library_project(&[(&files[0].0, &files[0].1), (&files[1].0, &files[1].1)]);
+    let output = process::output(command(directory.path(), "never").env("MAGO_LOG", "debug")).unwrap();
+    let log = printed(&output);
+    let line = log
+        .lines()
+        .find(|line| line.contains("The law App.M.refundKeepsNote ended proved"))
+        .unwrap_or_else(|| panic!("{variants} variants: {log}"));
+
+    line.split(" thousand heartbeats")
+        .next()
+        .and_then(|before| before.rsplit(' ').next())
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"))
+}
+
+/// A law over one case of a machine reads only that case's fields, so a machine with more cases gives it no more proof
+/// work.
+#[test]
+fn a_law_over_one_case_costs_the_same_proof_work_at_twenty_variants_as_at_two() {
+    let two = refund_law_heartbeats(2);
+    let twenty = refund_law_heartbeats(20);
+
+    assert!(twenty * 10 <= two * 11, "{twenty} thousand heartbeats at 20 variants, {two} at 2");
+}
