@@ -132,7 +132,6 @@ jobs:
     needs: crate_metadata
     permissions:
       contents: read
-      id-token: write
     steps:
       - name: Checkout source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,7 +189,6 @@ jobs:
     needs: crate_metadata
     permissions:
       contents: read
-      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -878,7 +876,6 @@ jobs:
     permissions:
       actions: write
       contents: write
-      id-token: write
       packages: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -1026,7 +1023,6 @@ jobs:
             echo "$newest is newer than $VERSION, so ${VERSION%.*} stays on $newest."
           fi
       - name: Tag the platforms' images as one image each
-        id: tag
         if: contains(env.MISSING, 'images')
         env:
           RUNTIME: ${{ steps.images.outputs.runtime }}
@@ -1049,7 +1045,6 @@ jobs:
             read -ra sources <<< "$sources"
             docker buildx imagetools create "${tags[@]}" "${sources[@]}"
             docker buildx imagetools inspect "$tag"
-            echo "$kind=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
           done
       # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
       # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago, as queue.yml
