@@ -3922,6 +3922,7 @@ impl Record {
                     let codex = format!("vendor/{package}/{}/{LIBRARY_CODEX}", unit::COMPILED_FOLDER);
                     if !library_codex_stamped {
                         inputs.push(stamp(codex.as_bytes())?);
+                        inputs.push(stamp(format!("vendor/{package}/native.php").as_bytes())?);
                         library_codex_stamped = true;
                     }
                 }
