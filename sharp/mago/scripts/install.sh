@@ -6,13 +6,9 @@ REPO="heyJordanParker/php-sharp"
 BIN_NAME="mago"
 TMP_DIR=$(mktemp -d)
 NEW_ISSUE="https://github.com/heyJordanParker/php-sharp/issues/new"
-SIGNER_WORKFLOW=".github/workflows/release.yml"
 INSTALL_DIR=""
 VERSION=""
 VERIFY_MODE="auto"
-# How the downloaded archive is verified: "attestation" (gh attestation verify), "checksum" (the release's SHA-256
-# checksums), or "" for --no-verify.
-VERIFY_WITH=""
 
 function separator() {
     echo
@@ -66,57 +62,29 @@ for arg in "$@"; do
   esac
 done
 
-gh_supports_attestation() {
-  command -v gh > /dev/null && gh attestation --help > /dev/null 2>&1
+sha256_tool() {
+  if command -v sha256sum > /dev/null; then
+    echo "sha256sum"
+  elif command -v shasum > /dev/null; then
+    echo "shasum -a 256"
+  fi
 }
 
 case "$VERIFY_MODE" in
-  always)
-    separator
-
-    if ! command -v gh > /dev/null; then
-      red "--always-verify requires the GitHub CLI ('gh'), but it was not found on PATH."
-      red "Install it from https://cli.github.com/ and re-run."
-      fail "Aborting: refusing to install without attestation verification."
-    fi
-
-    if ! gh attestation --help > /dev/null 2>&1; then
-      red "--always-verify requires a 'gh' version that ships the 'gh attestation' subcommand."
-      red "Your installed version is too old."
-      red "Upgrade the GitHub CLI (https://cli.github.com/) and re-run."
-      fail "Aborting: refusing to install without attestation verification."
-    fi
-
-    VERIFY_WITH="attestation"
-    green "Attestation verification: ON (--always-verify). Using: $(command -v gh)"
-    ;;
-
   never)
     separator
     yellow "Verification: OFF (--no-verify)."
-    yellow "The downloaded archive will be installed without checking its build attestation or its checksum."
+    yellow "The downloaded archive will be installed without checking its checksum."
     ;;
 
-  auto)
+  *)
     separator
-    if gh_supports_attestation; then
-      VERIFY_WITH="attestation"
-      green "Attestation verification: ON (auto). Using: $(command -v gh)"
-    else
-      VERIFY_WITH="checksum"
-      green "Checksum verification: ON. The archive must match the SHA-256 the release publishes."
-      if command -v gh > /dev/null; then
-        yellow "Found 'gh' but it does not support 'gh attestation' (version too old), so the archive's build"
-        yellow "attestation is not verified. A checksum from the release cannot tell a replaced release apart:"
-        yellow "full provenance needs the attestation. Upgrade the GitHub CLI (https://cli.github.com/) to verify it,"
-        yellow "or pass --always-verify to make it a hard requirement."
-      else
-        yellow "GitHub CLI ('gh') was not found on PATH, so the archive's build attestation is not verified."
-        yellow "A checksum from the release cannot tell a replaced release apart: full provenance needs the"
-        yellow "attestation. Install the GitHub CLI from https://cli.github.com/ to verify it, or pass"
-        yellow "--always-verify to make it a hard requirement."
-      fi
+    if [ -z "$(sha256_tool)" ]; then
+      red "Neither 'sha256sum' nor 'shasum' is installed, so the download cannot be verified."
+      red "Install one, or pass --no-verify."
+      fail "Aborting: refusing to install without checksum verification."
     fi
+    green "Checksum verification: ON. The archive must match the SHA-256 the release publishes."
     ;;
 esac
 
@@ -279,55 +247,32 @@ function refuse() {
   fail "Aborting installation."
 }
 
-case "$VERIFY_WITH" in
-  attestation)
-    green "Verifying attestation for ${file_name}.tar.gz..."
-    green "  Repository:      ${REPO}"
-    green "  Signer workflow: ${SIGNER_WORKFLOW}"
-    if ! gh attestation verify "${destination}.tar.gz" \
-         --repo "$REPO" \
-         --signer-workflow "${REPO}/${SIGNER_WORKFLOW}"; then
-      refuse "ATTESTATION VERIFICATION FAILED for ${file_name}.tar.gz. The downloaded archive could not be matched to a build attestation signed by ${REPO}/${SIGNER_WORKFLOW}."
-    fi
+if [ "$VERIFY_MODE" != "never" ]; then
+  read -r -a sha256 <<< "$(sha256_tool)"
 
-    green "Attestation verified."
+  sums_name="${BIN_NAME}-${version}-sha256sums.txt"
+  sums_url="https://github.com/${REPO}/releases/download/v${version}/${sums_name}"
+  green "Verifying ${file_name}.tar.gz against ${sums_name}..."
+  if command -v curl > /dev/null; then
+    curl -fsSL "$sums_url" -o "${TMP_DIR}/${sums_name}" || fail "Release v${version} publishes no ${sums_name}, so the archive cannot be verified. Pass --no-verify to install it anyway."
+  else
+    wget -q "$sums_url" -O "${TMP_DIR}/${sums_name}" || fail "Release v${version} publishes no ${sums_name}, so the archive cannot be verified. Pass --no-verify to install it anyway."
+  fi
 
-    separator
-    ;;
+  expected=$(awk -v name="${file_name}.tar.gz" '$2 == name { print $1 }' "${TMP_DIR}/${sums_name}")
+  if [ -z "$expected" ]; then
+    fail "${sums_name} holds no SHA-256 for ${file_name}.tar.gz, so the archive cannot be verified."
+  fi
 
-  checksum)
-    if command -v sha256sum > /dev/null; then
-      sha256=(sha256sum)
-    elif command -v shasum > /dev/null; then
-      sha256=(shasum -a 256)
-    else
-      fail "Neither 'sha256sum' nor 'shasum' is installed, so the download cannot be verified. Install one, install the GitHub CLI, or pass --no-verify."
-    fi
+  actual=$("${sha256[@]}" "${destination}.tar.gz" | cut -d ' ' -f 1)
+  if [ "$actual" != "$expected" ]; then
+    refuse "CHECKSUM VERIFICATION FAILED for ${file_name}.tar.gz. Its SHA-256 is ${actual}, and ${sums_name} names ${expected}."
+  fi
 
-    sums_name="${BIN_NAME}-${version}-sha256sums.txt"
-    sums_url="https://github.com/${REPO}/releases/download/v${version}/${sums_name}"
-    green "Verifying ${file_name}.tar.gz against ${sums_name}..."
-    if command -v curl > /dev/null; then
-      curl -fsSL "$sums_url" -o "${TMP_DIR}/${sums_name}" || fail "Release v${version} publishes no ${sums_name}, so the archive cannot be verified without the GitHub CLI. Install it from https://cli.github.com/, or pass --no-verify."
-    else
-      wget -q "$sums_url" -O "${TMP_DIR}/${sums_name}" || fail "Release v${version} publishes no ${sums_name}, so the archive cannot be verified without the GitHub CLI. Install it from https://cli.github.com/, or pass --no-verify."
-    fi
+  green "Checksum verified: ${actual}"
 
-    expected=$(awk -v name="${file_name}.tar.gz" '$2 == name { print $1 }' "${TMP_DIR}/${sums_name}")
-    if [ -z "$expected" ]; then
-      fail "${sums_name} holds no SHA-256 for ${file_name}.tar.gz, so the archive cannot be verified."
-    fi
-
-    actual=$("${sha256[@]}" "${destination}.tar.gz" | cut -d ' ' -f 1)
-    if [ "$actual" != "$expected" ]; then
-      refuse "CHECKSUM VERIFICATION FAILED for ${file_name}.tar.gz. Its SHA-256 is ${actual}, and ${sums_name} names ${expected}."
-    fi
-
-    green "Checksum verified: ${actual}"
-
-    separator
-    ;;
-esac
+  separator
+fi
 
 green "Extracting ${file_name}.tar.gz..."
 if ! tar -xzf "${destination}.tar.gz" -C "$TMP_DIR"; then

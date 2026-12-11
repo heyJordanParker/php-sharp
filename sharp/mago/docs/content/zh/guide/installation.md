@@ -34,9 +34,9 @@ curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/heyJordan
 
 ### 校验下载
 
-如果 [GitHub CLI](https://cli.github.com/) 在你的 PATH 上,安装脚本会在解压前根据 Mago 的 GitHub 构建证明(build attestation)校验归档。无需任何参数。如果 `gh` 缺失或版本太旧,脚本会改为根据发布中 `mago-<version>-sha256sums.txt` 的 SHA-256 校验归档,并提示完整的来源校验需要 `gh`:与归档一同发布的校验和能发现损坏的下载,但发现不了被替换的发布。
+安装脚本会在解压前根据发布中 `mago-<version>-sha256sums.txt` 的 SHA-256 校验归档。无需任何参数,也不需要 `gh`。
 
-要让校验成为强制项,请传 `--always-verify`。如果 `gh` 不可用、版本太旧,或证明不匹配,安装脚本会在修改 PATH 之前中止。
+要让这项校验成为脚本明确的要求,请传 `--always-verify`。如果 `sha256sum` 和 `shasum` 都没有安装,或 SHA-256 不匹配,安装脚本会在修改 PATH 之前中止。
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/heyJordanParker/php-sharp/master/sharp/mago/scripts/install.sh | bash -s -- --always-verify
@@ -59,18 +59,16 @@ VERSION=1.2.3
 TARGET=x86_64-unknown-linux-gnu  # 请根据你的平台调整
 ASSET=mago-${VERSION}-${TARGET}.tar.gz
 
-gh release download "v$VERSION" --repo heyJordanParker/php-sharp --pattern "$ASSET"
-gh attestation verify "$ASSET" \
-  --repo heyJordanParker/php-sharp \
-  --signer-workflow heyJordanParker/php-sharp/.github/workflows/release.yml
+gh release download "v$VERSION" --repo heyJordanParker/php-sharp --pattern "$ASSET" --pattern "mago-${VERSION}-sha256sums.txt"
+grep " $ASSET\$" "mago-${VERSION}-sha256sums.txt" | sha256sum --check
 
 tar -xzf "$ASSET"
 sudo mv "mago-${VERSION}-${TARGET}/mago" /usr/local/bin/
 ```
 
-校验成功时会打印 `Verification succeeded!` 以及生成该归档的工作流运行记录。
+校验成功时会打印归档的名称和 `OK`。
 
-证明绑定到归档,而非解压后的二进制。如果你只保留了二进制,就无法直接校验。请重新下载归档,完成校验,再用其中的二进制的 `sha256sum` 与系统上已有的二进制做对比。
+SHA-256 是归档的,而非解压后的二进制的。如果你只保留了二进制,就无法直接校验。请重新下载归档,完成校验,再用其中的二进制的 `sha256sum` 与系统上已有的二进制做对比。
 
 ## 包管理器
 
@@ -94,29 +92,17 @@ Composer 包是一个轻量封装。第一次调用 `vendor/bin/mago` 会从 Git
 
 ## 校验发布的细节
 
-每一份发行归档 (各平台的 tarball、源码 tarball 和源码 zip) 都在构建时通过 [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) 进行签名。签名是一份存储在 GitHub 上的 [in-toto](https://in-toto.io/) 证明,绑定到生成该工件的工作流运行,因此校验通过的下载,可证明与 Mago 发布流水线产出的字节完全一致。
+每个发布都会公布 `mago-<version>-sha256sums.txt`,即该发布构建的每份归档 (各平台的 tarball、源码 tarball 和源码 zip) 的 SHA-256。发布流水线在发布前会用它校验每份归档,安装脚本和 `mago self-update` 在解压任何内容之前也会用它校验下载的归档。
 
-shell 安装脚本会根据你传入的参数,在三种模式之间选择。
+shell 安装脚本会根据你传入的参数,在两种模式之间选择。
 
 | 模式 | 参数 | 行为 |
 | :--- | :--- | :--- |
-| `auto` | 无 | 如果 `gh` 可用就校验证明;否则校验发布的 SHA-256 校验和。 |
-| `always` | `--always-verify` | 强制校验。`gh` 缺失、版本太旧或匹配失败都会中止安装。 |
-| `never` | `--no-verify` | 即便 `gh` 可用也跳过校验。 |
-
-校验执行的是:
-
-```sh
-gh attestation verify <archive> \
-  --repo heyJordanParker/php-sharp \
-  --signer-workflow heyJordanParker/php-sharp/.github/workflows/release.yml
-```
-
-`--signer-workflow` 这一项很关键。它把证明绑定到具体的发布工作流文件。即便有人通过泄露的 GitHub Actions token 在同一仓库内触发了另一个工作流,校验也会失败。
+| `auto` | 无 | 校验发布的 SHA-256 校验和。 |
+| `always` | `--always-verify` | 同样的校验,作为明确的要求:`sha256sum` 和 `shasum` 都缺失,或匹配失败,都会中止安装。 |
+| `never` | `--no-verify` | 跳过校验。 |
 
 如果校验失败,脚本会把未经校验的归档复制到当前工作目录,命名为 `<file>.unverified.tar.gz` (这样它能在临时目录清理后留存,便于你做事后取证),打印一条红色错误信息,然后在解压之前退出。任何东西都不会进入你的 PATH。
-
-校验调用读取的是公开的证明 API,因此无需 `gh auth`。你只需要一个包含 `gh attestation` 子命令的较新版本 `gh`。
 
 ### 锁定安装脚本
 
