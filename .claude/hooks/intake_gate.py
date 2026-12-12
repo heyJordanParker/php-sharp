@@ -1068,8 +1068,10 @@ def require_ran_brief(issue: str, text: str) -> None:
         deny(f"#{issue}'s brief is verified by `{verified[1]}`, and its newest ruling's `ran:` never ran it. Run the "
              "repro as **Verified:** names it, then write that run and what it printed as `ran:`.")
     # strace too: on 12-09 #2126 part 29 named it in the dev image, which has none (retro 23:2xZ, finding 3).
+    # The spec harness too: on 12-12 #2448's 09:50 brief said `sharp/bin/spec` would drop two codes after a compile
+    # that refuses the whole file, and the laws lane found it 40 minutes in (retro 11:03Z, finding 2).
     for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply",
-                 "strace"):
+                 "strace", "sharp/bin/spec"):
         if names(text, tool) and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
