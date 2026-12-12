@@ -611,7 +611,7 @@ fn compiled_consumer(
         ));
     }
     let consumer = format!(
-        "namespace Proof;\n\nimport Proof.{read} as Proof{read};\n\nextern Proof{read} uses none;\n\npublic class SharpConsumer\n{{\n    public Any unwrap({read} source)\n    {{\n        return source.make();\n    }}\n}}\n"
+        "namespace Proof;\n\nimport Proof.{read} as Proof{read};\n\nextern Proof{read} uses none;\n\npublic class SharpConsumer\n{{\n    internal Any unwrap({read} source)\n    {{\n        return source.make();\n    }}\n}}\n"
     );
     database.add(File::new(
         Cow::Borrowed(b"src/SharpConsumer.sharp"),
@@ -727,7 +727,7 @@ fn a_body_read_two_files_away_is_an_input_of_a_kept_file_s_reader() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
-    let consumer = "namespace Proof;\n\nimport Proof.Relay as ProofRelay;\n\nextern ProofRelay uses none;\n\npublic class SharpConsumer\n{\n    public Any unwrap(Relay source)\n    {\n        return source.make();\n    }\n}\n";
+    let consumer = "namespace Proof;\n\nimport Proof.Relay as ProofRelay;\n\nextern ProofRelay uses none;\n\npublic class SharpConsumer\n{\n    internal Any unwrap(Relay source)\n    {\n        return source.make();\n    }\n}\n";
     let (mut database, _) = factory_database("special");
     database.add(File::new(
         Cow::Borrowed(b"src/Relay.php"),

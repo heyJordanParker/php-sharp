@@ -1033,7 +1033,7 @@ fn analyze_reports_a_php_attribute_on_a_target_or_a_repeat_its_flags_leave_out()
 #[test]
 fn analyze_reports_a_bare_call_of_a_php_function_in_a_sharp_file_and_not_in_a_php_file() {
     let directory =
-        library_workspace("namespace App;\n\npublic class Page\n{\n    public Any? year() => date(\"Y\");\n}\n");
+        library_workspace("namespace App;\n\npublic class Page\n{\n    internal Any? year() => date(\"Y\");\n}\n");
     write(
         directory.path(),
         "src/App/Clock.php",
@@ -1051,10 +1051,10 @@ fn analyze_reports_a_bare_call_of_a_php_function_in_a_sharp_file_and_not_in_a_ph
 /// tests a type (spec section 21), `(string)` converts a number and `/` divides two ints (section 24), a spread joins
 /// two collections (section 12), and `for … of` reads one (section 17).
 const SYNTAX_FORMS: [(&str, &str); 9] = [
-    ("is_string", "public bool run(Any? value) => value is string;"),
-    ("is_int", "public bool run(Any? value) => value is int;"),
-    ("is_float", "public bool run(Any? value) => value is float;"),
-    ("is_bool", "public bool run(Any? value) => value is bool;"),
+    ("is_string", "internal bool run(Any? value) => value is string;"),
+    ("is_int", "internal bool run(Any? value) => value is int;"),
+    ("is_float", "internal bool run(Any? value) => value is float;"),
+    ("is_bool", "internal bool run(Any? value) => value is bool;"),
     ("strval", "public string run(int number) => (string)number;"),
     ("intdiv", "public int run(int total, int count) => total / count;"),
     ("array_merge", "public List<int> run(List<int> first, List<int> second) => [...first, ...second];"),
@@ -1122,9 +1122,9 @@ fn analyze_skips_the_code_after_a_throw_in_a_php_file() {
 fn analyze_reports_a_written_call_and_not_the_type_tests_of_is_as_and_match() {
     assert_eq!(
         page_errors(
-            "namespace App;\n\npublic class Page\n{\n    public int? whole(Any? value) => value as int;\n    public string kind(Any? value) => match (value) {\n        string text => text,\n        default => \"\",\n    };\n    public bool both(Any? value) => is_string(value) is true;\n}\n"
+            "namespace App;\n\npublic class Page\n{\n    internal int? whole(Any? value) => value as int;\n    internal string kind(Any? value) => match (value) {\n        string text => text,\n        default => \"\",\n    };\n    internal bool both(Any? value) => is_string(value) is true;\n}\n"
         ),
-        ["src/App/Page.sharp:10:37:error - non-existent-function: Function `is_string` does not exist."]
+        ["src/App/Page.sharp:10:39:error - non-existent-function: Function `is_string` does not exist."]
     );
 }
 
@@ -1543,7 +1543,7 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
     write(
         root,
         "app/Shop/Reads.sharp",
-        "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Reads\n{\n    public static string line(string text) => text + Pdf.PDF_EOL;\n\n    public static Any? errors() => Pdf.PDF_ERRORS;\n\n    public static int dpi() => Pdf.DEFAULT_DPI;\n}\n",
+        "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Reads\n{\n    public static string line(string text) => text + Pdf.PDF_EOL;\n\n    internal static Any? errors() => Pdf.PDF_ERRORS;\n\n    public static int dpi() => Pdf.DEFAULT_DPI;\n}\n",
     );
 
     let output = run(root, "compile", &[]);
@@ -1564,7 +1564,7 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
             root,
             "app/Shop/Reads.sharp",
             &format!(
-                "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Reads\n{{\n    public static Any? read() => {read};\n}}\n"
+                "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Reads\n{{\n    internal static Any? read() => {read};\n}}\n"
             ),
         );
 

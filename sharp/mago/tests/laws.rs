@@ -876,7 +876,7 @@ fn a_law_reads_an_interface_s_property_through_its_reader() {
 /// value is not proven, and the goal still to show names the read.
 #[test]
 fn a_law_claiming_one_value_for_every_implementation_of_an_interface_s_property_is_not_proven() {
-    let directory = readiness("law everyFailureTimesOut(IntegrationFailure failure) => failure.value == \"timeout\";");
+    let directory = readiness("law everyFailureTimesOut(IntegrationFailure failure, string expected) => failure.value == expected;");
     let root = directory.path();
 
     let output = compile(root);
@@ -899,11 +899,11 @@ fn a_law_reads_an_abstract_property_through_its_reader_and_a_subclass_s_own_valu
     let directory = lawful_project(&[
         (
             "app/Integrations/Integration.sharp",
-            "namespace App.Integrations;\n\npublic abstract class Integration\n{\n    public abstract string label { get; }\n\n    law anIntegrationReadsOneLabel(Integration integration) => integration.label == integration.label;\n}\n",
+            "namespace App.Integrations;\n\npublic abstract class Integration\n{\n    public abstract int code { get; }\n\n    law anIntegrationReadsOneCode(Integration integration) => integration.code == integration.code;\n}\n",
         ),
         (
             "app/Integrations/Stripe.sharp",
-            "namespace App.Integrations;\n\npublic final class Stripe : Integration\n{\n    public override string label { get; init; } = \"stripe\";\n\n    law stripeIsLabeledStripe(int unused) => new Stripe().label == \"stripe\";\n}\n",
+            "namespace App.Integrations;\n\npublic final class Stripe : Integration\n{\n    public override int code { get; init; } = 7;\n\n    law stripeHasCodeSeven(int unused) => new Stripe().code == 7;\n}\n",
         ),
     ]);
     let root = directory.path();
@@ -1824,7 +1824,7 @@ const SETUP_STATUS: &str = "namespace App.Shared;\n\nimport Sharp.Time.Duration;
 fn a_law_formats_an_instant_as_its_utc_text() {
     let directory = library_project(&[(
         "app/Shared/Stamp.sharp",
-        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic final class Stamp\n{\n    law formats(int s, int n) => new Instant(s, n).toString() != \"\";\n}\n",
+        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic final class Stamp\n{\n    law formats(int s, int n, string other) => new Instant(s, n).toString() != other;\n}\n",
     )]);
 
     let output = compile(directory.path());
@@ -1902,7 +1902,7 @@ fn a_law_reaching_a_standard_library_member_that_calls_plain_php_is_refused_nami
 fn compile_proves_a_law_whose_calls_leave_out_defaulted_arguments() {
     let pending = |laws: &str| {
         format!(
-            "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Pending : DeliveryStatus\n{{\n    public Pending(public string? error {{ get; }} = null) {{ }}\n\n    public static Pending enqueued() => new Pending();\n\n    public static Pending failed(string error = \"timeout\") => new Pending(error);\n\n    public Pending postpone(string error = \"retry\") => new Pending(error);\n\n    public Done deliver(Instant at) => new Done(at);\n\n    {laws}\n}}\n"
+            "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Pending : DeliveryStatus\n{{\n    public Pending(public int? error {{ get; }} = null) {{ }}\n\n    public static Pending enqueued() => new Pending();\n\n    public static Pending failed(int error = 7) => new Pending(error);\n\n    public Pending postpone(int error = 9) => new Pending(error);\n\n    public Done deliver(Instant at) => new Done(at);\n\n    {laws}\n}}\n"
         )
     };
     let family = |part: &str, laws: &str| {
@@ -1923,7 +1923,7 @@ fn compile_proves_a_law_whose_calls_leave_out_defaulted_arguments() {
     };
     let mut files = family(
         "Defaults",
-        "law deliveredAt(Instant at) => new Pending().deliver(at).doneAt == at;\n    law enqueuedHoldsNoError(int unused) => Pending.enqueued().error == null;\n    law failedTimesOut(int unused) => Pending.failed().error == \"timeout\";\n    law postponedRetries(string? held) => new Pending(held).postpone().error == \"retry\";",
+        "law deliveredAt(Instant at) => new Pending().deliver(at).doneAt == at;\n    law enqueuedHoldsNoError(int unused) => Pending.enqueued().error == null;\n    law failedTimesOut(int unused) => Pending.failed().error == 7;\n    law postponedRetries(int? held) => new Pending(held).postpone().error == 9;",
     );
     files.extend(family(
         "Breaking",
@@ -2083,7 +2083,7 @@ fn a_law_that_leaves_out_an_argument_whose_default_a_law_cannot_read_is_refused_
 fn compile_proves_a_law_over_the_fields_of_an_enum_s_data_case() {
     let result = |laws: &str| {
         format!(
-            "namespace App.Shop;\n\npublic enum PaymentResult\n{{\n    case Paid(int amount);\n    case Declined(string reason);\n\n    public static PaymentResult charge(int amount) => amount > 0 ? PaymentResult.Paid(amount) : PaymentResult.Declined(\"empty\");\n\n    {laws}\n}}\n"
+            "namespace App.Shop;\n\npublic enum PaymentResult\n{{\n    case Paid(int amount);\n    case Declined(int code);\n\n    public static PaymentResult charge(int amount) => amount > 0 ? PaymentResult.Paid(amount) : PaymentResult.Declined(1);\n\n    {laws}\n}}\n"
         )
     };
     let doubles = result(
@@ -2092,7 +2092,7 @@ fn compile_proves_a_law_over_the_fields_of_an_enum_s_data_case() {
     let mut files = vec![(
         "app/Shop/PaymentResult.sharp".to_owned(),
         result(
-            "law chargeKeepsAmount(int amount) => PaymentResult.charge(amount) is PaymentResult.Paid paid ? paid.amount == amount : amount <= 0;\n    law declinedGivesReason(int amount) => match (PaymentResult.charge(amount)) {\n        PaymentResult.Paid(int paid) => paid > 0,\n        PaymentResult.Declined declined => declined.reason == \"empty\",\n    };",
+            "law chargeKeepsAmount(int amount) => PaymentResult.charge(amount) is PaymentResult.Paid paid ? paid.amount == amount : amount <= 0;\n    law declinedGivesReason(int amount) => match (PaymentResult.charge(amount)) {\n        PaymentResult.Paid(int paid) => paid > 0,\n        PaymentResult.Declined declined => declined.code == 1,\n    };",
         ),
     )];
     files.extend(apart("Breaking", &[("app/Shop/PaymentResult.sharp", &doubles)]));
@@ -2706,7 +2706,7 @@ fn plan(free: &str) -> String {
 }
 
 /// `App.Billing.Quota`, which reads a `Map<string, int>` a literal and a spread build.
-const QUOTA: &str = "namespace App.Billing;\n\npublic class Quota\n{\n    public static int limit(Map<string, int> limits) => limits[\"orders\"] ?? 0;\n\n    public static Map<string, int> defaults() => [\"orders\": 3, \"seats\": 1];\n\n    law limited(int unused) => Quota.limit(Quota.defaults()) == 3 && Quota.limit([...Quota.defaults(), \"orders\": 5]) == 5;\n}\n";
+const QUOTA: &str = "namespace App.Billing;\n\npublic class Quota\n{\n    public static int limit(Map<Limit, int> limits) => limits[Limit.Seats] ?? 0;\n\n    public static Map<Limit, int> defaults() => [Limit.Seats: 3, Limit.Projects: 1];\n\n    law limited(int unused) => Quota.limit(Quota.defaults()) == 3 && Quota.limit([...Quota.defaults(), Limit.Seats: 5]) == 5;\n}\n";
 
 /// Spec sections 12 and 28: a law reads a `Map`'s lookups, keys, values, entries and count, so it proves an invariant
 /// over keyed data, as every plan bounding every limit, and a literal's later key replaces an earlier one's value. A
@@ -4056,7 +4056,7 @@ fn a_law_reaching_a_pattern_that_names_a_value_outside_an_if_or_a_conditional_is
 #[test]
 fn a_law_reaching_a_list_pattern_on_a_value_that_is_no_list_is_refused() {
     assert_unmodeled(
-        "namespace App.Shared;\n\npublic class Shape\n{\n    public static int first(Any? value) => match (value) {\n        [int first, ...] => first,\n        default => 0,\n    };\n\n    law firstOfNull(int unused) => Shape.first(null) == 0;\n}\n",
+        "namespace App.Shared;\n\npublic class Shape\n{\n    internal static int first(Any? value) => match (value) {\n        [int first, ...] => first,\n        default => 0,\n    };\n\n    law firstOfNull(int unused) => Shape.first(null) == 0;\n}\n",
         "Law firstOfNull reaches a list pattern on a value that is no List in Shape.first. It reads types while the code runs.",
     );
 }
@@ -4245,7 +4245,7 @@ fn notice(laws: &str) -> String {
 /// A law states the text `join` builds: the strings with the separator between each two, and nothing of no strings.
 #[test]
 fn compile_proves_a_law_over_a_joined_list_of_strings() {
-    let laws = "    law twoStepsJoin(string a, string b) => new Notice(\"\", [a, b]).checklist == `${a}, ${b}`;\n\n    law emptyJoinsEmpty() => new Notice(\"\", []).checklist == \"\";\n";
+    let laws = "    law twoStepsJoin(string a, string b) => new Notice(\"\", [a, b]).checklist == `${a}, ${b}`;\n\n    law emptyJoinsEmpty() => new Notice(\"\", []).checklist == new Notice(\"\", [\"\"]).checklist;\n";
     let directory = library_project(&[("app/Notice.sharp", &notice(laws))]);
     let root = directory.path();
 
