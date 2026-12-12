@@ -344,7 +344,9 @@ release() {
 # speed.json, and the SPEED gate counts that mago on this checkout's benchmark in the job that counts the pull
 # request's, as rustc-perf compares two compilers on one benchmark and one machine: two runners' counts of one source
 # differ by 0.13 to 0.14%, more than the bar's margin, and a changed benchmark has no cost of its own to charge to
-# mago's (#2329, #2386).
+# mago's (#2329, #2386). The standard library ships with its compiler, so the baseline commit's `sharp/composer` is
+# extracted beside them, from a depth 1 fetch of that commit, and the baseline's mago counts with it: a pull request
+# that adds a library member its compiler knows would otherwise give master's mago a library it can't compile (#2403).
 speed_baseline() {
   local base found commit run
   base="$(cd "$root" && gh api "repos/{owner}/{repo}/compare/master...$2" --jq '.merge_base_commit.sha')"
@@ -363,6 +365,7 @@ speed_baseline() {
   (cd "$root" && gh run download "$run" --name speed --dir "$1")
   echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
   (cd "$root" && gh run download "$run" --name mago-Linux --dir "$1")
+  (cd "$root" && git fetch --quiet --no-tags --depth=1 origin "$commit" && git archive "$commit" sharp/composer | tar -x -C "$1")
 }
 
 case "${1:-}" in
@@ -715,10 +718,13 @@ relocation() {
     return 1
   fi
 }
-# A pull request gets the baseline run's mago beside its speed.json (#2329, #2386). The folder under
+# A pull request gets the baseline run's mago and the baseline commit's `sharp/composer` beside its speed.json (#2329,
+# #2386, #2403). The folder under
 # sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), the
 # commits before it (`commits`), the push runs that succeeded (`runs`), and the speed artifacts as `<commit> <run>`
-# (`artifacts`). A gh on the PATH answers each call from them and writes a downloaded artifact as a file of its name.
+# (`artifacts`), and its `library` folder is the tree of the baseline commit that git archive gives. A gh on the PATH
+# answers each call from them and writes a downloaded artifact as a file of its name, and a git there fetches nothing
+# and archives `library`.
 speed_baseline_downloads_the_baseline_mago() {
   local folder printed
   mkdir -p "$TMPDIR/speed-baseline-bin"
@@ -752,12 +758,21 @@ case "$1 $2" in
 esac
 GH
   chmod +x "$TMPDIR/speed-baseline-bin/gh"
+  cat > "$TMPDIR/speed-baseline-bin/git" <<'GIT'
+#!/usr/bin/env bash
+case "$1" in
+  fetch) ;;
+  archive) tar -c -C "$SPEED_BASELINE_FIXTURE/library" sharp ;;
+  *) exec /usr/bin/git "$@" ;;
+esac
+GIT
+  chmod +x "$TMPDIR/speed-baseline-bin/git"
   folder="$TMPDIR/speed-baseline-folder"
   mkdir -p "$folder"
   printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
     "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-  if [[ ! -e $folder/speed || ! -e $folder/mago-Linux ]]; then
-    echo "speed_baseline_downloads_the_baseline_mago: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed and mago-Linux belong, and printed:" >&2
+  if [[ ! -e $folder/speed || ! -e $folder/mago-Linux || ! -e $folder/sharp/composer/marker ]]; then
+    echo "speed_baseline_downloads_the_baseline_mago: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed, mago-Linux and sharp/composer belong, and printed:" >&2
     echo "$printed" >&2
     return 1
   fi
@@ -1257,8 +1272,9 @@ gate_plain_php() {
 # sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
-# folder's mago is counted first on this checkout's benchmark, and its count is the baseline, so both counts come from
-# one runner, whose CPU model the gate prints first.
+# folder's mago is counted first on this checkout's benchmark with the baseline commit's library beside it, and its
+# count is the baseline, so both counts come from one runner, whose CPU model the gate prints first, and each mago
+# counts with the library it shipped with.
 speed() {
   local mago="$target/test-run/mago" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then
@@ -1276,10 +1292,15 @@ speed() {
     echo "$baseline holds no baseline mago, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
     return 1
   fi
+  if [[ ! -d $baseline/sharp/composer ]]; then
+    echo "$baseline holds no baseline library, which sharp/bin/check --speed-baseline extracts beside speed.json." >&2
+    return 1
+  fi
   chmod +x "$baseline/mago"
-  echo "The baseline is the baseline run's mago counted on this checkout's benchmark."
-  env -u SPEED_PROFILE php "$root/benchmark/speed.php" "$baseline/mago" --write "$baseline/speed.json"
-  echo "The pull request's mago, on the same benchmark:"
+  echo "The baseline is the baseline run's mago, with the baseline commit's library, counted on this checkout's benchmark."
+  env -u SPEED_PROFILE php "$root/benchmark/speed.php" "$baseline/mago" --library "$baseline/sharp/composer" \
+    --write "$baseline/speed.json"
+  echo "The pull request's mago, with its own library, on the same benchmark:"
   php "$root/benchmark/speed.php" "$mago" --baseline "$baseline/speed.json" ${SPEED_WRITE:+--write "$SPEED_WRITE"}
 }
 gate_speed() {

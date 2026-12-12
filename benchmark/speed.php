@@ -9,9 +9,14 @@ declare(strict_types=1);
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
- * Usage: php benchmark/speed.php <mago> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]
+ * Usage: php benchmark/speed.php <mago> [--library <folder>] [--project <folder> [--scenarios <list>]] [--baseline <file>]
+ *        [--write <file>]
  *
- * <mago> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
+ * <mago> is the test-run build, which behaves as the release users run. The standard library ships with its compiler, so
+ * --library names the `sharp/composer` folder that <mago> was built with, which each measured project installs: this
+ * checkout's, without it. The SPEED job counts the baseline's mago with the baseline commit's library and the pull
+ * request's with its own, so a pull request that adds a library member its compiler knows is counted by both.
+ * It writes c2ks and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <mago> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks in
  * place, which no law reaches, for a whole `mago analyze`. With --write, it writes what it measured and the commit it
@@ -93,7 +98,7 @@ $mago = array_shift($arguments);
 $options = [];
 while ($arguments !== []) {
     $option = array_shift($arguments);
-    if (!in_array($option, ['--project', '--baseline', '--write', '--scenarios'], true) || $arguments === []) {
+    if (!in_array($option, ['--library', '--project', '--baseline', '--write', '--scenarios'], true) || $arguments === []) {
         $mago = null;
         break;
     }
@@ -101,19 +106,21 @@ while ($arguments !== []) {
 }
 $scenarios = isset($options['--scenarios']) ? explode(',', $options['--scenarios']) : SCENARIOS;
 if ($mago === null || !is_executable($mago) || (isset($options['--project']) && !is_dir($options['--project']))
+    || (isset($options['--library']) && !is_dir($options['--library']))
     || (isset($options['--scenarios'])
         && (!isset($options['--project']) || isset($options['--write']) || array_diff($scenarios, SCENARIOS) !== []))) {
-    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]\n"
+    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--library <folder>] [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]\n"
         . "<list> is a comma-separated choice of " . implode(', ', SCENARIOS) . ", which only --project takes and --write refuses.\n");
     exit(2);
 }
 $mago = realpath($mago);
+$library = realpath($options['--library'] ?? __DIR__ . '/../sharp/composer');
 
 $root = sys_get_temp_dir() . '/mago-speed-' . getmypid();
 register_shutdown_function(static fn () => remove_tree($root));
 $measured = isset($options['--project'])
-    ? measure_project($mago, $options['--project'], $root, $scenarios)
-    : measure_generated($mago, $root);
+    ? measure_project($mago, $library, $options['--project'], $root, $scenarios)
+    : measure_generated($mago, $library, $root);
 
 if (isset($options['--write'])) {
     ksort($measured['laws']);
@@ -232,7 +239,7 @@ function acknowledging(string $count, int|float $growth): string
  * What the SPEED job measures: c2ks and the law corpus, written with benchmark/c2k.php and compiled from cold, and the
  * edit of c2ks's app/M66/Score.sharp, as the header explains.
  */
-function measure_generated(string $mago, string $root): array
+function measure_generated(string $mago, string $library, string $root): array
 {
     $measured = [
         'commit' => commit(),
@@ -244,7 +251,7 @@ function measure_generated(string $mago, string $root): array
     foreach (['c2ks', 'laws'] as $kind) {
         $started = microtime(true);
         $project = "{$root}/{$kind}";
-        run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project], getcwd());
+        run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project, $library], getcwd());
         run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY);
         $log = run_mago($mago, ['compile'], $project);
         $laws = laws($log);
@@ -281,7 +288,7 @@ function measure_generated(string $mago, string $root): array
  *
  * @param list<string> $scenarios
  */
-function measure_project(string $mago, string $folder, string $root, array $scenarios): array
+function measure_project(string $mago, string $library, string $folder, string $root, array $scenarios): array
 {
     $project = working_copy($folder);
     mkdir($root);
@@ -289,7 +296,7 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
     printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
-    install_this_library($project);
+    install_library($project, $library);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
     run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
 
@@ -364,15 +371,15 @@ function working_copy(string $folder): string
 }
 
 /**
- * Puts this checkout's `sharp/composer` in place of the standard library package `$project` installed, as a Composer
- * path repository installs it: the package's files, without a `.sharp` folder an earlier compile left, and its
+ * Puts the standard library folder `$library` in place of the package `$project` installed, as a Composer path
+ * repository installs it: the package's files, without a `.sharp` folder an earlier compile left, and its
  * `installed.json` entry at a dev version, which names no release, so mago's check of its library's release passes.
  */
-function install_this_library(string $project): void
+function install_library(string $project, string $library): void
 {
     $package = "{$project}/vendor/" . STANDARD_LIBRARY;
     remove_tree($package);
-    run(['cp', '-R', realpath(__DIR__ . '/../sharp/composer'), $package], getcwd());
+    run(['cp', '-R', $library, $package], getcwd());
     remove_tree("{$package}/.sharp");
     $listing = "{$project}/vendor/composer/installed.json";
     $installed = json_decode(file_get_contents($listing), true, flags: JSON_THROW_ON_ERROR);

@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 /*
- * Writes a benchmark project into a folder, with the Composer vendor folder of this checkout's `sharp/composer` package:
+ * Writes a benchmark project into a folder, with the Composer vendor folder of a `sharp/composer` package, this checkout's
+ * unless <library> names another:
  * - c2k: 133 modules of 16 PHP# files each, 2,128 files with 1,330 laws, and one extension host whose return-type
  *   provider every `App\` method call asks.
  * - c2ks: c2k whose host also registers a codebase-scan hook and an after-analysis hook that reads every file's analysis.
@@ -13,7 +14,7 @@ declare(strict_types=1);
  *   runs the second.
  * - laws: the law corpus, each file of benchmark/laws under app/, with no host: one file per law shape a project hit.
  *
- * Usage: php benchmark/c2k.php c2k|c2ks|c2kr|laws <folder>
+ * Usage: php benchmark/c2k.php c2k|c2ks|c2kr|laws <folder> [<library>]
  *
  * The folder must not exist. Composer installs the package from this checkout and its two dependencies from Packagist,
  * at the versions composer.json pins.
@@ -179,9 +180,9 @@ const WALKS = <<<'PHP'
 
     PHP;
 
-[$script, $kind, $folder] = $argv + [null, null, null];
+[$script, $kind, $folder, $library] = $argv + [null, null, null, null];
 if (!in_array($kind, ['c2k', 'c2ks', 'c2kr', 'laws'], true) || $folder === null) {
-    fwrite(STDERR, "Usage: php {$script} c2k|c2ks|c2kr|laws <folder>\n");
+    fwrite(STDERR, "Usage: php {$script} c2k|c2ks|c2kr|laws <folder> [<library>]\n");
     exit(2);
 }
 if (file_exists($folder)) {
@@ -189,7 +190,7 @@ if (file_exists($folder)) {
     exit(1);
 }
 
-$package = realpath(__DIR__ . '/../sharp/composer');
+$package = realpath($library ?? __DIR__ . '/../sharp/composer');
 $configuration = static fn (string $host): string => "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n"
     . ($host === '' ? '' : "\n[extension-hosts.amounts]\nfile = \"tools/{$host}\"\n");
 write($folder, 'mago.toml', $configuration($kind === 'laws' ? '' : 'host.php'));
