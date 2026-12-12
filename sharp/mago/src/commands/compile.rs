@@ -1785,8 +1785,21 @@ fn write_hosts_reach(
     let mut server = Server::new(alone, decode_prelude, server_settings(&orchestrator))
         .with_library(codex)
         .keeping_lowering_inputs();
-    server.analyze()?;
+    if let Some(restored) = restored {
+        server.start_from(restored.server)?;
+    }
+    server.analyze_changed()?;
     let held = server.database().read_only();
+    #[cfg(test)]
+    HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).push((
+        root.to_path_buf(),
+        server
+            .analyzed_files()
+            .iter()
+            .filter_map(|file_id| held.get_ref(file_id).ok())
+            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+            .collect(),
+    ));
     let folder = &hosts.folder;
     make_hosts_folder(folder, root);
     let objects = Objects::at(folder.join(sharp::OBJECTS));
@@ -2107,6 +2120,11 @@ static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 /// Each file whose bytes a check read to hash, as the tests of what a run reads count.
 #[cfg(test)]
 static HASHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The root of each compile [`write_hosts_reach`] ran and the names of the files its reach's analysis analyzed, which
+/// the tests of what an edit analyzes compare.
+#[cfg(test)]
+static HOSTS_ANALYZED: Mutex<Vec<(PathBuf, BTreeSet<String>)>> = Mutex::new(Vec::new());
 
 /// The root of each compile [`write_hosts_reach`] ran and the names of the files it lowered, which the tests of what an
 /// edit lowers compare.
@@ -5353,6 +5371,46 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(cold.contains("app/Order.sharp") && cold.contains("app/Paced.sharp"), "{cold:?}");
         assert_eq!(edit, Some(BTreeSet::from(["app/Order.sharp".to_owned()])), "the edit lowers the edited file alone");
+    }
+
+    /// A compile after an edit of one file analyzes, for the hosts, that file and the files that depend on it, and no
+    /// other file the hosts reach, where an analysis from scratch analyzes every one. `App\Shelf` and `App\Paced` are
+    /// named by the host, which Composer loads from `app/`, and nothing depends on `App\Order`.
+    #[test]
+    fn after_an_edit_the_hosts_analyze_only_the_changed_file() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
+        write(
+            &root,
+            "tools/host.php",
+            &BOX_HOST.replace(
+                "(new Worker",
+                "\\App\\Order::class;\n\\App\\Paced::class;\n\\App\\Shelf::class;\n\n(new Worker",
+            ),
+        );
+        let analyzed = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+            let mut compiles = HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner);
+            let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
+            compiles.retain(|(compiled, _)| *compiled != root);
+
+            names
+        };
+
+        let cold = analyzed().expect("the first compile analyzes what the hosts reach");
+        append_newline(&root, "app/Order.sharp");
+        let edit = analyzed();
+
+        for name in ["app/Order.sharp", "app/Paced.sharp", "app/Shelf.sharp"] {
+            assert!(cold.contains(name), "{cold:?}");
+        }
+        assert_eq!(
+            edit,
+            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            "the edit analyzes the edited file alone"
+        );
     }
 
     /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to

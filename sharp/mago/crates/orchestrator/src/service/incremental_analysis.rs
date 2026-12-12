@@ -2165,6 +2165,55 @@ impl IncrementalAnalysisService {
         Ok(true)
     }
 
+    /// Takes the analysis `restored` holds, a service [`Self::restore`] gave one, as the state this service's last
+    /// analysis left, in memory and without the extension hosts' layer, so [`Self::analyze_incremental`] rechecks each
+    /// file whose contents differ in this service's database, and treats each file the analysis holds that the database
+    /// no longer does as deleted. It stores and restores nothing, so [`Self::persist`] on this service stores no part.
+    /// Returns whether it took it: it takes none, and the service stays as it was, when `restored` holds no analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the extensions' codebase scan plan can't be made.
+    pub fn start_from(&mut self, restored: &Self) -> Result<bool, OrchestratorError> {
+        if !restored.initialized || restored.scan_only != self.scan_only {
+            return Ok(false);
+        }
+        self.codebase_scan_plan = self
+            .plugin_registry
+            .external_codebase_scan_plan()
+            .map_err(mago_analyzer::error::AnalysisError::from)?
+            .map(Arc::new);
+        self.autoloaded.clone_from(&restored.autoloaded);
+        self.file_states.clone_from(&restored.file_states);
+        self.codebase.clone_from(&restored.codebase);
+        self.native_symbol_references = Shared::clone(&restored.native_symbol_references);
+        self.external_symbol_references = Shared::clone(&restored.external_symbol_references);
+        self.late_symbol_references = Shared::clone(&restored.late_symbol_references);
+        self.pass_reads.clone_from(&restored.pass_reads);
+        self.codebase_issues.clone_from(&restored.codebase_issues);
+        self.lifecycle_issues.clone_from(&restored.lifecycle_issues);
+        self.namespace_classes.clone_from(&restored.namespace_classes);
+        self.changing_members.clone_from(&restored.changing_members);
+        self.extern_namespaces.clone_from(&restored.extern_namespaces);
+        self.declared_returns.clone_from(&restored.declared_returns);
+        self.class_logs.clone_from(&restored.class_logs);
+        self.codebase_scan_files.clone_from(&restored.codebase_scan_files);
+        self.refinements.clone_from(&restored.refinements);
+        *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            restored.queries.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|queries| StoredQueries {
+                objects: Objects::at(queries.objects.folder()),
+                effects: queries.effects,
+                reach: queries.reach,
+                use_findings: queries.use_findings,
+                reached_files: queries.reached_files,
+                summaries: queries.summaries.clone(),
+            });
+        self.codebase_scan_unsent = true;
+        self.initialized = true;
+
+        Ok(true)
+    }
+
     /// Analyzes with the extension hosts of `plugin_registry` as their own analysis, over the analysis without them the
     /// service holds, and keeps that one as it was for [`Self::persist`] to store beside the hosts' one, whose state it
     /// keys by `hosts`, the key of those hosts. The hosts' analysis [`Self::restore`] read under that key is laid over
@@ -2466,6 +2515,12 @@ impl IncrementalAnalysisService {
     /// reports only some files' issues skips the hooks everywhere else.
     pub fn set_node_analysis_files(&mut self, files: Option<HashSet<FileId>>) {
         self.node_analysis_files = files;
+    }
+
+    /// The files the last pass analyzed.
+    #[must_use]
+    pub fn analyzed_files(&self) -> &HashSet<FileId> {
+        &self.analyzed_files
     }
 
     /// Returns whether the service has been initialized (initial full analysis completed).
