@@ -16,22 +16,14 @@ declare(strict_types=1);
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks in
  * place, which no law reaches, for a whole `mago analyze`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
- * --baseline, it exits 1 when any law of the baseline counts more than LAW_HEARTBEAT_NOISE heartbeats above its own
- * or ends unproven where the baseline proved it, when the corpus counts more than CORPUS_GROWTH times its heartbeats,
- * or, when the baseline counted its instructions on this platform, when the edit retires more than INSTRUCTION_GROWTH
- * times them or its peak resident set passes MEMORY_GROWTH times the baseline's peak_rss_bytes, and names each. The
- * edit's counted run sets HEAP_STATS, and the `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which
- * --write writes beside the instructions. Under cachegrind it counts valgrind's process, mago in it. A baseline
- * without peak_rss_bytes compares no memory.
- *
- * A change acknowledges a growth it measured with a line in benchmark/acknowledged.tsv, which the maintainer reviews with
- * the change: tab-separated `count`, `amount`, `issue` and `reason`, where `count` is `edit`, `no_change` or
- * `peak_rss_bytes`, `amount` a whole number of instructions or bytes, `issue` `#<number>` and `reason` one plain
- * sentence, under the header line `count`, `amount`, `issue`, `reason`. --write records the file's lines in the
- * baseline as `acknowledged`. With --baseline, each count passes its bar plus the sum of the amounts of the file's lines
- * that the baseline's recorded lines don't hold, so a line the baseline holds allows nothing, a baseline written before
- * the file records none, and every line then counts as new, and no amount moves a bar's constant. A failure ends with
- * the line that would acknowledge it, whose amount is the growth it measured: the count less the baseline's.
+ * --baseline, it prints each rise it finds, and exits 0, since a rise opens an issue for the maintainer and holds no
+ * change: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
+ * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its heartbeats, or, when the
+ * baseline counted its instructions on this platform, the edit retiring more than INSTRUCTION_GROWTH times them or its
+ * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
+ * `rises`, as the SPEED job's step that opens the issue reads them. The edit's counted run sets HEAP_STATS, and the
+ * `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which --write writes beside the instructions. Under
+ * cachegrind it counts valgrind's process, mago in it. A baseline without peak_rss_bytes compares no memory.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
@@ -81,8 +73,6 @@ const MEMORY_GROWTH = 1.029;
  * when pages go back.
  */
 const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
-/** The counts benchmark/acknowledged.tsv names, which `--baseline` compares with a bar. */
-const ACKNOWLEDGEABLE = ['edit', 'no_change', 'peak_rss_bytes'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 /** What --project measures after its cold compile, in the order it measures them, and what --scenarios chooses from. */
@@ -115,117 +105,73 @@ $measured = isset($options['--project'])
     ? measure_project($mago, $options['--project'], $root, $scenarios)
     : measure_generated($mago, $root);
 
+$rises = isset($options['--baseline'])
+    ? rises($measured, json_decode(file_get_contents($options['--baseline']), true, flags: JSON_THROW_ON_ERROR),
+        isset($options['--project']))
+    : [];
 if (isset($options['--write'])) {
     ksort($measured['laws']);
-    $measured['acknowledged'] = acknowledged_lines();
+    $measured['rises'] = $rises;
     file_put_contents($options['--write'], json_encode($measured, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 }
-if (!isset($options['--baseline'])) {
-    exit(0);
+foreach ($rises as $rise) {
+    fwrite(STDERR, "{$rise}\n");
 }
-
-$baseline = json_decode(file_get_contents($options['--baseline']), true, flags: JSON_THROW_ON_ERROR);
-$failures = [];
-$acknowledged = acknowledged($baseline['acknowledged'] ?? [], $failures);
-foreach ($baseline['laws'] as $law => $before) {
-    $now = $measured['laws'][$law] ?? null;
-    if ($before['proved'] && !($now['proved'] ?? false)) {
-        $failures[] = $now === null
-            ? sprintf("%s was proved with %s thousand heartbeats and is now unjudged.", $law, number_format($before['heartbeats']))
-            : sprintf("%s was proved with %s thousand heartbeats and now ends %s after %s.", $law,
-                number_format($before['heartbeats']), $now['ended'], number_format($now['heartbeats']));
-    } elseif ($now !== null && $now['heartbeats'] > $before['heartbeats'] + LAW_HEARTBEAT_NOISE) {
-        $failures[] = sprintf("%s counts %s thousand heartbeats, %s more than its %s.", $law, number_format($now['heartbeats']),
-            number_format($now['heartbeats'] - $before['heartbeats']), number_format($before['heartbeats']));
-    }
-}
-if ($measured['corpus_heartbeats'] > CORPUS_GROWTH * max($baseline['corpus_heartbeats'], 1)) {
-    $failures[] = sprintf(isset($options['--project'])
-        ? "The project's laws count %s thousand heartbeats, %.3f times their %s."
-        : "The law corpus counts %s thousand heartbeats, %.3f times its %s.",
-        number_format($measured['corpus_heartbeats']), $measured['corpus_heartbeats'] / max($baseline['corpus_heartbeats'], 1),
-        number_format($baseline['corpus_heartbeats']));
-}
-$before = $baseline['instructions'];
-$now = $measured['instructions'];
-if ($before === []) {
-    echo "The baseline holds no instruction count, so this run compares none.\n";
-} elseif ($before['platform'] !== $now['platform']) {
-    printf("The baseline's instructions were counted on %s, so this run on %s compares none.\n", $before['platform'],
-        $now['platform']);
-} else {
-    foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit'] as $run => $named) {
-        if (isset($before[$run], $now[$run])
-            && $now[$run] > INSTRUCTION_GROWTH * $before[$run] + ($acknowledged[$run] ?? 0)) {
-            $failures[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
-                $now[$run] / $before[$run], number_format($before[$run])) . acknowledging($run, $now[$run] - $before[$run]);
-        }
-    }
-    $before = $baseline['peak_rss_bytes'] ?? null;
-    $now = $measured['peak_rss_bytes'] ?? null;
-    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before + ($acknowledged['peak_rss_bytes'] ?? 0)) {
-        $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
-            $now / $before, number_format($before)) . acknowledging('peak_rss_bytes', $now - $before);
-    }
-}
-foreach ($failures as $failure) {
-    fwrite(STDERR, "{$failure}\n");
-}
-exit($failures === [] ? 0 : 1);
+exit(0);
 
 /**
- * The lines of benchmark/acknowledged.tsv under its header, which --write records in the baseline.
+ * Each count of `$measured` that passes its bar over the `$baseline`'s, as the header explains, one line each.
+ *
+ * @param array<string, mixed> $measured
+ * @param array<string, mixed> $baseline
  *
  * @return list<string>
  */
-function acknowledged_lines(): array
+function rises(array $measured, array $baseline, bool $project): array
 {
-    $lines = is_file(__DIR__ . '/acknowledged.tsv') ? explode("\n", file_get_contents(__DIR__ . '/acknowledged.tsv')) : [];
-
-    return array_values(array_filter($lines, static fn (string $line): bool => $line !== '' && $line !== "count\tamount\tissue\treason"));
-}
-
-/**
- * What benchmark/acknowledged.tsv allows each count beyond its bar: the sum of the amounts of its lines that `$recorded`,
- * the baseline's recorded lines, doesn't hold, as the header explains. A new line that is no `count`, `amount`, `issue` and
- * `reason` of a count the file names is a failure, which `$failures` takes.
- *
- * @param list<string> $recorded
- * @param list<string> $failures
- *
- * @return array<string, int>
- */
-function acknowledged(array $recorded, array &$failures): array
-{
-    $held = array_count_values($recorded);
-    $allowed = [];
-    foreach (acknowledged_lines() as $line) {
-        if (($held[$line] ?? 0) > 0) {
-            $held[$line]--;
-
-            continue;
+    $rises = [];
+    foreach ($baseline['laws'] as $law => $before) {
+        $now = $measured['laws'][$law] ?? null;
+        if ($before['proved'] && !($now['proved'] ?? false)) {
+            $rises[] = $now === null
+                ? sprintf("%s was proved with %s thousand heartbeats and is now unjudged.", $law, number_format($before['heartbeats']))
+                : sprintf("%s was proved with %s thousand heartbeats and now ends %s after %s.", $law,
+                    number_format($before['heartbeats']), $now['ended'], number_format($now['heartbeats']));
+        } elseif ($now !== null && $now['heartbeats'] > $before['heartbeats'] + LAW_HEARTBEAT_NOISE) {
+            $rises[] = sprintf("%s counts %s thousand heartbeats, %s more than its %s.", $law, number_format($now['heartbeats']),
+                number_format($now['heartbeats'] - $before['heartbeats']), number_format($before['heartbeats']));
         }
-        $fields = explode("\t", $line);
-        if (count($fields) !== 4 || !in_array($fields[0], ACKNOWLEDGEABLE, true) || !ctype_digit($fields[1])
-            || preg_match('/^#[0-9]+$/', $fields[2]) !== 1 || trim($fields[3]) === '') {
-            $failures[] = "benchmark/acknowledged.tsv holds a line that is no count, amount, issue and reason: {$line}";
-
-            continue;
+    }
+    if ($measured['corpus_heartbeats'] > CORPUS_GROWTH * max($baseline['corpus_heartbeats'], 1)) {
+        $rises[] = sprintf($project
+            ? "The project's laws count %s thousand heartbeats, %.3f times their %s."
+            : "The law corpus counts %s thousand heartbeats, %.3f times its %s.",
+            number_format($measured['corpus_heartbeats']), $measured['corpus_heartbeats'] / max($baseline['corpus_heartbeats'], 1),
+            number_format($baseline['corpus_heartbeats']));
+    }
+    $before = $baseline['instructions'];
+    $now = $measured['instructions'];
+    if ($before === []) {
+        echo "The baseline holds no instruction count, so this run compares none.\n";
+    } elseif ($before['platform'] !== $now['platform']) {
+        printf("The baseline's instructions were counted on %s, so this run on %s compares none.\n", $before['platform'],
+            $now['platform']);
+    } else {
+        foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit'] as $run => $named) {
+            if (isset($before[$run], $now[$run]) && $now[$run] > INSTRUCTION_GROWTH * $before[$run]) {
+                $rises[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
+                    $now[$run] / $before[$run], number_format($before[$run]));
+            }
         }
-        $allowed[$fields[0]] = ($allowed[$fields[0]] ?? 0) + (int) $fields[1];
+        $before = $baseline['peak_rss_bytes'] ?? null;
+        $now = $measured['peak_rss_bytes'] ?? null;
+        if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
+            $rises[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
+                $now / $before, number_format($before));
+        }
     }
 
-    return $allowed;
-}
-
-/**
- * The line that would acknowledge `$count`, which a builder adds for the maintainer's review: its amount is the growth
- * the run measured, the count less the baseline's, so the bar's own margin stays on top of it.
- */
-function acknowledging(string $count, int|float $growth): string
-{
-    return sprintf("\nTo acknowledge it, add this line to benchmark/acknowledged.tsv:\n%s\t%d\t#<issue>\t<one plain sentence>",
-        $count, (int) ceil($growth));
+    return $rises;
 }
 
 /**
