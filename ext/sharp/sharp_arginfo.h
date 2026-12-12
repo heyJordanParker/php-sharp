@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 102455547ab7a830720b86e911624d23e305fcdb */
+ * Stub hash: 026cd29ee535c09fae7828293ce72fe338fd3881 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -425,6 +425,19 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_containsKey, 0, 2
 	ZEND_ARG_TYPE_INFO(0, key, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_headers, 0, 1, IS_ARRAY, 0)
+	ZEND_ARG_OBJ_INFO(0, values, Sharp\\Map, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_header, 0, 2, IS_STRING, 1)
+	ZEND_ARG_TYPE_INFO(0, table, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_headerEntries, 0, 1, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, table, IS_ARRAY, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_removeKey, 0, 2, _IS_BOOL, 0)
 	ZEND_ARG_OBJ_TYPE_MASK(1, table, Sharp\\Map|Sharp\\Set, 0, NULL)
 	ZEND_ARG_TYPE_INFO(0, key, IS_MIXED, 0)
@@ -708,6 +721,9 @@ ZEND_FUNCTION(Sharp_Internal_clear);
 ZEND_FUNCTION(Sharp_Internal_get);
 ZEND_FUNCTION(Sharp_Internal_size);
 ZEND_FUNCTION(Sharp_Internal_containsKey);
+ZEND_FUNCTION(Sharp_Internal_headers);
+ZEND_FUNCTION(Sharp_Internal_header);
+ZEND_FUNCTION(Sharp_Internal_headerEntries);
 ZEND_FUNCTION(Sharp_Internal_removeKey);
 ZEND_FUNCTION(Sharp_Internal_addKey);
 ZEND_FUNCTION(Sharp_Internal_put);
@@ -852,6 +868,9 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "get"), zif_Sharp_Internal_get, arginfo_Sharp_Internal_get, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "size"), zif_Sharp_Internal_size, arginfo_Sharp_Internal_size, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "containsKey"), zif_Sharp_Internal_containsKey, arginfo_Sharp_Internal_containsKey, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "headers"), zif_Sharp_Internal_headers, arginfo_Sharp_Internal_headers, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "header"), zif_Sharp_Internal_header, arginfo_Sharp_Internal_header, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "headerEntries"), zif_Sharp_Internal_headerEntries, arginfo_Sharp_Internal_headerEntries, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "removeKey"), zif_Sharp_Internal_removeKey, arginfo_Sharp_Internal_removeKey, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "addKey"), zif_Sharp_Internal_addKey, arginfo_Sharp_Internal_addKey, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "put"), zif_Sharp_Internal_put, arginfo_Sharp_Internal_put, 0, NULL, NULL)
