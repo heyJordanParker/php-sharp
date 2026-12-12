@@ -49,6 +49,26 @@ echo "sharp/docker/run: $image ready at $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
 state="${XDG_STATE_HOME:-$HOME/.local/state}"
 mkdir -p "$state/php-sharp"
 volumes+=(--volume "$state/php-sharp:$state/php-sharp")
+# An append to a file stays whole only among writers on one kernel, and the Mac's file sharing into Docker's VM gives the
+# host and the container two, so the container's records write to a file of this run's own, SHARP_RECORD_FILE, and this
+# script, on the host, appends its rows to builds.jsonl once the container ends, as Docker's logging drivers make the
+# host's daemon the one writer of a log. A run killed before it appends leaves its file, which the next run appends
+# first, once the process that made it is gone.
+record_file="$state/php-sharp/container-$$.jsonl"
+append_rows() {
+  local row
+  while IFS= read -r row || [[ -n $row ]]; do
+    printf '%s\n' "$row" >> "$state/php-sharp/builds.jsonl"
+  done < "$1"
+  rm -f "$1"
+}
+for left in "$state/php-sharp"/container-*.jsonl; do
+  [[ -e $left ]] || continue
+  pid="${left##*/container-}"
+  if ! kill -0 "${pid%.jsonl}" 2> /dev/null && mv "$left" "$left.$$" 2> /dev/null; then
+    append_rows "$left.$$"
+  fi
+done
 # The container's processes are no children of the record that runs this, so as the command ends the container appends
 # the CPU microseconds and the peak bytes its cgroup counted to the file SHARP_RECORD_USAGE names, which that record adds
 # to its line. GH_TOKEN, MAGO_DEPS_PUBLISH and GITHUB_REPOSITORY reach sharp/bin/build-mago, which publishes each library
@@ -89,7 +109,8 @@ exit "$status"
 SH
 # Under Colima's virtiofs the bind mount's root, /src, shows owner 0:0 while every path under it shows the caller, so git
 # refuses the repository as another user's. git reads safe.directory from the environment's config before any file.
-exec docker run --rm --init \
+status=0
+docker run --rm --init \
   --user "$(id -u):$(id -g)" \
   --env GIT_CONFIG_COUNT=1 \
   --env GIT_CONFIG_KEY_0=safe.directory \
@@ -98,6 +119,7 @@ exec docker run --rm --init \
   --env XDG_STATE_HOME="$state" \
   --env SHARP_RECORD_PARENT \
   --env SHARP_RECORD_USAGE \
+  --env SHARP_RECORD_FILE="$record_file" \
   --env SHARP_RECORD_TREE \
   --env CARGO_HOME=/src/sharp/build/cargo \
   --env XDG_CACHE_HOME=/src/sharp/build/cache \
@@ -112,4 +134,8 @@ exec docker run --rm --init \
   --env GITHUB_REPOSITORY \
   "${volumes[@]}" \
   --workdir /src \
-  "$image" sh -c "$usage" sh "$@"
+  "$image" sh -c "$usage" sh "$@" || status=$?
+if [[ -e $record_file ]]; then
+  append_rows "$record_file"
+fi
+exit "$status"
