@@ -376,6 +376,7 @@ final class AnalyzerCodeModuleGenerator
         'impure-law',
         'law-unproven',
         'law-recursion',
+        'law-missing-case',
         'invalid-law',
         'interface-law-implementer',
         'law-checker-unavailable',
