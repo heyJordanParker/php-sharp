@@ -2673,7 +2673,8 @@ pub(crate) fn restored_server(
             record.source_hash(&root, &name, sources.get(&name)?, &verdicts)
         });
     }
-    let mut server = server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
+    let mut server =
+        server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
     let stamps = unit::Stamps::new(&root);
     stamps.load(server.database().files());
     let folders = CanonicalFolders::default();
