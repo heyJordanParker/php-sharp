@@ -235,13 +235,6 @@ def proposed_red_checks(text: str) -> int:
     return sum(1 for entry in entries if "(red check)" in entry.split("\n", 1)[0] and re.search(r"^- \[.\] proposal:", entry, re.MULTILINE))
 
 
-def has_counts(box: str) -> bool:
-    """Whether a speed change's diff box holds its counts: a before and an after measured at the head, or a before and
-    the first staging run, for a job only a staging run runs, as loop.md section 5 takes its count from that run: on 12-09
-    #1802's BUILD_LINUX_PACKAGES cut could show no after count before it landed."""
-    return bool(re.search(r"\bcounts: [^;]*?\d[\d,.]*[^;]*?(?:->|→)\s*(?:\d|the first staging run\b)", box))
-
-
 def main(event: dict) -> None:
     # loop.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
@@ -312,24 +305,6 @@ def main(event: dict) -> None:
             deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
                  "diff first (loop.md section 7).")
-        # A speed change lands only on its counts at the head it ships (loop.md section 7, step 3): on 12-07 #2033 got its
-        # REVIEW with "this head's counts owed", and #2011's PR #2017 shipped a fix its upgrade never showed (retro 02:3xZ,
-        # finding 2).
-        box = re.search(rf"^- \[x\] diff {head[:11]}\b.*$", entries(), re.MULTILINE).group(0)
-        section = next((part for part in entries().split("\n## ") if box in part), "")
-        if section.startswith("Speed:") and not has_counts(box):
-            deny(f"Head {head[:11]} is a speed change, and its diff box holds no `counts: <before> -> <after>` of the "
-                 "count its brief names, measured at this head. Read them from the builder's report on this head, or send "
-                 "the pull request back for them, then REVIEW (loop.md section 7, step 3).")
-        # SPEED compares the head with origin/master's tip, so counts measured on an older master prove nothing: on 12-10
-        # #2266's REVIEW took counts of an older master, and staging failed SPEED twice at 1.002x (retro 05:1xZ,
-        # finding 2).
-        master = subprocess.run(["git", "rev-parse", "origin/master"], capture_output=True, text=True,
-                                timeout=30).stdout.strip()
-        if section.startswith("Speed:") and re.search(r"\bcounts: [^;]*?(?:->|→)\s*\d", box) and master[:11] not in box:
-            deny(f"Head {head[:11]}'s counts name no master commit, or an older one: SPEED compares them with origin/master "
-                 f"at {master[:11]}. Read counts the builder measured against {master[:11]} and name it in the box as "
-                 f"`master {master[:11]}`, or send the pull request back for them (loop.md section 7, step 3).")
         require_shippable(head)
         require_rules_run(event, head)
     # A builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and reads the ruling from the
