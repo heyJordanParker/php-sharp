@@ -102,6 +102,19 @@ class SpeedCounts(unittest.TestCase):
                           printed=': "Usage: php benchmark/speed.php <mago> [--project <folder>]"')
         self.assertIn("printed only its usage", refused)
 
+    def test_a_request_count_by_runtime_sh_names_its_release_image(self):
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        brief = "`benchmark/runtime.sh ghcr.io/heyjordanparker/php-sharp:0.13.359`'s cachegrind runs, split by function"
+        for text, refused in ((brief, False), (brief.replace("benchmark/runtime.sh ", ""), True)):
+            gate["REFUSALS"].clear()
+            try:
+                gate["require_count_image"]("1", text)
+            except gate["Refused"]:
+                pass
+            self.assertEqual(any("names neither" in reason for reason in gate["REFUSALS"]), refused)
+
 
 class LogFreshness(unittest.TestCase):
     def test_a_dispatch_waits_for_a_log_line_of_the_last_30_minutes(self):
