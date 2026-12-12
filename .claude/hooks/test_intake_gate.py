@@ -374,7 +374,7 @@ class ResearchLimit(unittest.TestCase):
         gate = {"__name__": "gate", "__file__": str(GATE)}
         exec(source[:source.index("EVENT = json.load")], gate)
         gate["entry_for"] = lambda issue: "- [x] design: `proposals/x.md`"
-        for parts, unmeasured, refused in ((4, True, False), (4, False, True), (5, True, True), (3, False, False)):
+        for parts, unmeasured, refused in ((2, True, False), (2, False, True), (3, True, True), (1, False, False)):
             gate["research_parts"] = lambda issue, seen: parts
             gate["failing_facts"] = lambda entry: unmeasured
             try:
