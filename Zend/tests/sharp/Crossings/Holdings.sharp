@@ -36,7 +36,7 @@ public class Holdings
     // A PHP array holds no case of an enum without backing values, so plain PHP gets this Map itself.
     public Map<Weather, int> forecast { get; set; } = [Weather.Sunny: 1];
 
-    internal Any? loose { get; set; } = ["k": 1];
+    public Any? loose { get; set; } = ["k": 1];
 
     public Iterable<Map<string, int>> shelved { get; set; } = [["s": 1]];
 
@@ -89,13 +89,13 @@ public class Holdings
 
     public Map<string|Level, int> distinct() => ["high": 1, Level.Low: 2];
 
-    public static (int|string)? collidedFirstKey()
+    public static Any? collidedFirstKey()
     {
         Map<int|string, string> codes = [5: "a", "5": "b"];
         return Probe.firstKey(codes);
     }
 
-    public static Map<int|string, string> collidedAny()
+    public static Any collidedAny()
     {
         Map<int|string, string> codes = [5: "a", "5": "b"];
         return codes;
@@ -111,7 +111,7 @@ public class Holdings
     }
 
     // The PHP array `Probe.fields` gives, a Map<string, Any?> in PHP#, passes back to plain PHP.
-    public static (int|string)? firstPropertyName(Holdings holdings) => Probe.firstKey(Probe.fields(holdings));
+    public static Any? firstPropertyName(Holdings holdings) => Probe.firstKey(Probe.fields(holdings));
 
     public Map<Weather, int> weatherCounts() => [Weather.Rainy: 2];
 
@@ -123,7 +123,7 @@ public class Holdings
         yield ["h": 2];
     }
 
-    public static Map<string, int> anyResult() => ["k": 1];
+    public static Any anyResult() => ["k": 1];
 
     public virtual Map<string, int> tally() => ["t": 1];
 
