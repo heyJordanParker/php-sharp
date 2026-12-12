@@ -2619,6 +2619,56 @@ fn test_watch_a_bound_whose_missing_type_is_declared_later_bounds_again() {
     assert_matches_full(&service, &db, "Holder is declared");
 }
 
+/// A file that names a class before it exists is analyzed again once the class is declared: the class's file failed
+/// to parse and is fixed, or the file was added, and the file that names it reads a class that is there.
+#[test]
+fn a_class_declared_after_a_file_names_it_is_found_on_the_next_compile() {
+    let probe = "namespace App.Probe;\n\nimport App.Fresh.Widget;\n\ninternal final class Probe\n{\n    internal int read() => new Widget(1).size;\n}\n";
+    let broken = "namespace App.Fresh;\n\npublic struct Widget(public int size { get; });\n";
+    let widget =
+        "namespace App.Fresh;\n\npublic final class Widget\n{\n    public Widget(public int size { get; }) {}\n}\n";
+    let missing = |service: &IncrementalAnalysisService| {
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("non-existent-class-like"))
+            .count()
+    };
+
+    for (first, context) in [(Some(broken), "Widget is fixed"), (None, "Widget is added")] {
+        let mut db = make_database(vec![("src/App/Probe.sharp", probe)]);
+        if let Some(first) = first {
+            db.add(File::new(
+                Cow::Borrowed(&b"src/App/Widget.sharp"[..]),
+                FileType::Host,
+                None,
+                Cow::Borrowed(first.as_bytes()),
+            ));
+        }
+        let mut service = make_watch_service(&db);
+        service.analyze().expect("Initial analysis failed.");
+        assert_eq!(missing(&service), 1, "{context}: Probe names a class no file declares");
+
+        if first.is_some() {
+            db.update(FileId::new(b"src/App/Widget.sharp"), Cow::Owned(widget.as_bytes().to_vec()));
+        } else {
+            db.add(File::new(
+                Cow::Borrowed(&b"src/App/Widget.sharp"[..]),
+                FileType::Host,
+                None,
+                Cow::Borrowed(widget.as_bytes()),
+            ));
+        }
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental analysis failed.");
+
+        assert_eq!(missing(&service), 0, "{context}: Probe names a class a file declares");
+        assert!(service.work().analyzed_files.contains(&FileId::new(b"src/App/Probe.sharp")), "{context}");
+        assert_matches_full(&service, &db, context);
+    }
+}
+
 /// Only a bound population refused for a missing type scans its file again once a file declares that type, so an
 /// edit of a class-like that an accepted bound names rechecks what its signature reaches alone.
 #[test]

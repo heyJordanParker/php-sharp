@@ -4292,8 +4292,19 @@ impl IncrementalAnalysisService {
                     .map(|(symbol, _)| *symbol),
             )
             .collect();
-        let readers_of_changed: HashSet<ReferenceOrigin> =
-            changed_symbols.iter().flat_map(|symbol| previous_native_symbol_references.referrers_of(symbol)).collect();
+        // A reference to a class-like that no file declared is keyed by the lowercase name, as `Symbols::class_key` keys a
+        // name of no known symbol, so a class-like declared or removed reaches its readers by its lowercase key too.
+        let readers_of_changed: HashSet<ReferenceOrigin> = changed_symbols
+            .iter()
+            .flat_map(|symbol| {
+                let lowercase =
+                    symbol.1.is_empty().then(|| (mago_word::ascii_lowercase_word(symbol.0.as_bytes()), symbol.1));
+
+                previous_native_symbol_references
+                    .referrers_of(symbol)
+                    .chain(lowercase.into_iter().flat_map(|key| previous_native_symbol_references.referrers_of(&key)))
+            })
+            .collect();
         let reads_changed = |name: mago_word::Word, file_id: &FileId| {
             readers_of_changed.contains(&ReferenceOrigin::File(name))
                 || merged_codebase.get_file_signature(file_id).is_some_and(|sig| {
