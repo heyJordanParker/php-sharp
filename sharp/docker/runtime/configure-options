@@ -42,6 +42,8 @@ echo --enable-sysvmsg
 echo --enable-sysvsem
 echo --enable-sysvshm
 echo --with-pdo-mysql
+# PHP#: PostgreSQL's PDO driver, on the libpq sharp/bin/build-mago builds, so the provider's server test runs on every engine
+echo --with-pdo-pgsql
 # --enable-mysqlnd is included here because it's harder to compile after the fact than extensions are (since it's a plugin for several extensions, not an extension in itself)
 echo --enable-mysqlnd
 # PHP#: sodium is built in, and its archive holds Argon2's own functions, so password_hash's ARGON2ID runs on it and no
