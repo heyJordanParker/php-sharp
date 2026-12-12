@@ -406,9 +406,9 @@ impl Objects {
         Tree::decode(&self.read(Kind::Tree, id)?)
     }
 
-    /// The store's packs, as their indexes name them, newest first by the index file's modification time and by file
-    /// name between two of one time, as Git's `sort_pack` orders the packs a read searches, so every process searches
-    /// them in the one order and a read costs the same in every run.
+    /// The store's packs, as their indexes name them, largest first by the objects each holds and by index file name
+    /// between two of one size, so every process searches them in one order, the pack that answers most reads first,
+    /// and a read costs the same in every run.
     fn packs(&self) -> io::Result<Arc<[Pack]>> {
         if let Some(packs) = self.packs.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
             return Ok(Arc::clone(packs));
@@ -417,22 +417,21 @@ impl Objects {
         if let Some(packs) = packs.as_ref() {
             return Ok(Arc::clone(packs));
         }
-        let mut indexes = Vec::new();
+        let mut loaded = Vec::new();
         match fs::read_dir(self.folder.join(PACK_FOLDER)) {
             Ok(entries) => {
                 for entry in entries {
-                    let entry = entry?;
-                    let path = entry.path();
+                    let path = entry?.path();
                     if path.extension().is_some_and(|extension| extension == "idx") {
-                        indexes.push((entry.metadata()?.modified()?, path));
+                        loaded.push(Pack::open(&path)?);
                     }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        indexes.sort_by(|(time, path), (later, other)| later.cmp(time).then_with(|| path.cmp(other)));
-        let loaded = indexes.iter().map(|(_, path)| Pack::open(path)).collect::<io::Result<Arc<[Pack]>>>()?;
+        loaded.sort_by_key(|pack| (std::cmp::Reverse(pack.entries.len()), pack.paths[1].clone()));
+        let loaded: Arc<[Pack]> = loaded.into();
         *packs = Some(Arc::clone(&loaded));
 
         Ok(loaded)
@@ -1066,39 +1065,37 @@ mod tests {
     }
 
     #[test]
-    fn a_read_searches_the_newer_pack_first_whatever_order_the_folder_lists_them() {
+    fn a_read_searches_the_larger_pack_first_whatever_order_or_time_the_folder_lists_them() {
         use std::time::Duration;
         use std::time::SystemTime;
 
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
-        let pack = |content: &[u8]| {
+        for size in 1..=4 {
             let batch = objects.batch().unwrap();
-            let id = batch.write_blob(content).unwrap();
+            for number in 0..size {
+                batch.write_blob(format!("{size} {number}").as_bytes()).unwrap();
+            }
             batch.finish().unwrap();
-
-            id
-        };
-        let (first, second) = (pack(b"first"), pack(b"second"));
-        let indexes: Vec<PathBuf> = fs::read_dir(objects.folder().join(PACK_FOLDER))
+        }
+        let indexes: Vec<(usize, PathBuf)> = fs::read_dir(objects.folder().join(PACK_FOLDER))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "idx"))
+            .map(|path| (Pack::open(&path).unwrap().entries.len(), path))
             .collect();
-        let index_of = |id: ObjectId| indexes.iter().find(|path| Pack::open(path).unwrap().entries[0].0 == id).unwrap();
-        let modified = |id: ObjectId, seconds: u64| {
-            let file = fs::OpenOptions::new().write(true).open(index_of(id)).unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
-        };
 
-        for (first_at, second_at, newest_first) in [(1_000, 2_000, [second, first]), (2_000, 1_000, [first, second])] {
-            modified(first, first_at);
-            modified(second, second_at);
+        for newest_is_largest in [false, true] {
+            for (size, path) in &indexes {
+                let age = if newest_is_largest { *size } else { 5 - *size };
+                let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 * age as u64)).unwrap();
+            }
 
             let listed = Objects::at(objects.folder()).packs().unwrap();
 
-            let order: Vec<ObjectId> = listed.iter().map(|pack| pack.entries[0].0).collect();
-            assert_eq!(order, newest_first);
+            let sizes: Vec<usize> = listed.iter().map(|pack| pack.entries.len()).collect();
+            assert_eq!(sizes, [4, 3, 2, 1]);
         }
     }
 
