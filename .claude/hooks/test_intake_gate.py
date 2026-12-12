@@ -225,6 +225,13 @@ class DecidedTypes(unittest.TestCase):
                          refusal(self.BODY, ran="ssh mac-studio 'cd p && mago --threads 4 compile --no-extensions'",
                                  printed=" printed \"Compiled 3 PHP# files into .sharp/.\""))
 
+    def test_a_compile_names_its_project_type(self):
+        # 12-12: #2434's 06:01 update rested on compiles in library-type scratch projects (retro 06:54Z, finding 1).
+        ran = "ssh mac-studio 'cd p && mago --threads 4 compile --no-extensions'"
+        self.assertIn("composer type", refusal(self.BODY, ran=ran, printed=" printed \"Compiled 3 PHP# files\""))
+        self.assertNotIn("composer type", refusal(self.BODY, ran=ran,
+                                                  printed=" printed \"Compiled 3 PHP# files\" in a project of type `project`"))
+
 
 class StudioOutage(unittest.TestCase):
     def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):
