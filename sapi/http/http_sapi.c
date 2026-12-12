@@ -674,8 +674,8 @@ static void http_ini_defaults(HashTable *configuration_hash) {
 
 /* A new object of `ce`, built by its constructor from `arguments`, as `new` builds one. False when the class is missing
  * or the constructor throws. */
-static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments) {
-  return ce != NULL && object_init_with_constructor(object, ce, count, arguments, NULL) == SUCCESS;
+static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments, HashTable *named) {
+  return ce != NULL && object_init_with_constructor(object, ce, count, arguments, named) == SUCCESS;
 }
 
 /* The refusal of an upload that PHP's form reader failed: 500 for a failure of the server's temporary folder, which no
@@ -739,7 +739,7 @@ static void uploaded_files(zval *list, zend_string *field, zval *name, zval *typ
   ZVAL_COPY(&arguments[2], type);
   ZVAL_COPY(&arguments[3], size);
   ZVAL_COPY(&arguments[4], tmp_name);
-  bool made = built(&file, kept.form_file, 5, arguments);
+  bool made = built(&file, kept.form_file, 5, arguments, NULL);
   for (size_t i = 0; i < 5; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
@@ -869,14 +869,23 @@ static bool request_of(const http_request *r, zval *request) {
     ZVAL_NULL(&arguments[3]);
   }
   ZVAL_NULL(&arguments[4]);
-  zval form_fields;
-  if (is_form_content_type(r->content_type)) {
-    upload_refusal = form_of(&form_fields, &arguments[6]);
-  } else {
-    array_init(&form_fields);
-    array_init(&arguments[6]);
+  if (!is_form_content_type(r->content_type)) {
     upload_refusal = 0;
+    zval files, remote_address;
+    array_init(&files);
+    ZVAL_STRING(&remote_address, r->remote_addr);
+    HashTable *named = zend_new_array(2);
+    zend_hash_str_add_new(named, ZEND_STRL("files"), &files);
+    zend_hash_str_add_new(named, ZEND_STRL("remoteAddress"), &remote_address);
+    bool made = built(request, kept.request, 5, arguments, named);
+    zend_array_destroy(named);
+    for (size_t i = 0; i < 4; i++) {
+      zval_ptr_dtor(&arguments[i]);
+    }
+    return made;
   }
+  zval form_fields;
+  upload_refusal = form_of(&form_fields, &arguments[6]);
   zend_string *form_types = zend_string_init(ZEND_STRL("int|string, Any?"), false);
   zend_object *form = sharp_map_of(Z_ARRVAL(form_fields), form_types);
   zend_string_release(form_types);
@@ -891,7 +900,7 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_OBJ(&arguments[5], form);
   ZVAL_STRING(&arguments[7], r->remote_addr);
 
-  bool made = built(request, kept.request, 8, arguments);
+  bool made = built(request, kept.request, 8, arguments, NULL);
   for (size_t i = 0; i < 8; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
@@ -906,17 +915,17 @@ static bool context_of(const http_request *r, zval *context) {
     return false;
   }
   zval feature;
-  if (!built(&feature, kept.server_response, 0, NULL)) {
+  if (!built(&feature, kept.server_response, 0, NULL, NULL)) {
     zval_ptr_dtor(&parts[0]);
     return false;
   }
-  bool writer_made = built(&parts[1], kept.writer, 1, &feature);
+  bool writer_made = built(&parts[1], kept.writer, 1, &feature, NULL);
   zval_ptr_dtor(&feature);
   if (!writer_made) {
     zval_ptr_dtor(&parts[0]);
     return false;
   }
-  bool made = built(context, kept.context, 2, parts);
+  bool made = built(context, kept.context, 2, parts, NULL);
   zval_ptr_dtor(&parts[0]);
   zval_ptr_dtor(&parts[1]);
   return made;
