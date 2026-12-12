@@ -733,6 +733,27 @@ fn an_analyze_after_a_compile_with_nothing_changed_restores_the_analysis_and_rep
     assert_eq!(reported, from_scratch);
 }
 
+/// A `mago analyze` after a compile reads no file whose status the compile recorded, and one whose bytes changed to
+/// others of the same length is read and analyzed again: its new issue is reported, as an analyze from an empty store
+/// reports it.
+#[test]
+fn an_analyze_after_a_compile_reports_a_file_edited_to_bytes_of_the_same_length() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile(root);
+    let edited = LEGACY.replace("final class Legacy {}", "function f(){nope();}");
+    assert_eq!(edited.len(), LEGACY.len());
+    write(root, "app/Legacy.php", &edited);
+
+    let (log, reported) = analyze_logged(root);
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let (_, from_scratch) = analyze_logged(root);
+
+    assert!(log.contains("Restored the analysis of"), "the analyze analyzed from scratch: {log}");
+    assert!(reported.contains("nope"), "{reported}");
+    assert_eq!(reported, from_scratch);
+}
+
 /// A compile that refuses a file which doesn't parse keeps the analysis of every other file: a compile with nothing
 /// changed prints its errors again, and the compile after the file is fixed analyzes the fixed file alone, the host's
 /// hooks with it, and gives the errors and the `.sharp` files a compile from scratch gives.
