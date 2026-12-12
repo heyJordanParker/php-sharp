@@ -16,7 +16,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 5. Under 60 GB free on either machine (`df -H`), delete every tree, target and scratch folder whose pull request merged or whose run ended.
 6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` at `origin/master`.
-8. One `log.md` line per changed issue, timed by `date -u`, and `state.md` updated.
+8. `state.md` updated, and a `target <name>:` line in `log.md` for each `ROSE` target's change.
 
 A `Loop retro` starts one `Agent` (`model: "opus"`) on `/process-retro`.
 
@@ -51,7 +51,7 @@ A design with no profile goes out as a `## Research brief` asking for measured f
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`, whoever hit it. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. A lane holds one batch, and gets its next only when it reports the last finished or blocked. A message to a working lane names only an issue of its batch whose brief changed. Dispatch only `/implement #<issue>@<newest comment HH:MM> …` by cmod mail, `cmod sessions send <builder id> "/implement …"`. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`, whoever hit it. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
