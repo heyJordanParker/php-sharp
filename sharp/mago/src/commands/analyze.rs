@@ -355,17 +355,14 @@ impl AnalyzeCommand {
                 service_run_start = trace_enabled.then(Instant::now);
                 (*server, issues)
             }
-            // A scan of the whole project that reads the files as the compile reads them scans it as the compile
-            // does, from the analysis the last compile left, so it rescans only what changed since.
-            Loaded::Nothing
-                if self.scan_only
-                    && scope.is_none()
-                    && !self.stdin_input
-                    && !self.no_stubs
-                    && substitutions.is_empty() =>
-            {
+            // A run over the whole project that reads the files as the compile reads them takes its analysis from the
+            // one the last compile left, so it rechecks only what changed since.
+            Loaded::Nothing if scope.is_none() && !self.stdin_input && !self.no_stubs && substitutions.is_empty() => {
                 let load = Phase::start("load");
-                let mut server = restored_server(&configuration, &orchestrator, None)?.scan_only();
+                let mut server = restored_server(&configuration, &orchestrator, None)?;
+                if self.scan_only {
+                    server = server.scan_only();
+                }
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
                 service_run_start = trace_enabled.then(Instant::now);

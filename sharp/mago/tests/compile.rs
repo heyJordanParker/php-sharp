@@ -700,6 +700,39 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
     assert_eq!(reported, from_scratch);
 }
 
+/// `mago analyze` in `root` with `MAGO_LOG=debug`, as the compile before it keeps its analysis: the debug log it prints
+/// and the issues it reports.
+fn analyze_logged(root: &Path) -> (String, String) {
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .env("MAGO_LOG", "debug")
+            .env("MAGO_REPORTING_FORMAT", "emacs")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+
+    (String::from_utf8_lossy(&output.stderr).into_owned(), String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// A `mago analyze` after a compile with no change between them takes the analysis the compile kept, with the files of
+/// plain PHP in it, and reports what an analyze from an empty store reports.
+#[test]
+fn an_analyze_after_a_compile_with_nothing_changed_restores_the_analysis_and_reports_as_from_scratch() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile(root);
+
+    let (log, reported) = analyze_logged(root);
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let (scratch_log, from_scratch) = analyze_logged(root);
+
+    assert!(log.contains("Restored the analysis of"), "the analyze analyzed from scratch: {log}");
+    assert!(!scratch_log.contains("Restored the analysis of"), "{scratch_log}");
+    assert_eq!(reported, from_scratch);
+}
+
 /// A compile that refuses a file which doesn't parse keeps the analysis of every other file: a compile with nothing
 /// changed prints its errors again, and the compile after the file is fixed analyzes the fixed file alone, the host's
 /// hooks with it, and gives the errors and the `.sharp` files a compile from scratch gives.

@@ -2845,7 +2845,8 @@ enum Keeping {
     /// Every file it loads, and the first scan of each file when it analyzes from scratch, for the analysis after it to
     /// read and scan as it did. It restores and stores its own analysis as [`Keeping::Nothing`] does.
     Files,
-    /// Its own analysis, with the hosts the project enables.
+    /// Its own analysis, which a run with no host enabled reports. It restores and stores its own analysis as
+    /// [`Keeping::Nothing`] does.
     Analysis,
     /// Its own analysis, which the analysis with the extension hosts whose [`hosts_key`] this holds rechecks over, as
     /// [`hosted`] runs it, and stores with its own. It restores the hosts' analysis with its own, stores neither, and
@@ -3060,10 +3061,9 @@ fn compiled(
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
-    // A run that passes its analysis on otherwise analyzes from scratch.
     let analysis = last
         .as_ref()
-        .filter(|_| all_but_the_sources && keeping != Keeping::Analysis)
+        .filter(|_| all_but_the_sources)
         .and_then(|record| Some((stored_analysis(&compiled_folder)?, analysis_key(configuration, record.marker))));
     // The tree the `.sharp` folder's ref names, as the run read it, which the store of this compile's analysis compares.
     let stored_tree = analysis.as_ref().map(|(tree, _)| *tree);
@@ -3193,13 +3193,9 @@ fn compiled(
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
     // analysis's scan of each when it analyzes from scratch.
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
-    // A run that reports this analysis reports in every file but the `.sharp` files under `includes`, as its own analysis of
-    // the files it loads would. A compile alone needs the node-analysis hooks only in the files it lowers.
-    let mut server = if reports {
-        server.scoped_to(move |file: &File| !included.contains(&file.id))
-    } else {
-        server.scoped_to(is_lowered)
-    };
+    // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
+    // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
+    let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id));
     // The analysis the last compile left, restored, rechecks only what changed since, and gives the hosts' reach the
     // names of each file the last compile recorded as it is now. One it can't restore leaves the server to analyze the whole workspace.
     let restored = match &analysis {
@@ -3468,7 +3464,7 @@ fn compiled(
         // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
         // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both.
         let stored = match record.as_ref() {
-            Some(record) if outcomes_kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
+            Some(record) if outcomes_kept && !matches!(keeping, Keeping::Hosts(_)) => {
                 let key = analysis_key(configuration, record.marker);
                 let hosts_folder = hosts_folder_of(configuration, &root)?;
                 store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, record.marker, stored_tree)?
