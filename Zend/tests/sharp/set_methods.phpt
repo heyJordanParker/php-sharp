@@ -15,6 +15,7 @@ namespace {
     require __DIR__ . '/harness/Probe.inc';
     require __DIR__ . '/harness/Standing.inc';
     require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
     // Each round runs every method, so the JIT variants compile them before the last round, whose output is printed.
     for ($round = 0; $round < 100; $round++) {
@@ -38,7 +39,7 @@ namespace {
         // A lambda, a variadic and a nullable variadic make each list they take a Set, so contains finds an element.
         attempt(fn () => Demo\Tagged::lambdas(['v', 'v', 'x'], 'v'));
         attempt(fn () => Demo\Tagged::groups('a', ['a', 'b'], ['c']));
-        attempt(fn () => Demo\Tagged::maybe('a', ['a'], null, ['b', 'a']));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'maybe', 'a', ['a'], null, ['b', 'a']));
         $output = ob_get_clean();
     }
 

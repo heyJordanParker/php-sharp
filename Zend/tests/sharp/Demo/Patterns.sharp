@@ -64,7 +64,7 @@ public class Patterns
 
     public string first(Patterns patterns) => match (Grade.tryFrom(patterns.grade(95))) {
             Grade.Top => "first",
-            default => "other",
+            Grade.Invalid or Grade.Pass or Grade.Fail or null => "other",
         };
 
     public string state(Status status)

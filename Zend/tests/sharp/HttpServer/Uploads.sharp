@@ -42,5 +42,5 @@ public class Uploads
     private static string get(HttpRequest request, string key) =>
         Query.values(request.url.split("?", 2).getOrNull(1) ?? "")[key] is string value ? value : "-";
 
-    private static string? form(HttpRequest request, string key) => request.form.get(key);
+    private static Any? form(HttpRequest request, string key) => request.form.get(key);
 }

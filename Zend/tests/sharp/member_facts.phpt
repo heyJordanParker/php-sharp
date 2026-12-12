@@ -4,13 +4,14 @@ Class<T>.methods(), properties() and fields() give each member's declaring class
 <?php
 require __DIR__ . '/harness/MemberFacts.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 foreach ([App\Facts\Facts::journal(), App\Facts\Facts::tag(), App\Facts\Facts::plainJournal()] as $lines) {
     echo implode("\n", $lines), "\n";
 }
 
 var_dump(App\Facts\Facts::hookedRefusals());
-var_dump(App\Facts\Facts::refusedDefaults());try {
+var_dump(\App\Facts\Reach::stat(\App\Facts\Facts::class, 'refusedDefaults'));try {
     App\Facts\Facts::required()->defaultValue();
 } catch (OutOfRangeException $error) {
     echo $error->getMessage(), "\n";

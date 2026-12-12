@@ -3,6 +3,7 @@ An extern property is a property of its class that Class<T>.properties() lists w
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 // Prints the Eloquent members each step reached, as `Entry` recorded them.
 function trace(ExternProperties\Entry $entry): void
@@ -26,7 +27,7 @@ var_dump($noted);
 $held = $entry->held();
 trace($entry);
 var_dump($held);
-$reflected = $entry->reflected();
+$reflected = \ExternProperties\Reach::call($entry, 'reflected');
 trace($entry);
 var_dump($reflected);
 var_dump($entry->getAttributes());

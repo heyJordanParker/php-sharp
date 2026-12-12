@@ -4,17 +4,18 @@ A class value reads every fact a class declaration states: its applied base and 
 <?php
 require __DIR__ . '/harness/Attributes.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
-var_dump(ReflectedClasses\Facts::shape());
-var_dump(ReflectedClasses\Facts::cases());
-var_dump(ReflectedClasses\Facts::made());
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'shape'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'cases'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'made'));
 var_dump(ReflectedClasses\Facts::constructed());
 foreach (ReflectedClasses\Facts::writers() as $line) {
     echo $line, "\n";
 }
 var_dump(ReflectedClasses\Facts::results('fail', 'touch', 'void', 'never'));
 var_dump(ReflectedClasses\Facts::keys());
-var_dump(ReflectedClasses\Facts::statics());
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'statics'));
 ?>
 --EXPECT--
 array(7) {

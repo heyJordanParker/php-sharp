@@ -3,6 +3,7 @@ Method.createInvoker, Property.get, Property.set and Field.get reach a member as
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Calls\Calls;
 use App\Calls\Register;
@@ -33,9 +34,9 @@ attempt('name on the subclass', fn () => Calls::invoker('name')($register, []));
 attempt('kind', fn () => Calls::staticInvoker('kind')([]));
 attempt('secret from App.Calls', fn () => Calls::invoker('secret'));
 attempt('guarded from App.Calls', fn () => Calls::invoker('guarded'));
-attempt('guarded from the subclass', fn () => Register::guardedFrom($till));
+attempt('guarded from the subclass', fn () => \App\Calls\Reach::stat(\App\Calls\Register::class, 'guardedFrom', $till));
 attempt('near from App.Calls', fn () => Calls::invoker('near')($till, []));
-attempt('near from App.Elsewhere', fn () => Outside::near($till));
+attempt('near from App.Elsewhere', fn () => \App\Elsewhere\Reach::stat(\App\Elsewhere\Outside::class, 'near', $till));
 
 attempt('get total', fn () => Calls::property('total')->get($till));
 attempt('set total 5', fn () => Calls::property('total')->set($till, 5));
@@ -49,8 +50,8 @@ attempt('get amounts', fn () => Calls::property('amounts')->get($till));
 attempt('get count from plain PHP', fn () => Calls::field('count')->get($till));
 attempt('get total on another class', fn () => Calls::property('total')->get(new stdClass()));
 attempt('stock from plain PHP', fn () => Calls::property('stock')->get($till));
-attempt('stock from App.Calls', fn () => Calls::stockFromInside($till));
-attempt('stock from App.Elsewhere', fn () => Outside::stock($till));
+attempt('stock from App.Calls', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'stockFromInside', $till));
+attempt('stock from App.Elsewhere', fn () => \App\Elsewhere\Reach::stat(\App\Elsewhere\Outside::class, 'stock', $till));
 attempt('restock from App.Elsewhere', fn () => Outside::restock($till));
 ?>
 --EXPECT--

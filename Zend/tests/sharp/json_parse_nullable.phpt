@@ -3,17 +3,18 @@ Json.parse<T?> reads JSON null as null, at the top level, through a type value, 
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\JsonNulls;
 
-var_dump(JsonNulls::map('null'));
-var_dump(count(JsonNulls::map('{"a":1}')));
-var_dump(JsonNulls::value(null));
+var_dump(\Demo\Reach::stat(\Demo\JsonNulls::class, 'map', 'null'));
+var_dump(count(\Demo\Reach::stat(\Demo\JsonNulls::class, 'map', '{"a":1}')));
+var_dump(\Demo\Reach::stat(\Demo\JsonNulls::class, 'value', null));
 var_dump(count(JsonNulls::elements('[1,null]')), JsonNulls::elements('[1,null]')[1]);
 var_dump(JsonNulls::note('{"text":"hi","meta":null}')->meta);
 
 try {
-    JsonNulls::required('null');
+    \Demo\Reach::stat(\Demo\JsonNulls::class, 'required', 'null');
 } catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }

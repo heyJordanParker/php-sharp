@@ -4,6 +4,7 @@ PHP# attributeData<T>() reads each attribute as written, its class and the call 
 <?php
 require __DIR__ . '/harness/Attributes.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use WrittenAttributes\Reader;
 
@@ -12,7 +13,7 @@ foreach (['publish', 'review'] as $name) {
     foreach (Reader::written($name) as $data) {
         var_dump($data->type, $data->arguments);
     }
-    var_dump(Reader::rebuilt($name) == Reader::built($name));
+    var_dump(\WrittenAttributes\Reach::stat(\WrittenAttributes\Reader::class, 'rebuilt', $name) == \WrittenAttributes\Reach::stat(\WrittenAttributes\Reader::class, 'built', $name));
 }
 echo "shout read as written: ", count(Reader::written('shout')), "\n";
 echo "a pure method counts publish's: ", Reader::counted(), "\n";

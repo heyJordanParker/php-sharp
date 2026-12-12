@@ -3,6 +3,7 @@ PHP# calls any expression that gives a function and a static field holding one, 
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 /** Each parameter of `$callback` as a container that resolves callbacks by reflection reads it. */
 function described(Closure $callback): string
@@ -26,8 +27,8 @@ function function_values(): array
             $values->forCounterChangedByALambda(),
             ...$values->methodValues('coffee'),
             $values->nestedCounterPasses(),
-            ...$values->crossings(),
-            ...array_map(described(...), $values->described()),
+            ...\Demo\Reach::call($values, 'crossings'),
+            ...array_map(described(...), \Demo\Reach::call($values, 'described')),
             $values->storedRate(),
         ];
     }

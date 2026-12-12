@@ -3,14 +3,15 @@ A PHP# class calls Sharp.Encoding.Json: parse<JsonValue> gives objects as maps a
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\JsonCalls;
 
-var_dump(JsonCalls::parsed('{"a":1,"b":[true,null],"c":"x"}'));
-var_dump(JsonCalls::parsed('null'), JsonCalls::parsed('2.5'));
+var_dump(\Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '{"a":1,"b":[true,null],"c":"x"}'));
+var_dump(\Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', 'null'), \Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '2.5'));
 
 try {
-    JsonCalls::parsed('{');
+    \Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '{');
 } catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
@@ -44,9 +45,9 @@ foreach ([NAN, INF, -INF, [1.5, NAN, INF, -INF], ['nan' => NAN, 'up' => INF, 'do
 
 // JsonValue reads a nested document as json_decode reads it, and refuses a part JSON can't hold by its path.
 $nested = '{"a":{"b":[1,{"c":null,"d":[true,"x"]}]},"e":-2.5,"f":[]}';
-var_dump(JsonCalls::parsed($nested) === json_decode($nested, true));
+var_dump(\Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', $nested) === json_decode($nested, true));
 try {
-    JsonCalls::parsed('[1e999]');
+    \Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '[1e999]');
 } catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }

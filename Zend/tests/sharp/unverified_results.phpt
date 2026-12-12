@@ -6,6 +6,7 @@ A result PHP# did not check, from a function value, a PHP# interface a plain PHP
 namespace Plain;
 
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Crossed\Unverified;
 
@@ -21,7 +22,7 @@ $calls = [
     'Function<Any()> giving null' => fn () => Unverified::anything(fn () => null),
     'Function<Any()> giving 1' => fn () => Unverified::anything(fn () => 1),
     'Function<Object()> giving 5' => fn () => Unverified::object(fn () => 5),
-    'Source.read() giving null' => fn () => Unverified::read(new NullSource()),
+    'Source.read() giving null' => fn () => \Crossed\Reach::stat(\Crossed\Unverified::class, 'read', new NullSource()),
     'map' => fn () => Unverified::mapped(fn (int $n) => $n * 2),
     'sumOf' => fn () => Unverified::summed(fn (int $n) => $n * 2),
     'groupBy giving text' => fn () => Unverified::grouped(fn (int $n) => 'key'),

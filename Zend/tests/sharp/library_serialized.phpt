@@ -3,13 +3,14 @@ A PHP# class calls Sharp.Encoding.Serialized, which allows no classes by default
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\SerializedCalls;
 
 var_dump(SerializedCalls::encode(['a' => 1]), SerializedCalls::encode(null));
 var_dump(SerializedCalls::decode('a:1:{s:1:"a";i:1;}'), SerializedCalls::decode('b:0;'));
 var_dump(get_class(SerializedCalls::decode('O:8:"stdClass":0:{}')));
-var_dump(get_class(SerializedCalls::decodeAllowing('O:8:"stdClass":0:{}', ['stdClass'])));
+var_dump(get_class(\Demo\Reach::stat(\Demo\SerializedCalls::class, 'decodeAllowing', 'O:8:"stdClass":0:{}', ['stdClass'])));
 var_dump(SerializedCalls::literal([1, 'a' => true]));
 var_dump(SerializedCalls::mapLiteral() === var_export(['tea' => 2, 'rows' => [['id' => 'a']]], true));
 var_dump(SerializedCalls::decode('nope'));

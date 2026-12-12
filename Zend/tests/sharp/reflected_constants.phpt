@@ -4,10 +4,11 @@ A class value reads its class's constants, its own first and then those it inher
 <?php
 require __DIR__ . '/harness/Attributes.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Limits::class));
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Sized::class));
-var_dump(ReflectedConstants\Reads::values('large'));
+var_dump(\ReflectedConstants\Reach::stat(\ReflectedConstants\Reads::class, 'values', 'large'));
 var_dump(ReflectedConstants\Reads::refused());
 ?>
 --EXPECT--

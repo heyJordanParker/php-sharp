@@ -3,6 +3,7 @@ Method.createDelegate makes a value of a function type that calls the method, an
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Delegates\FakeDatabase;
 use App\Delegates\FakeMailer;
@@ -43,21 +44,21 @@ attempt('rows with no receiver', fn () => Walk::rows()());
 
 attempt('wrong parameter', fn () => Walk::wrongParameter());
 attempt('wrong result', fn () => Walk::wrongResult());
-attempt('effect not allowed', fn () => Walk::effectNotAllowed());
-attempt('no receiver', fn () => Walk::noReceiver());
-attempt('other receiver', fn () => Walk::otherReceiver());
-attempt('too few', fn () => Walk::tooFew());
+attempt('effect not allowed', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'effectNotAllowed'));
+attempt('no receiver', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'noReceiver'));
+attempt('other receiver', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'otherReceiver'));
+attempt('too few', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'tooFew'));
 attempt('no function', fn () => Walk::noFunction());
-attempt('plain PHP', fn () => Walk::plainPhp());
+attempt('plain PHP', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'plainPhp'));
 attempt('rows of any object', fn () => Walk::rowsOfAnyObject()($order));
 attempt('rows of any object on another class', fn () => Walk::rowsOfAnyObject()(new stdClass()));
 attempt('itself', fn () => Walk::itself()($order) === $order);
-attempt('a function result', fn () => Walk::functionResult());
+attempt('a function result', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'functionResult'));
 attempt('the function a function result gives', fn () => $order->counter()());
 attempt('a closure of a function result is its result', fn () => Walk::isCounter($order->counter(...)));
 attempt('the function a function result gives is its type', fn () => Walk::isCounter($order->counter()));
 attempt('declared pure', fn () => Walk::declaredPure()(new RuntimeException('boom')));
-attempt('declared effect', fn () => Walk::declaredEffect());
+attempt('declared effect', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'declaredEffect'));
 attempt('declared effect allowed', fn () => Walk::declaredEffectAllowed()(new Sharp\Psr\Container(), 'mailer'));
 ?>
 --EXPECT--

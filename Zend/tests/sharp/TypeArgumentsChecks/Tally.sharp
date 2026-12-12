@@ -20,7 +20,7 @@ public class Tally
     public static float first(List<float> amounts) => amounts[0];
 
     public static int largest(Collection<int, List<int>> sizes) =>
-        (sizes.first("status") ?? throw new RuntimeException("no sizes")).max();
+        (sizes.first() ?? throw new RuntimeException("no sizes")).max();
 
     public static string kind<TValue>(TValue? value) => match (value) {
             List<int> numbers => "ints",

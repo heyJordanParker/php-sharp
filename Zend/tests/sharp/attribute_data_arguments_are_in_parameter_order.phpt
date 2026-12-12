@@ -4,12 +4,13 @@ PHP# attributeData<T>() reads [Route("/offers", method: "GET")] on Route(string 
 <?php
 require __DIR__ . '/harness/Attributes.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use WrittenAttributes\Reader;
 
 [$data] = Reader::written('offers');
 var_dump($data->type, $data->arguments);
-var_dump(Reader::rebuilt('offers') == Reader::built('offers'));
+var_dump(\WrittenAttributes\Reach::stat(\WrittenAttributes\Reader::class, 'rebuilt', 'offers') == \WrittenAttributes\Reach::stat(\WrittenAttributes\Reader::class, 'built', 'offers'));
 ?>
 --EXPECT--
 string(23) "WrittenAttributes\Route"

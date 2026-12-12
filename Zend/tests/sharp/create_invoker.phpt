@@ -3,6 +3,7 @@ Method.createInvoker makes a value of a function type that calls the method with
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Invokers\Billing;
 use App\Invokers\Dispatch;
@@ -35,14 +36,14 @@ attempt('create with a plan', fn () => $dispatch->create(['Acme', Plan::Pro]));
 attempt('pause with a wrong value', fn () => $dispatch->pause($billing, ['Gold', $user]));
 attempt('pause with a missing value', fn () => $dispatch->pause($billing, [$subscription]));
 attempt('create with a value too many', fn () => $dispatch->create(['Acme', Plan::Pro, 3]));
-attempt('notify under Database', fn () => $dispatch->notifier());
-attempt('stamp with a value', fn () => $dispatch->stamped([new Stamp()]));
-attempt('stamp with its default', fn () => $dispatch->stamped([]));
-attempt('a type that passes no list', fn () => $dispatch->spread());
-attempt('write note', fn () => $dispatch->write($billing, ['paid']));
-attempt('read note', fn () => $dispatch->read($billing, []));
-attempt('write note with no value', fn () => $dispatch->write($billing, []));
-attempt('read note with a value', fn () => $dispatch->read($billing, ['x']));
+attempt('notify under Database', fn () => \App\Invokers\Reach::call($dispatch, 'notifier'));
+attempt('stamp with a value', fn () => \App\Invokers\Reach::call($dispatch, 'stamped', [new Stamp()]));
+attempt('stamp with its default', fn () => \App\Invokers\Reach::call($dispatch, 'stamped', []));
+attempt('a type that passes no list', fn () => \App\Invokers\Reach::call($dispatch, 'spread'));
+attempt('write note', fn () => \App\Invokers\Reach::call($dispatch, 'write', $billing, ['paid']));
+attempt('read note', fn () => \App\Invokers\Reach::call($dispatch, 'read', $billing, []));
+attempt('write note with no value', fn () => \App\Invokers\Reach::call($dispatch, 'write', $billing, []));
+attempt('read note with a value', fn () => \App\Invokers\Reach::call($dispatch, 'read', $billing, ['x']));
 ?>
 --EXPECT--
 pause: 'Gold paused by Ann in 3 rows'

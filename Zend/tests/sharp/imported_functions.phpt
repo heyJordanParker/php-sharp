@@ -3,6 +3,7 @@ An [Import] method runs the PHP function it names: each Map argument passes as a
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Imports\Report;
 use Imports\Words;
@@ -12,7 +13,7 @@ var_dump(Report::unique());
 var_dump(Report::position('y'), Report::position('w'));
 var_dump(Report::keys());
 var_dump(Report::heldMaps());
-var_dump(array_map(serialize(...), Report::passedMaps()));
+var_dump(array_map(serialize(...), \Imports\Reach::stat(\Imports\Report::class, 'passedMaps')));
 $path = sys_get_temp_dir() . '/sharp-imported-read-' . getmypid() . '.txt';
 file_put_contents($path, 'imported');
 var_dump(Words::read($path), Words::read("$path.missing"));

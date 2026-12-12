@@ -3,6 +3,7 @@ The engine holds an internal member, an internal class's `new` and each public m
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/harness/Dispatch.inc';
 
 use Demo\InternalReach\Below\Audit;
@@ -43,12 +44,12 @@ attempt('callable array', fn () => [$ledger, 'total']());
 attempt('call_user_func string', fn () => call_user_func('Demo\InternalReach\Ledger::doubled', 2));
 attempt('call_user_func array', fn () => call_user_func([$ledger, 'total']));
 attempt('Closure::fromCallable', fn () => Closure::fromCallable([$ledger, 'total']));
-attempt('PHP# by name', fn () => Caller::byName());
-attempt('PHP# by array', fn () => Caller::byArray($ledger));
+attempt('PHP# by name', fn () => \Demo\Reaching\Reach::stat(\Demo\Reaching\Caller::class, 'byName'));
+attempt('PHP# by array', fn () => \Demo\Reaching\Reach::stat(\Demo\Reaching\Caller::class, 'byArray', $ledger));
 attempt('plain PHP of its namespace by name', fn () => Dispatch::call('Demo\InternalReach\Ledger::doubled', 2));
 attempt('plain PHP of its namespace by array', fn () => Dispatch::call([$ledger, 'total']));
-attempt('plain PHP of its namespace reads', fn () => Dispatch::read($ledger, 'balance'));
-attempt('plain PHP of its namespace writes through an internal set', fn () => Dispatch::write($ledger, 'views', 2));
+attempt('plain PHP of its namespace reads', fn () => \App\Invokers\Reach::stat(\App\Invokers\Dispatch::class, 'read', $ledger, 'balance'));
+attempt('plain PHP of its namespace writes through an internal set', fn () => \App\Invokers\Reach::stat(\App\Invokers\Dispatch::class, 'write', $ledger, 'views', 2));
 attempt('its namespace', fn () => Inside::uses());
 attempt('below it', fn () => Audit::uses());
 attempt('a test folder', fn () => Probe::uses());

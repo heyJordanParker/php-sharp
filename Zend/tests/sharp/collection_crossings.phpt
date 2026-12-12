@@ -4,6 +4,7 @@ A Map or a Set reaches plain PHP as a PHP array at every crossing, and as the ob
 <?php
 require __DIR__ . '/harness/Probe.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\Crossings;
 use Demo\Envelope;
@@ -280,7 +281,7 @@ for ($round = 0; $round < 100; $round++) {
     $attributes = new Fluent();
     Crossings::attributed($attributes, new Map(['tea', 3]));
     echo 'a Map written through __set: ', received($attributes->get('meta')), "\n";
-    echo 'a Map in an object initializer: ', received(Crossings::initialized(new Map(['tea', 3]))->get('payload')), "\n";
+    echo 'a Map in an object initializer: ', received(\Demo\Reach::stat(\Demo\Crossings::class, 'initialized', new Map(['tea', 3]))->get('payload')), "\n";
 
     // A property a plain PHP parent declares, and an initializer of a class a type names.
     $job = new Demo\SendOptin();

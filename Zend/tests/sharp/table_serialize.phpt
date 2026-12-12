@@ -4,6 +4,7 @@ A Map or a Set serializes and reads back as itself, alone or inside a List, a st
 <?php
 require __DIR__ . '/harness/Probe.inc';
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 use Queued\Payloads;
 
 /**
@@ -127,9 +128,9 @@ function rows(): array
         'a generic class field' => fn () => shown(tampered(Payloads::box(), 'i:1;i:1;}', 'i:1;s:1:"x";}')),
         'Sharp.Encoding.Serialized, which allows no class by default' => function () {
             $counts = new Sharp\Map(['tea', 2, 'jam', 5]);
-            return shown(Payloads::throughSerialized($counts)) . ' ' . Payloads::serializedKinds($counts, []);
+            return shown(\Queued\Reach::stat(\Queued\Payloads::class, 'throughSerialized', $counts)) . ' ' . Payloads::serializedKinds($counts, []);
         },
-        'Serialized allowing a class by its PHP# name' => fn () => shown(Payloads::throughSerializedAllowing(Payloads::crate(), ['Queued.Crate']))
+        'Serialized allowing a class by its PHP# name' => fn () => shown(\Queued\Reach::stat(\Queued\Payloads::class, 'throughSerializedAllowing', Payloads::crate(), ['Queued.Crate']))
             . ' ' . Payloads::serializedKinds(Payloads::crate(), ['Queued.Crate']),
         'allowed_classes => false, which still checks each key\'s class' => fn () => shown(unserialize(serialize([new Sharp\Set(['vip', 'new']), Payloads::byParcel()]), ['allowed_classes' => false])),
         '__unserialize on a Map that holds entries' => function () {

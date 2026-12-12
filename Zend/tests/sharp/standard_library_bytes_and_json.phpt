@@ -3,6 +3,7 @@ A string gives its UTF-8 bytes, which read back as text with U+FFFD for each byt
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Payloads\Report;
 use Payloads\SortColumn;
@@ -20,7 +21,7 @@ foreach (Report::encodings() as $encoded) {
     echo $encoded, "\n";
 }
 var_dump(Report::comparisons());
-var_dump(Report::value('{"a":[1,2]}'));
+var_dump(\Payloads\Reach::stat(\Payloads\Report::class, 'value', '{"a":[1,2]}'));
 echo Report::column(SortColumn::CreatedAt), "\n";
 try {
     Report::column(SortColumn::from('name; drop table orders'));

@@ -3,6 +3,7 @@ A plain PHP closure answers `is Function<…>` by its declared PHP signature, sp
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use App\PlainClosures\Holder;
 use App\PlainClosures\Item;
@@ -16,7 +17,7 @@ echo 'Item: ', Holder::testAny(static fn (): Item => new Item()), "\n";
 echo 'no result type: ', Holder::testAny(static fn () => new Item()), "\n";
 echo 'no result type as Any?: ', Holder::testAnyResult(static fn () => new Item()), "\n";
 echo 'string: ', Holder::testAny(static fn (): string => 'item'), "\n";
-echo 'PHP# lambda: ', Holder::testAny(Holder::lambda()), "\n";
+echo 'PHP# lambda: ', Holder::testAny(\App\PlainClosures\Reach::stat(\App\PlainClosures\Holder::class, 'lambda')), "\n";
 echo 'no parameter type: ', Holder::testTakesInt(static fn ($id): ?Item => new Item()), "\n";
 echo 'int|string parameter: ', Holder::testTakesInt(static fn (int|string $id): ?Item => new Item()), "\n";
 echo 'string parameter: ', Holder::testTakesInt(static fn (string $id): ?Item => new Item()), "\n";
