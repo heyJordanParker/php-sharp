@@ -961,9 +961,14 @@ def require_experiments_searched(issue: str, entry: str) -> None:
 
 def require_tested_paths(issue: str, text: str) -> None:
     """Refuses a brief whose `sharp/bin/test` criterion names a path that holds no test on origin/master: on 12-04 the
-    briefs of #1751 and #1744 named Zend/tests/sharp/HttpServer, which holds no .phpt, and both builders stopped on it."""
+    briefs of #1751 and #1744 named Zend/tests/sharp/HttpServer, which holds no .phpt, and both builders stopped on it.
+    A test file the brief's files list as `(new)` is the change's own, so on 12-12 #2362's brief, whose criteria run the
+    two tests it adds, was refused."""
+    added = set(re.findall(r"`([\w.\-]+(?:/[\w.\-]+)+\.(?:phpt|rs))`[^\n]*\(new\)", text))
     for command in re.findall(r"`(sharp/bin/test [^`]*)`", text):
         for path in re.findall(r"(?:^|\s)((?:Zend|ext|sapi|sharp|tests)/[^\s`]+)", command[len("sharp/bin/test"):]):
+            if path in added:
+                continue
             listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "origin/master", "--", path],
                                     capture_output=True, text=True, timeout=30).stdout.split()
             if not any(name.endswith((".phpt", ".rs")) for name in listed):
