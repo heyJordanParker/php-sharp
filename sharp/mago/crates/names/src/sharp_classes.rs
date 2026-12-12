@@ -137,7 +137,7 @@ pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 21] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 22] = [
     "ArithmeticError",
     "Attribute",
     "DateTimeImmutable",
@@ -158,6 +158,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 21] = [
     "SplFileObject",
     "Throwable",
     "UnderflowException",
+    "UnexpectedValueException",
     "ValueError",
 ];
 
