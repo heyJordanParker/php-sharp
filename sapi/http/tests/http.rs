@@ -1468,6 +1468,25 @@ fn a_path_no_route_matches_answers_404() {
 }
 
 #[test]
+fn a_link_built_from_a_route_path_reaches_that_route() {
+    let server = signing_in();
+    let cookie = signed_in(&server, "/signin");
+
+    let link = server.get("/go/7", &[]);
+    let reached = server.get(link.header("location").unwrap_or("/"), &[("Cookie", cookie.as_str())]);
+
+    assert_eq!((link.status, link.header("location")), (302, Some("/orders/7")));
+    assert_eq!((reached.status, reached.body.as_str()), (200, r#"{"id":7,"name":"widget"}"#));
+}
+
+#[test]
+fn a_route_path_fills_its_segments_and_puts_other_fields_in_the_query() {
+    let reply = signing_in().get("/link", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "/users/a%20b%40c?age=7"));
+}
+
+#[test]
 fn a_path_matched_under_another_method_answers_405() {
     let reply = routed().post("/health", "text/plain", b"");
 

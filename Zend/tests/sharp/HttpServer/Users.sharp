@@ -11,10 +11,10 @@ public class Users
     public void main(HttpContext context)
     {
         new Routes(context)
-            .get("/users/{email}", this.create)
-            .get("/users", this.create)
-            .get("/page", this.page)
-            .post("/users", this.create);
+            .get(Paths.user, this.create)
+            .get(Paths.users, this.create)
+            .get(Paths.page, this.page)
+            .post(Paths.users, this.create);
     }
 
     public HttpResponse page(HttpContext context, HealthRoute route) =>
