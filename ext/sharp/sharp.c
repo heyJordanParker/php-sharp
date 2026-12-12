@@ -946,7 +946,10 @@ static zend_string *sharp_read_compiled_at(const char *source, size_t length, si
 	if (!folder) {
 		return NULL;
 	}
-	relative = zend_strpprintf(0, "%.*sc", (int) (length - root_length - 1), source + root_length + 1);
+	/* A view's compiled file is `.sharpc` too: the source's `.sharphtml` ends in html, and the file's name does not. */
+	relative = zend_strpprintf(0, "%.*sc",
+		(int) (length - root_length - 1 - (sharp_name_ends_with(source, length, SHARP_MARKUP_EXTENSION,
+			sizeof(SHARP_MARKUP_EXTENSION) - 1) ? sizeof("html") - 1 : 0)), source + root_length + 1);
 	bytes = sharp_compiled_read(folder, ZSTR_VAL(relative), ZSTR_LEN(relative));
 	zend_string_release(relative);
 	zend_string_release(folder);
