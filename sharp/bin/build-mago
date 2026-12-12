@@ -1460,10 +1460,10 @@ esac
 # names each file and folder of a crate's compile, and of a build script's run, with that unit's metadata hash, and each
 # messages file names the files of every unit its build used, built or fresh. So an entry of deps, build, examples or
 # .fingerprint whose hash no messages file names goes, and the next build finds every unit it uses, and rebuilds
-# nothing it wouldn't have. In a profile folder the build just run names, only its own messages file keeps a unit, as
-# cargo-sweep's --file keeps the files the last build touched: another mode's older build of the same profile, whose
-# workspace crates carry the hashes of sources since edited, held 1.62 GiB of the speed tree's 6.66 GiB debug deps
-# (#2411). A profile folder the build names no unit of keeps every unit any messages file names. A build folder also keeps only what a next build reads, as cargo-sweep's --time removes
+# nothing it wouldn't have. A unit a newer build names again, as the same package, target and profile under another
+# hash, is the older build of it, and goes as cargo replaces it: the other mode's older build of a workspace crate
+# whose source changed held 1.62 GiB of the speed tree's 6.66 GiB debug deps (#2411). A unit no newer build names again
+# stays, as the units of the tests build stay under a bin build, which names 381 of the workspace build's 542. A build folder also keeps only what a next build reads, as cargo-sweep's --time removes
 # what no build used in its number of days (#1206): a messages file no build wrote for a day goes, with the units only it
 # named, a profile folder no messages file names goes whole, as a tool's llvm-cov-target, and in each profile a build
 # names, each incremental session folder rustc wrote nothing into for a day goes, since rustc deletes an old session only
@@ -1513,6 +1513,60 @@ units_named() {
   done < <(sed -nE 's/.*"executable":"([^"]+)".*/\1/p' <<< "$text")
   LC_ALL=C sort -u <<< "$hashes" | sed '/^$/d'
 }
+# Each unit the cargo messages in $1 name, as its package, target and profile folder, a tab and the unit's hash, one line
+# for each file or folder of it, and for each bin, the hash of the file in deps its copy matches byte for byte.
+unit_lines() {
+  local id path kind folder file
+  while IFS=$'\t' read -r id path kind; do
+    if [[ $kind != copy ]]; then
+      printf '%s\t%s\n' "$id" "$path"
+      continue
+    fi
+    folder=$(dirname "$path")
+    if [[ $(basename "$folder") != examples ]]; then
+      folder="$folder/deps"
+    fi
+    for file in "$folder/$(basename "$path")"-*; do
+      if [[ $file =~ -([0-9a-f]{16})$ ]] && cmp -s "$file" "$path"; then
+        printf '%s\t%s\n' "$id" "${BASH_REMATCH[1]}"
+      fi
+    done
+  done < <(awk '
+    function hashed(piece,   n, seg, k, s) {
+      n = split(piece, seg, "/")
+      k = n
+      if (seg[k] == "out") k--
+      if (k < 3 || !match(seg[k], /-[0-9a-f]+(\.[^\/]*)?$/)) return ""
+      s = substr(seg[k], RSTART + 1)
+      sub(/\..*$/, "", s)
+      if (length(s) != 16 || (seg[k - 1] != "deps" && seg[k - 1] != "build" && seg[k - 1] != "examples")) return ""
+      profile = seg[k - 2]
+      return s
+    }
+    /"reason":"compiler-artifact"/ || /"reason":"build-script-executed"/ {
+      package = ""; name = ""; kinds = ""
+      if (match($0, /"package_id":"[^"]+"/)) package = substr($0, RSTART + 14, RLENGTH - 15)
+      if (match($0, /"target":\{[^}]*\}/)) {
+        target = substr($0, RSTART, RLENGTH)
+        if (match(target, /"name":"[^"]+"/)) name = substr(target, RSTART + 8, RLENGTH - 9)
+        if (match(target, /"kind":\[[^\]]*\]/)) kinds = substr(target, RSTART + 7, RLENGTH - 7)
+      }
+      id = package "|" name "|" kinds "|" ($0 ~ /"test":true/) "|" ($0 ~ /"reason":"build-script-executed"/)
+      n = split($0, parts, "\"")
+      for (i = 1; i <= n; i++) {
+        hash = hashed(parts[i])
+        if (hash != "") print id "|" profile "\t" hash "\thash"
+      }
+      if (match($0, /"executable":"[^"]+"/)) {
+        copy = substr($0, RSTART + 14, RLENGTH - 15)
+        if (hashed(copy) == "") {
+          n = split(copy, seg, "/")
+          profile = seg[n - 1] == "examples" ? seg[n - 2] : seg[n - 1]
+          print id "|" profile "\t" copy "\tcopy"
+        }
+      }
+    }' <<< "$1")
+}
 profiles_named() {
   { grep -oE "\"$target/[^/\"]+/(deps|build|examples)/" <<< "$1" || true; } \
     | sed -E "s|^\"($target/[^/\"]+)/.*|\\1|" | LC_ALL=C sort -u
@@ -1524,9 +1578,12 @@ if [[ -z $used ]]; then
   exit 1
 fi
 mapfile -t profiles < <(profiles_named "$named")
-run_named=$(cat "$messages")
-used_run=$(units_named "$run_named")
-mapfile -t profiles_run < <(profiles_named "$run_named")
+# A unit a newer build names again, as the same package, target and profile under another hash, is the older build of
+# it, as cargo's fingerprint replaces a unit's older build. So the hashes this build's messages name for each such unit
+# replace the hashes any other messages file names for it.
+superseded=$(awk -F'\t' 'FNR == NR { ids[$1] = 1; seen[$1 FS $2] = 1; next } ids[$1] && !seen[$1 FS $2] { print $2 }' \
+  <(unit_lines "$(cat "$messages")") <(unit_lines "$named") | LC_ALL=C sort -u)
+keep=$(LC_ALL=C comm -23 <(printf '%s\n' "$used") <(printf '%s\n' "$superseded"))
 for lock in "$target"/*/.cargo-lock; do
   profile=$(dirname "$lock")
   status=0
@@ -1548,10 +1605,6 @@ for lock in "$target"/*/.cargo-lock; do
   if [[ " ${profiles[*]} " != *" $profile "* ]]; then
     stale=$profile
   else
-    keep=$used
-    if [[ " ${profiles_run[*]} " == *" $profile "* ]]; then
-      keep=$used_run
-    fi
     stale=$(printf '%s\n' "$profile"/{deps,build,examples,.fingerprint}/* \
       | sed -nE "s|^(.*-([0-9a-f]{16})([.][^/]*)?)\$|\\2$tab\\1|p" | LC_ALL=C sort -t "$tab" -k 1,1 \
       | LC_ALL=C join -t "$tab" -v 1 - <(printf '%s\n' "$keep") | cut -f 2-)

@@ -812,7 +812,7 @@ case $1 in
   test)
     [[ -n ${FAKE_ARTIFACT:-} ]] || exit 0
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
-    printf '{"reason":"compiler-artifact","filenames":["%s/debug/deps/libwork-%s.rlib"]}\n' "$2" "$FAKE_ARTIFACT"
+    printf '{"reason":"compiler-artifact","package_id":"path+file:///work#work@0.0.0","target":{"kind":["lib"],"name":"work"},"profile":{"test":false},"filenames":["%s/debug/deps/libwork-%s.rlib"]}\n' "$2" "$FAKE_ARTIFACT"
     mkdir -p "$2/debug"
     printf '#!/bin/sh\nexit 0\n' > "$2/debug/mago"
     chmod +x "$2/debug/mago"
@@ -883,25 +883,29 @@ build_mago_keeps_one_crates_package() {
     return 1
   fi
 }
-# A build leaves in the profile folder it built only the units its own build named, as cargo-sweep's --file keeps the files
-# the last build touched. A copy of the build scripts runs the tests mode in a debug folder that holds the unit it builds,
-# a unit only an earlier bin build named, and a unit no build named.
+# A build deletes the older build of each unit it names again under another hash, as cargo replaces a unit's older
+# build, and keeps a unit only an earlier build of another mode names. A copy of the build scripts runs the tests mode
+# in a debug folder that holds the unit it builds, an older hash of that unit an earlier bin build named, another unit
+# only that bin build named, and a unit no build named.
 build_mago_prunes_units_the_build_did_not_name() {
-  local fake="$TMPDIR/build-mago-prunes" platform mago deps unit kept
+  local fake="$TMPDIR/build-mago-prunes" platform mago deps unit kept package='"package_id":"path+file:///work#work@0.0.0"'
   build_mago_fixture "$fake"
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   mago="$fake/sharp/build/$platform/mago"
   deps="$mago/debug/deps"
   mkdir -p "$deps" "$mago/debug/.fingerprint"
-  for unit in aaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb cccccccccccccccc; do
+  for unit in aaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb cccccccccccccccc dddddddddddddddd; do
     echo unit > "$deps/libwork-$unit.rlib"
   done
-  printf '{"reason":"compiler-artifact","filenames":["%s/debug/deps/libwork-bbbbbbbbbbbbbbbb.rlib"]}\n' "$mago" > "$mago/bin.json"
+  {
+    printf '{"reason":"compiler-artifact",%s,"target":{"kind":["lib"],"name":"work"},"profile":{"test":false},"filenames":["%s/debug/deps/libwork-bbbbbbbbbbbbbbbb.rlib"]}\n' "$package" "$mago"
+    printf '{"reason":"compiler-artifact",%s,"target":{"kind":["lib"],"name":"other"},"profile":{"test":false},"filenames":["%s/debug/deps/libwork-dddddddddddddddd.rlib"]}\n' "$package" "$mago"
+  } > "$mago/bin.json"
   env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine" FAKE_ARTIFACT=aaaaaaaaaaaaaaaa \
     GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago" > "$fake/run.log" 2>&1 || true
   kept="$(cd "$deps" && echo libwork-*)"
-  if [[ $kept != libwork-aaaaaaaaaaaaaaaa.rlib ]]; then
-    echo "build_mago_prunes_units_the_build_did_not_name: sharp/bin/build-mago left '$kept' in debug/deps, where only the unit its build named, libwork-aaaaaaaaaaaaaaaa.rlib, belongs, and printed:" >&2
+  if [[ $kept != 'libwork-aaaaaaaaaaaaaaaa.rlib libwork-dddddddddddddddd.rlib' ]]; then
+    echo "build_mago_prunes_units_the_build_did_not_name: sharp/bin/build-mago left '$kept' in debug/deps, where the unit its build named and the other mode's other unit, libwork-aaaaaaaaaaaaaaaa.rlib and libwork-dddddddddddddddd.rlib, belong, and printed:" >&2
     cat "$fake/run.log" >&2
     return 1
   fi
