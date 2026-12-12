@@ -1406,6 +1406,48 @@ fn a_capitalized_header_name_reads_lowercase_on_http1() {
     assert_eq!(reply.body, "fr");
 }
 
+/// A front controller that answers whether its request holds the `RequestCookies` it parses on the first read, with
+/// `/twice` reading `cookies` twice first, and whether the two reads gave the same object. `print_r` shows an object's
+/// properties, so a request that holds no `RequestCookies` has parsed none.
+const READS_COOKIES: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Index
+{
+    public void main(HttpContext context)
+    {
+        const request = context.request;
+        List<string> parts = [];
+        if (request.url.endsWith("/twice")) {
+            parts.add(request.cookies["a"] ?? "-");
+            parts.add(request.cookies["a"] ?? "-");
+            parts.add(request.cookies === request.cookies ? "same" : "different");
+        }
+        parts.add(Dump.of(request).contains("RequestCookies") ? "parsed" : "unparsed");
+        context.response.write(parts.join(" "));
+    }
+}
+"#;
+
+const DUMP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Dump\n{\n    \
+                    [Import(\"print_r\")]\n    private static string text(Any value, bool asString);\n\n    \
+                    internal static string of(Any value) => Dump.text(value, true);\n}\n";
+
+/// Spec section 27: `request.cookies` parses the `Cookie` header the first time the handler reads it and keeps the
+/// result for the rest of the request, so a request whose handler never reads it parses nothing.
+#[test]
+fn a_request_parses_its_cookie_header_when_the_handler_first_reads_cookies_and_once() {
+    let project = Project::new("reads-cookies", &[("app/Index.sharp", READS_COOKIES), ("app/Dump.sharp", DUMP)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let never = server.get("/never", &[("Cookie", "a=1")]);
+    let twice = server.get("/twice", &[("Cookie", "a=1")]);
+
+    assert_eq!((never.status, never.body.as_str()), (200, "unparsed"));
+    assert_eq!((twice.status, twice.body.as_str()), (200, "1 1 same parsed"));
+}
+
 #[test]
 fn a_response_that_sets_two_cookies_sends_both() {
     let server = Server::start();

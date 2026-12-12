@@ -1483,6 +1483,33 @@ function size(\Sharp\Map|\Sharp\Set $table): int {}
 function containsKey(\Sharp\Map|\Sharp\Set $table, mixed $key): bool {}
 
 /**
+ * The table of the headers of an `HttpRequest`: a PHP array keyed by each header's name in lowercase, holding its value,
+ * in the order the map holds them. A line break in a name or a value, and two names that differ only in case, are a
+ * `ValueError`.
+ *
+ * @param \Sharp\Map<string, string> $values
+ *
+ * @return array<string, string>
+ */
+function headers(\Sharp\Map $values): array {}
+
+/**
+ * The value of the header `$name`, written in any case, of a table `headers` built, or null when it holds none.
+ *
+ * @param mixed $table a table `headers` built
+ */
+function header(mixed $table, string $name): ?string {}
+
+/**
+ * Each header of a table `headers` built, as its name, lowercase, and its value, in the table's order.
+ *
+ * @param mixed $table a table `headers` built
+ *
+ * @return list<array{string, string}>
+ */
+function headerEntries(mixed $table): array {}
+
+/**
  * Removes the entry of `$key`, if the table has one.
  *
  * @template C of iterable

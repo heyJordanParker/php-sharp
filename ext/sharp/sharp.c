@@ -3544,6 +3544,122 @@ ZEND_FUNCTION(Sharp_Internal_containsKey)
 	RETURN_BOOL(held);
 }
 
+/* Whether `text` holds a carriage return or a line feed, which would start a header of its own. */
+static bool sharp_has_line_break(const zend_string *text)
+{
+	return memchr(ZSTR_VAL(text), '\r', ZSTR_LEN(text)) != NULL || memchr(ZSTR_VAL(text), '\n', ZSTR_LEN(text)) != NULL;
+}
+
+/* The headers of an HttpRequest as the engine holds them, one table: a PHP array keyed by the header's name in
+ * lowercase, in ASCII, as an HTTP field name is a token, each holding its value, in the order the Map holds them. A
+ * line break in a name or a value would start a header of its own, and two names that differ only in case are one
+ * header, so each is a ValueError. The table is what the server's parse builds, and what `header` and `headerEntries`
+ * read. */
+ZEND_FUNCTION(Sharp_Internal_headers)
+{
+	zval *values;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_ZVAL(values)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_table *entries = sharp_table_argument(values, 1);
+	if (!entries) {
+		RETURN_THROWS();
+	}
+
+	HashTable *table = zend_new_array(entries->size);
+	SHARP_TABLE_FOREACH(entries, bucket) {
+		zend_string *name = zval_get_string(&bucket->key);
+		zend_string *value = zval_get_string(&bucket->value);
+		zend_string *lowered = NULL;
+		if (sharp_has_line_break(name)) {
+			zend_value_error("HttpRequest: a header name holds a line break");
+		} else if (sharp_has_line_break(value)) {
+			zend_value_error("HttpRequest: the value of the header \"%s\" holds a line break", ZSTR_VAL(name));
+		} else {
+			lowered = zend_string_tolower(name);
+			zval held;
+			ZVAL_STR_COPY(&held, value);
+			if (UNEXPECTED(!zend_hash_add(table, lowered, &held))) {
+				zval_ptr_dtor(&held);
+				zend_string *first = name;
+				SHARP_TABLE_FOREACH(entries, earlier) {
+					zend_string *candidate = zval_get_string(&earlier->key);
+					zend_string *candidate_lowered = zend_string_tolower(candidate);
+					bool same = zend_string_equals(candidate_lowered, lowered);
+					zend_string_release(candidate_lowered);
+					if (same) {
+						first = candidate;
+						break;
+					}
+					zend_string_release(candidate);
+				} SHARP_TABLE_FOREACH_END();
+				zend_value_error("HttpRequest: the headers `%s` and `%s` differ only in case", ZSTR_VAL(first), ZSTR_VAL(name));
+				if (first != name) {
+					zend_string_release(first);
+				}
+				zend_string_release(lowered);
+				lowered = NULL;
+			}
+		}
+		if (lowered) {
+			zend_string_release(lowered);
+		}
+		zend_string_release(name);
+		zend_string_release(value);
+		if (EG(exception)) {
+			zend_array_destroy(table);
+			RETURN_THROWS();
+		}
+	} SHARP_TABLE_FOREACH_END();
+
+	RETURN_ARR(table);
+}
+
+/* An HttpHeaders' `headers[name]`: the value of the header `name`, written in any case, which only `name` is lowercased
+ * to find, or null for a header the table doesn't hold. */
+ZEND_FUNCTION(Sharp_Internal_header)
+{
+	HashTable *table;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_ARRAY_HT(table)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_string *lowered = zend_string_tolower(name);
+	zval *value = zend_hash_find(table, lowered);
+	zend_string_release(lowered);
+	if (value) {
+		RETURN_COPY(value);
+	}
+	RETURN_NULL();
+}
+
+/* An HttpHeaders' loop: each header of the table as its name, lowercase, and its value, in the table's order. */
+ZEND_FUNCTION(Sharp_Internal_headerEntries)
+{
+	HashTable *table;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_ARRAY_HT(table)
+	ZEND_PARSE_PARAMETERS_END();
+
+	array_init_size(return_value, zend_hash_num_elements(table));
+	zend_string *name;
+	zval *value;
+	ZEND_HASH_FOREACH_STR_KEY_VAL(table, name, value) {
+		zval entry;
+		array_init_size(&entry, 2);
+		add_next_index_str(&entry, zend_string_copy(name));
+		Z_TRY_ADDREF_P(value);
+		add_next_index_zval(&entry, value);
+		add_next_index_zval(return_value, &entry);
+	} ZEND_HASH_FOREACH_END();
+}
+
 /* A Map's and a Set's `remove`: removes the key equal to the value, and gives whether there was one. One without it is
  * not changed, so a shared one does not separate. */
 ZEND_FUNCTION(Sharp_Internal_removeKey)
