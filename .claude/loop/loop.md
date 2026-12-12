@@ -55,7 +55,7 @@ Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Age
 
 ## 7. Verify a return
 
-Read the diff against each criterion, from a run after the last edit. The correct way is the only way. A bug fix's test failed first. A speed change logs before and after counts in `benchmark/experiments/`, and goes back if any target gets worse. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
+Read the diff against each criterion, from a run after the last edit. The correct way is the only way. A bug fix's test failed first. A speed change is counted after it merges, as rustc-perf counts each merged commit: the release's count goes in `benchmark/experiments/`, and a rise is an issue that reverts or cuts it. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
 
 ## 8. Ship
 
