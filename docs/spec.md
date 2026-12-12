@@ -10029,7 +10029,15 @@ public class Billing
 
 A view is a `.sharphtml` file: markup, then at most one `@code { }` block of members. It compiles to a PHP# class named for the file, in its folder's namespace, that implements `Sharp.Text.Component`, whose `Html render()` builds the page. A view is a class, so another view or a `.sharp` file calls it, and every check of the language, types and visibility included, reads it.
 
-```text
+<!-- example view-order-list
+namespace App.Web;
+
+public final class Order
+{
+    public Order(internal string number { get; }) {}
+}
+-->
+```sharphtml
 @* app/Web/OrderList.sharphtml *@
 <Page title="Orders">
   @if (this.orders.isEmpty()) {
@@ -10049,14 +10057,153 @@ A view is a `.sharphtml` file: markup, then at most one `@code { }` block of mem
 }
 ```
 
+`OrderRow` and `Page` are views too:
+
+<!-- example view-order-list -->
+```sharphtml
+@* app/Web/OrderRow.sharphtml *@
+<tr><td>@this.order.number</td></tr>
+
+@code {
+    [Parameter] public Order order { get; init; }
+}
+```
+
+<!-- example view-order-list -->
+```sharphtml
+@* app/Web/Page.sharphtml *@
+<!doctype html>
+<html><head><title>@this.title</title></head>
+<body>@this.content</body></html>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public Html content { get; init; }
+}
+```
+
 - **`@expr` prints a value.** `@this.title`, `@order.number` and `@(a + b)` print a `string`, an `int`, a `float` or an `Html`. A `string` is escaped. Any other type is a compile error that names the type and says to format the value into a `string` first.
+
+<!-- example view-refused
+namespace App.Web;
+
+public final class Order
+{
+    public Order(internal string number { get; }) {}
+}
+-->
+```sharphtml
+@* app/Web/Created.sharphtml *@
+@import Sharp.Time.Date;
+<p>@this.createdAt</p>   @* compile error: A view prints `string`, `int`, `float` or `Html`, and `this.createdAt` is `Date`. *@
+
+@code {
+    [Parameter] public Date createdAt { get; init; }
+}
+```
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Total.sharphtml *@
+<p>@this.totl</p>   @* compile error: Property `Total.totl` does not exist. *@
+
+@code {
+    public int total => 1;
+}
+```
+
 - **`@if`, `@else`, `@for (const … of …)` and `@match` are PHP#'s statements,** with markup in their blocks. `@* … *@` is a comment.
 - **A capitalized tag is a component,** found through the file's imports like any class, and `@import Name.Space;` imports one. Every other tag is an HTML element.
 - **A `[Parameter]` property is a component's input.** It is written `{ get; init; }`, and it is required unless it has a default. A parameter of type `Html` named `content` receives the markup written inside the tag. A missing parameter and a value of another type are compile errors at the tag.
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/OrderRow.sharphtml *@
+<tr><td>@this.order.number</td></tr>
+
+@code {
+    [Parameter] public Order order { get; init; }
+}
+```
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Missing.sharphtml *@
+<table><OrderRow /></table>   @* compile error: Too few arguments provided for method `App.Web.OrderRow.__construct`. *@
+```
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Wrong.sharphtml *@
+<table><OrderRow order=@this.title /></table>   @* compile error: Invalid argument type for argument #1 of `App.Web.OrderRow.__construct`: expected `App.Web.Order`, but found `string`. *@
+
+@code {
+    public string title => "x";
+}
+```
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Title.sharphtml *@
+<p>x</p>
+
+@code {
+    [Parameter] public string title { get; set; }   // compile error: A `[Parameter]` property is written `{ get; init; }`, so a caller sets it once: write `public string title { get; init; }`.
+}
+```
+
 - **`Html` is a final class.** `Html.raw(string)` takes only a string literal, so no value a user wrote prints unescaped, and `Html.escape`, `Html.unescape`, `Html.decodeEntities` and `Html.stripTags` stay.
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Comment.sharphtml *@
+<p>@Html.raw(this.comment)</p>   @* compile error: `Html.raw` takes a string literal, so no text a user wrote prints unescaped. *@
+
+@code {
+    [Parameter] public string comment { get; init; }
+}
+```
+
 - **An element's attributes are typed from the HTML standard's element table.** A name the element does not have is a compile error, `data-*` and `aria-*` take a `string`, a boolean attribute takes a `bool` or no value, and `href`, `src` and `action` take a `Url`, or a literal whose scheme is not `javascript`, `data` or `vbscript`. A `string` that is not a literal is a compile error that names `Url.parse`, which gives an `Err` for those three schemes too.
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Colour.sharphtml *@
+<div colour="red">x</div>   @* compile error: `<div>` has no attribute `colour` in the HTML standard: write one it lists, or `data-colour` for your own data. *@
+```
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Link.sharphtml *@
+<a href=@this.link>x</a>   @* compile error: An attribute that takes a link takes a `Url`, and `this.link` is `string`. *@
+
+@code {
+    public string link => "/x";
+}
+```
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Script.sharphtml *@
+<a href="javascript:x()">x</a>   @* compile error: `href` takes no `javascript:` URL, which runs script in the page: write a link to a page, as `href="/orders"`. *@
+```
+
 - **The structure is checked.** An element left unclosed, a closing tag that matches no open element and a void element written with a closing tag are compile errors.
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/List.sharphtml *@
+<ul><li>one</ul>   @* compile error: `<li>` is not closed: write `</li>` before `</ul>`. *@
+```
+
 - **An `@on…` attribute is a compile error,** since the browser would run it and PHP# does not compile for the browser yet: `an event handler runs in the browser, which PHP# does not compile for yet (#2472)`.
+
+<!-- example view-refused -->
+```sharphtml
+@* app/Web/Button.sharphtml *@
+<button @onclick=@this.more>x</button>   @* compile error: an event handler runs in the browser, which PHP# does not compile for yet (#2472) *@
+```
+
 - **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
 - **Every error points at the line and the column of the `.sharphtml` file.**
 

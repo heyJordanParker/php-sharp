@@ -1,6 +1,6 @@
 #!/usr/bin/env php
 <?php
-// Checks every csharp, ts and php block of README.md, docs/spec.md and the decision records in docs/decisions/
+// Checks every csharp, ts, sharphtml and php block of README.md, docs/spec.md and the decision records in docs/decisions/
 // against its annotations, as
 // docs/architecture/spec-examples.md describes, and fails when the examples that fail differ from sharp/baseline/spec.
 // sharp/bin/test --spec runs it on the built engine, with sharp/bin/test's mago in TEST_MAGO_EXECUTABLE.
@@ -206,6 +206,7 @@ function blocks(string $document, string $text): array
             $language = match ($m[1]) {
                 'csharp', 'ts' => 'sharp',
                 'php' => 'php',
+                'sharphtml' => 'sharphtml',
                 'text', 'lean', 'sh' => null,
                 default => fail("$document:$fence: a ```$m[1] block is neither checked code nor text, lean or sh."),
             };
@@ -214,7 +215,7 @@ function blocks(string $document, string $text): array
                 continue;
             }
             if ($marker === null || $marker['end'] !== $fence - 2) {
-                fail("$document:$fence: every csharp, ts and php block needs an example marker on the line before it.");
+                fail("$document:$fence: every csharp, ts, sharphtml and php block needs an example marker on the line before it.");
             }
             if ($section === null) {
                 fail("$document:$fence: the block sits under no numbered section.");
@@ -417,14 +418,25 @@ function read_block(array $block, array $blank = []): array
     $construct = -1;
     $read = [];
     $previous = null;
+    $markup = ($block['language'] ?? null) === 'sharphtml';
+    $members = false;
     foreach ($block['lines'] as $index => $text) {
         if (isset($blank[$index])) {
             $text = '';
         }
         // A template string open across lines nests like a bracket, so its lines stay one statement.
         $inside = $quote !== null;
-        [$code, $comment, $bare] = split_line($text, $quote);
-        $delta = substr_count($bare, '{') + substr_count($bare, '(') + substr_count($bare, '[')
+        if ($markup && !$members) {
+            // The annotation of a markup line is a trailing `@* … *@` comment. The `@code { }` block holds PHP#, whose
+            // lines carry `//` annotations.
+            $annotated = preg_match('~^(.*?\S)\s+@\* ((?:compile error|compiles)\b.*?) \*@$~', $text, $found) === 1;
+            [$code, $comment] = $annotated ? [$found[1], $found[2]] : [rtrim($text), null];
+            $bare = $code;
+            $members = preg_match('~^@code\s*\{~', $text) === 1;
+        } else {
+            [$code, $comment, $bare] = split_line($text, $quote);
+        }
+        $delta = $markup ? 0 : substr_count($bare, '{') + substr_count($bare, '(') + substr_count($bare, '[')
             - substr_count($bare, '}') - substr_count($bare, ')') - substr_count($bare, ']')
             + (int) ($quote !== null) - (int) $inside;
         $trimmed = ltrim($bare);
@@ -563,6 +575,34 @@ function observe(string $code, int $line, array $expect, string $language): stri
 function build_files(array $block, int $index, array $read, array $blank): array
 {
     $language = $block['language'];
+    if ($language === 'sharphtml') {
+        // A view is its own file, named by the comment on its first line, and its lines are the block's, so an error's
+        // line in the file is the block's line.
+        if (preg_match('~^@\* (\S+\.sharphtml) \*@$~', $block['lines'][0] ?? '', $named) !== 1) {
+            fail(where($block, 0) . ': a sharphtml block names its file in its first line, `@* app/Name/View.sharphtml *@`.');
+        }
+        $contents = '';
+        $map = [];
+        foreach ($read as $i => $line) {
+            $contents .= (isset($blank[$i]) ? '' : $line['code']) . "\n";
+            $map[] = [$index, $i];
+        }
+
+        $files = [['path' => $named[1], 'contents' => $contents, 'map' => $map, 'names' => [], 'entry' => null]];
+        // The marker's setup is PHP# that the view uses, as the setup of any block is.
+        if ($block['setup'] !== []) {
+            $setup = array_map(static fn (string $text): array => [$text, null], $block['setup']);
+            if (!preg_grep('~^namespace\b~', $block['setup'])) {
+                array_unshift($setup, ['namespace App;', null]);
+            }
+            foreach (split_types($setup, null) as $part) {
+                $contents = implode("\n", array_column($part, 0)) . "\n";
+                $files[] = ['path' => null, 'contents' => $contents, 'map' => array_column($part, 1), 'names' => declared_names($contents, 'sharp'), 'entry' => null];
+            }
+        }
+
+        return $files;
+    }
     $lines = [];
     $count = count($read);
     foreach ($read as $i => $line) {
@@ -870,7 +910,7 @@ function write_project(string $root, string $folder, array $harness, array $file
         mkdir(dirname("$folder/" . PACKAGE_FOLDER), 0777, true);
     }
     symlink("$root/" . PACKAGE, "$folder/" . PACKAGE_FOLDER);
-    put("$folder/mago.toml", "[source]\npaths = [\".\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\", \"php\"]\n");
+    put("$folder/mago.toml", "[source]\npaths = [\".\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\", \"sharphtml\", \"php\"]\n");
     put("$folder/composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n");
     foreach ($files as $file) {
         put("$folder/$file[path]", $file['contents']);
@@ -1015,7 +1055,7 @@ function variant_files(array $example, array $reads, array $variant): array
                 if (($namespace[0] ?? '') === 'App') {
                     $namespace[0] = 'app';
                 }
-                $file['path'] = implode('/', [...$namespace, $name]) . '.' . $block['language'];
+                $file['path'] = implode('/', [...$namespace, $name]) . '.' . ($block['language'] === 'sharphtml' ? 'sharp' : $block['language']);
             }
             if (in_array($file['path'], array_column($files, 'path'), true)) {
                 fail("$block[document]:$block[fence]: two files of $example[id] are $file[path]. Give each type of an example its own name.");
@@ -1366,7 +1406,7 @@ function projects(string $root, string $folder): int
     }
     $harness = harness_files($root);
     foreach (examples($root) as $id => $example) {
-        if ($example['ignore'] !== null || array_filter($example['blocks'], static fn (array $block): bool => $block['language'] === 'sharp') === []) {
+        if ($example['ignore'] !== null || array_filter($example['blocks'], static fn (array $block): bool => $block['language'] !== 'php') === []) {
             continue;
         }
         $reads = array_map('read_block', $example['blocks']);
@@ -1499,7 +1539,7 @@ function measure(string $root, string $work, array $examples): array
                     || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$id][$b], $i));
             }
         }
-        $sharp = array_filter($example['blocks'], static fn (array $block): bool => $block['language'] === 'sharp') !== [];
+        $sharp = array_filter($example['blocks'], static fn (array $block): bool => $block['language'] !== 'php') !== [];
         foreach (variants($example, $reads[$id]) as $v => $variant) {
             $files = variant_files($example, $reads[$id], $variant);
             $projects[$id][$v] = [$files, $variant];
