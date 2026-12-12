@@ -58,7 +58,6 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::loader::DatabaseLoader;
-use mago_database::loader::Filesystems;
 use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
 use mago_database::loader::Status;
@@ -128,8 +127,6 @@ pub struct Autoloader {
     served: HashSet<PathBuf>,
     /// The folder of each package in a served folder that holds no PHP# sources, which the database leaves out whole.
     plain_packages: Vec<PathBuf>,
-    /// Which filesystems record every write in a file's status change time, for the statuses below.
-    filesystems: Mutex<Filesystems>,
     /// The status of each file [`Self::read`] gave, by its path, taken before its bytes were read, which a store of the
     /// analysis records beside the hash of those bytes, as git's index records a file's stat beside its blob.
     statuses: Mutex<HashMap<PathBuf, Status>>,
@@ -231,7 +228,7 @@ impl Autoloader {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, path, error)),
         };
-        let status = Status::of(path, &metadata, &mut self.filesystems.lock().unwrap_or_else(PoisonError::into_inner));
+        let status = Status::of(&metadata);
         self.statuses.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), status);
         if let Some((_, source_hash, _)) =
             recorded.filter(|(recorded, _, marker)| *recorded == status && status.is_older_than(*marker))
@@ -391,7 +388,6 @@ impl<'cfg> Orchestrator<'cfg> {
             matcher,
             served,
             plain_packages,
-            filesystems: Mutex::default(),
             statuses: Mutex::default(),
             reads: std::sync::atomic::AtomicUsize::new(0),
         }));

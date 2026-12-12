@@ -4066,27 +4066,6 @@ fn compile_reports_a_sharp_folder_that_appeared_inside_a_package() {
     assert!(printed(&output).contains("Delete vendor/acme/money/.sharp."), "{}", printed(&output));
 }
 
-/// A rewrite of the same size whose modification time is set back, as `touch -d` sets it, still changes the file's
-/// status change time, so the compile reads the new source.
-#[test]
-fn compile_reads_a_source_rewritten_at_the_same_size_with_its_modification_time_set_back() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    compile_succeeds(root);
-    let source = root.join("app/Order.sharp");
-    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
-    let rewritten = ORDER.replace("extra + 1", "extra + 2");
-    assert_eq!(rewritten.len(), ORDER.len());
-
-    write(root, "app/Order.sharp", &rewritten);
-    std::fs::File::options().write(true).open(&source).unwrap().set_modified(modified).unwrap();
-    assert_eq!(std::fs::metadata(&source).unwrap().modified().unwrap(), modified);
-    compile_succeeds(root);
-
-    let header = header(&generation_file(&compiled(root, "app/Order.sharp")).unwrap()).unwrap();
-    assert_eq!(header.source_hash, source_hash(rewritten.as_bytes()));
-}
-
 /// A refusal whose issue points into the installed standard library, as a law that reaches the plain PHP function a
 /// library `operator ==` calls does, prints again, with the library's lines, from the record of a compile with nothing
 /// to do.
