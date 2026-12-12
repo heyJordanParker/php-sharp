@@ -8541,7 +8541,7 @@ error[law-unproven]: law timesIsZero is not proven
   help: the law for a smaller n is the call Money.timesIsZero(m, n - 1)
 ```
 
-**A law that names two or more cases of one enum names every case of it,** so an enum that gains a case leaves no law stated for the cases it had. A law that names one case is stated for that case alone. A law that names some of an enum's cases and not all of them is the error `law-missing-case` at the law's name, which names each missing case:
+**A law that names two or more cases of one enum names every case of it,** so an enum that gains a case leaves no law stated for the cases it had. A law that names one case is stated for that case alone, and the cases a law's body splits on don't count, since a parameter of the enum's type already covers every case. A law whose condition and claim name some of an enum's cases and not all of them is the error `law-missing-case` at the law's name, which names each missing case:
 
 <!-- example law-missing-case -->
 ```csharp

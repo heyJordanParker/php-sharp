@@ -151,17 +151,15 @@ fn check_condition(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts,
     }
 }
 
-/// Spec section 28: a law that names two or more cases of one enum names every case of it, so an enum that gains a case
-/// leaves no law stated for the cases it had. A law that names one case is stated for that case alone.
+/// Spec section 28: a law whose condition and claim name two or more cases of one enum names every case of it, so an enum
+/// that gains a case leaves no law stated for the cases it had. A law that names one case is stated for that case alone,
+/// and the cases its proof splits on don't count, since a parameter of the enum's type already covers every case.
 fn check_named_cases(context: &mut Context<'_, '_>, law: &Law<'_>) {
     let mut named = NamedCases { names: context.resolved_names, codebase: context.codebase, cases: Vec::new() };
     if let Some(condition) = &law.condition {
         CaseWalker.walk_expression(condition.expression, &mut named);
     }
     CaseWalker.walk_expression(law.claim, &mut named);
-    if let LawProof::Body(body) = &law.proof {
-        CaseWalker.walk_block(body, &mut named);
-    }
 
     let mut enums: Vec<(&ClassLikeMetadata, Vec<Word>)> = Vec::new();
     for (enum_name, case) in named.cases {

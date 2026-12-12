@@ -25683,6 +25683,13 @@ fn a_law_that_names_some_of_an_enum_s_cases_one_by_one_is_refused() {
 
     assert_eq!(issues(size, &[]), ["17:9 law-missing-case"]);
     assert_eq!(messages(size, &[]), ["Law otherSwapsEachCase names Size.Small and Size.Large, and not Size.Medium."]);
+
+    let split = (
+        "app/Shared/Size.sharp",
+        "namespace App.Shared;\n\ninternal enum Size\n{\n    case Small;\n    case Medium;\n    case Large;\n\n    public Size other() => match (this) {\n        Size.Small => Size.Large,\n        Size.Medium => Size.Medium,\n        Size.Large => Size.Small,\n    };\n\n    law otherTwiceIsSelf(Size size) => size.other().other() == size\n    {\n        if (size == Size.Small) {\n            return;\n        }\n        if (size == Size.Large) {\n            return;\n        }\n    }\n}\n",
+    );
+
+    assert_eq!(issues(split, &[]), Vec::<String>::new());
 }
 
 /// Spec section 28: a call of a law passes each argument by its position, which is the parameter it states the law
