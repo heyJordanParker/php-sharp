@@ -63,7 +63,7 @@ Changes reach `master` through `queue.yml` once auto-merge, the pull request's L
 
 ## 9. Report
 
-A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself: the language owner reads no inbox. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file after the reply that answers it, as a program check where one can catch it, on one `sop/` pull request per tick with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
+A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself, since the language owner reads no inbox and sees only the reply: every `Loop tick` reply opens with tick.py's `<progress>` bars copied whole, then what the server can do now, what it still lacks, each reported bug's state, and when it is complete, a time worked out from the lanes' open work. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file after the reply that answers it, as a program check where one can catch it, on one `sop/` pull request per tick with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
 
 ## 10. Stay safe
 
