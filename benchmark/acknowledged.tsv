@@ -3,3 +3,4 @@ edit	2342503	#2387	The walk reads each folder's entries for a .git entry, so a f
 edit	3466786	#2379	Rate limits add three library files and HttpRequest's change.
 edit	3384616	#2408	The response feature and the test server add five library files.
 edit	1418156	#2454	This change touches no Rust: SPEED counts its mago, stamped 0.0.0, against staging's, stamped 0.13.360.
+edit	1445726	#2454	This change touches no Rust: SPEED counts its mago, stamped 0.0.0, against staging's, stamped 0.13.360.
