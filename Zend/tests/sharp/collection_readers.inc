@@ -85,6 +85,11 @@ function reader_copy_while_held(): string
     return implode(' / ', [$box->payloadText(), json_encode($r), $clone->payloadText(), $copied->payloadText()]);
 }
 
+function reader_keys(string $method): array
+{
+    return ['putMixedKeys' => ['5'], 'tagA' => ['a'], 'tagsText' => ['a'], 'nestedText' => ['k'], 'shelvesText' => ['k']][$method] ?? [];
+}
+
 function reader_reference_to_what_no_plan_rebuilds(): string
 {
     $seen = [];
@@ -431,7 +436,7 @@ function reader_table_value_writes_checked_on_read(): string
             $run($box);
             return '';
         });
-        $seen[] = "$write " . reader_attempt(fn () => $box->$read());
+        $seen[] = "$write " . reader_attempt(fn () => $box->$read(...reader_keys($read)));
     }
 
     return implode(' / ', $seen);
@@ -452,7 +457,7 @@ function reader_table_entry_reads_checked(): string
     foreach ($reads as $read) {
         $box = new Carton();
         $box->shelves['k'][] = 5;
-        $seen[] = "$read " . reader_attempt(fn () => (string) ($read === 'shelvesText' ? $box->$read('k') : $box->$read()));
+        $seen[] = "$read " . reader_attempt(fn () => (string) $box->$read(...reader_keys($read)));
     }
 
     return implode(' / ', $seen);
@@ -479,10 +484,10 @@ function reader_sharp_changes_checked(): string
     foreach (['+= 1' => 'bumpSecond', '++' => 'incrementSecond'] as $change => $method) {
         $box = new Carton();
         $box->counts[1] = 1.5;
-        $seen[] = "$change " . reader_attempt(fn () => (string) $box->$method());
+        $seen[] = "$change " . reader_attempt(fn () => (string) $box->$method(...reader_keys($method)));
         $box = new Carton();
         $box->counts[1] = 4;
-        $seen[] = "$change that fits " . $box->$method();
+        $seen[] = "$change that fits " . $box->$method(...reader_keys($method));
     }
     Carton::$totals = [1, 2];
     Carton::$totals[1] = 1.5;
