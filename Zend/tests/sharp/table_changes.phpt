@@ -2,8 +2,7 @@
 A Map's and a Set's isEmpty and isNotEmpty read it, a change to a copy of one leaves the original as it was, a change through a List element or a property with a set body reaches where it lives, a change whose value writes the property it changes keeps that write, a filter keeps its keys and its type, and a member of a value that may be any collection or an object runs the one the value holds, makes a Map or a Set of that kind's type, and changes a property plain PHP holds a reference to
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use TableChanges\Box;
 use TableChanges\Drawer;

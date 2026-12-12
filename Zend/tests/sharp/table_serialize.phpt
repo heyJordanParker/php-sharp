@@ -2,8 +2,7 @@
 A Map or a Set serializes and reads back as itself, alone or inside a List, a struct or a class, in the same process or a fresh one, as a queued job or a cached value does, and tampered data fails with an error
 --FILE--
 <?php
-require __DIR__ . '/harness/Probe.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Probe.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 use Queued\Payloads;
 

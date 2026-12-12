@@ -3,8 +3,7 @@ A plain PHP trait is a PHP# type: is, is not, as, a match arm, a parameter from 
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Traits.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Traits.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 trait Wraps

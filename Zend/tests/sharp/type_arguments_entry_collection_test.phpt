@@ -2,8 +2,7 @@
 is, as and a match arm test every element of a collection from plain PHP and convert nothing, and test Any and a union by their members
 --FILE--
 <?php
-require __DIR__ . '/type_arguments_entry.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/type_arguments_entry.inc'; require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Order;
 use Checks\Tally;

@@ -2,8 +2,7 @@
 PHP# attributeData<T>() reads each attribute as written, its class and the call of its constructor, a named argument at its parameter's place, builds none, so a printing constructor never runs, and createInstance rebuilds an equal attribute from it
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Attributes.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use WrittenAttributes\Reader;

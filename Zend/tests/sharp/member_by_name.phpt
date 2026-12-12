@@ -2,8 +2,7 @@
 Class<T>.method(), property() and field() give the element of the member list that bears the name, the same object the list holds, and null for a name no member has and for a type that is no class
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 [$method, $listed] = \App\Names\Reach::stat(\App\Names\Report::class, 'method');
 var_dump($method === $listed);

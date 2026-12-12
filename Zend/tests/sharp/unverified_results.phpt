@@ -5,8 +5,7 @@ A result PHP# did not check, from a function value, a PHP# interface a plain PHP
 
 namespace Plain;
 
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Crossed\Unverified;
 

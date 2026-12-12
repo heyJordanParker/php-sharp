@@ -2,8 +2,7 @@
 PHP# reads an all-digit JSON object key into a Map<string, TValue> as the string of its digits, in Json.parse<T>, a struct's generated parse and typeof(T).parse, though PHP's array holds it as an int
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\JsonKeys;
 

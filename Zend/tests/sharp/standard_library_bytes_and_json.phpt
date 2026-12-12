@@ -2,8 +2,7 @@
 A string gives its UTF-8 bytes, which read back as text with U+FFFD for each byte sequence that is not UTF-8, trims the characters it is given, Json.encode takes its switches, Json.parse compares by structure, and a string-backed enum case gives its value, and no other name becomes one
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Payloads\Report;
 use Payloads\SortColumn;

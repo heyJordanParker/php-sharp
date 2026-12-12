@@ -2,8 +2,7 @@
 An out type parameter takes a subtype and an in one a supertype, at any depth, when plain PHP enters a PHP# method, and a plain PHP object's bound takes neither
 --FILE--
 <?php
-require __DIR__ . '/type_arguments_entry.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/type_arguments_entry.inc'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Checks\Pages;
 use Checks\Stream;

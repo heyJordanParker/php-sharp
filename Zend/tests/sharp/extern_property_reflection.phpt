@@ -2,8 +2,7 @@
 An extern property is a property of its class that Class<T>.properties() lists with its type, its access and its [Key], whose get and set call Eloquent's __get and __set with its key, as each PHP# read and write of it does, so a member named like the key never takes the write, and plain PHP reaches the parent as before
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 // Prints the Eloquent members each step reached, as `Entry` recorded them.
 function trace(ExternProperties\Entry $entry): void

@@ -2,8 +2,7 @@
 The engine holds an internal member, an internal class's `new` and each public member of an internal class that replaces no wider one, to its namespace and the namespaces below it, spec section 5: plain PHP and a PHP# call the checker can't follow throw Error from outside, through a call, a property read or write, a write through an internal set, a constant, `new`, a callable string or array, call_user_func and Closure::fromCallable, and get_object_vars, var_export and an array cast that plain PHP makes leave an internal property out, while json_encode writes the class's stored form, internal fields included, while plain PHP and PHP# of the namespace, PHP# of one below it and of a test folder that declares it reach every member, and Json.encode lists every one
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/harness/Dispatch.inc';
 
 use Demo\InternalReach\Below\Audit;

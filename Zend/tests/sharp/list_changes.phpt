@@ -2,8 +2,7 @@
 A List's removeLast, removeFirst and removeAt give the element they remove and change the List where it lives, a property with a set body through its set, isEmpty and isNotEmpty read it, and entries through a member's value makes a Map of the element type, a List<int> property stays checked after repeated changes, a change through an element, one that threw too, leaves nothing a copy of the List shares, and a local plain PHP holds a reference to keeps it after a change
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use ListChanges\Journal;
 use ListChanges\Ledger;

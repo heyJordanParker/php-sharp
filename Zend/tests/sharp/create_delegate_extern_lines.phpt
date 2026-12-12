@@ -2,8 +2,7 @@
 Method.createDelegate holds a plain PHP method to the extern lines the checker holds a call to: the method's own line, else the line of the class or trait that declares it, never a parent's, so an inherited method takes its declaring class's line, a method a class takes from a trait takes the trait's line, a method whose line says uses any may have every effect, and a method of a subclass no line declares may have every effect
 --FILE--
 <?php
-require __DIR__ . '/harness/Lineage.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Lineage.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use App\Delegates\Lineage;

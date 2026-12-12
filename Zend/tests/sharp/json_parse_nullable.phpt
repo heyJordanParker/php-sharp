@@ -2,8 +2,7 @@
 Json.parse<T?> reads JSON null as null, at the top level, through a type value, as an element and as a field typed T?, as C#'s JsonSerializer.Deserialize<T?> and Rust's serde read it, and a null read into a T that is not nullable stays an Err naming T
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\JsonNulls;
 

@@ -2,8 +2,7 @@
 Reflection reads and an invoker fills a parameter default built from constants, a Map literal and a Set literal of constants included, as it does `0` and `[]`, and still refuses a default that runs code, a `new` and a Map literal holding a call, with today's messages
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use ConstantDefaults\Make;
 use ConstantDefaults\Probe;

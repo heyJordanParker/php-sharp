@@ -3,8 +3,7 @@ PHP# Any refuses null from plain PHP, as a parameter, a property, a List element
 --FILE--
 <?php
 
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Strict\NonNull;
 

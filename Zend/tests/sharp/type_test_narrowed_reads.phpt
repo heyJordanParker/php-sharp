@@ -2,8 +2,7 @@
 A type test that names nothing converts the tested local when it matches where it narrows a later read, so each read the test narrows reads the Map or the Set the type names, a test that fails leaves the local as it was, and a test used as a value leaves it as it was
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use TypeTests\Narrowed;
 

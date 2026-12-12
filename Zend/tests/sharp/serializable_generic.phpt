@@ -4,8 +4,7 @@ PHP# a generic class may be PHP's Serializable: serialize keeps its type argumen
 error_reporting=E_ALL & ~E_DEPRECATED
 --FILE--
 <?php
-require __DIR__ . '/harness/Stored.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Stored.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $shelf = Shelves\Shelves::numbers('front');

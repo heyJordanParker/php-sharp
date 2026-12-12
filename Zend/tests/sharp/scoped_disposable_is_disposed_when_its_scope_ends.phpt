@@ -26,7 +26,7 @@ public class Journal
 
     public void note(string line)
     {
-        this.text = this.text == "" ? line : `${this.text}, ${line}`;
+        this.text = this.text.isEmpty() ? line : `${this.text}, ${line}`;
     }
 
     public string written() => this.text;

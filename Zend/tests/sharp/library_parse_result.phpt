@@ -2,8 +2,7 @@
 Every standard library member that reads outside input gives a Result: an Err with a ParseError for malformed input, and Ok with the value for good input
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\ParseResults;
 

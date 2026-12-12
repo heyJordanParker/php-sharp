@@ -2,8 +2,7 @@
 Method.typeParameters() lists a generic method's own type parameters with their bounds, makeGenericMethod makes it with type arguments it checks as makeGenericType checks a type's, and the made method's invoker and delegate run it with them, passing a thrown exception and a generator through, where one never made refuses both
 --FILE--
 <?php
-require __DIR__ . '/type_arguments_calls.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/type_arguments_calls.inc'; require_once __DIR__ . '/harness/Reach.inc';
 
 var_dump(\MadeMethods\Reach::stat(\MadeMethods\Report::class, 'approved'));
 $order = new App\Order(1);

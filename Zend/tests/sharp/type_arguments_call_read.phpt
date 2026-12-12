@@ -2,8 +2,7 @@
 A method reads the type arguments it runs with, its own and its class's, in is, as, a match arm, typeof, new and a static member
 --FILE--
 <?php
-require __DIR__ . '/type_arguments_calls.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/type_arguments_calls.inc'; require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Box;
 use App\Order;

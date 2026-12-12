@@ -2,8 +2,7 @@
 A class value reads every fact a class declaration states: its applied base and interfaces, whether it is abstract, an interface, a struct or an enum, an enum's backing type and cases with their attributes, a generic type made from its definition, the constructor apart from the methods, each property's writer, a void and a never method's result, its use as a Map key, and a static method invoked through reflection on the class value it was read from
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Attributes.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'shape'));

@@ -2,8 +2,7 @@
 An int a plain PHP closure returns becomes a float where PHP# calls it through a function type whose result is a float
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Floats\FloatResults;
 

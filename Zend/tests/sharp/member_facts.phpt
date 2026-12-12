@@ -2,8 +2,7 @@
 Class<T>.methods(), properties() and fields() give each member's declaring class and visibility, a method's `isStatic`, and a parameter's `isVariadic`, `hasConstantDefault` and a default that runs no code, refusing one that runs code with no object created, for a PHP# class and a plain PHP class, inherited members included, fields() gives each of a plain PHP class's properties that declares no hook at every visibility, a Field refuses a receiver whose class declares its property again with hooks and runs neither, and PHP gives an `internal` member as public with no attribute, while plain PHP outside its namespace can't call it
 --FILE--
 <?php
-require __DIR__ . '/harness/MemberFacts.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/MemberFacts.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 foreach ([App\Facts\Facts::journal(), App\Facts\Facts::tag(), App\Facts\Facts::plainJournal()] as $lines) {

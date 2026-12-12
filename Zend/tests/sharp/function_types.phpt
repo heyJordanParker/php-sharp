@@ -3,8 +3,7 @@ PHP# `is`, `as` and `match` test a closure's function type, its effects included
 --FILE--
 <?php
 
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 for ($round = 0; $round < 100; $round++) {
     $results = \Demo\Reach::call(new Demo\FunctionTypes(), 'tested', new Demo\FakeMeter(), fn ($x) => $x * 2);

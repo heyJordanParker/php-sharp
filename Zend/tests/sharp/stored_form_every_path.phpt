@@ -2,8 +2,7 @@
 A class's stored form holds every stored field on every path that reads or writes it, spec section 10: Json.parse<T>, parse, Query.parse<T> and PHP's serialize() and unserialize() keep a property with a private set and a machine's case, and a get-only property reads back its stored value
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use DataInOut\Accounts;
 

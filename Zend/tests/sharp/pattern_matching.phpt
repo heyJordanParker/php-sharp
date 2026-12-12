@@ -3,8 +3,7 @@ PHP# `is`, `is not`, `as` and `match` test, narrow and dispatch on a value's typ
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Shapes.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Shapes.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\Circle;

@@ -2,8 +2,7 @@
 PHP# calls any expression that gives a function and a static field holding one, gives each loop pass its own captured variable, and runs the value of a collection method, an extension method and a plain PHP function, a collection's on the collection as it was, and passes function values to plain PHP callbacks with their parameters' names and types, and a setter stores the pure function its `uses none` parameter takes
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 /** Each parameter of `$callback` as a container that resolves callbacks by reflection reads it. */
 function described(Closure $callback): string

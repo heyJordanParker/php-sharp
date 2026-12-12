@@ -2,8 +2,7 @@
 Reflection reads every type a plain PHP signature declares: callable as a function type of any shape, iterable, object, mixed, self, static, never, void, null, true, false, an intersection and a DNF type
 --FILE--
 <?php
-require __DIR__ . '/harness/Signatures.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Signatures.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 foreach (\ReflectedTypes\Reach::stat(\ReflectedTypes\Report::class, 'members', Lib\Signatures::class) as $line) {

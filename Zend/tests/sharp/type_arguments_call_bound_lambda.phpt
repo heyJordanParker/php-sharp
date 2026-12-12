@@ -2,8 +2,7 @@
 A lambda bound to an object of another class has no type arguments of the class it is written in to read
 --FILE--
 <?php
-require __DIR__ . '/type_arguments_calls.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/type_arguments_calls.inc'; require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Order;
 use Calls\Repository;

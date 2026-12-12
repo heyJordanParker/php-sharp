@@ -3,8 +3,7 @@ PHP# Class.of(value) gives the class of the object a value holds, a subclass inc
 --FILE--
 <?php
 
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 $gold = new Classes\GoldBadge();
 var_dump(Classes\ClassValues::of($gold));

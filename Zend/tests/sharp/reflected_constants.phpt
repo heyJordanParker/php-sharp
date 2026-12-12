@@ -2,8 +2,7 @@
 A class value reads its class's constants, its own first and then those it inherits, each with its declared type, its value as a direct read gives it, a Map constant's as the Map a direct read gives, its attributes, and a private one's read refused outside its class
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/harness/Attributes.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Limits::class));

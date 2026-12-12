@@ -2,8 +2,7 @@
 A PHP# class calls every member of Sharp.Net.Url: parse splits an absolute URL into its parts and keeps their percent-encoding, toString writes them back, parse gives an Err for text that is not an absolute URL, the encoding and validity statics never throw, and Query.values reads a query's values
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\UrlCalls;
 

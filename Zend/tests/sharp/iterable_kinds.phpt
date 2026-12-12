@@ -2,8 +2,7 @@
 PHP# a struct and an interface name Iterable<T>, the lazy operations reach a plain PHP Traversable, whose own member wins, and [] is an empty List an Iterable holds
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 $stream = new IterableKinds\Stream();
 echo IterableKinds\Reads::fed($stream), "\n";

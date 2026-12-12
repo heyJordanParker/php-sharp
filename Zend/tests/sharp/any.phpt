@@ -3,8 +3,7 @@ PHP# receives Any? from plain PHP, keeps it and passes it back to plain PHP unch
 --FILE--
 <?php
 
-require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\Inbox;
 

@@ -12,8 +12,7 @@ namespace {
             echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
         }
     }
-    require __DIR__ . '/harness/Probe.inc';
-require_once __DIR__ . '/harness/Reach.inc';
+    require __DIR__ . '/harness/Probe.inc'; require_once __DIR__ . '/harness/Reach.inc';
     require __DIR__ . '/harness/Standing.inc';
     require __DIR__ . '/vendor/autoload.php';
 
