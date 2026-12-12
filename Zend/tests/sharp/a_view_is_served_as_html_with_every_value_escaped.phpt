@@ -5,26 +5,26 @@ A .sharphtml view is a PHP# class, and a route answers with it: the response is 
 require __DIR__ . '/program.inc';
 
 $root = program_project('views', 'vendor', [
-    'app/Web/Order.sharp' => <<<'SHARP'
-namespace App.Web;
+    'app/Views/Order.sharp' => <<<'SHARP'
+namespace App.Views;
 
 public final class Order
 {
     public Order(
-        public string number { get; },
-        public string customer { get; },
+        internal string number { get; },
+        internal string customer { get; },
     ) {}
 }
 
 SHARP,
-    'app/Web/OrderRow.sharphtml' => <<<'SHARP'
+    'app/Views/OrderRow.sharphtml' => <<<'SHARP'
 <tr><td>@this.order.number</td><td>@this.order.customer</td></tr>
 
 @code {
     [Parameter] public Order order { get; init; }
 }
 SHARP,
-    'app/Web/Page.sharphtml' => <<<'SHARP'
+    'app/Views/Page.sharphtml' => <<<'SHARP'
 <!doctype html>
 <html><head><title>@this.title</title></head>
 <body>@this.content</body></html>
@@ -34,7 +34,7 @@ SHARP,
     [Parameter] public Html content { get; init; }
 }
 SHARP,
-    'app/Web/OrderList.sharphtml' => <<<'SHARP'
+    'app/Views/OrderList.sharphtml' => <<<'SHARP'
 <Page title="Orders">
   @if (this.orders.isEmpty()) {
     <p>No orders yet.</p>
@@ -64,6 +64,8 @@ SHARP,
     'app/Web/Front.sharp' => <<<'SHARP'
 namespace App.Web;
 
+import App.Views.Order;
+import App.Views.OrderList;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
