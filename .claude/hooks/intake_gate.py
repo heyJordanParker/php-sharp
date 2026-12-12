@@ -875,6 +875,18 @@ def require_code_change(issue: str, text: str) -> None:
              "record in the brief of the change it measured, as a criterion of that pull request.")
 
 
+def require_ci_repro(issue: str, text: str) -> None:
+    """Refuses an Agent Brief that changes a workflow unless a criterion runs the failing job on a scratch pull request,
+    since a workflow's fix is proven only by the run it changes: on 12-12 #2403's PR #2406 passed every local check and
+    merged, SPEED still failed the next pull request, and PR #2409 needed scratch pull requests to show its fix (retro
+    03:05Z, finding 1)."""
+    files = brief_files(text) if "## Agent Brief" in text else set()
+    criteria = text[text.find("**Acceptance criteria"):] if "**Acceptance criteria" in text else ""
+    if any(path.startswith(".github/workflows/") for path in files) and "scratch pull request" not in criteria:
+        deny(f"#{issue}'s brief changes a workflow, and no criterion runs the job it fixes. Add one: a scratch pull "
+             "request that hits the failure, its job failing on master's workflow and passing on the branch's.")
+
+
 def require_named_overlap(issue: str, text: str) -> None:
     """Refuses an Agent Brief whose `**Files it changes:**` share a file with an open pull request of another issue,
     unless its `**Overlap:**` paragraph names that pull request with the plan for it: which lane builds on whose branch,
@@ -1040,6 +1052,15 @@ def require_ran_brief(issue: str, text: str) -> None:
         if names(text, tool) and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
+    # A type the post decides compiles before it goes out: on 12-12 #2408's brief made `HttpResponseFeature` a pure
+    # `public interface`, which the compiler refuses for an implementation with effects, and the engine lane blocked 32
+    # minutes in (retro 03:05Z, finding 2).
+    declared = re.search(r"`[^`\n]*\b(?:interface|class|struct|enum) [A-Z][^`\n]*`|`public (?:effect |final |abstract )*"
+                         r"(?:interface|class|struct|enum)`", text)
+    if declared and not re.search(r"\bmago\b[^`]*\bcompile\b", ran):
+        deny(f"#{issue}'s post decides the type {declared[0]}, and its newest ruling's `ran:` compiled nothing. Compile "
+             "the type, with a stub of each member, in a scratch project with the released mago, then write that "
+             "`mago --threads 4 compile` run and what it printed as `ran:`.")
     # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
     # between rounds of one build: on 12-08 #2093 cut 3's brief asked for macOS counts and went out again 27 minutes
     # later (retro 12-08 02:3xZ, finding 2).
@@ -1192,6 +1213,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     each(lambda: require_fresh_ruling(issue, 30), lambda: require_ruling_after_last_post(issue),
          lambda: require_tested_paths(issue, text), lambda: require_named_overlap(issue, text),
          lambda: require_code_change(issue, text),
+        lambda: require_ci_repro(issue, text),
          lambda: require_request(issue, entry, lines), lambda: require_listed_precedent(issue, lines),
          lambda: require_experiments_searched(issue, entry), lambda: require_speed_criterion(issue, text, entry),
          lambda: require_newest_release(issue, lines), lambda: require_facts(issue, entry))
