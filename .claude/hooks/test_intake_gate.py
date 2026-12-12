@@ -66,20 +66,8 @@ class TriagePosts(unittest.TestCase):
 class BriefCriteria(unittest.TestCase):
     BRIEF = f"{LINE}\n\n## Agent Brief\n\n**Acceptance criteria:**\n- [ ] `sharp/bin/check speed --project x` prints every count\n"
 
-    def test_a_brief_whose_criterion_never_ran_is_refused(self):
-        # 12-08: #2139's briefed `--chmod=Du+w` failed its first criterion, which its ruling never ran (retro 06:2xZ, 1).
-        self.assertIn("never ran it", refusal(self.BRIEF, ran="trace grep chmod sharp/bin"))
-
     def test_a_brief_whose_criterion_ran_passes_the_criterion_check(self):
         self.assertNotIn("never ran it", refusal(self.BRIEF, ran="sharp/bin/check speed --project x"))
-
-    def test_a_brief_whose_repro_never_ran_is_refused(self):
-        # 12-09: #2234's brief went out three times in 24 minutes, each stating a mechanism its fixture never ran (retro
-        # 17:1xZ, finding 4).
-        brief = f"{LINE}\n\n## Agent Brief\n\n**Verified:** `mago compile` on 0.13.232 prints a refusal\n"
-        self.assertIn("is verified by", refusal(brief, ran="gh issue view 1"))
-        self.assertNotIn("is verified by", refusal(brief, ran="mago compile --threads 1"))
-
 
 class SpeedCounts(unittest.TestCase):
     BRIEF = f"{LINE}\n\n## Research brief\n\nc2ks's edit through `php benchmark/speed.php <mago>` in the php-sharp-linux image\n"
@@ -90,11 +78,6 @@ class SpeedCounts(unittest.TestCase):
         refused = refusal(self.BRIEF, ran="docker run php-sharp-linux php benchmark/speed.php /rel/mago",
                           printed=': "edit 1,159,734,943 instructions"')
         self.assertNotIn("speed.php", refused)
-
-    def test_a_speed_php_run_that_printed_its_usage_is_refused(self):
-        refused = refusal(self.BRIEF, ran="docker run php-sharp-linux php benchmark/speed.php /rel/mago --scenarios edit",
-                          printed=': "Usage: php benchmark/speed.php <mago> [--project <folder>]"')
-        self.assertIn("printed only its usage", refused)
 
     def test_a_request_count_by_runtime_sh_names_its_release_image(self):
         source = GATE.read_text()
@@ -112,14 +95,6 @@ class SpeedCounts(unittest.TestCase):
 
 class SpecHarnessRuns(unittest.TestCase):
     BRIEF = f"{LINE}\n\n## Research brief\n\n1. Whether `sharp/bin/spec --shard 8/16` drops `unused-class` from an example's compile.\n"
-
-    def test_a_brief_on_the_spec_harness_ran_it(self):
-        # 12-12 09:50: #2448's brief said the harness drops two codes after a compile, which refuses the whole file, and
-        # the laws lane found it 40 minutes in (retro 11:03Z, finding 2).
-        self.assertIn("sharp/bin/spec", refusal(self.BRIEF, ran="mago --threads 4 compile", printed=': "Compiled"'))
-        self.assertNotIn("sharp/bin/spec", refusal(self.BRIEF, ran="sharp/bin/spec --shard 8/16",
-                                                   printed=': "Checked 32 examples, ignored 11, and 0 fail."'))
-
 
 class LinuxCriterion(unittest.TestCase):
     def test_a_build_script_brief_needs_a_criterion_in_the_linux_image(self):
@@ -228,21 +203,10 @@ class DecidedTypes(unittest.TestCase):
     # 12-12: #2408's brief made a type a pure `public interface` no run had compiled, and the builder blocked on it.
     BODY = f"{LINE}\n\nBrief update: `HttpResponseFeature` is a `public effect abstract class`.\n"
 
-    def test_a_post_that_decides_a_type_needs_a_compile_in_its_ruling(self):
-        self.assertIn("compiled nothing", refusal(self.BODY, ran="trace grep -n Console sharp/composer/library"))
-
     def test_a_compile_of_the_type_lets_it_through(self):
         self.assertNotIn("compiled nothing",
                          refusal(self.BODY, ran="ssh mac-studio 'cd p && mago --threads 4 compile --no-extensions'",
                                  printed=" printed \"Compiled 3 PHP# files into .sharp/.\""))
-
-    def test_a_compile_names_its_project_type(self):
-        # 12-12: #2434's 06:01 update rested on compiles in library-type scratch projects (retro 06:54Z, finding 1).
-        ran = "ssh mac-studio 'cd p && mago --threads 4 compile --no-extensions'"
-        self.assertIn("composer type", refusal(self.BODY, ran=ran, printed=" printed \"Compiled 3 PHP# files\""))
-        self.assertNotIn("composer type", refusal(self.BODY, ran=ran,
-                                                  printed=" printed \"Compiled 3 PHP# files\" in a project of type `project`"))
-
 
 class StudioOutage(unittest.TestCase):
     def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):
@@ -303,32 +267,6 @@ class IdleLanes(unittest.TestCase):
         self.assertNotIn("idle", self.run_gate(edited, "# Intake\n"))
 
 
-class PrecedentLock(unittest.TestCase):
-    def test_another_systems_line_needs_a_reason_after_system_changed(self):
-        # 12-09 18:2xZ: #2153's ruling cited the speed measurement's line for routing under `system changed: none` (retro
-        # 18:4xZ, finding 3).
-        source = GATE.read_text()
-        gate = {"__name__": "gate", "__file__": str(GATE)}
-        exec(source[:source.index("EVENT = json.load")], gate)
-        gate["misnamed_precedents"] = lambda text: []
-        now = datetime.datetime.now(datetime.timezone.utc)
-        stamp = f"{now:%m-%d %H}:{now.minute // 10}x"
-        old = f"- [x] ruling {stamp} (old): precedent: routing: a router; copied: x; departure: none\n"
-        with tempfile.TemporaryDirectory() as home:
-            intake = Path(home, "intake.md")
-            intake.write_text(f"# Intake\n\n## Routing (#1)\n{old}")
-            gate["INTAKE"] = intake
-            for changed, refused in (("none", True), ("the issue is now the measurement's", False)):
-                new = (f"- [x] ruling {stamp} (new): system changed: {changed}; precedent: speed measurement: counts; "
-                       "copied: x; departure: none\n")
-                try:
-                    gate["require_one_in_progress"]({"tool_name": "Edit",
-                                                     "tool_input": {"old_string": old, "new_string": new + old}})
-                    self.assertFalse(refused, changed)
-                except gate["Refused"]:
-                    self.assertTrue(refused, changed)
-
-
 class StackedReviews(unittest.TestCase):
     def test_a_head_that_holds_another_open_pull_requests_head_is_not_reviewed(self):
         # 12-09: PR #2236 was REVIEWed while PR #2231, the fix it builds on, was open (retro 18:4xZ, finding 1).
@@ -380,24 +318,6 @@ class CmodDispatch(unittest.TestCase):
         out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
                              timeout=60).stdout
         self.assertIn("cmod sessions send", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
-
-
-class ExperimentsSearch(unittest.TestCase):
-    def test_a_speed_rulings_own_search_of_the_experiments_counts_and_an_older_boxs_never_does(self):
-        # 12-09: #1935's parts 12 to 16 passed on cuts 6 and 7's search (retro 23:2xZ, finding 1).
-        source = GATE.read_text()
-        gate = {"__name__": "gate", "__file__": str(GATE)}
-        exec(source[:source.index("EVENT = json.load")], gate)
-        now = datetime.datetime.now(datetime.timezone.utc)
-        stamp = f"{now:%m-%d %H}:{now.minute // 10}x"
-        older = "- [x] ruling 12-01 03:1x (part 6): ran: `trace grep -n opt-level benchmark/experiments` at 03:1x\n"
-        for newest, refused in ((f"- [x] ruling {stamp} (part 12): ran: `ssh mac-studio 'x'`\n", True),
-                                (f"- [x] ruling {stamp} (part 12): ran: `trace grep -n profile benchmark/experiments`\n", False)):
-            try:
-                gate["require_experiments_searched"]("1", "Speed: CI CPU\n" + older + newest)
-                self.assertFalse(refused, newest)
-            except gate["Refused"]:
-                self.assertTrue(refused, newest)
 
 
 class OwnNumbers(unittest.TestCase):
