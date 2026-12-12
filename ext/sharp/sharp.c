@@ -15233,6 +15233,33 @@ ZEND_METHOD(Sharp_Container, has)
 	RETURN_BOOL(has);
 }
 
+/* Spec section 27: a web front controller, the class name names, run with `context` as its `main`'s HttpContext, in a scope
+ * of its own that ends when `main` returns or throws, as php-http runs each request. It is what `TestServer.send` calls, so
+ * unlike runProgram it has no check that PHP's script called it. */
+ZEND_FUNCTION(Sharp_Internal_runFront)
+{
+	zend_string *name;
+	zval *context;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(name)
+		Z_PARAM_OBJECT(context)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_class_entry *ce = sharp_container_class_named(name);
+	if (!ce) {
+		return;
+	}
+	sharp_opened_scope opened = sharp_scope_open();
+	zend_try {
+		sharp_run_program(ce, context);
+	} zend_catch {
+		sharp_running_fiber_scopes()->current = opened.outer;
+		zend_bailout();
+	} zend_end_try();
+	sharp_scope_close(opened);
+}
+
 /* Spec section 32: Scope.run runs body in a new scope of the running fiber, and ends the scope when body returns or
  * throws, disposing each Disposable service it built, newest first. A fatal error leaves it to the request's end. */
 ZEND_FUNCTION(Sharp_Internal_runScoped)

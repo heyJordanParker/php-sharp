@@ -77,7 +77,7 @@ static __thread zend_string *front_class;
  * request looks a class up: the front class and its main, and the Sharp.Net types of the request's HttpContext. Each is
  * NULL in a worker whose start failed. */
 static __thread struct {
-  zend_class_entry *front, *method, *request, *writer, *context, *form_file;
+  zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file;
   zend_function *main;
 } kept;
 
@@ -207,7 +207,7 @@ static ZEND_FUNCTION(fastcgi_finish_request) {
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_fastcgi_finish_request, 0, 0, _IS_BOOL, 0)
 ZEND_END_ARG_INFO()
 
-/* Sharp\Internal\writeResponse, which HttpResponseWriter.write calls: `text` joins the response's body, the cork buffer,
+/* Sharp\Internal\writeResponse, which ServerResponse.write calls: `text` joins the response's body, the cork buffer,
  * after the response's head is sent, as PHP sends it before its first output, and the buffer goes out once it holds
  * more than 16 KiB, as frankenphp_ub_write sends it. The response's buffers are persistent, since a request that ends
  * early ends the worker's PHP request, which frees the request's memory, before the server writes them out. A finished
@@ -870,13 +870,21 @@ static bool request_of(const http_request *r, zval *request) {
   return made;
 }
 
-/* The request's Sharp.Net.HttpContext, its HttpRequest and a new HttpResponseWriter. False when its build throws. */
+/* The request's Sharp.Net.HttpContext, its HttpRequest and a new HttpResponseWriter over a ServerResponse, which writes
+ * through this file's functions. False when its build throws. */
 static bool context_of(const http_request *r, zval *context) {
   zval parts[2];
   if (!request_of(r, &parts[0])) {
     return false;
   }
-  if (!built(&parts[1], kept.writer, 0, NULL)) {
+  zval feature;
+  if (!built(&feature, kept.server_response, 0, NULL)) {
+    zval_ptr_dtor(&parts[0]);
+    return false;
+  }
+  bool writer_made = built(&parts[1], kept.writer, 1, &feature);
+  zval_ptr_dtor(&feature);
+  if (!writer_made) {
     zval_ptr_dtor(&parts[0]);
     return false;
   }
@@ -1098,6 +1106,7 @@ static void keep_classes(void) {
   kept.main = kept.front ? zend_hash_str_find_ptr(&kept.front->function_table, ZEND_STRL("main")) : NULL;
   kept.method = class_named(ZEND_STRL("Sharp\\Net\\HttpMethod"));
   kept.request = class_named(ZEND_STRL("Sharp\\Net\\HttpRequest"));
+  kept.server_response = class_named(ZEND_STRL("Sharp\\Net\\ServerResponse"));
   kept.writer = class_named(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"));
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
   kept.form_file = class_named(ZEND_STRL("Sharp\\Net\\FormFile"));
