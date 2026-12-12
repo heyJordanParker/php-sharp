@@ -28,6 +28,7 @@ function lambda_shapes(): string
         $shapes->capturesLocal(),
         $shapes->usesThis(),
         PreloadedLambdas\Shapes::inStaticMethod(),
+        $shapes->passedToPlainPhp(),
         $stored->run(),
         $shapes->label(),
         $stored->label(),
@@ -47,5 +48,5 @@ unlink("$folder/request.php");
 rmdir($folder);
 ?>
 --EXPECT--
-8 12 8 8 108 label:shapes label:stored
-8 12 8 8 108 label:shapes label:stored
+8 12 8 8 8 108 label:shapes label:stored
+8 12 8 8 8 108 label:shapes label:stored
