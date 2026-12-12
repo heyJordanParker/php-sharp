@@ -783,7 +783,8 @@ GIT
 # cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
 # left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
 # modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
-# a second run of the test-run mode installs its package again.
+# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
+# recipe's package that came back, leaves the current packages alone.
 build_mago_keeps_one_crates_package() {
   local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
@@ -858,6 +859,13 @@ CURL
   if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates.$dead ]]; then
     echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only '$kept' belongs, and printed:" >&2
     cat "$fake/second.log" >&2
+    return 1
+  fi
+  cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
+  "${run[@]}" --test-run > "$fake/third.log" 2>&1 || true
+  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run, whose installed package was current, left '$(cd "$packages" && echo *)' in packages, where only '$kept' belongs, and printed:" >&2
+    cat "$fake/third.log" >&2
     return 1
   fi
 }
