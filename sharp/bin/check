@@ -778,14 +778,10 @@ GIT
     return 1
   fi
 }
-# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
-# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
-# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
-# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
-# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
-# recipe's package that came back, leaves the current packages alone.
-build_mago_keeps_one_crates_package() {
-  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
+# A copy of the build scripts with a cargo whose `test` prints a compiler message naming the unit in $FAKE_ARTIFACT, and
+# whose `build` stages one third-party unit, in the folder $1.
+build_mago_fixture() {
+  local fake=$1
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
   cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
   if [[ -d $root/sharp/.cargo ]]; then
@@ -813,6 +809,15 @@ RUSTUP
 case $1 in
   metadata) echo '{"packages":[{"name":"mago","version":"0.0.0"}]}' ;;
   tree) echo "serde v1.0.0 default" ;;
+  test)
+    [[ -n ${FAKE_ARTIFACT:-} ]] || exit 0
+    while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
+    printf '{"reason":"compiler-artifact","filenames":["%s/debug/deps/libwork-%s.rlib"]}\n' "$2" "$FAKE_ARTIFACT"
+    mkdir -p "$2/debug"
+    printf '#!/bin/sh\nexit 0\n' > "$2/debug/mago"
+    chmod +x "$2/debug/mago"
+    touch "$2/debug/.cargo-lock"
+    ;;
   build)
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
@@ -827,6 +832,16 @@ CARGO
 printf 404
 CURL
   chmod +x "$fake/sharp/bin/"* "$fake/tools/"*
+}
+# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
+# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
+# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
+# recipe's package that came back, leaves the current packages alone.
+build_mago_keeps_one_crates_package() {
+  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
+  build_mago_fixture "$fake"
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   mago="$fake/sharp/build/$platform/mago"
   packages="$mago/packages"
@@ -868,6 +883,29 @@ CURL
     return 1
   fi
 }
+# A build leaves in the profile folder it built only the units its own build named, as cargo-sweep's --file keeps the files
+# the last build touched. A copy of the build scripts runs the tests mode in a debug folder that holds the unit it builds,
+# a unit only an earlier bin build named, and a unit no build named.
+build_mago_prunes_units_the_build_did_not_name() {
+  local fake="$TMPDIR/build-mago-prunes" platform mago deps unit kept
+  build_mago_fixture "$fake"
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  mago="$fake/sharp/build/$platform/mago"
+  deps="$mago/debug/deps"
+  mkdir -p "$deps" "$mago/debug/.fingerprint"
+  for unit in aaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb cccccccccccccccc; do
+    echo unit > "$deps/libwork-$unit.rlib"
+  done
+  printf '{"reason":"compiler-artifact","filenames":["%s/debug/deps/libwork-bbbbbbbbbbbbbbbb.rlib"]}\n' "$mago" > "$mago/bin.json"
+  env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine" FAKE_ARTIFACT=aaaaaaaaaaaaaaaa \
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago" > "$fake/run.log" 2>&1 || true
+  kept="$(cd "$deps" && echo libwork-*)"
+  if [[ $kept != libwork-aaaaaaaaaaaaaaaa.rlib ]]; then
+    echo "build_mago_prunes_units_the_build_did_not_name: sharp/bin/build-mago left '$kept' in debug/deps, where only the unit its build named, libwork-aaaaaaaaaaaaaaaa.rlib, belongs, and printed:" >&2
+    cat "$fake/run.log" >&2
+    return 1
+  fi
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -882,6 +920,7 @@ gate_workflows() {
   step speed_baseline_downloads_the_baseline_mago
   step relocation
   step build_mago_keeps_one_crates_package
+  step build_mago_prunes_units_the_build_did_not_name
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
