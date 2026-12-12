@@ -25,7 +25,12 @@ public effect class SystemMySqlDatabase : Database
 
     public override Any? scalar(string sql, List<Any?> parameters = []) => this.database.scalar(sql, parameters);
 
-    public override int execute(string sql, List<Any?> parameters = []) => this.database.execute(sql, parameters);
+    public override int execute(string sql, List<Any?> parameters = [])
+    {
+        this.database.execute(sql, parameters);
+
+        return this.database.execute(sql, parameters);
+    }
 
     // MySQL sets the level of its next transaction before it begins.
     protected override void begin()
