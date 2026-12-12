@@ -24,6 +24,11 @@ namespace App\Calls {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -49,6 +54,11 @@ namespace App\Delegates {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -78,6 +88,11 @@ namespace App\Elsewhere {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -103,6 +118,11 @@ namespace App\Facts {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -132,6 +152,11 @@ namespace App\Invokers {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -157,6 +182,11 @@ namespace App\Names {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -186,6 +216,11 @@ namespace App\PlainClosures {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -211,6 +246,11 @@ namespace App\Probe {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -240,6 +280,11 @@ namespace Bags {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -265,6 +310,11 @@ namespace CallerChecked {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -294,6 +344,11 @@ namespace Calls {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -319,6 +374,11 @@ namespace Checks {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -348,6 +408,11 @@ namespace Classes {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -373,6 +438,11 @@ namespace ConstantDefaults {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -402,6 +472,11 @@ namespace ConstantKeys {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -427,6 +502,11 @@ namespace Crossed {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -456,6 +536,11 @@ namespace DataInOut {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -481,6 +566,11 @@ namespace Demo {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -510,6 +600,11 @@ namespace Demo\Reaching {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -535,6 +630,11 @@ namespace ExternProperties {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -564,6 +664,11 @@ namespace Floats {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -589,6 +694,11 @@ namespace Imports {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -618,6 +728,11 @@ namespace InterfaceMembers {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -643,6 +758,11 @@ namespace Intersections {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -672,6 +792,11 @@ namespace IterableKinds {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -697,6 +822,11 @@ namespace ListChanges {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -726,6 +856,11 @@ namespace MadeMethods {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -751,6 +886,11 @@ namespace Payloads {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -780,6 +920,11 @@ namespace PreloadedLambdas {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -805,6 +950,11 @@ namespace Queued {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -834,6 +984,11 @@ namespace ReflectedClasses {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -859,6 +1014,11 @@ namespace ReflectedConstants {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -888,6 +1048,11 @@ namespace ReflectedTypes {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -913,6 +1078,11 @@ namespace SelfMembers {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -942,6 +1112,11 @@ namespace Shelves {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -967,6 +1142,11 @@ namespace Strict {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }
@@ -996,6 +1176,11 @@ namespace TableChanges {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -1023,6 +1208,11 @@ namespace TypeTests {
 
             return $object->$property;
         }
+
+        public static function &ref(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
     }
 }
 
@@ -1048,6 +1238,11 @@ namespace WrittenAttributes {
         {
             $object->$property = $value;
 
+            return $object->$property;
+        }
+
+        public static function &ref(object $object, string $property): mixed
+        {
             return $object->$property;
         }
     }

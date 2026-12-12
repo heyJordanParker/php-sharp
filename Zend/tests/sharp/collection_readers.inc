@@ -1,4 +1,4 @@
-<?php
+<?php require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\Carton;
 use Demo\Crossings;
@@ -90,9 +90,9 @@ function reader_reference_to_what_no_plan_rebuilds(): string
     $seen = [];
     foreach (['loose' => 'looseType', 'shelved' => 'shelvedType', 'anyValues' => 'anyValuesType'] as $property => $type) {
         $loosely = new Loosely();
-        $r = &$loosely->$property;
+        $r = &\Demo\Reach::ref($loosely, $property);
         unset($r);
-        $seen[] = "$property " . $loosely->$type();
+        $seen[] = "$property " . ($type === 'anyValuesType' ? $loosely->$type('m') : $loosely->$type());
     }
 
     return implode(' / ', $seen);
