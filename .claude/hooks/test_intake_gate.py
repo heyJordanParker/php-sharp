@@ -146,6 +146,24 @@ class LinuxCriterion(unittest.TestCase):
                 self.assertTrue(refused, text)
 
 
+class ExperimentsOnlyBriefs(unittest.TestCase):
+    def test_a_brief_whose_every_file_is_an_experiments_record_is_refused_under_either_heading(self):
+        # 12-11: #2388's records brief opened PR #2398, which ran CI for two lines (retro 12-12 00:10Z, finding 3).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        for heading in ("**Files it changes:**", "**Files.**"):
+            for files, refused in (
+                    ("- `benchmark/experiments/12-11-2376-a.md`\n- `benchmark/experiments/12-12-2388-b.md`", True),
+                    ("- `benchmark/experiments/12-12-2388-b.md`\n- `sharp/mago/src/commands/compile.rs`", False)):
+                text = f"## Agent Brief\n\n{heading}\n{files}\n\n**Acceptance criteria:**\n1. CI passes.\n"
+                try:
+                    gate["require_code_change"]("1", text)
+                    self.assertFalse(refused, text)
+                except gate["Refused"]:
+                    self.assertTrue(refused, text)
+
+
 class ToolNames(unittest.TestCase):
     def test_a_post_names_a_tool_only_as_a_whole_path(self):
         # 12-10: #1801's brief was refused twice for asking a run of sharp/docker/run, since it named
