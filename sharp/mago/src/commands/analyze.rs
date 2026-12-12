@@ -357,9 +357,7 @@ impl AnalyzeCommand {
             }
             // A run over the whole project that reads the files as the compile reads them takes its analysis from the
             // one the last compile left, so it rechecks only what changed since.
-            Loaded::Nothing
-                if scope.is_none() && !self.stdin_input && !self.no_stubs && substitutions.is_empty() =>
-            {
+            Loaded::Nothing if scope.is_none() && !self.stdin_input && !self.no_stubs && substitutions.is_empty() => {
                 let load = Phase::start("load");
                 let mut server = restored_server(&configuration, &orchestrator, None)?;
                 if self.scan_only {
