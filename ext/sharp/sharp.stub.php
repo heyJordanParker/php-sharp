@@ -292,6 +292,12 @@ function size(\Sharp\Map|\Sharp\Set $table): int {}
 
 function containsKey(\Sharp\Map|\Sharp\Set $table, mixed $key): bool {}
 
+function headers(\Sharp\Map $values): array {}
+
+function header(array $table, string $name): ?string {}
+
+function headerEntries(array $table): array {}
+
 function removeKey(\Sharp\Map|\Sharp\Set &$table, mixed $key): bool {}
 
 function addKey(\Sharp\Set &$table, mixed $key): bool {}
