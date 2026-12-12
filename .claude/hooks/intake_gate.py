@@ -856,6 +856,25 @@ def precedent_refusal(clause: str) -> str:
             "system's. A better precedent replaces the system's line in precedents.md first.")
 
 
+def brief_files(text: str) -> set:
+    """The paths an Agent Brief's files paragraph names, headed `**Files it changes:**`, `**Files:**` or `**Files.**`: on
+    12-12 every brief headed `**Files.**` passed the overlap check with no files read (retro 12-12 00:10Z, finding 3)."""
+    heading = re.search(r"\*\*Files(?: it changes)?[:.]\*\*", text)
+    section = text[heading.end():].split("\n**", 1)[0] if heading else ""
+    return set(re.findall(r"`([\w.\-]+(?:/[\w.\-]+)+)`", section))
+
+
+def require_code_change(issue: str, text: str) -> None:
+    """Refuses an Agent Brief whose every file is an experiments record: such a pull request runs a whole CI for log
+    lines, and require_shippable refuses its REVIEW. On 12-11 #2388's records brief opened PR #2398, closed 13 minutes
+    later, about 30 lane-minutes and a CI run (retro 12-12 00:10Z, finding 3). A record rides in the pull request of the
+    change it measured."""
+    files = brief_files(text) if "## Agent Brief" in text else set()
+    if files and all(path.startswith("benchmark/experiments/") for path in files):
+        deny(f"#{issue}'s brief changes only benchmark/experiments/, so its pull request runs CI for a log line. Put the "
+             "record in the brief of the change it measured, as a criterion of that pull request.")
+
+
 def require_named_overlap(issue: str, text: str) -> None:
     """Refuses an Agent Brief whose `**Files it changes:**` share a file with an open pull request of another issue,
     unless its `**Overlap:**` paragraph names that pull request with the plan for it: which lane builds on whose branch,
@@ -866,9 +885,9 @@ def require_named_overlap(issue: str, text: str) -> None:
     laws' open pull requests, so no lane could take it."""
     if "## Agent Brief" not in text:
         return
-    section = text.split("**Files it changes:**", 1)[-1].split("\n**", 1)[0] if "**Files it changes:**" in text else ""
-    files = set(re.findall(r"`([\w.\-]+(?:/[\w.\-]+)+)`", section))
-    overlap = text.split("**Overlap:**", 1)[1].split("\n**", 1)[0] if "**Overlap:**" in text else ""
+    files = brief_files(text)
+    heading = re.search(r"\*\*Overlap[:.]\*\*", text)
+    overlap = text[heading.end():].split("\n**", 1)[0] if heading else ""
     out = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "100",
                           "--json", "number,headRefName,files"], capture_output=True, text=True, timeout=30)
     for pr in json.loads(out.stdout or "[]"):
@@ -1172,6 +1191,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
                 if "built on" in missing else ""))
     each(lambda: require_fresh_ruling(issue, 30), lambda: require_ruling_after_last_post(issue),
          lambda: require_tested_paths(issue, text), lambda: require_named_overlap(issue, text),
+         lambda: require_code_change(issue, text),
          lambda: require_request(issue, entry, lines), lambda: require_listed_precedent(issue, lines),
          lambda: require_experiments_searched(issue, entry), lambda: require_speed_criterion(issue, text, entry),
          lambda: require_newest_release(issue, lines), lambda: require_facts(issue, entry))

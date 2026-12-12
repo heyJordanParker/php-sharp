@@ -676,8 +676,10 @@ jobs:
       SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
-      # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
-      # sharp/docker/run names by its two Dockerfiles.
+      # corpus's from benchmark/laws, installs sharp/composer in them, reads the lines of benchmark/acknowledged.tsv, and
+      # runs in the sharp/docker image, which sharp/docker/run names by its two Dockerfiles. A file the checkout leaves
+      # out is one speed.php finds missing, as no line, which a pull request's own acknowledgment then allows nothing
+      # for (#2403).
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -696,6 +698,7 @@ jobs:
             /sharp/composer/
             /benchmark/speed.php
             /benchmark/c2k.php
+            /benchmark/acknowledged.tsv
             /benchmark/laws/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
