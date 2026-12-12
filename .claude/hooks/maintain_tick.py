@@ -685,12 +685,15 @@ def retro():
     # day is checked, since the 12-05 22:2xZ retro's 10 findings stayed out of intake for 3.8 h while only the newest
     # start was checked, and the 02:3xZ start hid it (retro 12-06 02:3xZ, finding 6).
     # A worked entry moves to intake-archive.md, so both files hold the entries: on 12-08 00:5xZ seven retros whose
-    # entries were archived showed as never entered.
+    # entries were archived showed as never entered. A `## Retro <from> to <to>` entry is its own start's entry, since
+    # retro_starts reads the start from its `to`: on 12-12 the entry `## Retro 12-12 00:10Z to 03:05Z` showed its own
+    # 03:05Z start as never entered.
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), encoding="utf-8") as fh:
         headings = re.findall(r"(?m)^## Retro .*$", intake + fh.read())
     for at in starts:
-        hours = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
-        if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in hours):
+        stamps = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
+        stamps.add(f"to {at:%H:%M}Z")
+        if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in stamps):
             lines.append(f"RETRO, ACT FIRST: the retro started {at:%m-%d %H:%M}Z has no `## Retro` entry in intake. "
                          "Read its report with `cmod sessions read messages <its session>` and enter every finding now.")
     return "\n".join(lines) + "\n\n" if lines else ""
