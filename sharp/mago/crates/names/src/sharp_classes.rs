@@ -137,7 +137,7 @@ pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 22] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
     "ArithmeticError",
     "Attribute",
     "DateTimeImmutable",
@@ -147,6 +147,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 22] = [
     "JsonException",
     "JsonSerializable",
     "LogicException",
+    "OutOfBoundsException",
     "OutOfRangeException",
     "PDO",
     "PDOException",
@@ -164,7 +165,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 22] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 178] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 180] = [
     "abs",
     "acos",
     "addcslashes",
@@ -251,6 +252,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 178] = [
     "is_nan",
     "is_numeric",
     "is_resource",
+    "locale_lookup",
     "log",
     "log10",
     "ltrim",
@@ -275,6 +277,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 178] = [
     "mb_ucfirst",
     "min",
     "mkdir",
+    "msgfmt_format_message",
     "normalizer_normalize",
     "number_format",
     "pack",
