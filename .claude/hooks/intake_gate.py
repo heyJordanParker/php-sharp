@@ -1077,6 +1077,13 @@ def require_ran_brief(issue: str, text: str) -> None:
         deny(f"#{issue}'s post decides the type {declared[0]}, and its newest ruling's `ran:` compiled nothing. Compile "
              "the type, with a stub of each member, in a scratch project with the released mago, then write that "
              "`mago --threads 4 compile` run and what it printed as `ran:`.")
+    # An application's rules run only where composer.json says `"type": "project"`: on 12-12 #2434's 06:01 update
+    # rested on two compiles in scratch projects of type `library`, where `invalid-array-index` never fires, and the laws
+    # lane spent about 45 minutes and a closed pull request on it (retro 06:54Z, finding 1).
+    if re.search(r"\bmago\b[^`]*\bcompile\b", ran) and not re.search(r"""type[`"' :]*project\b""", newest):
+        deny(f"#{issue}'s newest ruling compiles with mago and doesn't say the scratch project's composer type. Compile "
+             "in a scratch project whose composer.json says `\"type\": \"project\"`, so the application rules run, and "
+             "write that type in the ruling.")
     # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
     # between rounds of one build: on 12-08 #2093 cut 3's brief asked for macOS counts and went out again 27 minutes
     # later (retro 12-08 02:3xZ, finding 2).
