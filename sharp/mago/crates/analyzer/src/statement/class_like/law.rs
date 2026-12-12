@@ -4,10 +4,12 @@
 
 use mago_codex::context::ScopeContext;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::ttype::template::TemplateResult;
+use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -25,7 +27,10 @@ use mago_syntax::cst::LawProof;
 use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::PatternMatchArm;
 use mago_syntax::cst::PatternMatchArmBody;
+use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Statement;
+use mago_syntax::walker::Walker;
+use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::word;
 
@@ -113,6 +118,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Law<'arena> {
             analyze_statements(body.statements.as_slice(), context, &mut body_context, artifacts)?;
         }
 
+        check_named_cases(context, self);
+
         // Recorded once the whole law is analyzed, so the effects of every call it makes are known.
         effects::summary::record(
             context,
@@ -141,6 +148,92 @@ fn check_condition(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts,
             Issue::error(format!("A law's `when` condition is a `bool`, and `{written}` is an `{type}`."))
                 .with_annotation(Annotation::primary(condition.span()).with_message("The condition is written here.")),
         );
+    }
+}
+
+/// Spec section 28: a law whose condition and claim name two or more cases of one enum names every case of it, so an enum
+/// that gains a case leaves no law stated for the cases it had. A law that names one case is stated for that case alone,
+/// and the cases its proof splits on don't count, since a parameter of the enum's type already covers every case.
+fn check_named_cases(context: &mut Context<'_, '_>, law: &Law<'_>) {
+    let mut named = NamedCases { names: context.resolved_names, codebase: context.codebase, cases: Vec::new() };
+    if let Some(condition) = &law.condition {
+        CaseWalker.walk_expression(condition.expression, &mut named);
+    }
+    CaseWalker.walk_expression(law.claim, &mut named);
+
+    let mut enums: Vec<(&ClassLikeMetadata, Vec<Word>)> = Vec::new();
+    for (enum_name, case) in named.cases {
+        match enums.iter_mut().find(|(r#enum, _)| r#enum.name == enum_name) {
+            Some((_, cases)) if !cases.contains(&case) => cases.push(case),
+            Some(_) => {}
+            None => {
+                if let Some(r#enum) = context.codebase.get_class_like(enum_name) {
+                    enums.push((r#enum, vec![case]));
+                }
+            }
+        }
+    }
+
+    let law_name = String::from_utf8_lossy(law.name.value);
+    for (r#enum, cases) in enums {
+        let mut missing: Vec<_> = r#enum.enum_cases.values().filter(|case| !cases.contains(&case.name)).collect();
+        if cases.len() < 2 || missing.is_empty() {
+            continue;
+        }
+        missing.sort_by_key(|case| case.span.start.offset);
+
+        let written: Vec<String> =
+            cases.iter().map(|case| display_code_member(context, r#enum.original_name, case)).collect();
+        let absent: Vec<String> =
+            missing.iter().map(|case| display_code_member(context, r#enum.original_name, case.name)).collect();
+        let original = r#enum.original_name.as_str_lossy();
+        let short = original.rsplit('\\').next().unwrap_or("");
+        let parameter =
+            short.char_indices().map(|(at, c)| if at == 0 { c.to_ascii_lowercase() } else { c }).collect::<String>();
+        context.collector.report_with_code(
+            IssueCode::LawMissingCase,
+            Issue::error(format!("Law {law_name} names {}, and not {}.", joined(&written), joined(&absent)))
+                .with_annotation(Annotation::primary(law.name.span()).with_message("The law is stated here."))
+                .with_help(format!(
+                    "State it for {} too, or over every {short}: `law {law_name}({short} {parameter}) => …`",
+                    joined(&absent)
+                )),
+        );
+    }
+}
+
+/// `names` as prose: `a`, `a and b`, `a, b and c`.
+fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// The enum cases a law names, each as its enum's name and its own, in the order the law first writes them.
+struct NamedCases<'names, 'ctx, 'arena> {
+    names: &'names ResolvedNames<'arena>,
+    codebase: &'ctx CodebaseMetadata,
+    cases: Vec<(Word, Word)>,
+}
+
+struct CaseWalker;
+
+impl<'ast, 'arena> Walker<'ast, 'arena, NamedCases<'_, '_, 'arena>> for CaseWalker {
+    fn walk_in_property_access(&self, access: &'ast PropertyAccess<'arena>, named: &mut NamedCases<'_, '_, 'arena>) {
+        let (Some(class), ClassLikeMemberSelector::Identifier(case)) =
+            (named.names.static_property_class(access), &access.property)
+        else {
+            return;
+        };
+        let enum_name = word(named.names.get(&class.name));
+        let case_name = word(case.value);
+        if named.codebase.get_enum_case(enum_name, case_name).is_some()
+            && !named.cases.contains(&(enum_name, case_name))
+        {
+            named.cases.push((enum_name, case_name));
+        }
     }
 }
 
