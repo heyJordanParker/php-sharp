@@ -8,13 +8,16 @@
 
 ### Chosen: `has`
 
-<!-- example decision-065-chosen: statements -->
+<!-- example decision-065-chosen: statements
+string pro = "pro";
+string team = "team";
+-->
 ```csharp
 Map<string, int?> limits = ["pro": null];
-limits["pro"] ?? 0;          // 0: the stored null
-limits["team"] ?? 0;         // 0: the missing key
-limits.has("pro");           // true
-limits.has("team");          // false
+limits[pro] ?? 0;            // 0: the stored null
+limits[team] ?? 0;           // 0: the missing key
+limits.has(pro);             // true
+limits.has(team);            // false
 ```
 
 A read gives `int?` (section 12), and one method answers the one question a read can't.

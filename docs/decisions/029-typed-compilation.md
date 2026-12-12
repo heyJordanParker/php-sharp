@@ -17,7 +17,7 @@ Map<Status, int> counts = [:];
 ```csharp
 public class Inbox
 {
-    public bool holds<TItem>(List<TItem> items, Any value) => value is TItem;   // compiles
+    internal bool holds<TItem>(List<TItem> items, Any value) => value is TItem;   // compiles
 }
 
 inbox.holds(orders, message);                   // compiles; runs: TItem is Order, inferred from orders

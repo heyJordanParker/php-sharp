@@ -16,7 +16,7 @@ The language owner's ruling of 11-13. It amends [decision 30](030-class-values.m
 ```csharp
 public class Importer
 {
-    public void fill(Object row, Map<string, Any?> values)
+    internal void fill(Object row, Map<string, Any?> values)
     {
         for (const property of typeof(Row).properties()) {
             if (values.has(property.name)) {

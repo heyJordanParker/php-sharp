@@ -13,9 +13,9 @@ private Map<string, int> prices = ["pro": 2900];
 private Receipt charge(int orderId, int price) => new Receipt();
 -->
 ```csharp
-public Receipt checkout(Map<string, Any?> payload, string plan)
+public Receipt checkout(Map<string, int|string> payload, string field, string plan)
 {
-    if (payload["orderId"] is not int orderId) { throw new BadPayload("orderId"); }
+    if (payload[field] is not int orderId) { throw new BadPayload(field); }
     if (this.prices[plan] is not int price) { return Receipt.unknownPlan(plan); }
     return this.charge(orderId, price);                     // orderId and price are both known here
 }

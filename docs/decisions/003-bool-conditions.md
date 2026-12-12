@@ -17,7 +17,7 @@ Form request = new Form();
 if (items.count()) { … }              // compile error: int is not bool
 if (items.count() > 0) { … }          // compiles
 if (request.input("flag")) { … }      // compile error: string is not bool
-if (request.input("flag") == "1") { … }   // compiles
+if (!request.input("flag").isEmpty()) { … }   // compiles
 ```
 
 ### Rejected: PHP's truthiness
