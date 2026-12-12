@@ -1211,13 +1211,20 @@ messages_to_file() {
 # changes no name: 15 of the 21 merges of 7 days that changed a manifest left Cargo.lock as it was, and each built the
 # package again (#1800). A name that stays while a unit changes costs build time alone, since cargo's fingerprints
 # rebuild each stale unit after the package is installed.
+# Each mode's profile folder and the cargo build its package holds, which the caller's `profile` and `command` take.
+crates_command() {
+  case $1 in
+    tests) profile=debug command=(build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build) ;;
+    bin) profile=debug command=(build --workspace --test suite) ;;
+    test-run) profile=test-run command=(build --profile test-run --bin mago) ;;
+  esac
+}
 third_party_crates() {
-  local profile=$1
-  shift
-  local -a command=("$@")
-  local built="$target/$profile/third-party-crates.built" folder name path recipe target_name built_for
-  local -a members=() configs=()
+  local mode=$1 profile built folder name path recipe target_name built_for shared
+  local -a command=() members=() configs=() recipes=()
   local metadata packages
+  crates_command "$mode"
+  built="$target/$profile/third-party-crates.built"
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
     --manifest-path "$root/sharp/mago/Cargo.toml")"
   mapfile -t members < <(grep -oE '"name":"[^"]+","version"' <<< "$metadata" | sed -E 's/^"name":"([^"]+)".*/\1/')
@@ -1243,7 +1250,9 @@ third_party_crates() {
   packages=${packages//"($root/"/"("}
   # Each file goes into the hash under its path in the repository, or as CARGO_HOME's, so every machine hashes one
   # build's inputs alike.
-  recipe="$({
+  # Every mode's recipe adds its own cargo line to these inputs, which are hashed once: the recipes of the three modes
+  # tell which packages the tree keeps.
+  shared="$({
       for path in "$root/sharp/mago/Cargo.toml" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}"; do
         if [[ $path == "${CARGO_HOME:-$HOME/.cargo}"/* ]]; then
           name=CARGO_HOME/${path#"${CARGO_HOME:-$HOME/.cargo}"/}
@@ -1255,8 +1264,17 @@ third_party_crates() {
       done
       printf '%s\n' "$packages"
       printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
-      printf 'cargo %s\n' "${command[*]}"
-    } | shasum -a 256 | cut -c1-12)"
+      printf x
+    })"
+  shared=${shared%x}
+  for name in tests bin test-run; do
+    crates_command "$name"
+    recipes+=("$({ printf '%s' "$shared"; printf 'cargo %s\n' "${command[*]}"; } | shasum -a 256 | cut -c1-12)")
+    if [[ $name == "$mode" ]]; then
+      recipe=${recipes[${#recipes[@]} - 1]}
+    fi
+  done
+  crates_command "$mode"
   local platform
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   if [[ "$(uname -s)" == Darwin ]]; then
@@ -1270,6 +1288,13 @@ third_party_crates() {
     built_for="$platform, $system"
   fi
   local package="deps-crates-$recipe-$target_name"
+  # The staging folder of a run that was killed runs no EXIT trap, so each one whose process is gone goes.
+  local staged
+  for staged in "$target"/third-party-crates.*; do
+    if [[ -d $staged && ${staged##*.} =~ ^[0-9]+$ && ${staged##*.} != "$$" ]] && ! kill -0 "${staged##*.}" 2> /dev/null; then
+      rm -rf -- "$staged"
+    fi
+  done
   if [[ -f $built && "$(< "$built")" == "$package" ]]; then
     return
   fi
@@ -1336,6 +1361,16 @@ third_party_crates() {
     publish_packages crates "$package" "$file" \
       "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
   fi
+  # The package is the tree's now, so the packages of the recipes before it, which no build reads again, go, as
+  # Homebrew's cleanup removes a formula's older bottles and keeps the current version of each formula: here each mode's
+  # current recipe stays.
+  local earlier current
+  for earlier in "$target/packages"/deps-crates-*-"$target_name".tar.zst; do
+    for current in "${recipes[@]}"; do
+      [[ $earlier == "$target/packages/deps-crates-$current-$target_name.tar.zst" ]] && continue 2
+    done
+    rm -f -- "$earlier"
+  done
   mkdir -p "$target"
   zstd -q -d --long=30 -c "$file" | tar -xf - -C "$target"
   printf '%s\n' "$package" > "$built"
@@ -1350,17 +1385,17 @@ case $mode in
     # build compiles every target a clippy of --all-targets reaches. mago-allocator's rayon and mago-prelude's build are
     # the gated features whose code the tests leave off, so it turns them on. mago's dhat-heap swaps the allocator, and
     # no CI build turns it on.
-    third_party_crates debug build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build
+    third_party_crates tests
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
       cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   bin)
-    third_party_crates debug build --workspace --test suite
+    third_party_crates bin
     cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
   test-run)
-    third_party_crates test-run build --profile test-run --bin mago
+    third_party_crates test-run
     cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
     ;;
   profiling)

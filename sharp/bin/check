@@ -779,6 +779,88 @@ GIT
     return 1
   fi
 }
+# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
+# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
+# a second run of the test-run mode installs its package again.
+build_mago_keeps_one_crates_package() {
+  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
+  mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
+  cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
+  if [[ -d $root/sharp/.cargo ]]; then
+    cp -R "$root/sharp/.cargo" "$fake/sharp/.cargo"
+  fi
+  cat > "$fake/sharp/bin/record" <<'RECORD'
+#!/usr/bin/env bash
+export SHARP_RECORDED=$1
+shift 2
+exec "$@"
+RECORD
+  echo '[package]' > "$fake/sharp/mago/Cargo.toml"
+  echo 'version = 4' > "$fake/sharp/mago/Cargo.lock"
+  echo '<?php' > "$fake/sharp/mago/vendor/autoload.php"
+  echo '[toolchain]' > "$fake/rust-toolchain.toml"
+  cat > "$fake/tools/rustup" <<'RUSTUP'
+#!/usr/bin/env bash
+case $1 in
+  which) echo "$FAKE_TOOLS/cargo" ;;
+  show) echo "stable (default)" ;;
+esac
+RUSTUP
+  cat > "$fake/tools/cargo" <<'CARGO'
+#!/usr/bin/env bash
+case $1 in
+  metadata) echo '{"packages":[{"name":"mago","version":"0.0.0"}]}' ;;
+  tree) echo "serde v1.0.0 default" ;;
+  build)
+    [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
+    while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
+    mkdir -p "$2/test-run/deps" "$2/debug/deps"
+    echo unit > "$2/test-run/deps/serde.rlib"
+    echo unit > "$2/debug/deps/serde.rlib"
+    ;;
+esac
+CARGO
+  cat > "$fake/tools/curl" <<'CURL'
+#!/usr/bin/env bash
+printf 404
+CURL
+  chmod +x "$fake/sharp/bin/"* "$fake/tools/"*
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  mago="$fake/sharp/build/$platform/mago"
+  packages="$mago/packages"
+  local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago")
+  "${run[@]}" --test-run > "$fake/first.log" 2>&1 || true
+  current="$(cd "$packages" 2> /dev/null && echo deps-crates-*.tar.zst)"
+  if [[ ! -f $packages/$current ]]; then
+    echo "build_mago_keeps_one_crates_package: the first run of sharp/bin/build-mago --test-run left no package in packages, and printed:" >&2
+    cat "$fake/first.log" >&2
+    return 1
+  fi
+  "${run[@]}" > "$fake/tests.log" 2>&1 || true
+  kept="$(cd "$packages" && echo deps-crates-*.tar.zst)"
+  if [[ $kept == "$current" || ${kept%% *} == "${kept##* }" ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago, run for its tests, left '$kept' in packages, where the package of its test-run beside the package of its tests belongs, and printed:" >&2
+    cat "$fake/tests.log" >&2
+    return 1
+  fi
+  for earlier in 000000000000 111111111111; do
+    cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
+  done
+  (exit 0) &
+  dead=$!
+  wait "$dead"
+  mkdir -p "$mago/third-party-crates.$dead"
+  rm -f "$mago/test-run/third-party-crates.built"
+  "${run[@]}" --test-run > "$fake/second.log" 2>&1 || true
+  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates.$dead ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only '$kept' belongs, and printed:" >&2
+    cat "$fake/second.log" >&2
+    return 1
+  fi
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -792,6 +874,7 @@ gate_workflows() {
   step ci_cost_wall_is_reported
   step speed_baseline_downloads_the_baseline_mago
   step relocation
+  step build_mago_keeps_one_crates_package
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
