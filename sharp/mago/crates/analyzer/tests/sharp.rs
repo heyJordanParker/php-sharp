@@ -9253,17 +9253,19 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
 }
 
 /// Spec sections 12 and 24: a string fixed at compile time stays fixed through a call with no effects, so
-/// `row.get("plan".trim())` and `plan == "pro".trim()` are refused as `row.get("plan")` and `plan == "pro"` are. A call
-/// with an effect depends on more than its inputs, and a `key` from data is no fixed string, so neither is refused.
+/// `row.get("plan".trim())` and `plan == "pro".trim()` are refused as `row.get("plan")` and `plan == "pro"` are. A plain
+/// PHP function the stubs mark pure is such a call, as `Text.trim("plan")` of an imported namespace. A call with an
+/// effect depends on more than its inputs, a `key` from data is no fixed string, and a call with no fixed string among
+/// its inputs, as `Lookup.field()`, computes its value from the code it runs, so none of them is refused.
 #[test]
 fn a_fixed_string_through_a_call_with_no_effects_is_still_fixed() {
     let plans = (
         "app/Dodge/Plans.sharp",
-        "namespace App.Dodge;\n\ninternal final class Plans\n{\n    internal static int? literal(Map<string, int> row) => row.get(\"plan\");\n    internal static int? trimmed(Map<string, int> row) => row.get(\"plan\".trim());\n    internal static bool picks(string plan) => plan == \"pro\";\n    internal static bool picksTrimmed(string plan) => plan == \"pro\".trim();\n    internal static int? fromData(Map<string, int> row, string key) => row.get(key.trim());\n    internal static int? read(Map<string, int> row) => row.get(Lookup.read(\"plan\"));\n    internal static bool picksRead(string plan) => plan == Lookup.read(\"pro\");\n}\n",
+        "namespace App.Dodge;\n\ninternal final class Plans\n{\n    internal static int? literal(Map<string, int> row) => row.get(\"plan\");\n    internal static int? trimmed(Map<string, int> row) => row.get(\"plan\".trim());\n    internal static bool picks(string plan) => plan == \"pro\";\n    internal static bool picksTrimmed(string plan) => plan == \"pro\".trim();\n    internal static int? fromData(Map<string, int> row, string key) => row.get(key.trim());\n    internal static int? read(Map<string, int> row) => row.get(Lookup.read(\"plan\"));\n    internal static bool picksRead(string plan) => plan == Lookup.read(\"pro\");\n    internal static int? noInputs(Map<string, int> row) => row.get(Lookup.field());\n}\n",
     );
     let lookup = (
         "app/Dodge/Lookup.sharp",
-        "namespace App.Dodge;\n\nimport Acme.Remote;\n\ninternal final class Lookup\n{\n    internal static string read(string key) => Remote.name(key);\n}\n",
+        "namespace App.Dodge;\n\nimport Acme.Remote;\n\ninternal final class Lookup\n{\n    internal static string read(string key) => Remote.name(key);\n\n    internal static string field() => \"id\";\n}\n",
     );
     let name = (
         "src/Acme/Remote/name.php",
@@ -9272,13 +9274,31 @@ fn a_fixed_string_through_a_call_with_no_effects_is_still_fixed() {
     let stub =
         ("app/Stubs/Name.sharp", "namespace App.Stubs;\n\nimport Acme.Remote;\n\nextern Remote.name uses Database;\n");
 
+    let plain = (
+        "app/Dodge/Plain.sharp",
+        "namespace App.Dodge;\n\nimport Acme.Ids;\nimport Acme.Text;\n\ninternal final class Plain\n{\n    internal static int? viaText(Map<string, int> row) => row.get(Text.trim(\"plan\"));\n    internal static int? fromData(Map<string, int> row, string key) => row.get(Text.trim(key));\n    internal static int? impure(Map<string, int> row) => row.get(Ids.uniqid(\"plan\"));\n}\n",
+    );
+    let text = (
+        "src/Acme/Text/trim.php",
+        "<?php\n\nnamespace Acme\\Text;\n\n/**\n * @pure\n */\nfunction trim(string $string): string\n{\n    return $string;\n}\n",
+    );
+    let ids = (
+        "src/Acme/Ids/uniqid.php",
+        "<?php\n\nnamespace Acme\\Ids;\n\nfunction uniqid(string $prefix): string\n{\n    return $prefix;\n}\n",
+    );
+    let externs = (
+        "app/Stubs/Plain.sharp",
+        "namespace App.Stubs;\n\nimport Acme.Ids;\nimport Acme.Text;\n\nextern Text.trim uses none;\nextern Ids.uniqid uses Clock;\n",
+    );
+
     assert_eq!(
-        solved_errors(&[plans, lookup, name, stub, STRING_MEMBERS, NORMALIZATION_FORM]),
+        solved_errors(&[plans, lookup, name, stub, plain, text, ids, externs, STRING_MEMBERS, NORMALIZATION_FORM]),
         [
             "app/Dodge/Plans.sharp:5:67 invalid-array-index",
             "app/Dodge/Plans.sharp:6:67 invalid-array-index",
             "app/Dodge/Plans.sharp:7:48 invalid-operand",
             "app/Dodge/Plans.sharp:8:55 invalid-operand",
+            "app/Dodge/Plain.sharp:8:67 invalid-array-index",
         ]
     );
 }

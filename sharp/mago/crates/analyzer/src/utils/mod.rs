@@ -316,18 +316,21 @@ pub(crate) fn is_compile_time_string(
 }
 
 /// The methods through which `expression` is a string fixed at compile time, spec sections 12 and 24: none when it is
-/// fixed by itself, as [`is_compile_time_string`] reads it, and each method of the calls that compute it, a string, from
-/// a receiver and arguments that are each fixed in turn. `None` when it is fixed in neither way. A value a call computes
-/// is fixed only where each of those methods has no effects, which only the solve knows, so a check reports it through
-/// [`report_fixed`].
+/// fixed by itself, as [`is_compile_time_string`] reads it, and each PHP# method of the calls that compute it, a
+/// string, from a receiver and arguments that are each fixed in turn, with at least one string fixed by itself among
+/// them, since a call of no fixed string computes its value from the code it runs. A plain PHP function the stubs mark
+/// `@pure` is such a call that adds no method. `None` when it is fixed in none of these ways. A value a PHP# method
+/// computes is fixed only where each of those methods has no effects, which only the solve knows, so a check reports
+/// it through [`report_fixed`].
 pub(crate) fn fixed_through_calls(
     context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     expression: &Expression<'_>,
 ) -> Option<Vec<FunctionLikeIdentifier>> {
     let mut callees = Vec::new();
+    let mut strings = 0;
 
-    collect_fixed_calls(context, artifacts, expression, &mut callees).then_some(callees)
+    (collect_fixed_calls(context, artifacts, expression, &mut callees, &mut strings) && strings > 0).then_some(callees)
 }
 
 fn collect_fixed_calls(
@@ -335,8 +338,11 @@ fn collect_fixed_calls(
     artifacts: &AnalysisArtifacts,
     expression: &Expression<'_>,
     callees: &mut Vec<FunctionLikeIdentifier>,
+    strings: &mut usize,
 ) -> bool {
     if is_compile_time_string(context, artifacts, expression) {
+        *strings += 1;
+
         return true;
     }
     let Expression::Call(Call::Method(call)) = expression.unparenthesized() else {
@@ -349,19 +355,26 @@ fn collect_fixed_calls(
     if targets.is_empty() || !artifacts.get_expression_type(call).is_some_and(TUnion::is_string) {
         return false;
     }
+    let mut names_receiver = context.resolved_names.static_call_class(call).is_some();
     for target in targets {
-        let CallTarget::FunctionLike { callee: callee @ FunctionLikeIdentifier::Method(..), .. } = target else {
-            return false;
-        };
-        if !callees.contains(callee) {
-            callees.push(*callee);
+        match target {
+            CallTarget::FunctionLike { callee: callee @ FunctionLikeIdentifier::Method(..), .. } => {
+                if !callees.contains(callee) {
+                    callees.push(*callee);
+                }
+            }
+            CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(name), .. }
+                if context.codebase.get_function(*name).is_some_and(|function| function.flags.is_pure()) =>
+            {
+                names_receiver = true;
+            }
+            _ => return false,
         }
     }
-    let on_class = context.resolved_names.static_call_class(call).is_some();
 
-    (on_class || collect_fixed_calls(context, artifacts, call.object, callees))
+    (names_receiver || collect_fixed_calls(context, artifacts, call.object, callees, strings))
         && call.argument_list.arguments.iter().all(|argument| {
-            !argument.is_unpacked() && collect_fixed_calls(context, artifacts, argument.value(), callees)
+            !argument.is_unpacked() && collect_fixed_calls(context, artifacts, argument.value(), callees, strings)
         })
 }
 
