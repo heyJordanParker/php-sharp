@@ -103,7 +103,7 @@ public class Front
             Php.sessionStart();
             response.write(`session: ${Front.text(Php.sessionId())}`);
         } else if (action == "auth") {
-            response.write(`authorization: ${request.headers["Authorization"] ?? "-"}`);
+            response.write(`authorization: ${request.headers["authorization"] ?? "-"}`);
         } else if (action == "putenv") {
             Php.putEnvironment("PHP_HTTP_PUT=set");
             response.write(`env: ${Front.text(Php.environment("PHP_HTTP_PUT"))}`);
@@ -140,8 +140,8 @@ public class Front
     private static void show(HttpRequest request, HttpResponseWriter response)
     {
         response.write(`name: ${Front.get(request, "name")}\n`);
-        response.write(`cookie: ${request.headers["Cookie"] ?? "-"}\n`);
-        response.write(`header: ${request.headers["X-Test"] ?? "-"}\n`);
+        response.write(`cookie: ${request.headers["cookie"] ?? "-"}\n`);
+        response.write(`header: ${request.headers["x-test"] ?? "-"}\n`);
         response.write(`method: ${request.method.value}\n`);
         response.write(`query: ${Front.query(request) ?? "-"}\n`);
     }
