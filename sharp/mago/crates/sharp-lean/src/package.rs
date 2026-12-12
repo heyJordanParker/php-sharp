@@ -404,13 +404,13 @@ pub(crate) fn place_of(key: &str) -> String {
 }
 
 /// Why Lean did not elaborate a generated module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// Lean ran past the processor-time limit, or waited until Mago's deadline.
     Stopped(Stop),
-    /// Lean rejected the module, at the line of its first error, or at line 0 when the error has no line: an import the
-    /// request holds no module for.
-    Rejected(u32),
+    /// Lean rejected the module, at the line of its first error with Lean's message for it, or at line 0 when the error
+    /// has no line: an import the request holds no module for, with a message that says which.
+    Rejected { line: u32, message: String },
 }
 
 /// The package in `.sharp/.lean/` under a workspace root.

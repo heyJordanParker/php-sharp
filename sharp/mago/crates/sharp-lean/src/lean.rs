@@ -786,7 +786,7 @@ impl Proofs<'_> {
                             refused = std::mem::take(&mut kept);
                         }
                         for law in refused {
-                            ended.push((translation, law, Err((module.clone(), refusal))));
+                            ended.push((translation, law, Err((module.clone(), refusal.clone()))));
                         }
                         if !kept.is_empty() {
                             left.push((translation, kept));
@@ -910,11 +910,7 @@ fn judged(law: &Law, judgment: Judgment, names: &Names<'_>) -> Vec<Issue> {
         Judgment::Proved => Vec::new(),
         Judgment::Through(called) => vec![issues::through(law, &called)],
         Judgment::OutOfTime => vec![issues::theorem_out_of_time(law)],
-        Judgment::Rejected(error) => {
-            tracing::debug!("The law checker rejected the proof of law {}: {error}", law.name);
-
-            vec![issues::rejected_proof(law)]
-        }
+        Judgment::Rejected(error) => vec![issues::rejected_proof(law, &error)],
         // Spec section 20.2: an invariant of a machine is broken by the moves its trace search found, and else by each
         // entry point or move whose part of its proof stays open, with the goal still to show.
         Judgment::Open(steps, _) if !law.proof.after.is_empty() => {
@@ -1109,7 +1105,7 @@ mod tests {
     }
 
     /// A proof or a module the checker wrote wrong is the checker's bug, which the message says in PHP#, naming no Lean
-    /// module and quoting no Lean error.
+    /// module and quoting no Lean error, and a note for the report carries them.
     #[test]
     fn a_proof_or_a_module_the_checker_wrote_wrong_names_no_lean() {
         let (receivers, declared, sealed) = (HashMap::default(), HashSet::default(), HashSet::default());
@@ -1118,7 +1114,11 @@ mod tests {
             Judgment::Rejected("unknown identifier 'Code.App.Shared.Money.add'".to_owned()),
             &Names { receivers: &receivers, declared: &declared, sealed: &sealed, arguments: &[] },
         );
-        let refused = issues::generated_module_refused(&law(), "Code.App.Shared.Money", &Refusal::Rejected(26));
+        let refused = issues::generated_module_refused(
+            &law(),
+            "Code.App.Shared.Money",
+            &Refusal::Rejected { line: 26, message: "unknown identifier 'Code.App.Shared.Money.add'".to_owned() },
+        );
 
         assert_eq!(
             rejected.iter().map(|issue| issue.message.as_str()).collect::<Vec<_>>(),
@@ -1129,6 +1129,16 @@ mod tests {
         assert_eq!(
             refused.message,
             "Law addKeepsCurrency is not proven: the checker translated the code it reaches wrongly. This is a bug in the PHP# checker; report it to its maintainers."
+        );
+        assert_eq!(
+            rejected[0].notes,
+            ["for the report: Lean rejected the proof: unknown identifier 'Code.App.Shared.Money.add'"]
+        );
+        assert_eq!(
+            refused.notes,
+            [
+                "for the report: Lean rejected the generated module Code.App.Shared.Money at line 26: unknown identifier 'Code.App.Shared.Money.add'"
+            ]
         );
     }
 
