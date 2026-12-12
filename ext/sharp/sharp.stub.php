@@ -252,6 +252,8 @@ function startProgram(): void {}
 
 function runProgram(string $class): void {}
 
+function runFront(string $class, object $context): void {}
+
 function runScoped(\Closure $body): mixed {}
 
 function building(object $object): bool {}

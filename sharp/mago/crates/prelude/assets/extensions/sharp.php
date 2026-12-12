@@ -1089,6 +1089,12 @@ function defaultValue(string $class, string $method, int $position): mixed {}
 function listenersFor(object $event): array {}
 
 /**
+ * Runs the web front controller `$class` with `$context` as the `HttpContext` its `main` takes, in a scope of its own, as
+ * php-http runs a request. The standard library's `TestServer.send` calls it.
+ */
+function runFront(string $class, object $context): void {}
+
+/**
  * Runs `$body` in a new scope, which keeps each scoped service `$body` builds until it returns or throws, and returns
  * what `$body` returns. The standard library's `Scope.run` runs it.
  *

@@ -1398,6 +1398,18 @@ fn a_static_counts_on_across_a_workers_requests() {
 }
 
 #[test]
+fn a_response_that_sets_two_cookies_sends_both() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=cookies", &[]);
+
+    let cookies = set_cookies(&reply);
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    assert!(cookies.iter().any(|line| line.starts_with("a=1;")), "{cookies:?}");
+    assert!(cookies.iter().any(|line| line.starts_with("b=2;")), "{cookies:?}");
+}
+
+#[test]
 fn the_response_has_the_status_headers_and_body_the_request_set() {
     let server = Server::start();
 
