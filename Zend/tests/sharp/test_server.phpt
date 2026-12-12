@@ -31,6 +31,7 @@ namespace App.Web;
 import App.Web.Routes.OrderRoute;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 
 public class Front
@@ -38,8 +39,8 @@ public class Front
     public void main(HttpContext context)
     {
         new Routes(context)
-            .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"))
-            .get("/orders/{id}", (HttpContext c, OrderRoute route) => HttpResponse.text(`order ${route.id}`));
+            .get(new RoutePath<HealthRoute>("/health"), (HttpContext c, HealthRoute route) => HttpResponse.text("ok"))
+            .get(new RoutePath<OrderRoute>("/orders/{id}"), (HttpContext c, OrderRoute route) => HttpResponse.text(`order ${route.id}`));
     }
 }
 
