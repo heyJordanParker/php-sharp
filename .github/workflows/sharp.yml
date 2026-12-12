@@ -407,7 +407,7 @@ jobs:
           end: true
 
   # The engine of each platform, which sharp/bin/build-mago --engine builds with the runtime image's flags from the
-  # static archives of the packages .github/actions/engine-packages installs. MAGO_CHECKS's test-run mago links the
+  # static archives of the packages .github/actions/engine-packages installs. A staging run's test-run mago links the
   # x86_64 engine, so SPEED counts a mago on the engine users run, and IMAGE ships each platform's engine as built, so
   # the image compiles no PHP. It builds on Ubuntu 24.04, whose glibc 2.39 is older than the image's 2.41, so that mago
   # and the engine's bin/php run in the image, where SPEED counts it, and on PLAIN_PHP's runner (#853). BUILD_LINUX's
@@ -498,13 +498,14 @@ jobs:
           end: true
 
   # Mago's gates on Linux with CHANGES's rust toolchain, the one sharp/mago/Cargo.toml's rust-version names and
-  # release.yml builds the binaries with, on BUILD_MAGO_ENGINE's engine, and the test-run mago PLAIN_PHP and SPEED run.
+  # release.yml builds the binaries with, and runs its checks on BUILD_LINUX's mago. A staging run also builds the
+  # test-run mago on BUILD_MAGO_ENGINE's engine, which SPEED counts.
   # Ubuntu 24.04's glibc 2.39 is older than the 2.41 of the sharp/docker image's Debian, so the mago it builds runs in
   # that image, where SPEED counts it, and on PLAIN_PHP's runner. On ubuntu-latest, Ubuntu 26.04 since November 2026, it
   # needed glibc 2.43, and SPEED failed on run 45139352435 with "version `GLIBC_2.43' not found". The workspace's tests
   # run in MAGO, on BUILD_LINUX's build, and on macOS in MAC_TESTS.
   MAGO_CHECKS:
-    needs: [CHANGES, BUILD_MAGO_ENGINE]
+    needs: [CHANGES, BUILD_MAGO_ENGINE, BUILD_LINUX]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # contents: write publishes the third-party crates' package the test-run build makes, as sharp/bin/build-mago
@@ -563,32 +564,45 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
-      # BUILD_MAGO_ENGINE's, which mago links as it is. sharp/bin/download-artifact's curl drops a transfer that moves
-      # under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a stalled download, and the step sets no
-      # limit that cuts a slow one still moving (#1816).
+      # BUILD_MAGO_ENGINE's, which the staging run's test-run mago links as it is. sharp/bin/download-artifact's curl
+      # drops a transfer that moves under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a stalled
+      # download, and the step sets no limit that cuts a slow one still moving (#1816).
       - name: Download the engine mago links
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact mago-engine-linux-x86_64 "$RUNNER_TEMP"
       - name: Unpack the engine mago links
+        if: github.event_name == 'push'
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      # BUILD_LINUX's mago, which the checks run, as the suites do. SPEC and LINUX repeat the download by its anchor.
+      - &download-build-linux
+        name: Download BUILD_LINUX's engine and mago
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
+      - name: Unpack BUILD_LINUX's engine and mago
+        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       # The pinned Lean, whose lake sharp-lean's build script builds the law checker mago embeds with.
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
       # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
-      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the test-run mago, which
+      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then BUILD_LINUX's mago, which
       # analyzes the standard library and formats, lints and analyzes the Composer code, with the issues as annotations.
-      # sharp/bin/build-mago --test-run builds that mago, linking BUILD_MAGO_ENGINE's engine, on the third-party crates'
-      # package, which a staging run publishes when it built it (#2041).
-      - name: Mago's checks, and the test-run mago
+      # A staging run, whose MAGO_TEST_RUN is set, then has sharp/bin/build-mago --test-run build the mago SPEED counts,
+      # linking BUILD_MAGO_ENGINE's engine, on the third-party crates' package, which that run publishes when it built it
+      # (#2041).
+      - name: Mago's checks, and a staging run's test-run mago
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
+          MAGO_TEST_RUN: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-x86_64-engine/install
           MAGO_REPORTING_FORMAT: github
         run: sharp/bin/check mago-checks
-      - name: Upload the test-run mago for PLAIN_PHP and SPEED
+      - name: Upload the test-run mago for SPEED
+        if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mago-${{ runner.os }}
@@ -605,10 +619,10 @@ jobs:
   # heyjordanparker/php-sharp-composer from sharp/composer, on the runner's own PHP. A package that requires
   # upstream's carthage-software/mago at the release this checker left from, as an extension host does,
   # installs no second checker, and one that requires a later release installs nothing. Then runs mago on
-  # a one-class .sharp project with the binary MAGO_CHECKS built, and sharp/phpunit's tests, which stop. On macOS,
+  # a one-class .sharp project with the binary BUILD_LINUX built, and sharp/phpunit's tests, which stop. On macOS,
   # MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the release binary.
   PLAIN_PHP:
-    needs: [CHANGES, MAGO_CHECKS]
+    needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -633,18 +647,15 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ needs.CHANGES.outputs.rust }}
-      # Into the target folder sharp/bin/check plain-php reads the test-run mago from. sharp/bin/download-artifact's
-      # curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a
-      # stalled download, and the step sets no limit that cuts a slow one still moving (#1816).
-      - name: Download the test-run mago MAGO_CHECKS built
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact "mago-$RUNNER_OS" "$RUNNER_TEMP/target/test-run"
+      # Into the target folder sharp/bin/check plain-php reads BUILD_LINUX's mago from.
+      - *download-build-linux
+      - name: Unpack BUILD_LINUX's mago
+        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst" sharp/build/linux-x86_64/mago/debug/mago
       # sharp/bin/check plain-php runs mago from Composer on plain PHP, then stops sharp/phpunit's tests on plain PHP
       # before a .sharp test file's source prints, as it does on a machine.
       - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/sharp/build/linux-x86_64/mago
         run: sharp/bin/check plain-php
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -773,7 +784,7 @@ jobs:
   # (#2241). SPEC, UPSTREAM_AND_HOSTS and MAC_TESTS run only in a staging run, on the tree that lands.
   LINUX:
     name: LINUX (${{ matrix.shard }}/2)
-    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
+    needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -827,24 +838,10 @@ jobs:
       # sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at
       # most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow one still moving
       # (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads still moved, one
-      # 2.6 ms before its last byte. SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
-      - &download-build-linux
-        name: Download BUILD_LINUX's engine and mago
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
+      # 2.6 ms before its last byte. MAGO_CHECKS defines this step by its anchor, and SPEC and UPSTREAM_AND_HOSTS repeat it.
+      - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      # The suite compiles with the test-run mago MAGO_CHECKS built, which behaves as the release users run: on 12-01
-      # the spec cost 319.6 CPU-s with BUILD_LINUX's opt-level 0 mago against 165.1 with an optimized one (#1855).
-      # BUILD_LINUX still provides the engine and the test binaries. SPEC repeats this step by its anchor.
-      - &download-test-run-mago
-        name: Download the test-run mago MAGO_CHECKS built
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sharp/bin/download-artifact "mago-$RUNNER_OS" "sharp/build/linux-$(uname -m)/mago/test-run"
-          chmod +x "sharp/build/linux-$(uname -m)/mago/test-run/mago"
       - name: Test PHP#
         env:
           SHARP_TEST_MYSQL: host=172.17.0.1;port=3306;dbname=sharp|root|sharp
@@ -854,7 +851,7 @@ jobs:
             mago compile, built from sharp/mago
             the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
-          sharp/bin/test --linux --no-build --test-run --shard ${{ matrix.shard }}/2
+          sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
           ${{ matrix.shard == 2 && '--census --differential --phpunit' || '' }}
       - &upload-shard-test-report
         name: Upload the test report
@@ -984,13 +981,12 @@ jobs:
           end: true
   # Every code example in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec, in two slices
   # of the examples.
-  # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and MAGO_CHECKS's test-run mago, as sharp/bin/test --spec
-  # --test-run does. Four slices checked
+  # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and mago, as sharp/bin/test --spec does. Four slices checked
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
   # LINUX's explain (#957). It runs on every run, as LINUX does (#2256).
   SPEC:
     name: SPEC (${{ matrix.shard }}/2)
-    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
+    needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1014,11 +1010,10 @@ jobs:
       - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      - *download-test-run-mago
       - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/test-run/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
       # mago downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
       # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
       # Lean, as sharp/docker/Dockerfile explains.
@@ -1242,13 +1237,9 @@ jobs:
           name: test-report
           path: sharp/build/test-report.xml
           if-no-files-found: warn
-      # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran, in the folder that check
-      # reads the test-run mago from.
+      # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran.
       - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
-        run: |
-          mkdir -p "$RUNNER_TEMP/target/test-run"
-          cp sharp/build/darwin-arm64/mago/debug/mago "$RUNNER_TEMP/target/test-run/mago"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
+        run: CARGO_TARGET_DIR="$PWD/sharp/build/darwin-arm64/mago" sharp/bin/check plain-php
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
