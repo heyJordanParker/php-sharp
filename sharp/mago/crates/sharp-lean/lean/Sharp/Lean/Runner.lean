@@ -291,9 +291,9 @@ def parse (source : Source) : IO (Parser.InputContext × Parser.ModuleParserStat
 
 /-- Why a check's generated module gave it no environment. -/
 inductive Refusal where
-  /-- Lean rejected the module, at the line of its first error, or at line 0 for an import of a module the runner has
-  no source or build of, or that leads back to the module. -/
-  | rejected (module : Name) (line : Nat)
+  /-- Lean rejected the module, at the line of its first error, with that error's message, or at line 0 for an import of
+  a module the runner has no source or build of, or that leads back to the module, with a message that says which. -/
+  | rejected (module : Name) (line : Nat) (message : String)
   /-- The module stopped an earlier runner of the compile, so it would only stop this one again. -/
   | stopped (module : Name)
   deriving Inhabited
@@ -328,6 +328,9 @@ def progress (line : String) : IO Unit := do
   stderr.putStr s!"{line}\n"
   stderr.flush
 
+/-- Why a generated module the request names has no source in it. -/
+def noSource : String := "the request holds no source of the module"
+
 /-- `env` with the generated `module` elaborated from its parsed source, with the linters off and no other option. Each
 module and theorem elaborates under the one main module of `env`: Lean names the equations it builds for a `match` with
 the main module's private prefix, so a theorem finds the ones its modules built. Under another main module it builds
@@ -337,7 +340,7 @@ def elaborateIn (env : Environment) (module : Name)
   let (input, parserState, messages, _) := parsed
   let state ← elaborateCommands input parserState (Command.mkState env messages unlinted)
   if let some error := state.messages.toList.find? (·.severity == .error) then
-    throwThe Refusal (.rejected module error.pos.line)
+    throwThe Refusal (.rejected module error.pos.line (← error.data.toString))
   return state.env
 
 /-- `env`, which holds the generated modules `present`, with `module` and each generated module it imports,
@@ -347,7 +350,7 @@ partial def extend (check : Nat) (module : Name) (env : Environment) (present : 
     ModulesM (Environment × NameSet) := do
   if present.contains module then return (env, present)
   let sources := (← read).sources
-  let some source := sources.find? module | throwThe Refusal (.rejected module 0)
+  let some source := sources.find? module | throwThe Refusal (.rejected module 0 noSource)
   let parsed ← parse source
   let mut (env, present) := (env, present)
   for imported in parsed.2.2.2.filter isGenerated do
@@ -378,15 +381,16 @@ partial def elaborated (check : Nat) (module : Name) : ModulesM (Environment × 
 partial def elaborateFirst (check : Nat) (module : Name) : ModulesM (Environment × NameSet) := do
   let shared ← read
   if shared.stopped.contains module then throwThe Refusal (.stopped module)
-  if shared.cyclic.contains module then throwThe Refusal (.rejected module 0)
-  let some source := shared.sources.find? module | throwThe Refusal (.rejected module 0)
+  if shared.cyclic.contains module then throwThe Refusal (.rejected module 0 "the module's imports lead back to it")
+  let some source := shared.sources.find? module | throwThe Refusal (.rejected module 0 noSource)
   let parsed ← parse source
   let imports := parsed.2.2.2
   for imported in imports do
     let available :=
       if isGenerated imported then shared.sources.contains imported
       else (shared.library.getModuleIdx? imported).isSome
-    unless available do throwThe Refusal (.rejected module 0)
+    unless available do
+      throwThe Refusal (.rejected module 0 s!"the module imports {imported}, of which the runner has no source or build")
   let (base, present) ← withImports check (imports.filter isGenerated)
   progress s!"module {check} {written shared.sources module}"
   return (← elaborateIn base module parsed, present.insert module)
@@ -533,7 +537,8 @@ def answer (env : Environment) (request : Check) (b : ByteArray) (shared : Share
   return b
 
 /-- The answer of the check of index `index`: its index, then `0` and the judgments of its theorems, `1`, a generated
-module Lean rejected and the line of its first error, or `2` and a stopped module the check reaches. -/
+module Lean rejected, the line of its first error and Lean's message for it, or `2` and a stopped module the check
+reaches. -/
 def answerCheck (shared : Shared) (index : Nat) (request : Check) : IO ByteArray := do
   let b := putU32 .empty index.toUInt32
   match ← ((withImports index (request.modules.filter isGenerated)).run.run shared) with
@@ -541,8 +546,8 @@ def answerCheck (shared : Shared) (index : Nat) (request : Check) : IO ByteArray
     progress s!"theorems {index}"
     let code := checked.constants.foldStage2 (fun code name _ => code.insert name) ({} : NameSet)
     answer (Proof.generated.setState checked code) request (putU8 b 0) shared
-  | .error (.rejected module line) =>
-    return putU32 (putString (putU8 b 1) (written shared.sources module)) line.toUInt32
+  | .error (.rejected module line message) =>
+    return putString (putU32 (putString (putU8 b 1) (written shared.sources module)) line.toUInt32) message
   | .error (.stopped module) => return putString (putU8 b 2) (written shared.sources module)
 
 /-- The generated modules of `imports` whose imports lead back to them, through the generated modules `imports` maps

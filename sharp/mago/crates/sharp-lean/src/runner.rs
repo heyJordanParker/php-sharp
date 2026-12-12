@@ -99,7 +99,7 @@ pub(crate) struct Check<'check> {
 pub(crate) enum Answer {
     /// What the runner gave for each judged theorem, in order.
     Judged(Vec<Judged>),
-    /// The generated module of this name, which the check reaches, did not elaborate.
+    /// The generated module of this name, which the check reaches, did not elaborate, and why.
     Refused(String, Refusal),
 }
 
@@ -344,7 +344,8 @@ fn answer(
         1 => {
             let module = reader.read_string("rejected module").map_err(error)?;
             let line = reader.read_u32("rejected line").map_err(error)?;
-            Answer::Refused(module, Refusal::Rejected(line))
+            let message = reader.read_string("rejected message").map_err(error)?;
+            Answer::Refused(module, Refusal::Rejected { line, message })
         }
         2 => {
             let module = reader.read_string("stopped module").map_err(error)?;
@@ -459,7 +460,12 @@ mod tests {
             module("Code.App.Uses", "import Sharp.Lean.Law\n\ndef App.Uses.two : Nat := App.Base.one + 1\n"),
             module("Code.App.Imports", "import Code.App.Base\n\ndef App.Imports.two : Nat := App.Base.one + 1\n"),
         ];
-        let rejected = || Answer::Refused("Code.App.Uses".to_owned(), Refusal::Rejected(3));
+        let rejected = || {
+            Answer::Refused(
+                "Code.App.Uses".to_owned(),
+                Refusal::Rejected { line: 3, message: "Unknown identifier `App.Base.one`".to_owned() },
+            )
+        };
 
         let checking = |modules_of: &[&str]| {
             check(&library, &modules.each_ref(), &[elaborating(modules_of)], THREADS, HEARTBEATS, &mut Vec::new())
@@ -494,8 +500,22 @@ mod tests {
         assert_eq!(
             answers,
             [
-                Answer::Refused("Code.App.Lost".to_owned(), Refusal::Rejected(0)),
-                Answer::Refused("Code.App.Missing".to_owned(), Refusal::Rejected(0)),
+                Answer::Refused(
+                    "Code.App.Lost".to_owned(),
+                    Refusal::Rejected {
+                        line: 0,
+                        message: "the module imports Code.App.Gone, of which the runner has no source or build"
+                            .to_owned(),
+                    },
+                ),
+                Answer::Refused(
+                    "Code.App.Missing".to_owned(),
+                    Refusal::Rejected {
+                        line: 0,
+                        message: "the module imports Sharp.Lean.Gone, of which the runner has no source or build"
+                            .to_owned(),
+                    },
+                ),
                 Answer::Judged(Vec::new()),
             ]
         );
@@ -762,8 +782,8 @@ mod tests {
     /// The runner writes each answer as its check ends, tagged with the check's index, so a runner Mago stopped leaves
     /// the answers it wrote whole, in any order, which count, and whatever it wrote after them, which does not. A check
     /// refused through a module an earlier runner stopped in is refused with how that runner stopped, and one refused
-    /// through a module Lean rejected with the line of its first error. A stopped runner whose output never began an
-    /// answer, as Lean work that writes before the header, answered nothing.
+    /// through a module Lean rejected with the line of its first error and Lean's message for it. A stopped runner
+    /// whose output never began an answer, as Lean work that writes before the header, answered nothing.
     #[test]
     fn a_stopped_runner_keeps_the_answers_it_wrote_whole_in_any_order() {
         let check = || Check {
@@ -787,6 +807,7 @@ mod tests {
         writer.write_u8(1);
         let _ = writer.write_string("Code.App.Shared.Money");
         writer.write_u32(26);
+        let _ = writer.write_string("unknown identifier 'Code.App.Shared.Money.add'");
         writer.write_u32(1);
         writer.write_u8(0);
 
@@ -794,7 +815,16 @@ mod tests {
             decode(&writer.finish(), &checks, false, &stopped),
             Ok(vec![
                 (2, Answer::Refused("Code.App.Tenant.Store.Module".to_owned(), Refusal::Stopped(Stop::Waited))),
-                (0, Answer::Refused("Code.App.Shared.Money".to_owned(), Refusal::Rejected(26))),
+                (
+                    0,
+                    Answer::Refused(
+                        "Code.App.Shared.Money".to_owned(),
+                        Refusal::Rejected {
+                            line: 26,
+                            message: "unknown identifier 'Code.App.Shared.Money.add'".to_owned()
+                        },
+                    ),
+                ),
             ])
         );
         assert_eq!(decode(b"1000000\n2000000\n3000000\n", &checks, false, &stopped), Ok(Vec::new()));

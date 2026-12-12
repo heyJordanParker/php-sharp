@@ -230,8 +230,9 @@ pub(crate) fn law_cycle(span: Span, called: &str) -> Issue {
         )
 }
 
-/// A law whose proof the checker wrote wrong: a bug in the checker, never in the project.
-pub(crate) fn rejected_proof(law: &Law) -> Issue {
+/// A law whose proof the checker wrote wrong: a bug in the checker, never in the project. The note carries Lean's
+/// `error`, which a report of the bug needs.
+pub(crate) fn rejected_proof(law: &Law, error: &str) -> Issue {
     unproven(
         law,
         format!(
@@ -239,22 +240,26 @@ pub(crate) fn rejected_proof(law: &Law) -> Issue {
             law.name
         ),
     )
+    .with_note(format!("for the report: Lean rejected the proof: {error}"))
 }
 
 /// A law whose check reaches a generated module Lean did not elaborate: it stopped at the checker's limit, or Lean
-/// rejected it, which is a bug in the checker's translation, never in the project. The debug log names the module and
-/// the line.
+/// rejected it, which is a bug in the checker's translation, never in the project. A rejection's note carries the
+/// module, the line and Lean's message, which a report of the bug needs.
 pub(crate) fn generated_module_refused(law: &Law, module: &str, refusal: &Refusal) -> Issue {
-    let reason = match refusal {
-        Refusal::Stopped(stop) => format!("{}.", stopped(*stop, "the code it reaches")),
-        Refusal::Rejected(line) => {
-            tracing::debug!("The law checker rejected the module {module} of law {}, at line {line}.", law.name);
-
-            "the checker translated the code it reaches wrongly. This is a bug in the PHP# checker; report it to its maintainers.".to_owned()
+    match refusal {
+        Refusal::Stopped(stop) => {
+            unproven(law, format!("Law {} is not proven: {}.", law.name, stopped(*stop, "the code it reaches")))
         }
-    };
-
-    unproven(law, format!("Law {} is not proven: {reason}", law.name))
+        Refusal::Rejected { line, message } => unproven(
+            law,
+            format!(
+                "Law {} is not proven: the checker translated the code it reaches wrongly. This is a bug in the PHP# checker; report it to its maintainers.",
+                law.name
+            ),
+        )
+        .with_note(format!("for the report: Lean rejected the generated module {module} at line {line}: {message}")),
+    }
 }
 
 /// `when …, ` with `conditions` joined by `&&`, or nothing when there are none.
