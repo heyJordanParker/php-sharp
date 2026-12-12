@@ -127,6 +127,8 @@ docker run --rm --init \
   --env GOPATH=/src/sharp/build/go \
   --env CARGO_BUILD_JOBS \
   --env TEST_PARTS \
+  --env SHARP_TEST_MYSQL \
+  --env SHARP_TEST_POSTGRES \
   --env CC \
   --env CXX \
   --env GH_TOKEN \

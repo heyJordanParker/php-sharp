@@ -472,6 +472,25 @@ build_engine() {
     2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05 \
     sh -c "./configure --prefix='$deps/install' --disable-shared --enable-static --with-pic \
       && make -j\$jobs && make install"
+  # From https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2, whose SHA-256 the download page
+  # publishes. Only libpq builds, as PDO's PostgreSQL driver links it, against the OpenSSL in $deps/install, which a Mac
+  # builds first, and the system's on Linux. It has no GSSAPI and no LDAP, whose static archives Debian ships none of,
+  # and flex is stubbed, since libpq needs no generated scanner and the image has no flex. The engine links libpq
+  # statically, so libpq.a calls the names libpgcommon_shlib.a and libpgport_shlib.a define, and libpq.pc names those
+  # two archives where PostgreSQL's names the others. A shared libpq beside the static one is deleted, as the linker
+  # would take it first, and libpq's own check that its shared library calls no exit function is skipped, since OpenSSL's
+  # archives bring _atexit and _pthread_exit into the macOS one.
+  static_library postgresql 17.12 postgresql-17.12.tar.bz2 \
+    9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55 \
+    sh -c "./configure FLEX=/bin/true --prefix='$deps/install' --without-readline --without-icu --without-gssapi \
+      --without-ldap --with-openssl --with-includes='$deps/install/include' --with-libraries='$deps/install/lib' \
+      && make -j\$jobs -C src/include && make -j\$jobs -C src/port && make -j\$jobs -C src/common \
+      && make -o libpq-refs-stamp -j\$jobs -C src/interfaces/libpq && make -C src/include install \
+      && make -C src/port install && make -C src/common install \
+      && make -o libpq-refs-stamp -C src/interfaces/libpq install \
+      && rm -f '$deps/install'/lib/libpq.so* '$deps/install'/lib/libpq*.dylib \
+      && sed -i.orig 's/-lpgcommon -lpgport/-lpgcommon_shlib -lpgport_shlib/' '$deps/install/lib/pkgconfig/libpq.pc' \
+      && rm '$deps/install/lib/pkgconfig/libpq.pc.orig'"
   if [[ "$(uname -s)" == Darwin ]]; then
     # From https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz. Its data builds
     # into a static archive, libicudata.a, as Homebrew's does.

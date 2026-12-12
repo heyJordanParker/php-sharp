@@ -280,13 +280,13 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 		mkdir -p "/extensions/$group/files$extension_dir" "/extensions/$group/files$PHP_INI_DIR/conf.d"; \
 		installed | comm -13 /tmp/before - > "/tmp/$group-packages"; \
 	}; \
-	build common gd pdo_pgsql pgsql /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
+	build common gd pgsql /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
 	if [ -s /tmp/common-packages ]; then \
-		echo "base installs none of these packages, which gd, pgsql, pdo_pgsql, igbinary, imagick or redis link. Add each to base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
+		echo "base installs none of these packages, which gd, pgsql, igbinary, imagick or redis link. Add each to base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
 		cat /tmp/common-packages >&2; \
 		exit 1; \
 	fi; \
-	for name in gd pdo_pgsql pgsql igbinary imagick redis; do \
+	for name in gd pgsql igbinary imagick redis; do \
 		cp "$extension_dir/$name.so" "/extensions/common/files$extension_dir/"; \
 		cp "$PHP_INI_DIR/conf.d/docker-php-ext-$name.ini" "/extensions/common/files$PHP_INI_DIR/conf.d/"; \
 	done; \
