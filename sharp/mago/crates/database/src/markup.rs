@@ -1,0 +1,1187 @@
+//! PHP#'s views, spec section 33.
+//!
+//! A `.sharphtml` file is markup, then one optional `@code { }` block of class members, and it lowers to a PHP#
+//! class named for the file.
+//!
+//! [`lower`] reads the file's bytes and writes the PHP# source of that class, [`Lowered::text`], which the parser reads
+//! in place of the file's own bytes. Each byte of that source is a copy of a byte of the file, or text the lowering
+//! wrote at a place of the file, so [`Lowered::source_offset`] gives the file's offset of any offset of the source, and
+//! every error the compiler finds in the lowered class points at the line and column of the `.sharphtml` file.
+
+use self::elements::Attribute;
+use self::elements::attribute_kind;
+use self::elements::element;
+
+mod elements;
+
+/// Whether the file named `name` is markup, a view that lowers to a PHP# class.
+#[inline]
+#[must_use]
+pub fn is_markup_name(name: &[u8]) -> bool {
+    name.ends_with(b".sharphtml")
+}
+
+/// Whether the file named `name` is PHP#, written as code in a `.sharp` file or as markup in a `.sharphtml` file.
+#[inline]
+#[must_use]
+pub fn is_sharp_name(name: &[u8]) -> bool {
+    name.ends_with(b".sharp") || is_markup_name(name)
+}
+
+/// A run of the lowered source and where it comes from in the file.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Segment {
+    /// The offset in the lowered source where the run starts.
+    pub generated: u32,
+    /// The length of the run.
+    pub length: u32,
+    /// The offset in the file the run starts at.
+    pub source: u32,
+    /// Whether the run copies the bytes of the file from `source`, one for one, or is text the lowering wrote at the
+    /// place `source` names.
+    pub copied: bool,
+}
+
+/// A mistake in a `.sharphtml` file, at a place of the lowered source.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct LoweringError {
+    /// The offset in the lowered source where the mistake starts.
+    pub start: u32,
+    /// The offset in the lowered source where the mistake ends.
+    pub end: u32,
+    /// What the mistake is and what to write instead.
+    pub message: String,
+}
+
+/// The PHP# class a `.sharphtml` file lowers to.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Lowered {
+    /// The PHP# source of the class.
+    pub text: Vec<u8>,
+    /// Where each run of `text` comes from in the file, in order.
+    pub segments: Vec<Segment>,
+    /// The mistakes the lowering found in the file.
+    pub errors: Vec<LoweringError>,
+}
+
+impl Lowered {
+    /// The offset in the file of `generated`, an offset in the lowered source. `end` says the offset ends a span, which
+    /// belongs to the run before it when the offset starts the next.
+    #[must_use]
+    pub fn source_offset(&self, generated: u32, end: bool) -> u32 {
+        let index = self.segments.partition_point(|segment| {
+            if end && generated > 0 { segment.generated < generated } else { segment.generated <= generated }
+        });
+        let Some(segment) = index.checked_sub(1).and_then(|index| self.segments.get(index)) else {
+            return 0;
+        };
+
+        if segment.copied {
+            segment.source + (generated - segment.generated).min(segment.length)
+        } else {
+            segment.source
+        }
+    }
+}
+
+/// Lowers the markup of a file named `class_name`, in `namespace`, to a PHP# class.
+#[must_use]
+pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
+    let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
+    let nodes = parser.nodes(&mut Vec::new());
+    let mut emitter = Emitter {
+        source,
+        text: Vec::new(),
+        segments: Vec::new(),
+        errors: Vec::new(),
+        pending: Vec::new(),
+        pending_anchor: 0,
+        builders: 0,
+    };
+
+    emitter.file(class_name, namespace, &nodes, &parser.problems);
+
+    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors }
+}
+
+type Range = (usize, usize);
+
+/// A part of the markup.
+#[derive(Debug)]
+enum Node {
+    /// Text that prints as it is.
+    Text(Range),
+    /// `@expr`, the expression.
+    Expression(Range),
+    /// `@if`, with each of its conditions and the block each one chooses, then the block of the `else`.
+    If { at: usize, branches: Vec<(Range, Vec<Node>)>, otherwise: Option<Vec<Node>> },
+    /// `@for`, with the text between its parentheses.
+    For { at: usize, header: Range, body: Vec<Node> },
+    /// `@match`, with its subject and each arm's pattern and block.
+    Match { at: usize, subject: Range, arms: Vec<(Range, Vec<Node>)> },
+    /// A tag, an HTML element or, when its name starts with a capital letter, a component.
+    Element(Element),
+    /// The `@code { }` block, its members.
+    Code(Range),
+    /// `@import Name.Space;`, the name it imports.
+    Import(Range),
+    /// A mistake in the structure, at the place of `at`.
+    Problem { at: usize, message: String },
+}
+
+#[derive(Debug)]
+struct Element {
+    at: usize,
+    name: Range,
+    attributes: Vec<Attr>,
+    children: Vec<Node>,
+}
+
+#[derive(Debug)]
+struct Attr {
+    name: Range,
+    value: Value,
+}
+
+#[derive(Debug)]
+enum Value {
+    None,
+    Literal(Range),
+    Expression(Range),
+}
+
+struct Parser<'source> {
+    source: &'source [u8],
+    position: usize,
+    block_depth: usize,
+    problems: Vec<(usize, String)>,
+}
+
+fn is_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+fn is_name_part(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+impl Parser<'_> {
+    fn peek(&self, offset: usize) -> Option<u8> {
+        self.source.get(self.position + offset).copied()
+    }
+
+    fn starts_with(&self, text: &[u8]) -> bool {
+        self.source[self.position..].starts_with(text)
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self.peek(0).is_some_and(|byte| byte.is_ascii_whitespace()) {
+            self.position += 1;
+        }
+    }
+
+    /// The nodes up to the end of the file, the closing tag of an open element, or, in a block, its `}`.
+    fn nodes(&mut self, open: &mut Vec<Vec<u8>>) -> Vec<Node> {
+        let mut nodes = Vec::new();
+        let mut text_start = self.position;
+
+        while let Some(byte) = self.peek(0) {
+            if self.block_depth > 0 && byte == b'}' {
+                break;
+            }
+
+            let before = self.position;
+            let found = match byte {
+                b'<' if self.peek(1) == Some(b'/') => {
+                    if self.closes_open_element(open) {
+                        break;
+                    }
+                    Some(self.stray_closing_tag())
+                }
+                b'@' => self.at_sign(open),
+                b'<' => self.tag(open),
+                _ => None,
+            };
+
+            let Some(found) = found else {
+                self.position = before + 1;
+                continue;
+            };
+
+            if text_start < before {
+                nodes.push(Node::Text((text_start, before)));
+            }
+            nodes.extend(found);
+            text_start = self.position;
+        }
+
+        if text_start < self.position {
+            nodes.push(Node::Text((text_start, self.position)));
+        }
+
+        nodes
+    }
+
+    fn closes_open_element(&self, open: &[Vec<u8>]) -> bool {
+        let start = self.position + 2;
+        let name = &self.source[start..self.name_end_with_dashes(start)];
+
+        open.iter().any(|candidate| candidate == name)
+    }
+
+    /// A closing tag that closes no open element, which is a mistake.
+    fn stray_closing_tag(&mut self) -> Vec<Node> {
+        let at = self.position;
+        let start = at + 2;
+        let end = self.name_end_with_dashes(start);
+        let name = String::from_utf8_lossy(&self.source[start..end]).into_owned();
+        self.position = find(self.source, end, b">").map_or(self.source.len(), |close| close + 1);
+
+        let message = if element_is_void(name.as_bytes()) {
+            format!("`<{name}>` is a void element, which has no closing tag: write `<{name}>` alone.")
+        } else {
+            format!("`</{name}>` closes no open tag: write it only after a `<{name}>` that is open.")
+        };
+
+        vec![Node::Problem { at, message }]
+    }
+
+    /// What `@` at the position starts, or `None` for text.
+    fn at_sign(&mut self, open: &mut Vec<Vec<u8>>) -> Option<Vec<Node>> {
+        let at = self.position;
+
+        if self.peek(1) == Some(b'@') {
+            self.position += 2;
+            return Some(vec![Node::Text((at, at + 1))]);
+        }
+
+        if self.peek(1) == Some(b'*') {
+            let end = find(self.source, at + 2, b"*@");
+            self.position = end.map_or(self.source.len(), |end| end + 2);
+            if end.is_none() {
+                self.problems.push((at, "A `@*` comment is closed by `*@`, which this file never writes.".into()));
+            }
+            return Some(Vec::new());
+        }
+
+        if at > 0 && is_name_part(self.source[at - 1]) {
+            return None;
+        }
+
+        if self.peek(1) == Some(b'(') {
+            let end = self.balanced(at + 1)?;
+            self.position = end + 1;
+            return Some(vec![Node::Expression((at + 2, end))]);
+        }
+
+        let word_start = at + 1;
+        let word_end = self.name_end(word_start);
+        if word_end == word_start {
+            return None;
+        }
+
+        match &self.source[word_start..word_end] {
+            b"if" => self.if_block(at, word_end, open).map(|node| vec![node]),
+            b"for" => self.for_block(at, word_end, open).map(|node| vec![node]),
+            b"match" => self.match_block(at, word_end, open).map(|node| vec![node]),
+            b"code" => self.code_block(at, word_end).map(|node| vec![node]),
+            b"import" => {
+                let end = find(self.source, word_end, b";")?;
+                self.position = end + 1;
+                let mut start = word_end;
+                while self.source[start].is_ascii_whitespace() {
+                    start += 1;
+                }
+
+                Some(vec![Node::Import((start, end))])
+            }
+            _ => {
+                let end = self.implicit_expression(word_end);
+                self.position = end;
+                Some(vec![Node::Expression((word_start, end))])
+            }
+        }
+    }
+
+    fn name_end(&self, mut index: usize) -> usize {
+        if self.source.get(index).is_some_and(|byte| is_name_start(*byte)) {
+            while self.source.get(index).is_some_and(|byte| is_name_part(*byte)) {
+                index += 1;
+            }
+        }
+        index
+    }
+
+    fn name_end_with_dashes(&self, mut index: usize) -> usize {
+        if self.source.get(index).is_some_and(u8::is_ascii_alphabetic) {
+            while self.source.get(index).is_some_and(|byte| is_name_part(*byte) || *byte == b'-') {
+                index += 1;
+            }
+        }
+        index
+    }
+
+    /// The end of the expression `@name.member(argument)[index]` whose name ends at `index`.
+    fn implicit_expression(&self, mut index: usize) -> usize {
+        loop {
+            match self.source.get(index) {
+                Some(b'.') if self.source.get(index + 1).is_some_and(|byte| is_name_start(*byte)) => {
+                    index = self.name_end(index + 1);
+                }
+                Some(b'(' | b'[') => match self.balanced(index) {
+                    Some(close) => index = close + 1,
+                    None => return index,
+                },
+                _ => return index,
+            }
+        }
+    }
+
+    /// The offset of the bracket that closes the one at `open`, with strings and nested brackets skipped.
+    fn balanced(&self, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut index = open;
+
+        while let Some(byte) = self.source.get(index).copied() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                b'"' | b'\'' | b'`' => index = self.string_end(index)?,
+                b'/' if self.source.get(index + 1) == Some(&b'/') => {
+                    index = find(self.source, index, b"\n").unwrap_or(self.source.len());
+                    continue;
+                }
+                b'/' if self.source.get(index + 1) == Some(&b'*') => {
+                    index = find(self.source, index + 2, b"*/")? + 1;
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+
+        None
+    }
+
+    /// The offset of the quote that ends the string that starts at `open`.
+    fn string_end(&self, open: usize) -> Option<usize> {
+        let quote = self.source[open];
+        let mut index = open + 1;
+
+        while let Some(byte) = self.source.get(index).copied() {
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == quote {
+                return Some(index);
+            }
+            index += 1;
+        }
+
+        None
+    }
+
+    /// The text between the parentheses at the position, which the position then follows.
+    fn parenthesized(&mut self, at: usize, word: &str) -> Option<Range> {
+        self.skip_whitespace();
+        if self.peek(0) != Some(b'(') {
+            self.problems.push((at, format!("`@{word}` is followed by its condition in parentheses.")));
+            return None;
+        }
+        let Some(close) = self.balanced(self.position) else {
+            self.problems.push((at, format!("The `(` of `@{word}` is never closed by a `)`.")));
+            self.position = self.source.len();
+            return None;
+        };
+        let range = (self.position + 1, close);
+        self.position = close + 1;
+        Some(range)
+    }
+
+    /// The nodes of the block at the position, which starts with `{`, up to and including its `}`.
+    fn block(&mut self, at: usize, word: &str, open: &mut Vec<Vec<u8>>) -> Option<Vec<Node>> {
+        self.skip_whitespace();
+        if self.peek(0) != Some(b'{') {
+            self.problems
+                .push((at, format!("`@{word}` is followed by its markup in braces, as `@{word} (…) {{ … }}`.")));
+            return None;
+        }
+        self.position += 1;
+        self.block_depth += 1;
+        let nodes = self.nodes(open);
+        self.block_depth -= 1;
+        if self.peek(0) == Some(b'}') {
+            self.position += 1;
+        } else {
+            self.problems.push((at, format!("The `{{` of `@{word}` is never closed by a `}}`.")));
+        }
+        Some(nodes)
+    }
+
+    fn if_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
+        self.position = word_end;
+        let mut branches = Vec::new();
+        let mut otherwise = None;
+        let mut condition = self.parenthesized(at, "if")?;
+
+        loop {
+            let nodes = self.block(at, "if", open)?;
+            branches.push((condition, nodes));
+
+            let after_block = self.position;
+            self.skip_whitespace();
+            if !self.starts_with(b"else") || self.peek(4).is_some_and(is_name_part) {
+                self.position = after_block;
+                break;
+            }
+            self.position += 4;
+            self.skip_whitespace();
+
+            if self.starts_with(b"if") && !self.peek(2).is_some_and(is_name_part) {
+                self.position += 2;
+                condition = self.parenthesized(at, "if")?;
+                continue;
+            }
+
+            otherwise = Some(self.block(at, "else", open)?);
+            break;
+        }
+
+        Some(Node::If { at, branches, otherwise })
+    }
+
+    fn for_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
+        self.position = word_end;
+        let header = self.parenthesized(at, "for")?;
+        let body = self.block(at, "for", open)?;
+
+        Some(Node::For { at, header, body })
+    }
+
+    fn match_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
+        self.position = word_end;
+        let subject = self.parenthesized(at, "match")?;
+        self.skip_whitespace();
+        if self.peek(0) != Some(b'{') {
+            self.problems.push((at, "`@match (…)` is followed by its arms in braces.".into()));
+            return None;
+        }
+        self.position += 1;
+
+        let mut arms = Vec::new();
+        loop {
+            self.skip_whitespace();
+            match self.peek(0) {
+                Some(b',') => {
+                    self.position += 1;
+                    continue;
+                }
+                Some(b'}') => {
+                    self.position += 1;
+                    break;
+                }
+                None => {
+                    self.problems.push((at, "The `{` of `@match` is never closed by a `}`.".into()));
+                    break;
+                }
+                Some(_) => {}
+            }
+
+            let pattern_start = self.position;
+            let Some(arrow) = find(self.source, pattern_start, b"=>") else {
+                self.problems.push((pattern_start, "A `@match` arm is written `pattern => { markup }`.".into()));
+                self.position = self.source.len();
+                break;
+            };
+            self.position = arrow + 2;
+            let mut pattern_end = arrow;
+            while pattern_end > pattern_start && self.source[pattern_end - 1].is_ascii_whitespace() {
+                pattern_end -= 1;
+            }
+            let Some(nodes) = self.block(pattern_start, "match", open) else {
+                break;
+            };
+            arms.push(((pattern_start, pattern_end), nodes));
+        }
+
+        Some(Node::Match { at, subject, arms })
+    }
+
+    fn code_block(&mut self, at: usize, word_end: usize) -> Option<Node> {
+        self.position = word_end;
+        self.skip_whitespace();
+        if self.peek(0) != Some(b'{') {
+            self.problems.push((at, "`@code` is followed by its class members in braces, as `@code { … }`.".into()));
+            return None;
+        }
+        let Some(close) = self.balanced(self.position) else {
+            self.problems.push((at, "The `{` of `@code` is never closed by a `}`.".into()));
+            self.position = self.source.len();
+            return None;
+        };
+        let start = self.position + 1;
+        self.position = close + 1;
+
+        Some(Node::Code((start, close)))
+    }
+
+    /// The element or component the `<` at the position opens, or `None` for text.
+    fn tag(&mut self, open: &mut Vec<Vec<u8>>) -> Option<Vec<Node>> {
+        let at = self.position;
+
+        if self.starts_with(b"<!--") {
+            let end = find(self.source, at + 4, b"-->").map_or(self.source.len(), |end| end + 3);
+            self.position = end;
+            return Some(vec![Node::Text((at, end))]);
+        }
+        if self.peek(1) == Some(b'!') {
+            let end = find(self.source, at, b">").map_or(self.source.len(), |end| end + 1);
+            self.position = end;
+            return Some(vec![Node::Text((at, end))]);
+        }
+
+        let name_start = at + 1;
+        let name_end = self.name_end_with_dashes(name_start);
+        if name_end == name_start {
+            return None;
+        }
+        self.position = name_end;
+
+        let mut attributes = Vec::new();
+        let mut self_closing = false;
+        let mut closed = false;
+
+        loop {
+            self.skip_whitespace();
+            match self.peek(0) {
+                None => break,
+                Some(b'>') => {
+                    self.position += 1;
+                    closed = true;
+                    break;
+                }
+                Some(b'/') if self.peek(1) == Some(b'>') => {
+                    self.position += 2;
+                    self_closing = true;
+                    closed = true;
+                    break;
+                }
+                Some(_) => {
+                    let attribute = self.attribute();
+                    attributes.push(attribute);
+                }
+            }
+        }
+
+        let name = (name_start, name_end);
+        let written = self.source[name_start..name_end].to_vec();
+        let shown = String::from_utf8_lossy(&written).into_owned();
+        let mut element = Element { at, name, attributes, children: Vec::new() };
+
+        if !closed {
+            self.problems.push((at, format!("The tag `<{shown}` is never closed by a `>`.")));
+            return Some(vec![Node::Element(element)]);
+        }
+
+        let component = written.first().is_some_and(u8::is_ascii_uppercase);
+        if self_closing || (!component && element_is_void(&written)) {
+            return Some(vec![Node::Element(element)]);
+        }
+
+        open.push(written.clone());
+        if !component && (written == b"script" || written == b"style") {
+            let end = find_closing(self.source, self.position, &written).unwrap_or(self.source.len());
+            element.children.push(Node::Text((self.position, end)));
+            self.position = end;
+        } else {
+            element.children = self.nodes(open);
+        }
+        open.pop();
+
+        let mut nodes = vec![Node::Element(element)];
+        if self.starts_with(b"</") {
+            let start = self.position + 2;
+            let end = self.name_end_with_dashes(start);
+            if self.source[start..end] == written[..] {
+                self.position = find(self.source, end, b">").map_or(self.source.len(), |close| close + 1);
+            } else {
+                let found = String::from_utf8_lossy(&self.source[start..end]).into_owned();
+                let message = format!("`<{shown}>` is not closed: write `</{shown}>` before `</{found}>`.");
+                nodes.push(Node::Problem { at, message });
+            }
+        } else {
+            let message = format!("`<{shown}>` is not closed: write `</{shown}>` after its content.");
+            nodes.push(Node::Problem { at, message });
+        }
+
+        Some(nodes)
+    }
+
+    fn attribute(&mut self) -> Attr {
+        let start = self.position;
+        while self
+            .peek(0)
+            .is_some_and(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'=' | b'>' | b'"' | b'\''))
+        {
+            if self.peek(0) == Some(b'/') && self.peek(1) == Some(b'>') {
+                break;
+            }
+            self.position += 1;
+        }
+        if self.position == start {
+            self.position += 1;
+        }
+        let name = (start, self.position);
+
+        let after_name = self.position;
+        self.skip_whitespace();
+        if self.peek(0) != Some(b'=') {
+            self.position = after_name;
+            return Attr { name, value: Value::None };
+        }
+        self.position += 1;
+        self.skip_whitespace();
+
+        let value = match self.peek(0) {
+            Some(quote @ (b'"' | b'\'')) => {
+                let begin = self.position + 1;
+                let end = self.source[begin..]
+                    .iter()
+                    .position(|byte| *byte == quote)
+                    .map_or(self.source.len(), |end| begin + end);
+                self.position = (end + 1).min(self.source.len());
+                Value::Literal((begin, end))
+            }
+            Some(b'@') if self.peek(1) == Some(b'(') => match self.balanced(self.position + 1) {
+                Some(close) => {
+                    let range = (self.position + 2, close);
+                    self.position = close + 1;
+                    Value::Expression(range)
+                }
+                None => {
+                    self.position = self.source.len();
+                    Value::None
+                }
+            },
+            Some(b'@') => {
+                let begin = self.position + 1;
+                let end = self.implicit_expression(self.name_end(begin));
+                self.position = end;
+                Value::Expression((begin, end))
+            }
+            _ => {
+                let begin = self.position;
+                while self.peek(0).is_some_and(|byte| !byte.is_ascii_whitespace() && byte != b'>') {
+                    if self.peek(0) == Some(b'/') && self.peek(1) == Some(b'>') {
+                        break;
+                    }
+                    self.position += 1;
+                }
+                Value::Literal((begin, self.position))
+            }
+        };
+
+        Attr { name, value }
+    }
+}
+
+fn find(source: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    source.get(from..)?.windows(needle.len()).position(|window| window == needle).map(|index| from + index)
+}
+
+fn find_closing(source: &[u8], from: usize, name: &[u8]) -> Option<usize> {
+    let mut index = from;
+    while let Some(found) = find(source, index, b"</") {
+        if source[found + 2..].starts_with(name) {
+            return Some(found);
+        }
+        index = found + 2;
+    }
+    None
+}
+
+fn element_is_void(name: &[u8]) -> bool {
+    element(name).is_some_and(|element| element.void)
+}
+
+struct Emitter<'source> {
+    source: &'source [u8],
+    text: Vec<u8>,
+    segments: Vec<Segment>,
+    errors: Vec<LoweringError>,
+    pending: Vec<u8>,
+    pending_anchor: usize,
+    builders: usize,
+}
+
+const IMPORTS: &str = "import Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\nimport Sharp.Text.View;\n";
+
+struct Parameter {
+    declaration: Range,
+    default: Option<Range>,
+}
+
+impl Emitter<'_> {
+    fn scaffold(&mut self, anchor: usize, text: &str) {
+        let segment = Segment {
+            generated: self.text.len() as u32,
+            length: text.len() as u32,
+            source: anchor as u32,
+            copied: false,
+        };
+        self.segments.push(segment);
+        self.text.extend_from_slice(text.as_bytes());
+    }
+
+    fn copy(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let segment = Segment {
+            generated: self.text.len() as u32,
+            length: (end - start) as u32,
+            source: start as u32,
+            copied: true,
+        };
+        self.segments.push(segment);
+        self.text.extend_from_slice(&self.source[start..end]);
+    }
+
+    fn error(&mut self, anchor: usize, message: String) {
+        let start = self.text.len() as u32;
+        self.scaffold(anchor, " ");
+        self.errors.push(LoweringError { start, end: start + 1, message });
+    }
+
+    fn file(&mut self, class_name: &str, namespace: Option<&str>, nodes: &[Node], problems: &[(usize, String)]) {
+        if let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) {
+            self.scaffold(0, &format!("namespace {namespace};\n\n"));
+        }
+        self.scaffold(0, IMPORTS);
+        for node in nodes {
+            if let Node::Import((start, end)) = node {
+                self.scaffold(*start, "import ");
+                self.copy(*start, *end);
+                self.scaffold(*end, ";\n");
+            }
+        }
+        self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
+
+        for (at, message) in problems {
+            self.error(*at, message.clone());
+        }
+
+        let code = nodes.iter().find_map(|node| match node {
+            Node::Code(range) => Some(*range),
+            _ => None,
+        });
+        let mut parameters = Vec::new();
+        if let Some((start, end)) = code {
+            self.members(start, end, &mut parameters);
+        }
+        self.constructor(class_name, &parameters);
+
+        self.scaffold(0, "\n    public Html render()\n    {\n        const markup = new Markup();\n");
+        self.nodes(nodes, "markup");
+        self.flush("markup");
+        self.scaffold(0, "        return markup.build();\n    }\n}\n");
+    }
+
+    /// Copies the members of the `@code` block, and sets aside each `[Parameter]` property for the constructor.
+    fn members(&mut self, start: usize, end: usize, parameters: &mut Vec<Parameter>) {
+        let mut index = start;
+
+        while index < end {
+            while index < end && self.source[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            if index >= end {
+                break;
+            }
+
+            let member_end = member_end(self.source, index, end);
+
+            if self.source[index..member_end].starts_with(b"[Parameter]") {
+                let mut begin = index + b"[Parameter]".len();
+                while self.source[begin].is_ascii_whitespace() {
+                    begin += 1;
+                }
+                let (declaration_end, default) = split_default(self.source, begin, member_end);
+
+                if !accessors_are_get_init(&self.source[begin..declaration_end]) {
+                    self.error(
+                        index,
+                        "A `[Parameter]` property is written `{ get; init; }`, so a caller sets it once: write `public string title { get; init; }`."
+                            .into(),
+                    );
+                }
+                parameters.push(Parameter { declaration: (begin, declaration_end), default });
+            } else {
+                self.scaffold(index, "    ");
+                self.copy(index, member_end);
+                self.scaffold(member_end, "\n");
+            }
+
+            index = member_end;
+        }
+    }
+
+    fn constructor(&mut self, class_name: &str, parameters: &[Parameter]) {
+        let Some(first) = parameters.first() else {
+            return;
+        };
+
+        let anchor = first.declaration.0;
+        self.scaffold(anchor, &format!("\n    public {class_name}(\n"));
+        let required = parameters.iter().filter(|parameter| parameter.default.is_none());
+        let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
+
+        for parameter in required.chain(optional) {
+            self.scaffold(parameter.declaration.0, "        ");
+            self.copy(parameter.declaration.0, parameter.declaration.1);
+            if let Some((start, end)) = parameter.default {
+                self.scaffold(start, " = ");
+                self.copy(start, end);
+            }
+            self.scaffold(parameter.declaration.1, ",\n");
+        }
+
+        self.scaffold(anchor, "    ) {}\n");
+    }
+
+    fn flush(&mut self, builder: &str) {
+        if self.pending.is_empty() {
+            return;
+        }
+
+        let pending = std::mem::take(&mut self.pending);
+        let text = escape(&pending);
+        let anchor = self.pending_anchor;
+        self.scaffold(anchor, &format!("        {builder}.literal(\"{text}\");\n"));
+    }
+
+    fn literal(&mut self, anchor: usize, text: &[u8]) {
+        if self.pending.is_empty() {
+            self.pending_anchor = anchor;
+        }
+        self.pending.extend_from_slice(text);
+    }
+
+    fn nodes(&mut self, nodes: &[Node], builder: &str) {
+        for node in nodes {
+            self.node(node, builder);
+        }
+    }
+
+    fn node(&mut self, node: &Node, builder: &str) {
+        match node {
+            Node::Text((start, end)) => {
+                let text = self.source[*start..*end].to_vec();
+                self.literal(*start, &text);
+            }
+            Node::Expression((start, end)) => {
+                self.flush(builder);
+                self.scaffold(*start, &format!("        {builder}.text("));
+                self.copy(*start, *end);
+                self.scaffold(*end, ");\n");
+            }
+            Node::If { at, branches, otherwise } => {
+                self.flush(builder);
+                for (index, ((start, end), body)) in branches.iter().enumerate() {
+                    self.scaffold(*at, if index == 0 { "        if (" } else { " else if (" });
+                    self.copy(*start, *end);
+                    self.scaffold(*end, ") {\n");
+                    self.nodes(body, builder);
+                    self.flush(builder);
+                    self.scaffold(*at, "        }");
+                }
+                if let Some(body) = otherwise {
+                    self.scaffold(*at, " else {\n");
+                    self.nodes(body, builder);
+                    self.flush(builder);
+                    self.scaffold(*at, "        }");
+                }
+                self.scaffold(*at, "\n");
+            }
+            Node::For { at, header, body } => {
+                self.flush(builder);
+                self.scaffold(*at, "        for (");
+                self.copy(header.0, header.1);
+                self.scaffold(header.1, ") {\n");
+                self.nodes(body, builder);
+                self.flush(builder);
+                self.scaffold(*at, "        }\n");
+            }
+            Node::Match { at, subject, arms } => {
+                self.flush(builder);
+                self.scaffold(*at, "        match (");
+                self.copy(subject.0, subject.1);
+                self.scaffold(subject.1, ") {\n");
+                for ((start, end), body) in arms {
+                    self.scaffold(*start, "            ");
+                    self.copy(*start, *end);
+                    self.scaffold(*end, " => {\n");
+                    self.nodes(body, builder);
+                    self.flush(builder);
+                    self.scaffold(*end, "            },\n");
+                }
+                self.scaffold(*at, "        }\n");
+            }
+            Node::Element(element) => self.element(element, builder),
+            Node::Code(_) | Node::Import(_) => {}
+            Node::Problem { at, message } => self.error(*at, message.clone()),
+        }
+    }
+
+    fn element(&mut self, element: &Element, builder: &str) {
+        let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
+
+        if name.chars().next().is_some_and(|first| first.is_ascii_uppercase()) {
+            self.component(element, &name, builder);
+            return;
+        }
+
+        let known = self::elements::element(name.as_bytes());
+        if known.is_none() {
+            let suggestion = capitalized(&name);
+            self.error(
+                element.at,
+                format!("`<{name}>` is not an HTML element: write a component's name with a capital letter, as `<{suggestion}>`."),
+            );
+        }
+
+        self.literal(element.at, format!("<{name}").as_bytes());
+        for attribute in &element.attributes {
+            self.html_attribute(&name, attribute, builder);
+        }
+        self.literal(element.at, b">");
+        if !known.is_some_and(|known| known.void) {
+            self.nodes(&element.children, builder);
+            self.literal(element.at, format!("</{name}>").as_bytes());
+        }
+    }
+
+    fn html_attribute(&mut self, element: &str, attribute: &Attr, builder: &str) {
+        let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
+        let at = attribute.name.0;
+
+        if name.starts_with("@on") {
+            self.error(at, EVENT_HANDLER.into());
+            return;
+        }
+
+        let Some(kind) = attribute_kind(element, &name) else {
+            self.error(
+                at,
+                format!(
+                    "`<{element}>` has no attribute `{name}` in the HTML standard: write one it lists, or `data-{name}` for your own data."
+                ),
+            );
+            return;
+        };
+
+        match (&attribute.value, kind) {
+            (Value::None, Attribute::Flag) => self.literal(at, format!(" {name}").as_bytes()),
+            (Value::None, _) => self.literal(at, format!(" {name}=\"\"").as_bytes()),
+            (Value::Literal((start, end)), kind) => {
+                let value = String::from_utf8_lossy(&self.source[*start..*end]).into_owned();
+                let scheme = value.trim_start().split(':').next().unwrap_or("").to_ascii_lowercase();
+                if kind == Attribute::Url
+                    && value.contains(':')
+                    && matches!(scheme.as_str(), "javascript" | "data" | "vbscript")
+                {
+                    self.error(
+                        *start,
+                        format!(
+                            "`{name}` takes no `{scheme}:` URL, which runs script in the page: write a link to a page, as `{name}=\"/orders\"`."
+                        ),
+                    );
+                    return;
+                }
+                self.literal(at, format!(" {name}=\"").as_bytes());
+                let bytes = self.source[*start..*end].to_vec();
+                self.literal(*start, &bytes);
+                self.literal(*end, b"\"");
+            }
+            (Value::Expression((start, end)), kind) => {
+                self.flush(builder);
+                let method = match kind {
+                    Attribute::Flag => "flag",
+                    Attribute::Url => "url",
+                    Attribute::Text => "attribute",
+                };
+                self.scaffold(at, &format!("        {builder}.{method}(\"{name}\", "));
+                self.copy(*start, *end);
+                self.scaffold(*end, ");\n");
+            }
+        }
+    }
+
+    fn component(&mut self, element: &Element, name: &str, builder: &str) {
+        self.flush(builder);
+
+        let content = if element.children.is_empty() {
+            None
+        } else {
+            self.builders += 1;
+            let child = format!("child{}", self.builders);
+            self.scaffold(element.at, &format!("        const {child} = new Markup();\n"));
+            self.nodes(&element.children, &child);
+            self.flush(&child);
+            Some(child)
+        };
+
+        self.scaffold(element.at, &format!("        {builder}.component(new {name}("));
+        let mut first = true;
+        for attribute in &element.attributes {
+            let argument = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
+            if argument.starts_with("@on") {
+                self.error(attribute.name.0, EVENT_HANDLER.into());
+                continue;
+            }
+            if !first {
+                self.scaffold(attribute.name.0, ", ");
+            }
+            first = false;
+            self.scaffold(attribute.name.0, &format!("{argument}: "));
+            match &attribute.value {
+                Value::None => self.scaffold(attribute.name.1, "true"),
+                Value::Literal((start, end)) => {
+                    let text = escape(&self.source[*start..*end]);
+                    self.scaffold(*start, &format!("\"{text}\""));
+                }
+                Value::Expression((start, end)) => self.copy(*start, *end),
+            }
+        }
+        if let Some(child) = content {
+            if !first {
+                self.scaffold(element.at, ", ");
+            }
+            self.scaffold(element.at, &format!("content: {child}.build()"));
+        }
+        self.scaffold(element.at, "));\n");
+    }
+}
+
+const EVENT_HANDLER: &str = "an event handler runs in the browser, which PHP# does not compile for yet (#2472)";
+
+fn capitalized(name: &str) -> String {
+    let mut characters = name.chars();
+    characters.next().map_or_else(String::new, |first| format!("{}{}", first.to_ascii_uppercase(), characters.as_str()))
+}
+
+/// `bytes` as the inside of a PHP# string literal.
+fn escape(bytes: &[u8]) -> String {
+    let mut escaped = String::new();
+    for character in String::from_utf8_lossy(bytes).chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '$' => escaped.push_str("\\$"),
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// The end of the class member that starts at `start`: after its `;`, or after its closing `}` when it has a body.
+fn member_end(source: &[u8], start: usize, limit: usize) -> usize {
+    let mut depth = 0usize;
+    let mut index = start;
+    let mut has_parameters = false;
+
+    while index < limit {
+        match source[index] {
+            b'(' if depth == 0 => {
+                has_parameters = true;
+                depth += 1;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let mut after = index + 1;
+                    while after < limit && source[after].is_ascii_whitespace() {
+                        after += 1;
+                    }
+                    if has_parameters || source.get(after) != Some(&b'=') || source.get(after + 1) == Some(&b'>') {
+                        return index + 1;
+                    }
+                }
+            }
+            b';' if depth == 0 => return index + 1,
+            quote @ (b'"' | b'\'' | b'`') => {
+                index += 1;
+                while index < limit && source[index] != quote {
+                    if source[index] == b'\\' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+
+    limit
+}
+
+/// Splits `public T name { get; init; } = default;` after the accessors: the declaration, and the default's range.
+fn split_default(source: &[u8], start: usize, end: usize) -> (usize, Option<Range>) {
+    let mut depth = 0usize;
+    let mut index = start;
+
+    while index < end {
+        match source[index] {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => depth = depth.saturating_sub(1),
+            b'=' if depth == 0 && source.get(index + 1) != Some(&b'>') => {
+                let declaration_end = trim_end(source, start, index);
+                let mut default_start = index + 1;
+                while default_start < end && source[default_start].is_ascii_whitespace() {
+                    default_start += 1;
+                }
+                let mut default_end = end;
+                while default_end > default_start
+                    && (source[default_end - 1] == b';' || source[default_end - 1].is_ascii_whitespace())
+                {
+                    default_end -= 1;
+                }
+                return (declaration_end, Some((default_start, default_end)));
+            }
+            b';' if depth == 0 => return (index, None),
+            _ => {}
+        }
+        index += 1;
+    }
+
+    (trim_end(source, start, end), None)
+}
+
+fn trim_end(source: &[u8], start: usize, mut end: usize) -> usize {
+    while end > start && (source[end - 1] == b';' || source[end - 1].is_ascii_whitespace()) {
+        end -= 1;
+    }
+    end
+}
+
+fn accessors_are_get_init(declaration: &[u8]) -> bool {
+    let Some(open) = declaration.iter().position(|byte| *byte == b'{') else {
+        return false;
+    };
+    let accessors = String::from_utf8_lossy(&declaration[open..]);
+    let words: Vec<&str> =
+        accessors.split(|character: char| !character.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
+
+    words == ["get", "init"]
+}

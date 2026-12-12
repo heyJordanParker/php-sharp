@@ -10,6 +10,7 @@
 
 use std::io::Write;
 
+use mago_database::DatabaseReader;
 use mago_database::ReadDatabase;
 
 use crate::Issue;
@@ -142,6 +143,8 @@ impl Reporter {
     where
         W: Write,
     {
+        issues = in_contents(issues, &self.database);
+
         // Apply baseline filtering
         let mut baseline_dead_issues = 0;
         let mut baseline_filtered_issues = 0;
@@ -199,4 +202,29 @@ impl Reporter {
             total_reported_issues,
         })
     }
+}
+
+/// The issues with each span in a `.sharphtml` file moved from the PHP# class the file lowers to onto the file's own
+/// bytes, so each formatter points at the line and the column the author wrote. An edit in such a file is left out,
+/// since its text edits the class and not the file.
+fn in_contents(issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
+    issues
+        .into_iter()
+        .map(|mut issue| {
+            for annotation in &mut issue.annotations {
+                let Ok(file) = database.get_ref(&annotation.span.file_id) else {
+                    continue;
+                };
+                if file.lowered().is_none() {
+                    continue;
+                }
+
+                annotation.span.start.offset = file.contents_offset(annotation.span.start.offset, false);
+                annotation.span.end.offset = file.contents_offset(annotation.span.end.offset, true);
+            }
+            issue.edits.retain(|file_id, _| database.get_ref(file_id).is_ok_and(|file| file.lowered().is_none()));
+
+            issue
+        })
+        .collect()
 }

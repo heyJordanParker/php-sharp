@@ -29,7 +29,7 @@ pub const MAPS: [&str; 4] =
 
 /// The extensions a class file may carry, in the order the autoloader tries them: PHP's, then PHP#'s, which the PHP#
 /// Composer plugin tries after Composer's own.
-const EXTENSIONS: [&str; 2] = ["php", "sharp"];
+const EXTENSIONS: [&str; 3] = ["php", "sharp", "sharphtml"];
 
 /// Composer's autoload maps of one vendor folder: its class map, its PSR-4 and PSR-0 prefixes, and the files it loads
 /// up front.

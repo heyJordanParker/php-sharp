@@ -9993,6 +9993,41 @@ public class Billing
 
 **The container implements PSR-11,** so any framework's container can ask PHP#'s container for a PHP# class. The language never depends on a framework. `get(id)` and `has(id)` look for a binding in the module of the id's own namespace first, then in each namespace above it, as a constructor parameter's lookup starts at its class's namespace. So `get('App\Mail\Mailer')` reads `App.Mail`'s module, then `App`'s, and never `App.Shop`'s, and `has('App\Mail\Mailer')` is false when only `App.Shop`'s module binds `Mailer`.
 
+## 33. Views
+
+A view is a `.sharphtml` file: markup, then at most one `@code { }` block of members. It compiles to a PHP# class named for the file, in its folder's namespace, that implements `Sharp.Text.Component`, whose `Html render()` builds the page. A view is a class, so another view or a `.sharp` file calls it, and every check of the language, types and visibility included, reads it.
+
+```html
+@* app/Web/OrderList.sharphtml *@
+<Page title="Orders">
+  @if (this.orders.isEmpty()) {
+    <p>No orders yet.</p>
+  } else {
+    <table>
+    @for (const order of this.orders) {
+      <OrderRow order=@order />
+    }
+    </table>
+  }
+  <a href="/orders/export">Export</a>
+</Page>
+
+@code {
+    [Parameter] public List<Order> orders { get; init; }
+}
+```
+
+- **`@expr` prints a value.** `@this.title`, `@order.number` and `@(a + b)` print a `string`, an `int`, a `float` or an `Html`. A `string` is escaped. Any other type is a compile error that names the type and says to format the value into a `string` first.
+- **`@if`, `@else`, `@for (const … of …)` and `@match` are PHP#'s statements,** with markup in their blocks. `@* … *@` is a comment.
+- **A capitalized tag is a component,** found through the file's imports like any class, and `@import Name.Space;` imports one. Every other tag is an HTML element.
+- **A `[Parameter]` property is a component's input.** It is written `{ get; init; }`, and it is required unless it has a default. A parameter of type `Html` named `content` receives the markup written inside the tag. A missing parameter and a value of another type are compile errors at the tag.
+- **`Html` is a final class.** `Html.raw(string)` takes only a string literal, so no value a user wrote prints unescaped, and `Html.escape`, `Html.unescape`, `Html.decodeEntities` and `Html.stripTags` stay.
+- **An element's attributes are typed from the HTML standard's element table.** A name the element does not have is a compile error, `data-*` and `aria-*` take a `string`, a boolean attribute takes a `bool` or no value, and `href`, `src` and `action` take a `Url`, or a literal whose scheme is not `javascript`, `data` or `vbscript`. A `string` that is not a literal is a compile error that names `Url.parse`, which gives an `Err` for those three schemes too.
+- **The structure is checked.** An element left unclosed, a closing tag that matches no open element and a void element written with a closing tag are compile errors.
+- **An `@on…` attribute is a compile error,** since the browser would run it and PHP# does not compile for the browser yet: `an event handler runs in the browser, which PHP# does not compile for yet (#2472)`.
+- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
+- **Every error points at the line and the column of the `.sharphtml` file.**
+
 ## Undecided, in order
 
 None. The standard library is specified with the library itself.

@@ -1794,7 +1794,7 @@ impl IncrementalAnalysisService {
             let namespace_class_files = namespace_classes.iter().filter(|_| is_source(file)).flat_map(|class| {
                 let class = short_name(class);
 
-                [".sharp", ".php"]
+                [".sharp", ".sharphtml", ".php"]
                     .map(|extension| Cow::Owned([folder, class.as_bytes(), extension.as_bytes()].concat()))
             });
             // Spec section 26 applies the extensions of the file's namespace with no import, so a file whose code reaches

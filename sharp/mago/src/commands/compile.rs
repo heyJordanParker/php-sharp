@@ -716,7 +716,7 @@ impl HostsCompile {
         let file = RecordFile::read(self.folder.join(INPUTS), &mut filesystems);
         let mut listing = orchestrator.list_database(&self.configuration.source.workspace, &file.listed_folders())?;
         let mut sources = source_files(&self.root, &listing, &mut filesystems, orchestrator.autoloader().as_deref());
-        if !sources.keys().any(|name| name.ends_with(".sharp")) {
+        if !sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes())) {
             return Ok(HostsChange::Unchanged);
         }
 
@@ -2951,7 +2951,8 @@ fn compiled(
     let mut verdicts = Verdicts::new(filesystems.clone());
     // The hosts' folder, locked, while the project has a PHP# file for the hosts to load, with whether it is out of
     // date.
-    let hosts = match hosts.filter(|_| sources.keys().any(|name| name.ends_with(".sharp"))) {
+    let hosts = match hosts.filter(|_| sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes())))
+    {
         Some(hosts) => {
             let hosts_file = RecordFile::read(hosts.folder.join(INPUTS), &mut filesystems);
             let locked = hosts.lock(
@@ -2972,7 +2973,7 @@ fn compiled(
     // lock waits on no other lock.
     let writing = sources
         .keys()
-        .any(|name| name.ends_with(".sharp"))
+        .any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
     file.read_again(&mut filesystems);
@@ -3086,7 +3087,7 @@ fn compiled(
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
     let mut record = sources
         .keys()
-        .any(|name| name.ends_with(".sharp"))
+        .any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
         .then(|| {
             Record::start(
                 configuration,
@@ -3807,7 +3808,7 @@ fn every_compiled_file_is_current(
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
 ) -> bool {
-    !sources.keys().any(|name| name.ends_with(".sharp"))
+    !sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
         || record.is_some_and(|record| every_input_is_current(record, configuration, root, sources, verdicts, stamps))
 }
 
@@ -3933,7 +3934,7 @@ impl Record {
         let mut inputs = Vec::new();
         let mut folders = HashSet::new();
         let mut library_codex_stamped = false;
-        for name in sources.keys().filter(|name| name.ends_with(".sharp")) {
+        for name in sources.keys().filter(|name| mago_database::markup::is_sharp_name(name.as_bytes())) {
             for folder in root.join(name).ancestors().skip(1) {
                 if !folders.insert(folder.to_path_buf()) {
                     break;

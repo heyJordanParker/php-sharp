@@ -47,7 +47,9 @@ impl MachineCommand {
         let database = orchestrator.load_database(&configuration.source.workspace, false, None, None)?;
         let name = self.name.trim_start_matches('\\').replace('.', "\\");
 
-        for file in database.files().filter(|file| file.file_type.is_host() && file.name.ends_with(b".sharp")) {
+        for file in
+            database.files().filter(|file| file.file_type.is_host() && mago_database::markup::is_sharp_name(&file.name))
+        {
             let arena = LocalArena::new();
             let program = parse_file_with_settings(&arena, &file, configuration.parser.to_settings());
             let resolved = NameResolver::new(&arena).resolve(program);

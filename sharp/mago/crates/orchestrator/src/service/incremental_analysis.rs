@@ -88,6 +88,7 @@ use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
 use mago_database::loader::Status;
+use mago_database::markup::is_sharp_name;
 use mago_database::membership::CanonicalFolders;
 use mago_names::ResolvedNames;
 use mago_names::resolver::ChangingMembers;
@@ -3368,7 +3369,7 @@ impl IncrementalAnalysisService {
             .par_iter_mut()
             .filter(|(file, _, _, _, named)| {
                 named.iter().any(|name| namespace_classes.contains(name.as_bytes()))
-                    || (!extern_namespaces.is_empty() && file.name.ends_with(b".sharp"))
+                    || (!extern_namespaces.is_empty() && is_sharp_name(&file.name))
             })
             .try_for_each_init(LocalArena::new, |arena, (file, _, metadata, codebase_scan, _)| {
                 (*metadata, *codebase_scan, _, _) = scan_file(
@@ -3764,7 +3765,7 @@ impl IncrementalAnalysisService {
             self.extern_namespaces =
                 ExternNamespaces::new(extern_namespace_classes(&[&self.codebase_after(&scans, &current_file_ids)]));
             let sharp: HashSet<FileId> =
-                source_files.iter().filter(|file| file.name.ends_with(b".sharp")).map(|file| file.id).collect();
+                source_files.iter().filter(|file| is_sharp_name(&file.name)).map(|file| file.id).collect();
             naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| sharp.contains(file_id)));
             let (renaming, kept): (Vec<_>, Vec<_>) =
                 std::mem::take(&mut scans).into_iter().partition(|((file_id, _, _, _), _)| sharp.contains(file_id));

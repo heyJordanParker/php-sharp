@@ -120,6 +120,9 @@ pub enum ParseError<'arena> {
     /// A PHP# lambda with attributes and a parameter without parentheses, as in `[Pure] n => n * 2`, from the first
     /// attribute list to the parameter. Spec section 1: a lambda with attributes puts its parameters in parentheses.
     UnparenthesizedAttributedLambdaInSharp(Span),
+    /// A mistake in a `.sharphtml` file, with what it is and what to write instead, at the place the file's lowering to
+    /// a class wrote for it. Spec section 33.
+    MarkupInSharp(&'arena [u8], Span),
 }
 
 impl HasFileId for SyntaxError {
@@ -153,6 +156,7 @@ impl HasFileId for ParseError<'_> {
             | ParseError::UndeclarableOperatorInSharp(_, span)
             | ParseError::UsesAfterFunctionTypeInSharp(span)
             | ParseError::FunctionParameterInUsesInSharp(_, span)
+            | ParseError::MarkupInSharp(_, span)
             | ParseError::UsesOnImportInSharp(span)
             | ParseError::ReadonlyNotLastInSharp(span)
             | ParseError::OtherMemberInSharpModule(span)
@@ -201,6 +205,7 @@ impl HasSpan for ParseError<'_> {
             | ParseError::UndeclarableOperatorInSharp(_, span)
             | ParseError::UsesAfterFunctionTypeInSharp(span)
             | ParseError::FunctionParameterInUsesInSharp(_, span)
+            | ParseError::MarkupInSharp(_, span)
             | ParseError::UsesOnImportInSharp(span)
             | ParseError::ReadonlyNotLastInSharp(span)
             | ParseError::OtherMemberInSharpModule(span)
@@ -301,6 +306,7 @@ impl std::fmt::Display for ParseError<'_> {
                     "`{name}` is a function parameter, and a method takes on the effects of each function it is given, so `uses` names no parameter: delete it."
                 )
             }
+            ParseError::MarkupInSharp(message, _) => String::from_utf8_lossy(message).into_owned(),
             ParseError::UsesOnImportInSharp(_) => {
                 "An import never carries `uses`: declare the library's effect once, with `extern`.".to_string()
             }
@@ -409,6 +415,7 @@ impl From<&ParseError<'_>> for Issue {
             | ParseError::UndeclarableOperatorInSharp(..)
             | ParseError::UsesAfterFunctionTypeInSharp(..)
             | ParseError::FunctionParameterInUsesInSharp(..)
+            | ParseError::MarkupInSharp(..)
             | ParseError::UsesOnImportInSharp(..)
             | ParseError::ReadonlyNotLastInSharp(..)
             | ParseError::OtherMemberInSharpModule(..)
