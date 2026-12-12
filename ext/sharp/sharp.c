@@ -5142,7 +5142,7 @@ static sharp_type_node *sharp_type_read_list(sharp_type_reader *reader)
 	return arguments;
 }
 
-const sharp_type *sharp_type_list(const char *text, size_t length)
+ZEND_API const sharp_type *sharp_type_list(const char *text, size_t length)
 {
 	const sharp_type *list = sharp_type_find(true, text, length);
 
@@ -11347,18 +11347,23 @@ static const sharp_type *sharp_caller_type_list(
  * bridge passes as the native's argument `argument`, `K, V` or `T`, so each write plain PHP makes into it is checked,
  * as in a literal's. A native plain PHP calls passes none, and its table takes them at the first typed boundary. False
  * after the Error. */
-static bool sharp_table_made_with(zend_execute_data *execute_data, zend_object *table, zend_string *text, uint32_t argument)
+static bool sharp_table_made_with_type(zend_object *table, const sharp_type *arguments)
 {
-	if (!text) {
-		return true;
-	}
-	const sharp_type *arguments = sharp_caller_type_list(execute_data, text, argument, 0);
 	if (!arguments || !sharp_class_takes(table->ce, arguments)) {
 		return false;
 	}
 	sharp_type_arguments_store(table, arguments);
 
 	return true;
+}
+
+static bool sharp_table_made_with(zend_execute_data *execute_data, zend_object *table, zend_string *text, uint32_t argument)
+{
+	if (!text) {
+		return true;
+	}
+
+	return sharp_table_made_with_type(table, sharp_caller_type_list(execute_data, text, argument, 0));
 }
 
 zval *sharp_static_constructor_state(zend_class_entry *ce)
@@ -20864,6 +20869,20 @@ ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_argumen
 	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(entries));
 	if (!sharp_table_made_with(EG(current_execute_data), &map->std, type_arguments, 2)
 			|| !sharp_map_fill_entries(&map->std, entries)) {
+		OBJ_RELEASE(&map->std);
+		return NULL;
+	}
+
+	return &map->std;
+}
+
+/* A PHP array's entries, under the keys PHP holds them by, of the type arguments `arguments`, a list the process keeps,
+ * as sharp_type_list gives one for a text the code writes: a caller that builds a Map of one type for each request
+ * builds the type once, where sharp_map_of reads its text again each time. */
+ZEND_API zend_object *sharp_map_of_type(HashTable *entries, const sharp_type *arguments)
+{
+	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(entries));
+	if (!sharp_table_made_with_type(&map->std, arguments) || !sharp_map_fill_entries(&map->std, entries)) {
 		OBJ_RELEASE(&map->std);
 		return NULL;
 	}
