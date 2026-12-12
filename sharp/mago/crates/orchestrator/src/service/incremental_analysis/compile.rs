@@ -41,6 +41,7 @@ use mago_database::error::DatabaseError;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_database::markup::is_markup_name;
 use mago_names::resolver::NameResolver;
 use mago_names::short_name;
 use mago_objects::Batch;
@@ -99,6 +100,9 @@ const VENDOR: &[u8] = b"vendor/";
 /// The input that changes whenever Composer changes `vendor/`, of every compiled file but the standard library's, which
 /// stamps its own sources alone, as PHP# releases it.
 const COMPOSER_LOCK: &[u8] = b"composer.lock";
+/// The input a project holding a `.sharphtml` file adds to the inputs of every file, so a view joining or leaving a
+/// project that had none, or has none now, builds every file's inputs again, with or without the view candidates.
+const MARKUP_PRESENT: &[u8] = b"*.sharphtml";
 
 /// The file of a folder's module, spec section 32.
 const MODULE_FILE: &str = "Module.sharp";
@@ -1392,14 +1396,20 @@ impl IncrementalAnalysisService {
         dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.bodies);
         let modules = self.module_files();
         let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
+        let mut holds_markup = false;
         for file in &files {
+            holds_markup |= is_markup_name(&file.name);
             folder_files.entry(folder_of(&file.name)).or_default().push(&file.name);
         }
         let mut names = InputNames::default();
         let composer_lock = names.id(Cow::Borrowed(COMPOSER_LOCK));
         // Each input of every file, and each path a file a folder keeps unread names in its record, is stamped before any
         // file's inputs are built, so a file none of whose inputs changed is kept with none built.
+        let markup_present = holds_markup.then(|| names.id(Cow::Borrowed(MARKUP_PRESENT)));
         let mut stamped_first: BTreeMap<PathId, &[u8]> = BTreeMap::from([(composer_lock, COMPOSER_LOCK)]);
+        if let Some(id) = markup_present {
+            stamped_first.insert(id, MARKUP_PRESENT);
+        }
         let mut every_file_paths: Vec<InputPath> = read_by_every_file
             .iter()
             .filter_map(|file_id| self.database.get_ref(file_id).ok())
@@ -1410,6 +1420,7 @@ impl IncrementalAnalysisService {
                 (id, [0; 16])
             })
             .chain(std::iter::once((composer_lock, [0; 16])))
+            .chain(markup_present.map(|id| (id, [0; 16])))
             .collect();
         let first_recorded = first.recorded(&mut names, &mut stamped_first);
         let hosts_recorded = hosts.as_ref().map(|hosts| hosts.recorded(&mut names, &mut stamped_first));
@@ -1441,6 +1452,7 @@ impl IncrementalAnalysisService {
             &first_recorded,
             &stamps,
             first_held,
+            holds_markup,
         );
         let mut hosts_inputs = hosts.as_ref().zip(hosts_recorded.as_deref()).map(|(hosts, recorded)| {
             self.inputs(
@@ -1457,6 +1469,7 @@ impl IncrementalAnalysisService {
                 recorded,
                 &stamps,
                 hosts_held,
+                holds_markup,
             )
         });
         let (names, places) = names.ordered();
@@ -1709,6 +1722,7 @@ impl IncrementalAnalysisService {
         recorded: &[Option<PathId>],
         stamps: &HashMap<PathId, Input>,
         every_file_held: bool,
+        holds_markup: bool,
     ) -> Inputs {
         let mut inputs = Inputs { refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
         // Spec section 27: each file this compile writes a compiled file for whose declarations hash is not all zero is
@@ -1794,8 +1808,12 @@ impl IncrementalAnalysisService {
             let namespace_class_files = namespace_classes.iter().filter(|_| is_source(file)).flat_map(|class| {
                 let class = short_name(class);
 
-                [".sharp", ".sharphtml", ".php"]
-                    .map(|extension| Cow::Owned([folder, class.as_bytes(), extension.as_bytes()].concat()))
+                let extensions: &[&str] =
+                    if holds_markup { &[".sharp", ".sharphtml", ".php"] } else { &[".sharp", ".php"] };
+
+                extensions
+                    .iter()
+                    .map(move |extension| Cow::Owned([folder, class.as_bytes(), extension.as_bytes()].concat()))
             });
             // Spec section 26 applies the extensions of the file's namespace with no import, so a file whose code reaches
             // an extension compiles to other code when a file of its folder gains, changes or loses one. Its inputs are
