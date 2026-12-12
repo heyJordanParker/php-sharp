@@ -876,7 +876,9 @@ fn a_law_reads_an_interface_s_property_through_its_reader() {
 /// value is not proven, and the goal still to show names the read.
 #[test]
 fn a_law_claiming_one_value_for_every_implementation_of_an_interface_s_property_is_not_proven() {
-    let directory = readiness("law everyFailureTimesOut(IntegrationFailure failure, string expected) => failure.value == expected;");
+    let directory = readiness(
+        "law everyFailureTimesOut(IntegrationFailure failure, string expected) => failure.value == expected;",
+    );
     let root = directory.path();
 
     let output = compile(root);
