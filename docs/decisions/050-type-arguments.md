@@ -11,7 +11,7 @@ A type argument is fixed by the call's arguments or by the declared type the res
 <!-- example decision-050-chosen: statements
 namespace App.Typed;
 import App.Order;
-public class Inbox { public bool holds<TItem>(List<TItem> items, Any value) => true; }
+public class Inbox { internal bool holds<TItem>(List<TItem> items, Any value) => true; }
 Cache cache = new Cache();
 Inbox inbox = new Inbox();
 Any message = new Order();

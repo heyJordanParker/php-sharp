@@ -15,7 +15,7 @@ string plan = "pro";
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
 int price = prices["pro"];                                  // compile error: handle a missing "pro" with ??, or read it with get
-int price = prices["pro"] ?? 0;                             // compiles: 0 when "pro" is missing
+int price = prices[plan] ?? 0;                              // compiles: 0 when plan is missing
 int price = prices[plan] ?? throw new UnknownPlan(plan);    // compiles: throws when plan is missing
 if (prices[plan] is int price) { this.charge(price); }      // compiles: runs only when plan is present
 ```

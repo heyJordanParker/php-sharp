@@ -27,7 +27,7 @@ Plan pro = new Plan();
 -->
 ```csharp
 lines.remove(line);                           // compiles; runs: removes the value line
-plans.remove("pro");                          // compiles; runs: removes the key "pro"
+plans.remove(planName);                       // compiles; runs: removes the key "pro"
 lines.filter(l => !l.refunded);               // compiles; a List<Line>, renumbered
 plans.filter(p => p.active);                  // compiles; a Map<string, Plan>, keys kept
 
@@ -37,7 +37,7 @@ Line? maybe = lines.getOrNull(5);             // compiles; runs: null when index
 lines[5] ?? line;                             // compile error: a List read throws when the index is missing; write lines.getOrNull(5) ?? line
 int price = prices[planName];                 // compile error: handle a missing planName with ??, or read it with get
 int? maybe = prices.get(planName);            // compiles; runs: null when planName is missing
-plans["pro"] = pro;                           // compiles; runs: inserts or replaces
+plans[planName] = pro;                        // compiles; runs: inserts or replaces
 for (const [name, plan] of plans) { … }       // compiles; runs: each entry as a [key, value] tuple
 for (const plan of plans.values()) { … }      // compiles; runs: a Map's values
 ```

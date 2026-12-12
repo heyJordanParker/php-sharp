@@ -283,8 +283,8 @@ namespace App;
 
 public class Rule
 {
-    public bool match(string text) => text != "";   // compiles: a keyword names a method
-    public string event { get; } = "paid";          // compiles: and a property
+    public bool match(string text) => !text.isEmpty();   // compiles: a keyword names a method
+    public string event { get; } = "paid";               // compiles: and a property
 }
 ```
 
@@ -686,16 +686,15 @@ namespace App.Pricing;
 
 public static class Rates
 {
-    private static Map<string, int> byCurrency = [:];
+    private static Map<string, int> byCurrency = ["EUR": 92];
     private static int fallback = 100;
     public static string home { get; } = "";
 
     static Rates()                                       // compiles: runs once, right after the statics' initial values
     {
-        Rates.byCurrency["USD"] = 100;
-        Rates.byCurrency["EUR"] = 92;
-        Rates.fallback = Rates.byCurrency["USD"] ?? 0;
         Rates.home = "USD";                              // compiles: the static constructor sets a get-only static
+        Rates.byCurrency[Rates.home] = 100;
+        Rates.fallback = Rates.byCurrency[Rates.home] ?? 0;
     }
 
     public static int of(string currency) => Rates.byCurrency[currency] ?? Rates.fallback;
@@ -1214,7 +1213,7 @@ public class Receipt
 {
     public string label(string name) => name.trim();                        // compiles
     public int larger(int a, int b) => Math.max(a, b);                      // compiles
-    public string body(Map<string, Any> payload) => Json.encode(payload);   // compiles
+    public string body(Map<string, int> payload) => Json.encode(payload);   // compiles
     public string raw(string name) => trim(name);                           // compile error: no function trim exists
 }
 ```
@@ -1646,7 +1645,7 @@ A static field names its type arguments: `Counter<Order>.count`. A bare `Counter
 ```csharp
 public void fill(Cell<float> cell) { }                  // compiles: the type names Cell's type argument
 public void clear(Cell cell) { }                        // compile error: Cell needs its type argument, as in Cell<float>
-public bool holds(Any value) => value is Cell;          // compiles: a type test tests a plain PHP class alone
+internal bool holds(Any value) => value is Cell;        // compiles: a type test tests a plain PHP class alone
 ```
 
 <!-- example generic-method-inference: statements alone
@@ -1716,7 +1715,7 @@ Any message = new Order();
 ```csharp
 public class Inbox
 {
-    public bool holds<TItem>(List<TItem> items, Any value) => value is TItem;
+    internal bool holds<TItem>(List<TItem> items, Any value) => value is TItem;
 }
 
 inbox.holds(orders, message);   // compiles: TItem is inferred as Order, and value is TItem tests Order when the code runs
@@ -1818,9 +1817,10 @@ namespace App.Records;
 
 public class Record
 {
+    public static string key { get; } = "id";
     public string id { get; set; } = "";
     public Record() { }
-    public required Record.fromJson(Map<string, string> json) : this() { this.id = json["id"] ?? ""; }
+    public required Record.fromJson(Map<string, string> json) : this() { this.id = json[Record.key] ?? ""; }
     public Record.blank() : this() { }
     public static Self read(Map<string, string> json) => new Self.fromJson(json);   // compiles: the fromJson of the class read was called on
 }
@@ -1845,7 +1845,7 @@ namespace App.Records;
 public class Receipt : Document
 {
     public Receipt() : super() { }
-    public Receipt.fromJson(Map<string, string> json) : this() { this.id = "receipt " + (json["id"] ?? ""); }
+    public Receipt.fromJson(Map<string, string> json) : this() { this.id = "receipt " + (json[Record.key] ?? ""); }
 }
 ```
 
@@ -1878,7 +1878,7 @@ namespace App.Records;
 public class Invoice : Record
 {
     public Invoice() : super() { }
-    public Invoice.fromJson(Map<string, string> json) : this() { this.id = "invoice " + (json["id"] ?? ""); }   // compiles: keeps the required fromJson
+    public Invoice.fromJson(Map<string, string> json) : this() { this.id = "invoice " + (json[Record.key] ?? ""); }   // compiles: keeps the required fromJson
 }
 ```
 
@@ -2143,14 +2143,16 @@ import App.Shelf;
 extern Shelf uses none;
 ```
 
-<!-- example plain-list-arrival: statements -->
+<!-- example plain-list-arrival: statements
+string name = "attached";
+-->
 ```csharp
 for (const line of Shelf.kept()) { … }       // compiles: plain PHP's array<int, Line> is a List<Line>
 List<Line> kept = Shelf.kept();             // compiles: kept[0] is the first kept line, whatever its key was
 Map<int, Line> byKey = Shelf.kept();        // compiles: the Map keeps plain PHP's keys
 List<int> pair = Shelf.pair();              // compiles: an int-keyed shape is a List
 const sum = match (Shelf.pair()) { [int a, int b] => a + b, default => 0 };   // compiles: sum is 11
-List<int> attached = Shelf.changes().get("attached") ?? [];   // compiles: attached[0] is 7
+List<int> attached = Shelf.changes().get(name) ?? [];   // compiles: attached[0] is 7
 ```
 
 <!-- example plain-list-or-map -->
@@ -2300,11 +2302,12 @@ Map<string, Plan> plans = [:];
 Plan pro = new Plan();
 List<int> items = [1, 2, 3];
 int|string id = 1;
+string plan = "pro";
 -->
 ```csharp
 const first = lines[0];       // throws OutOfRangeException when lines is empty
 lines[0] = line;              // replaces the element at 0; throws OutOfRangeException when lines is empty
-plans["pro"] = pro;           // inserts or replaces
+plans[plan] = pro;            // inserts or replaces
 plans.count();                // compiles: reads plans
 items[-1];                    // throws OutOfRangeException: write items.last()
 items.last();                 // the last item
@@ -2318,14 +2321,15 @@ items[id];                    // compile error when id is int|string: a List ind
 <!-- example index-changes: statements
 List<List<int>> grid = [[1, 2], [3]];
 Map<string, List<int>> stock = ["sku-1": [1]];
+string sku = "sku-1";
 -->
 ```csharp
 grid[0].add(5);                               // changes the list stored at index 0
 grid[0].count();                              // 3
-stock["sku-1"]?.add(5);                       // compile error: a Map read is a copy: read it, change it, and store it back
-List<int> counts = stock["sku-1"] ?? [];
+stock[sku]?.add(5);                           // compile error: a Map read is a copy: read it, change it, and store it back
+List<int> counts = stock[sku] ?? [];
 counts.add(5);
-stock["sku-1"] = counts;                      // stores the changed list back
+stock[sku] = counts;                          // stores the changed list back
 ```
 
 **A `Map` read gives `TValue?`, so it is handled where it is read,** with `??`, `?.`, `is`, `as`, `match` or `get`. A `Map` read used as a `TValue` is a compile error that names `??` and `get`:
@@ -2337,7 +2341,7 @@ private void charge(int price) { }
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
 int price = prices["pro"];                                  // compile error: handle a missing "pro" with ??, or read it with get
-int price = prices["pro"] ?? 0;                             // compiles: 0 when "pro" is missing
+int price = prices[plan] ?? 0;                              // compiles: 0 when plan is missing
 int price = prices[plan] ?? throw new UnknownPlan(plan);    // compiles: throws when plan is missing
 if (prices[plan] is int price) { this.charge(price); }      // compiles: runs only when plan is present
 int? maybe = prices.get(plan);                              // compiles: null when plan is missing
@@ -2347,13 +2351,16 @@ Data with fixed keys is a class, so a `Map` holds keys that come from outside, w
 
 **A `Map` with nullable values reads as any `Map` does:** a read from `Map<string, int?>` gives `int?`, so a missing key and a stored null read the same. `map.has(key)` tells them apart.
 
-<!-- example nullable-map-values: statements -->
+<!-- example nullable-map-values: statements
+string pro = "pro";
+string team = "team";
+-->
 ```csharp
 Map<string, int?> limits = ["pro": null];
-limits["pro"] ?? 0;          // 0: the stored null
-limits["team"] ?? 0;         // 0: the missing key
-limits.has("pro");           // true
-limits.has("team");          // false
+limits[pro] ?? 0;            // 0: the stored null
+limits[team] ?? 0;           // 0: the missing key
+limits.has(pro);             // true
+limits.has(team);            // false
 ```
 
 **A key read back out of a `Map<string, TValue>` is a `string`,** an all-digit key such as `"5"` included. This covers the key of `for (const [key, value] of map)` and of `keys()`.
@@ -2492,14 +2499,15 @@ List<Line> lines = [new Line()];
 Line line = new Line();
 Map<string, Plan> plans = [:];
 Plan pro = new Plan();
+string plan = "pro";
 -->
 ```csharp
 lines.add(line);
 lines.insert(0, line);
 lines.remove(line);           // by value: the first equal element, and true when one was removed
 lines.clear();
-plans["pro"] = pro;
-plans.remove("pro");          // by key
+plans[plan] = pro;
+plans.remove(plan);           // by key
 lines.count();                // 0
 plans.count();                // 0
 ```
@@ -2517,11 +2525,13 @@ A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `remov
 <!-- example natural-remove: statements
 List<Line> lines = [new Line()];
 Map<string, Plan> plans = ["pro": new Plan()];
+string present = "a";
+string absent = "z";
 -->
 ```csharp
 List<string> tags = ["a", "b", "a"];
-tags.remove("a");                     // true, and tags is ["b", "a"]
-tags.remove("z");                     // false, and tags is unchanged
+tags.remove(present);                 // true, and tags is ["b", "a"]
+tags.remove(absent);                  // false, and tags is unchanged
 tags.count();                         // 2
 lines.filter(l => l.free);            // List<Line>, renumbered
 plans.filter(p => p.active);          // Map<string, Plan>, keys kept
@@ -4115,9 +4125,11 @@ str_contains("hello", "ell");             // compile error: no function str_cont
 
 <!-- example text-case-and-classes: statements
 import Sharp.Text.NormalizationForm;
+string apple = "Apple";
+string shout = "APPLE";
 -->
 ```csharp
-"Apple".equals("APPLE", ignoreCase: true);        // true
+apple.equals(shout, ignoreCase: true);            // true
 "Zebra".compareTo("apple", ignoreCase: true);     // 1
 "Hello hello".lastIndexOf("HELLO", true);         // 6
 "hello world".titlecase();                        // "Hello World"
@@ -4909,7 +4921,7 @@ Any? payment = new Paid();
 -->
 ```csharp
 if (response is { status: 200 }) { … }                          // ignores headers, body and the rest
-if (response is { status: 200, body: { type: "json" } }) { … }  // nests into a property that is itself an object
+if (response is { status: 200, body: { type: string } }) { … }   // nests into a property that is itself an object
 if (payment is Paid { amount: > 1000 } big) { … }               // tests the type and one property, and binds big
 ```
 
@@ -4965,9 +4977,9 @@ private Map<string, int> prices = [:];
 private Receipt charge(int orderId, int price) => new Receipt();
 -->
 ```csharp
-public Receipt checkout(Map<string, Any?> payload, string plan)
+public Receipt checkout(Map<string, int|string> payload, string field, string plan)
 {
-    if (payload["orderId"] is not int orderId) { throw new BadPayload("orderId"); }
+    if (payload[field] is not int orderId) { throw new BadPayload(field); }
     if (this.prices[plan] is not int price) { return Receipt.unknownPlan(plan); }
     return this.charge(orderId, price);                     // orderId and price are both known here
 }
@@ -4987,12 +4999,12 @@ if (!entity is HasDesign) { … }          // compile error: write entity is not
 
 <!-- example not-or-parentheses: statements
 Payment result = new Paid();
-string? code = "A-1";
+int? code = 7;
 -->
 ```csharp
 if (result is not Paid or Refunded) { … }      // compiles: (not Paid) or Refunded
 if (result is not (Paid or Refunded)) { … }    // compiles: neither Paid nor Refunded
-if (code is not null and not "") { … }         // compiles: (not null) and (not "")
+if (code is not null and not 0) { … }          // compiles: (not null) and (not 0)
 ```
 
 - **`as`** converts a value to a type, or gives null.
@@ -6818,10 +6830,10 @@ extern Handles uses none;
 ```csharp
 public class Ids
 {
-    public static int identity(Object value) => Handles.of(value);   // compiles
+    internal static int identity(Object value) => Handles.of(value);   // compiles
     public static int identityOf(Any value) => Handles.of(value);    // compile error: Any may hold an int, and Handles.of takes an object
 
-    public static void sync(Object source)
+    internal static void sync(Object source)
     {
         source.id;                              // compile error: check what source is first
         if (source is Order order) { … }        // compiles
@@ -7235,7 +7247,7 @@ public final class Order
     public Order(Clock clock) { this.placedAt = clock.now(); }                  // compile error: Order.Order calls Clock.now, which has the effect Clock, and a constructor has no effects
 }
 
-public interface Reading { Object load(Map<string, Any?> fields); }             // pure
+internal interface Reading { Object load(Map<string, Any?> fields); }             // pure
 
 public final class Rows : Reading
 {
@@ -7248,8 +7260,8 @@ public final class Rows : Reading
 
 public final class Store
 {
-    public static T read<T : Object>(Map<string, Any?> held) => typeof(T).parse(held).unwrap();   // compiles: pure
-    public static Label label(Map<string, Any?> held) => Store.read<Label>(held);                 // compiles
+    internal static T read<T : Object>(Map<string, Any?> held) => typeof(T).parse(held).unwrap();   // compiles: pure
+    internal static Label label(Map<string, Any?> held) => Store.read<Label>(held);                 // compiles
     public static Connection link(Map<string, Any?> held) => Store.read<Connection>(held);        // compile error: Connection's constructor has the effect Database, so parse can't build it. Build it with `new`.
 }
 ```
@@ -7383,7 +7395,7 @@ pause.createInvoker<Function<string(List<Any?>)>>();          // throws ValueErr
 // app/Shelf/Audit.sharp
 namespace App.Shelf;
 
-public interface Audit
+internal interface Audit
 {
     Any? read(Object target);
 }
@@ -7394,7 +7406,7 @@ public interface Audit
 // app/Shelf/FieldAudit.sharp
 namespace App.Shelf;
 
-public class FieldAudit : Audit
+internal class FieldAudit : Audit
 {
     private int count = 1;
 
@@ -7407,7 +7419,7 @@ public class FieldAudit : Audit
 // app/Shelf/PropertyAudit.sharp
 namespace App.Shelf;
 
-public class PropertyAudit : Audit
+internal class PropertyAudit : Audit
 {
     public int count { get; } = 1;
 
@@ -7555,7 +7567,7 @@ public class Making : Maker
 namespace App;
 
 [Attribute(Attribute.TARGET_ALL | Attribute.IS_REPEATABLE)]
-public class Access
+internal class Access
 {
     public Access(public Any? level { get; }) { }
 }
@@ -7627,7 +7639,7 @@ public abstract class DatabaseEntity
 {
     public required DatabaseEntity(Row row) { … }
 
-    public static Self fromSchema(Any value, VerifiedUser caller)
+    internal static Self fromSchema(Any value, VerifiedUser caller)
     {
         Row row = …;
         return new Self(row);
@@ -7673,7 +7685,7 @@ public class Store
     }
 
     public static string pick(string table = Self.TABLE) => table;   // the TABLE of the class pick was called on
-    public static bool holds(Any value) => value is Self.TABLE;     // tests the TABLE of the class holds was called on
+    public static bool holds(string value) => value is Self.TABLE;   // tests the TABLE of the class holds was called on
     public static string key() => Self.KEY;                  // compile error: a subclass has no private KEY: write Store.KEY
 }
 ```
@@ -7776,7 +7788,7 @@ public static class TextExtensions
     extension(string value)
     {
         public string slug() => Str.slug(value);
-        public bool isBlank => value.trim() == "";
+        public bool isBlank => value.trim().isEmpty();
     }
 }
 ```
@@ -8016,7 +8028,9 @@ import Sharp.Net.Url;
 
 public static class Orders
 {
-    public static string describe(Any? id) => id is string text ? `order ${text}` : "no order";
+    internal static string describe(Any? id) => id is string text ? `order ${text}` : "no order";
+
+    public static string field() => "id";
 }
 -->
 ```csharp
@@ -8026,7 +8040,7 @@ public class Front
 {
     public void main(HttpContext context)   // compiles
     {
-        const id = Url.parse(context.request.url).unwrap().queryValues().get("id");
+        const id = Url.parse(context.request.url).unwrap().queryValues().get(Orders.field());
         context.response.status(200);
         context.response.header("Content-Type", "text/plain");
         context.response.write(Orders.describe(id));
@@ -8158,7 +8172,7 @@ namespace App.Console;
 public class RowReader
 {
     public Result<List<string>, ImportError> read(string path)
-        => path == "" ? Result.Err(new ImportError("file missing")) : Result.Ok([path]);
+        => path.isEmpty() ? Result.Err(new ImportError("file missing")) : Result.Ok([path]);
 }
 ```
 
@@ -9066,13 +9080,13 @@ public class LegacyPage
 {
     public LegacyPage(private PhpGlobals globals) { }
 
-    public Any? render(string tenant)
+    public string render(string tenant)
     {
         this.globals.set("tenant", tenant);
         this.globals.write(Superglobal.Server, "HTTP_HOST", "shop.example");
         this.globals.include("legacy/header.php");   // the file reads $tenant and $_SERVER['HTTP_HOST']
 
-        return this.globals.get("title");             // a global the file wrote
+        return this.globals.get("title") as string ?? "";   // a global the file wrote
     }
 }
 ```
@@ -9261,7 +9275,7 @@ public Routes(HttpContext context) { this.context = context; }
 ```csharp
 public void check(HttpContext context, Function<void(HttpContext)> next)
 {
-    if (context.request.url != "/denied") {
+    if (!context.request.url.startsWith("/denied")) {
         next(context);
     }
 }
@@ -9290,7 +9304,7 @@ module
 public class Authorize
 {
     public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => (context.request.headers["authorization"] ?? "") == "" ? HttpResponse.statusCode(401) : next(context);
+        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : next(context);
 }
 public class Orders
 {
@@ -9518,7 +9532,7 @@ public string? amountError(string input) => match (Decimal.parse(input)) {
     Result.Err(ParseError error) => error.message,
 };
 
-public Result<Order, ParseError> order(Map<string, Any?> payload)
+internal Result<Order, ParseError> order(Map<string, Any?> payload)
 {
     const request = try RenewRequest.parse(payload);
     return Result.Ok(this.orders.renew(request));
@@ -9614,7 +9628,9 @@ namespace App.Features;
 
 public class Flags
 {
-    public bool enabled(string name) => name == "queue";
+    private List<string> on = ["queue"];
+
+    public bool enabled(string name) => this.on.contains(name);
 }
 ```
 

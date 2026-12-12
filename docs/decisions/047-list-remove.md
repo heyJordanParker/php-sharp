@@ -8,11 +8,14 @@
 
 ### Chosen: the first equal element, and a `bool`
 
-<!-- example decision-047-chosen: statements -->
+<!-- example decision-047-chosen: statements
+string present = "a";
+string absent = "z";
+-->
 ```csharp
 List<string> tags = ["a", "b", "a"];
-tags.remove("a");                     // compiles; runs: true, and tags is ["b", "a"]
-tags.remove("z");                     // compiles; runs: false, and tags is unchanged
+tags.remove(present);                 // compiles; runs: true, and tags is ["b", "a"]
+tags.remove(absent);                  // compiles; runs: false, and tags is unchanged
 ```
 <!-- run decision-047-chosen
 tags;                                 // ["b", "a"]
