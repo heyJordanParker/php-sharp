@@ -1,6 +1,6 @@
 namespace App.A;
 
-internal class FakeOwners
+public class FakeOwners
 {
     public int count() => 2;
 }
