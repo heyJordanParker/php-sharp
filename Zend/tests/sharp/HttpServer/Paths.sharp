@@ -1,0 +1,41 @@
+namespace Served;
+
+import Sharp.Net.RoutePath;
+
+// Each route of the test fronts, declared once: `Routes` registers it from here, and a link to it is built from here.
+public static class Paths
+{
+    public static RoutePath<OrderRoute> order => new RoutePath<OrderRoute>("/orders/{id}");
+
+    public static RoutePath<OrderRoute> admin => new RoutePath<OrderRoute>("/admin/{id}");
+
+    public static RoutePath<OrderRoute> invoice => new RoutePath<OrderRoute>("/invoices/{id}");
+
+    public static RoutePath<OrderRoute> account => new RoutePath<OrderRoute>("/account/{id}");
+
+    public static RoutePath<OrderRoute> go => new RoutePath<OrderRoute>("/go/{id}");
+
+    public static RoutePath<CreateUser> user => new RoutePath<CreateUser>("/users/{email}");
+
+    public static RoutePath<CreateUser> users => new RoutePath<CreateUser>("/users");
+
+    public static RoutePath<HealthRoute> crossOrders => new RoutePath<HealthRoute>("/cross/orders");
+
+    public static RoutePath<HealthRoute> limitedPing => new RoutePath<HealthRoute>("/limited/ping");
+
+    public static RoutePath<HealthRoute> signIn => new RoutePath<HealthRoute>("/signin");
+
+    public static RoutePath<HealthRoute> signInGuest => new RoutePath<HealthRoute>("/signin/guest");
+
+    public static RoutePath<HealthRoute> signOut => new RoutePath<HealthRoute>("/signout");
+
+    public static RoutePath<HealthRoute> health => new RoutePath<HealthRoute>("/health");
+
+    public static RoutePath<HealthRoute> link => new RoutePath<HealthRoute>("/link");
+
+    public static RoutePath<HealthRoute> form => new RoutePath<HealthRoute>("/form");
+
+    public static RoutePath<HealthRoute> transfer => new RoutePath<HealthRoute>("/transfer");
+
+    public static RoutePath<HealthRoute> page => new RoutePath<HealthRoute>("/page");
+}
