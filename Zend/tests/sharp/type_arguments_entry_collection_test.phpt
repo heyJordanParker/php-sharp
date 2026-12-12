@@ -13,7 +13,7 @@ var_dump(\Checks\Reach::stat(\Checks\Tally::class, 'floats', [1.5]), \Checks\Rea
 // `Any` takes every value but null, and a union takes a value one of its members takes.
 echo \Checks\Reach::stat(\Checks\Tally::class, 'sort', 5), ' ', \Checks\Reach::stat(\Checks\Tally::class, 'sort', 'x'), ' ', \Checks\Reach::stat(\Checks\Tally::class, 'sort', [1]), ' ', \Checks\Reach::stat(\Checks\Tally::class, 'sort', new Order(1)), ' ', \Checks\Reach::stat(\Checks\Tally::class, 'sort', 1.5), ' ', \Checks\Reach::stat(\Checks\Tally::class, 'sort', ['x']), "\n";
 var_dump(\Checks\Reach::stat(\Checks\Tally::class, 'present', 0), \Checks\Reach::stat(\Checks\Tally::class, 'present', null), \Checks\Reach::stat(\Checks\Tally::class, 'scalar', 'a'), \Checks\Reach::stat(\Checks\Tally::class, 'scalar', 1.5));
-var_dump(\Checks\Reach::stat(\Checks\Tally::class, 'taken', false), \Checks\Reach::stat(\Checks\Tally::class, 'taken', null), Tally::narrowed(7), Tally::narrowed([7]));
+var_dump(\Checks\Reach::stat(\Checks\Tally::class, 'taken', false), \Checks\Reach::stat(\Checks\Tally::class, 'taken', null), \Checks\Reach::stat(\Checks\Tally::class, 'narrowed', 7), \Checks\Reach::stat(\Checks\Tally::class, 'narrowed', [7]));
 // `is Iterable<T>` reads no element of a lazy source: a PHP# Iterable carries its element type, the type its
 // source was checked against or its last lambda returns, and a plain PHP Traversable is only an `Iterable` of `Any?`.
 function orders(): Generator

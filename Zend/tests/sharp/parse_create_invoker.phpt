@@ -3,13 +3,14 @@ The parse of a backed struct and of a final class, found through methods() and b
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Probe\ParsedThrough;
 
 foreach (['userId', 'money'] as $name) {
     echo $name, ': ';
     try {
-        echo get_class(ParsedThrough::$name()), "\n";
+        echo get_class(\App\Probe\Reach::stat(ParsedThrough::class, $name)), "\n";
     } catch (Throwable $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }

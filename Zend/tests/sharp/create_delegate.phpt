@@ -50,8 +50,8 @@ attempt('other receiver', fn () => \App\Delegates\Reach::stat(\App\Delegates\Wal
 attempt('too few', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'tooFew'));
 attempt('no function', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'noFunction'));
 attempt('plain PHP', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'plainPhp'));
-attempt('rows of any object', fn () => Walk::rowsOfAnyObject()($order));
-attempt('rows of any object on another class', fn () => Walk::rowsOfAnyObject()(new stdClass()));
+attempt('rows of any object', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'rowsOfAnyObject')($order));
+attempt('rows of any object on another class', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'rowsOfAnyObject')(new stdClass()));
 attempt('itself', fn () => Walk::itself()($order) === $order);
 attempt('a function result', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'functionResult'));
 attempt('the function a function result gives', fn () => $order->counter()());

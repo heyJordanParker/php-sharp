@@ -12,6 +12,18 @@ namespace App\Calls {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -26,6 +38,18 @@ namespace App\Delegates {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -42,6 +66,18 @@ namespace App\Elsewhere {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -56,6 +92,18 @@ namespace App\Facts {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -72,6 +120,18 @@ namespace App\Invokers {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -86,6 +146,18 @@ namespace App\Names {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -102,6 +174,18 @@ namespace App\PlainClosures {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -116,6 +200,18 @@ namespace Bags {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -132,6 +228,18 @@ namespace Calls {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -146,6 +254,18 @@ namespace Checks {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -162,6 +282,18 @@ namespace Classes {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -176,6 +308,18 @@ namespace ConstantDefaults {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -192,6 +336,18 @@ namespace ConstantKeys {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -206,6 +362,18 @@ namespace Crossed {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -222,6 +390,18 @@ namespace DataInOut {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -236,6 +416,18 @@ namespace Demo {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -252,6 +444,18 @@ namespace Demo\Reaching {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -266,6 +470,18 @@ namespace ExternProperties {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -282,6 +498,18 @@ namespace Floats {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -296,6 +524,18 @@ namespace Imports {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -312,6 +552,18 @@ namespace InterfaceMembers {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -326,6 +578,18 @@ namespace Intersections {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -342,6 +606,18 @@ namespace IterableKinds {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -356,6 +632,18 @@ namespace ListChanges {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -372,6 +660,18 @@ namespace MadeMethods {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -386,6 +686,18 @@ namespace Payloads {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -402,6 +714,18 @@ namespace PreloadedLambdas {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -416,6 +740,18 @@ namespace Queued {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -432,6 +768,18 @@ namespace ReflectedClasses {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -446,6 +794,18 @@ namespace ReflectedConstants {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -462,6 +822,18 @@ namespace ReflectedTypes {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -476,6 +848,18 @@ namespace SelfMembers {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -492,6 +876,18 @@ namespace Shelves {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -506,6 +902,18 @@ namespace Strict {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }
@@ -522,6 +930,18 @@ namespace TableChanges {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -537,6 +957,18 @@ namespace TypeTests {
         {
             return $class::$method(...$arguments);
         }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
     }
 }
 
@@ -551,6 +983,72 @@ namespace WrittenAttributes {
         public static function stat(string $class, string $method, mixed ...$arguments): mixed
         {
             return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
+    }
+}
+
+namespace CallerChecked {
+    final class Reach
+    {
+        public static function call(object $object, string $method, mixed ...$arguments): mixed
+        {
+            return $object->$method(...$arguments);
+        }
+
+        public static function stat(string $class, string $method, mixed ...$arguments): mixed
+        {
+            return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
+    }
+}
+
+namespace App\Probe {
+    final class Reach
+    {
+        public static function call(object $object, string $method, mixed ...$arguments): mixed
+        {
+            return $object->$method(...$arguments);
+        }
+
+        public static function stat(string $class, string $method, mixed ...$arguments): mixed
+        {
+            return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
         }
     }
 }

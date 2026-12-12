@@ -14,6 +14,7 @@ is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
 require TESTS . '/harness/Probe.inc';
+require TESTS . '/harness/Reach.inc';
 require TESTS . '/Crossings/Level.sharp';
 require TESTS . '/Crossings/Weather.sharp';
 require TESTS . '/Crossings/Holdings.sharp';
@@ -113,7 +114,7 @@ for ($round = 0; $round < 100; $round++) {
     echo 'a constant: ', received(preloaded_limits()), "\n";
     echo 'PHP# reads its own: ', $holdings->payloadClass(), ' ', $holdings->firstRowClass(), ' ', Demo\Holdings::countsClass(), "\n";
     echo 'a static property holding 5 and "5": ', preloaded_refused(preloaded_mixed_codes(...)), "\n";
-    echo 'a return holding 5 and "5": ', preloaded_refused(\Demo\Reach::stat(\Demo\Holdings::class, 'collidedAny', ...)), "\n";
+    echo 'a return holding 5 and "5": ', preloaded_refused(fn () => \Demo\Reach::stat(\Demo\Holdings::class, 'collidedAny')), "\n";
     echo 'a return holding "low" and its case: ', preloaded_refused($holdings->collided(...)), "\n";
     $output = ob_get_clean();
 }

@@ -16,8 +16,8 @@ $calls = [
     'size [a: 1]' => fn () => \Strict\Reach::stat(\Strict\NonNull::class, 'size', new Sharp\Map(['a', 1])),
     'size [a: null]' => fn () => \Strict\Reach::stat(\Strict\NonNull::class, 'size', new Sharp\Map(['a', null])),
     'loose null' => fn () => \Strict\Reach::stat(\Strict\NonNull::class, 'loose', null),
-    'set 2' => function () { $holder = new NonNull(); $holder->value = 2; return $holder->value; },
-    'set null' => function () { $holder = new NonNull(); $holder->value = null; return $holder->value; },
+    'set 2' => function () { $holder = new NonNull(); \Strict\Reach::write($holder, 'value', 2); return \Strict\Reach::read($holder, 'value'); },
+    'set null' => function () { $holder = new NonNull(); \Strict\Reach::write($holder, 'value', null); return \Strict\Reach::read($holder, 'value'); },
 ];
 foreach ($calls as $name => $call) {
     try {

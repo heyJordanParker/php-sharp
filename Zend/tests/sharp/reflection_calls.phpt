@@ -24,18 +24,18 @@ function attempt(string $label, Closure $body): void
 $till = new Till();
 $register = new Register();
 
-attempt('add', fn () => Calls::invoker('add')($till, [2, [3, 4]]));
-attempt('add "2"', fn () => Calls::invoker('add')($till, ['2', [3]]));
-attempt('add ["a"]', fn () => Calls::invoker('add')($till, [2, ['a']]));
-attempt('add three', fn () => Calls::invoker('add')($till, [2, [3], 9]));
-attempt('add one', fn () => Calls::invoker('add')($till, [2]));
-attempt('add on another class', fn () => Calls::invoker('add')(new stdClass(), [2, [3]]));
-attempt('name on the subclass', fn () => Calls::invoker('name')($register, []));
+attempt('add', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'add')($till, [2, [3, 4]]));
+attempt('add "2"', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'add')($till, ['2', [3]]));
+attempt('add ["a"]', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'add')($till, [2, ['a']]));
+attempt('add three', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'add')($till, [2, [3], 9]));
+attempt('add one', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'add')($till, [2]));
+attempt('add on another class', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'add')(new stdClass(), [2, [3]]));
+attempt('name on the subclass', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'name')($register, []));
 attempt('kind', fn () => Calls::staticInvoker('kind')([]));
-attempt('secret from App.Calls', fn () => Calls::invoker('secret'));
-attempt('guarded from App.Calls', fn () => Calls::invoker('guarded'));
+attempt('secret from App.Calls', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'secret'));
+attempt('guarded from App.Calls', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'guarded'));
 attempt('guarded from the subclass', fn () => \App\Calls\Reach::stat(\App\Calls\Register::class, 'guardedFrom', $till));
-attempt('near from App.Calls', fn () => Calls::invoker('near')($till, []));
+attempt('near from App.Calls', fn () => \App\Calls\Reach::stat(\App\Calls\Calls::class, 'invoker', 'near')($till, []));
 attempt('near from App.Elsewhere', fn () => \App\Elsewhere\Reach::stat(\App\Elsewhere\Outside::class, 'near', $till));
 
 attempt('get total', fn () => Calls::property('total')->get($till));

@@ -25,6 +25,7 @@ require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result
 require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp';
 require TESTS . '/Demo/Stamp.sharp';
 require TESTS . '/harness/Probe.inc';
+require TESTS . '/harness/Reach.inc';
 require TESTS . '/Structs/Pair.sharp';
 require TESTS . '/Structs/Wrapped.sharp';
 require TESTS . '/Structs/Structs.sharp';
