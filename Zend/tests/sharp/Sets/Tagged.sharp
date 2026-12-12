@@ -146,7 +146,7 @@ public class Tagged
         return `n${this.calls}`;
     }
 
-    internal static List<Any> lambdas(List<string> names)
+    internal static List<Any> lambdas(List<string> names, string prefix)
     {
         const check = (Set<string> tags) => tags.contains(prefix);
         const size =
