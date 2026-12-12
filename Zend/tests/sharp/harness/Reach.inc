@@ -189,7 +189,61 @@ namespace App\PlainClosures {
     }
 }
 
+namespace App\Probe {
+    final class Reach
+    {
+        public static function call(object $object, string $method, mixed ...$arguments): mixed
+        {
+            return $object->$method(...$arguments);
+        }
+
+        public static function stat(string $class, string $method, mixed ...$arguments): mixed
+        {
+            return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
+    }
+}
+
 namespace Bags {
+    final class Reach
+    {
+        public static function call(object $object, string $method, mixed ...$arguments): mixed
+        {
+            return $object->$method(...$arguments);
+        }
+
+        public static function stat(string $class, string $method, mixed ...$arguments): mixed
+        {
+            return $class::$method(...$arguments);
+        }
+
+        public static function read(object $object, string $property): mixed
+        {
+            return $object->$property;
+        }
+
+        public static function write(object $object, string $property, mixed $value): mixed
+        {
+            $object->$property = $value;
+
+            return $object->$property;
+        }
+    }
+}
+
+namespace CallerChecked {
     final class Reach
     {
         public static function call(object $object, string $method, mixed ...$arguments): mixed
@@ -973,60 +1027,6 @@ namespace TypeTests {
 }
 
 namespace WrittenAttributes {
-    final class Reach
-    {
-        public static function call(object $object, string $method, mixed ...$arguments): mixed
-        {
-            return $object->$method(...$arguments);
-        }
-
-        public static function stat(string $class, string $method, mixed ...$arguments): mixed
-        {
-            return $class::$method(...$arguments);
-        }
-
-        public static function read(object $object, string $property): mixed
-        {
-            return $object->$property;
-        }
-
-        public static function write(object $object, string $property, mixed $value): mixed
-        {
-            $object->$property = $value;
-
-            return $object->$property;
-        }
-    }
-}
-
-namespace CallerChecked {
-    final class Reach
-    {
-        public static function call(object $object, string $method, mixed ...$arguments): mixed
-        {
-            return $object->$method(...$arguments);
-        }
-
-        public static function stat(string $class, string $method, mixed ...$arguments): mixed
-        {
-            return $class::$method(...$arguments);
-        }
-
-        public static function read(object $object, string $property): mixed
-        {
-            return $object->$property;
-        }
-
-        public static function write(object $object, string $property, mixed $value): mixed
-        {
-            $object->$property = $value;
-
-            return $object->$property;
-        }
-    }
-}
-
-namespace App\Probe {
     final class Reach
     {
         public static function call(object $object, string $method, mixed ...$arguments): mixed

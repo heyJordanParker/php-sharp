@@ -111,7 +111,7 @@ foreach ($calls as $name => $call) {
 }
 $members = [
     'Set' => \CallerChecked\Reach::stat(\CallerChecked\Calls::class, 'setMembers', new Contact(), 'z', 'b', 'c', 'a'),
-    'Map' => Calls::mapMembers($given(['a' => 1, 'b' => 2, '10' => 3]), 'z', 'a', '10', 'b'),
+    'Map' => \CallerChecked\Reach::stat(\CallerChecked\Calls::class, 'mapMembers', $given(['a' => 1, 'b' => 2, '10' => 3]), 'z', 'a', '10', 'b'),
 ];
 foreach ($members as $kind => $calls) {
     foreach ($calls as $name => $call) {

@@ -51,7 +51,7 @@ attempt('no function', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::
 attempt('plain PHP', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'plainPhp'));
 attempt('rows of any object', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'rowsOfAnyObject')($order));
 attempt('rows of any object on another class', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'rowsOfAnyObject')(new stdClass()));
-attempt('itself', fn () => Walk::itself()($order) === $order);
+attempt('itself', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'itself')($order) === $order);
 attempt('a function result', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'functionResult'));
 attempt('the function a function result gives', fn () => $order->counter()());
 attempt('a closure of a function result is its result', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'isCounter', $order->counter(...)));
