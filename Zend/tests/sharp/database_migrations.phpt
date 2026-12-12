@@ -15,7 +15,7 @@ $root = container_project('database-migrations', [
 
         public class CreateOrders : Migration
         {
-            public override string id { get; set; } = "2026_12_11_create_orders";
+            public override string id => "2026_12_11_create_orders";
 
             public override void up(Database database)
             {
@@ -31,7 +31,7 @@ $root = container_project('database-migrations', [
 
         public class AddTotal : Migration
         {
-            public override string id { get; set; } = "2026_12_11_add_total";
+            public override string id => "2026_12_11_add_total";
 
             public override void up(Database database)
             {
@@ -48,7 +48,7 @@ $root = container_project('database-migrations', [
 
         public class Breaks : Migration
         {
-            public override string id { get; set; } = "2026_12_11_break";
+            public override string id => "2026_12_11_break";
 
             public override void up(Database database)
             {
@@ -66,7 +66,7 @@ $root = container_project('database-migrations', [
 
         public class CreateOrdersAgain : Migration
         {
-            public override string id { get; set; } = "2026_12_11_create_orders";
+            public override string id => "2026_12_11_create_orders";
 
             public override void up(Database database)
             {
