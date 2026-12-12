@@ -1,0 +1,3 @@
+{
+    "orders": "{count, plural, one {# order} other {# orders}}"
+}
