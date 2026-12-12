@@ -1234,7 +1234,7 @@ messages_to_file() {
 crates_command() {
   case $1 in
     tests) profile=debug command=(build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build) ;;
-    bin) profile=debug command=(build --workspace --test suite) ;;
+    bin) profile=debug command=(build --workspace --test suite --features mago-allocator/rayon,mago-prelude/build) ;;
     test-run) profile=test-run command=(build --profile test-run --bin mago) ;;
   esac
 }
@@ -1410,8 +1410,11 @@ case $mode in
       > "$messages.part.$$"
     ;;
   bin)
+    # The tests build's features, so each unit of the debug profile has one hash in both modes, and a switch between
+    # them rebuilds no workspace crate (#2411).
     third_party_crates bin
-    cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
+    cargo_in_target test --workspace --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
+      > "$messages.part.$$"
     ;;
   test-run)
     third_party_crates test-run
