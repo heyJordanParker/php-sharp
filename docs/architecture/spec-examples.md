@@ -12,7 +12,7 @@ An example that fails is listed in `sharp/baseline/spec/`, one empty file each. 
 
 ## The marker
 
-Every `csharp`, `ts` and `php` block in `docs/spec.md`, `README.md` and the decision records has a marker on the line before its fence. A block without one fails the check, so a new example can't skip it. `text`, `lean` and `sh` blocks show messages, proofs and commands, and are not checked. Any other fence language fails the check.
+Every `csharp`, `ts`, `sharphtml` and `php` block in `docs/spec.md`, `README.md` and the decision records has a marker on the line before its fence. A block without one fails the check, so a new example can't skip it. `text`, `lean` and `sh` blocks show messages, proofs and commands, and are not checked. Any other fence language fails the check.
 
 ```text
 <!-- example <id>[: <shape>][ in <Class>][ alone[ <lines>]]
@@ -47,6 +47,10 @@ Run lines reach an effect object as PHP# code does, through a constructor, since
 A run line calls the code whose claim it restates, as `this.deploy.target();` calls `target()`. The checker can't see that: `throw new OutOfRangeException();   // throws OutOfRangeException` would satisfy the same claim. So the review of the pull request that changes a run line checks it.
 
 The check fails at the run marker's own line when a run comment follows a block that is not its example's last, when its id is not the block's, and when it has no `-->` line before the next fence or comment.
+
+### A `sharphtml` block is a view
+
+A `sharphtml` block is one `.sharphtml` file, named by its first line, a comment `@* app/Web/OrderList.sharphtml *@`, and its lines are the file's, so an error's line in the file is the block's line. The marker's setup is PHP# the view uses, a type each in a `.sharp` file of its own. A line's annotation is a trailing `@* compile error: … *@` or `@* compiles *@` comment, and a line inside the `@code { }` block takes the usual `//` annotation, since that block is PHP#. A view that must fail is a file of its own, since an error in markup can hide the type errors of the same file.
 
 ### How a fragment becomes a file
 
