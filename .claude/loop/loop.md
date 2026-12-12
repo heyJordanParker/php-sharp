@@ -47,7 +47,7 @@ A proposal is a Rust RFC, whole in the reply, in its sections: Summary; Motivati
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it, and the builder measures the files it changes. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines.
+A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it, and the builder measures the files it changes. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
 
 ## 6. Run builders
 
@@ -63,7 +63,7 @@ Changes reach `master` through `queue.yml` once auto-merge, the pull request's L
 
 ## 9. Report
 
-A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself: the language owner reads no inbox. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file after the reply that answers it, as a program check where one can catch it, on one `sop/` pull request per tick with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
+A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself, since the language owner reads no inbox and sees only the reply: every `Loop tick` reply opens with tick.py's report whole, its `<progress>` bars, every target line and the server's runtime, then what the server lacks, each reported bug's state, and when the server is complete. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file after the reply that answers it, as a program check where one can catch it, on one `sop/` pull request per tick with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
 
 ## 10. Stay safe
 
