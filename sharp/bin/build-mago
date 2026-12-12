@@ -1410,10 +1410,11 @@ case $mode in
       > "$messages.part.$$"
     ;;
   bin)
-    # The tests build's features, so each unit of the debug profile has one hash in both modes, and a switch between
-    # them rebuilds no workspace crate (#2411).
+    # The tests build's features and clippy-driver, so each workspace unit of the debug profile has one hash in both
+    # modes, and a switch between them rebuilds no workspace crate (#2411).
     third_party_crates bin
-    cargo_in_target test --workspace --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
+    RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" \
+      cargo_in_target test --workspace --no-run --test suite --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   test-run)
