@@ -1,2 +1,3 @@
 count	amount	issue	reason
+edit	2342503	#2387	The walk reads each folder's entries for a .git entry, so a folder that holds its own checkout is skipped.
 edit	3466786	#2379	Rate limits add three library files and HttpRequest's change.
