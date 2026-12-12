@@ -47,7 +47,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A design with no profile goes out as a `## Research brief` asking for measured facts only, each run under 3 minutes, three parts at most before an Agent Brief. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines.
+A speed change goes out as an Agent Brief whose first criterion is the profile and whose keep rule names the counts, as rustc-perf's triage hands a regression to whoever fixes it. Any other design missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines.
 
 ## 6. Run builders
 
