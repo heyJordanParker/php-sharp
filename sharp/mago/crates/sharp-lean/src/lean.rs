@@ -47,6 +47,7 @@ use crate::runner::Theorem;
 use crate::translate::Law;
 use crate::translate::Translation;
 use crate::translate::names;
+use crate::translate::proof::Proof;
 
 /// The steps the theorems a runner elaborates close their cases with.
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +71,25 @@ impl Form {
             Form::StepsThenSearch => "the fixed steps, then Lean's search",
         }
     }
+}
+
+/// The log line of the law `name` that ended `outcome` after `spent`, its time, the thousand heartbeats Lean counted for
+/// it and the form of its last runner: how its proof was judged, its cases, its enum splits and whether it has a body,
+/// then the shape of its claim, as [`claim_shape`](crate::translate::proof::claim_shape) writes it, so the laws that
+/// cost the most are grouped by what they state.
+fn ended_line(name: &str, outcome: &str, spent: (Duration, u64, Form), proof: &Proof) -> String {
+    let (took, heartbeats, form) = spent;
+    let shape = if proof.shape.is_empty() { String::new() } else { format!(" Its claim is {}.", proof.shape) };
+
+    format!(
+        "The law {name} ended {outcome} after {:.2} s and {heartbeats} thousand heartbeats of the provers' time. It was \
+         judged by {}, with {} cases, {} enum splits and {}.{shape}",
+        took.as_secs_f64(),
+        form.steps(),
+        proof.cases.len(),
+        proof.split.matches(" <;> ").count(),
+        if proof.opening.is_none() { "a body" } else { "no body" },
+    )
 }
 
 /// The module of the steps a law's theorem in the [`Form::Search`] form is written in.
@@ -711,15 +731,13 @@ impl Proofs<'_> {
         for (law, (took, heartbeats, form)) in slowest {
             let proof = &self.laws.ordered[self.laws.position[law]].1.proof;
             tracing::debug!(
-                "The law {} ended {} after {:.2} s and {heartbeats} thousand heartbeats of the provers' time. It was \
-                 judged by {}, with {} cases, {} enum splits and {}.",
-                names::unescaped(law),
-                outcomes.get(law).unwrap_or(&"unjudged"),
-                took.as_secs_f64(),
-                form.steps(),
-                proof.cases.len(),
-                proof.split.matches(" <;> ").count(),
-                if proof.opening.is_none() { "a body" } else { "no body" },
+                "{}",
+                ended_line(
+                    &names::unescaped(law),
+                    outcomes.get(law).unwrap_or(&"unjudged"),
+                    (took, heartbeats, form),
+                    proof
+                )
             );
         }
 
@@ -1069,6 +1087,18 @@ mod tests {
             breaking: None,
             broken: None,
         }
+    }
+
+    /// A law that goes to Lean's search logs the shape of its claim after how its proof was judged.
+    #[test]
+    fn a_law_that_goes_to_the_search_logs_the_shape_of_its_claim() {
+        let mut searched = law();
+        searched.proof.shape = "forall over List<int> with >".to_owned();
+
+        assert_eq!(
+            ended_line(&searched.name, "unproven", (Duration::from_millis(1500), 12, Form::Search), &searched.proof),
+            "The law addKeepsCurrency ended unproven after 1.50 s and 12 thousand heartbeats of the provers' time. It was judged by Lean's search, with 0 cases, 0 enum splits and a body. Its claim is forall over List<int> with >."
+        );
     }
 
     /// A law a body calls that no translation states refuses the law for the errors of its file when the analysis
