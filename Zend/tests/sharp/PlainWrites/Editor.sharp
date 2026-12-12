@@ -19,7 +19,7 @@ public class Editor
 
     public void remove(Roster roster)
     {
-        roster.names.remove("ada".trim());
+        roster.names.remove("ada");
     }
 
     public void replace(Roster roster)

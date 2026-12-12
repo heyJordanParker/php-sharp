@@ -10,7 +10,7 @@ public class Ledger
     ) {}
 
     public List<string> skus() => this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get(
-            "sku".trim(),
+            "sku",
         ) is string sku
                 ? sku
                 : "");
@@ -19,6 +19,6 @@ public class Ledger
     {
         const row = this.database.queryFirst("SELECT cents FROM orders ORDER BY cents");
 
-        return row?.get("cents".trim()) is int cents ? cents : null;
+        return row?.get("cents") is int cents ? cents : null;
     }
 }

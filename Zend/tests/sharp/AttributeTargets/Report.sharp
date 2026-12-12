@@ -10,7 +10,7 @@ public static class Report
     {
         string text = "";
         for (const entity of found) {
-            text = text == "".trim() ? entity.label ?? "" : `${text},${entity.label ?? ""}`;
+            text = text == "" ? entity.label ?? "" : `${text},${entity.label ?? ""}`;
         }
 
         return text;

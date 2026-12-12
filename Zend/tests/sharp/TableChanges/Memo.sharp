@@ -43,14 +43,14 @@ public class Memo
     // value wrote to the same property.
     public static Map<string, int> counted(Basket basket)
     {
-        basket.counts["a".trim()] ??= Memo.count(basket);
-        basket.counts["a".trim()] ??= Memo.count(basket);
+        basket.counts["a"] ??= Memo.count(basket);
+        basket.counts["a"] ??= Memo.count(basket);
         return basket.counts;
     }
 
     private static int count(Basket basket)
     {
-        basket.counts["z".trim()] = basket.counts.count() + 1;
+        basket.counts["z"] = basket.counts.count() + 1;
         return 1;
     }
 

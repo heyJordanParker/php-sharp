@@ -60,7 +60,7 @@ public class Report
     public static Set<string> tags() => ["new", "vip"];
 
     public static string described(Tagged e) =>
-        `${e.id} ${e.tags.count()} ${e.tags.contains("vip".trim()) ? "vip" : "plain"} ${e.tags == Report.tags()
+        `${e.id} ${e.tags.count()} ${e.tags.contains("vip") ? "vip" : "plain"} ${e.tags == Report.tags()
      ? "same"
      : "other"}`;
 
@@ -75,7 +75,7 @@ public class Report
 
     public static string matched(Badge badge) => match (badge) {
             Badge.Marked(Set<string> tags) => `marked ${tags.count()} ${tags == Report.tags() ? "same" : "other"}`,
-            Badge.Counted(Map<string, int> counts) => `counted ${counts["vip".trim()] ?? 0}`,
+            Badge.Counted(Map<string, int> counts) => `counted ${counts["vip"] ?? 0}`,
             Badge.Nested(List<Set<int>> rows) => `nested ${rows.count()} ${rows.contains([2, 1])}`,
             Badge.Blank => "blank",
         };

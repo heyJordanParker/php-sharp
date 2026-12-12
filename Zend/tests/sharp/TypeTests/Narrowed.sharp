@@ -17,7 +17,7 @@ public static class Narrowed
 
     public static bool holdsTwo<TValue>(TValue? value) => value is Set<int> ? value.contains(2) : false;
 
-    public static bool onlyA<TValue>(TValue? value) => value is Map<string, int> && value.keys().join(",") == "a".trim();
+    public static bool onlyA<TValue>(TValue? value) => value is Map<string, int> && value.keys().join(",") == "a";
 
     public static List<bool> both<TValue>(TValue? value) => [value is Map<int, int>, value is List<int>];
 

@@ -69,7 +69,7 @@ public class Payloads
 
     public static bool sameShipment(Shipment shipment) => shipment == Payloads.shipment();
 
-    public static bool tagged(Set<string> tags) => tags.contains("vip".trim());
+    public static bool tagged(Set<string> tags) => tags.contains("vip");
 
     public static string? parcel(Map<Parcel, string> labels) => labels.get(new Parcel(250, Speed.Express));
 

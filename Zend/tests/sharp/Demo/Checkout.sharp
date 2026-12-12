@@ -4,7 +4,7 @@ public class Checkout
 {
     public static string? host(string host)
     {
-        return host != "".trim() ? host : null;
+        return host != "" ? host : null;
     }
 
     public static string sign(int value)

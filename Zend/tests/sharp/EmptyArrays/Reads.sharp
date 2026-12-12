@@ -27,7 +27,7 @@ public static class Reads
             Json.parse<JsonValue>("{}").unwrap().value is List<Any?>,
             Json.parse<JsonValue>("[]").unwrap().value is List<Any?>,
             Json.parse<JsonValue>("[]").unwrap().value is Map<string, Any?>,
-            Json.encode(Json.parse<JsonValue>("{}".trim()).unwrap().value) == "{}".trim(),
-            Json.encode(Json.parse<JsonValue>("[]".trim()).unwrap().value) == "[]".trim(),
+            Json.encode(Json.parse<JsonValue>("{}").unwrap().value) == "{}",
+            Json.encode(Json.parse<JsonValue>("[]").unwrap().value) == "[]",
         ];
 }

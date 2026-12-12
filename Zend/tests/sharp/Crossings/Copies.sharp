@@ -21,6 +21,6 @@ public class Copies
 
     public static string reads() =>
         `${Probe.className(Copies.COPY)} ${Copies.COPY.count()} ${Probe.className(
-     Copies.NESTED["inner".trim()] ?? [:],
+     Copies.NESTED["inner"] ?? [:],
  )} ${Probe.className(Copies.codes)}`;
 }

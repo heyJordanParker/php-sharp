@@ -51,12 +51,12 @@ public class CollectionQueries
         let calls = 0;
         let filled = counts;
         const held =
-            filled.getOrPut("tea".trim(), () => {
+            filled.getOrPut("tea", () => {
                 calls += 1;
                 return 9;
             });
         const added =
-            filled.getOrPut("jam".trim(), () => {
+            filled.getOrPut("jam", () => {
                 calls += 1;
                 return 4;
             });

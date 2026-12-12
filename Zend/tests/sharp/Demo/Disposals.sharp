@@ -38,7 +38,7 @@ public class Disposals
     private static void nested(Trail trail)
     {
         using outer = new Released("outer", trail);
-        if (trail.written() != "".trim()) {
+        if (trail.written() != "") {
             using inner = new Released("inner", trail);
             trail.note("inner block");
         }

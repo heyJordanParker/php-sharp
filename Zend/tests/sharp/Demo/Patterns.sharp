@@ -62,7 +62,7 @@ public class Patterns
 
     public bool wide(Circle circle) => circle is { radius: >= 2.0 };
 
-    public string first(Patterns patterns) => patterns.grade(95) == "top".trim() ? "first" : "other";
+    public string first(Patterns patterns) => patterns.grade(95) == "top" ? "first" : "other";
 
     public string state(Status status)
     {

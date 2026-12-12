@@ -34,7 +34,7 @@ public class Archive
         Archive.tags = [];
         const added = Archive.tags.add("new");
         const again = Archive.tags.add("sale");
-        const removed = Archive.tags.remove("new".trim());
+        const removed = Archive.tags.remove("new");
         const kept = Archive.tags.toList();
         Archive.tags.clear();
         return [added, again, removed, kept, Archive.tags.toList()];

@@ -14,7 +14,7 @@ public class SendOptin : MigrationsStarted
 
     public void fillElement(Map<string, int> prices)
     {
-        this.options["first".trim()] = prices;
+        this.options["first"] = prices;
     }
 
     public static SendOptin made(Map<string, int> prices) => new Self { options: prices };

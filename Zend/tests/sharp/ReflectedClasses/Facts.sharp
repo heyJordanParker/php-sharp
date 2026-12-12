@@ -46,8 +46,8 @@ public static class Facts
         return [
             methods.first(method => method.name == "touch").type == typeof(void),
             methods.first(method => method.name == "fail").type == typeof(never),
-            results.get(methods.first(method => method.name == "touch").type) == "void".trim(),
-            results.get(methods.first(method => method.name == "fail").type) == "never".trim(),
+            results.get(methods.first(method => method.name == "touch").type) == "void",
+            results.get(methods.first(method => method.name == "fail").type) == "never",
         ];
     }
 

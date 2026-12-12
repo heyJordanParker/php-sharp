@@ -7,7 +7,7 @@ public class Trail
 
     public void note(string line)
     {
-        this.text = this.text == "".trim() ? line : `${this.text}, ${line}`;
+        this.text = this.text == "" ? line : `${this.text}, ${line}`;
     }
 
     public string written() => this.text;

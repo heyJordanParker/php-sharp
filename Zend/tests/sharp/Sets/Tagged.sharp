@@ -31,8 +31,8 @@ public class Tagged
         let tagged = tags;
         const added = tagged.add("vip");
         const again = tagged.add("vip");
-        const removed = tagged.remove("new".trim());
-        const absent = tagged.remove("none".trim());
+        const removed = tagged.remove("new");
+        const absent = tagged.remove("none");
         let joined = "";
         for (const tag of tagged) {
             joined = joined + tag + ";";
@@ -42,8 +42,8 @@ public class Tagged
             again,
             removed,
             absent,
-            tagged.contains("5".trim()),
-            tagged.contains("new".trim()),
+            tagged.contains("5"),
+            tagged.contains("new"),
             tagged.count(),
             tagged.toList(),
             joined,
@@ -53,16 +53,16 @@ public class Tagged
     public static List<bool|string|List<int|string>> reads(Set<string> tags)
     {
         return [
-            tags.filter(tag => tag != "vip".trim()).toList(),
+            tags.filter(tag => tag != "vip").toList(),
             tags.map(tag => tag.length()),
-            tags.any(tag => tag == "5".trim()),
+            tags.any(tag => tag == "5"),
             tags.first(tag => tag.length() > 2),
             tags.sortedBy(tag => tag),
             Probe.join(",", tags),
         ];
     }
 
-    public static string missing(Set<string> tags) => tags.first(tag => tag == "none".trim());
+    public static string missing(Set<string> tags) => tags.first(tag => tag == "none");
 
     public static List<bool|int|List<int>> ints(Set<int> ids)
     {
@@ -94,7 +94,7 @@ public class Tagged
     {
         const vip = this.tags.add("vip");
         const again = this.tags.add("vip");
-        const removed = this.tags.remove("new".trim());
+        const removed = this.tags.remove("new");
         const tags = this.tags.toList();
         const added = this.states.add(state);
         const twice = this.states.add(state);
@@ -120,7 +120,7 @@ public class Tagged
     {
         let copy = this.copy();
         const copied = copy.add("copy");
-        const kept = this.tags.contains("copy".trim());
+        const kept = this.tags.contains("copy");
         const added = this.tags.add(this.next());
         const named = this.tags.toList();
         this.tags.clear();
@@ -133,7 +133,7 @@ public class Tagged
             named,
             this.tags.toList(),
             given?.add("x"),
-            given?.contains("x".trim()),
+            given?.contains("x"),
             given?.count(),
         ];
     }
@@ -161,7 +161,7 @@ public class Tagged
     {
         List<bool> found = [];
         for (const group of groups) {
-            found.add(group.contains("a".trim()));
+            found.add(group.contains("a"));
         }
         return found;
     }

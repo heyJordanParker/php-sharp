@@ -83,10 +83,10 @@ public class Grid
     public static List<Map<string, int>> maps(List<Map<string, int>> maps)
     {
         let changed = maps;
-        changed[0].remove("a".trim());
-        changed[1]["c".trim()] = 3;
-        changed[1]["b".trim()] ??= 9;
-        changed[0]["d".trim()] ??= 4;
+        changed[0].remove("a");
+        changed[1]["c"] = 3;
+        changed[1]["b"] ??= 9;
+        changed[0]["d"] ??= 4;
         return changed;
     }
 
@@ -99,16 +99,16 @@ public class Grid
 
     public List<Map<string, int>> hooked()
     {
-        this.tallies[0]["b".trim()] = 2;
-        this.tallies[0].remove("a".trim());
+        this.tallies[0]["b"] = 2;
+        this.tallies[0].remove("a");
         return this.tallies;
     }
 
     public Map<string, int> totalled()
     {
-        this.totals["c".trim()] = 3;
-        this.totals["a".trim()] ??= 9;
-        this.totals["d".trim()] ??= 4;
+        this.totals["c"] = 3;
+        this.totals["a"] ??= 9;
+        this.totals["d"] ??= 4;
         return this.totals;
     }
 
@@ -129,7 +129,7 @@ public class Grid
     public static List<Map<string, int>> missingWrite(List<Map<string, int>> maps, int row)
     {
         let changed = maps;
-        changed[row]["c".trim()] = 3;
+        changed[row]["c"] = 3;
         return changed;
     }
 
@@ -178,8 +178,8 @@ public class Grid
             rows[0]?.last(),
             rows[0]?.entries(),
             tables,
-            tables[0]?.remove("a".trim()),
-            tables[0]?.has("a".trim()),
+            tables[0]?.remove("a"),
+            tables[0]?.has("a"),
             groups,
             groups[0]?.remove(1),
             groups[0]?.contains(1),

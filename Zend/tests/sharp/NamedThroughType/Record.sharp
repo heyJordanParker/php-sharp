@@ -10,7 +10,7 @@ public class Record
 
     public required Record.fromJson(Map<string, string> json) : this()
     {
-        this.id = `record ${json["id".trim()] ?? ""}`;
+        this.id = `record ${json["id"] ?? ""}`;
     }
 
     public virtual string kind() => "record";

@@ -18,6 +18,6 @@ public class Order : Line
         Map<string, int> widths = [nameof(Order.total): 1];
         Set<string> shown = [nameof(Order.total), nameof(Order.count)];
 
-        return shown.contains("total".trim()) ? (widths["total".trim()] ?? 0) : 0;
+        return shown.contains("total") ? (widths["total"] ?? 0) : 0;
     }
 }

@@ -34,8 +34,8 @@ public class FunctionValues
         return [
             steps[0](5),
             steps[1](5),
-            named.get("negate".trim())?.(5),
-            named.get("missing".trim())?.(5),
+            named.get("negate")?.(5),
+            named.get("missing")?.(5),
             this.times(4)(5),
             (doubles ? steps[1] : steps[0])(5),
             ((int n) => n * n)(5),
@@ -60,7 +60,7 @@ public class FunctionValues
         const size = allowed.count;
         const hasCoffee = prices.has;
         allowed.add(5);
-        prices["coffee".trim()] = 1;
+        prices["coffee"] = 1;
         const tidy = "  a  ".trim;
         const exclaim = "hey".exclaim;
         const firstTwo = numbers.take;

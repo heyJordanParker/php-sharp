@@ -17,7 +17,7 @@ public static class Report
                 TypeKind.Union => whole.unionMembers().map(member => Report.spell(member)).join("|"),
                 TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member)).join(" & "),
                 TypeKind.Tuple => `[${whole.tupleElements().map(element => Report.element(element)).join(", ")}]`,
-                TypeKind.Function => whole.name() == "callable".trim()
+                TypeKind.Function => whole.name() == "callable"
                     ? "callable"
                     : `Function<${Report.spell(whole.returnType())}(${whole.parameterTypes().map(
                         parameter => Report.spell(parameter),

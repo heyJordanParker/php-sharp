@@ -28,7 +28,7 @@ public class Forms
 
     public static bool first(string plan) => plan is Billing.PLANS[0];
 
-    public static bool label(string text) => text == `Trial: ${Billing.TRIAL_DAYS} days`.trim();
+    public static bool label(string text) => text == `Trial: ${Billing.TRIAL_DAYS} days`;
 
     public static bool free(Tier tier) => tier is Tier.Free;
 

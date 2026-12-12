@@ -2519,7 +2519,7 @@ fn a_list_literal_inside_a_literal_of_sets_is_a_set() {
     assert_eq!(
         body_in(
             "Map<string, Set<string>> run(Map<string, Set<string>> given)",
-            "        let named = given;\n        List<Set<int>> sets = [[1, 1], [2]];\n        named[\"b\".trim()] = [\"y\"];\n        return named;\n",
+            "        let named = given;\n        List<Set<int>> sets = [[1, 1], [2]];\n        named[\"b\"] = [\"y\"];\n        return named;\n",
             &[]
         ),
         indoc! {r#"
@@ -3706,7 +3706,7 @@ fn a_list_search_is_the_engine_function_of_its_name() {
     assert_eq!(
         body_in(
             "bool run(List<string> tags, string tag, List<float> ratios, float ratio, List<string>? maybe)",
-            "        const held = tags.contains(tag);\n        const at = tags.indexOf(\"vip\".trim());\n        const next = tags.indexOf(tag);\n        const found = maybe?.contains(tag) ?? false;\n        return held && at != next && found && ratios.contains(ratio);\n",
+            "        const held = tags.contains(tag);\n        const at = tags.indexOf(\"vip\");\n        const next = tags.indexOf(tag);\n        const found = maybe?.contains(tag) ?? false;\n        return held && at != next && found && ratios.contains(ratio);\n",
             &[]
         ),
         indoc! {r#"
@@ -4103,7 +4103,7 @@ fn a_shared_list_method_on_a_value_that_may_be_another_collection_tests_for_the_
     // A change passes the place, the local, to both, and a named argument goes by its name to both, which then run as
     // static calls with the type arguments of their own kind.
     let body = Lowered::new(
-        "namespace App.Tenant;\n\nclass Report\n{\n    public bool run(bool listed, List<string> names, Set<string> stock)\n    {\n        let held = listed ? names : stock;\n        held.add(\"tea\");\n        return held.contains(value: \"tea\".trim());\n    }\n}\n",
+        "namespace App.Tenant;\n\nclass Report\n{\n    public bool run(bool listed, List<string> names, Set<string> stock)\n    {\n        let held = listed ? names : stock;\n        held.add(\"tea\");\n        return held.contains(value: \"tea\");\n    }\n}\n",
     )
     .body();
     let changes = &body[body.find("  CONDITIONAL [1]").expect("the change")..];
@@ -4572,7 +4572,7 @@ fn list_insert_remove_and_clear_change_the_list_where_it_lives() {
     assert_eq!(
         ledger_body(
             "bool run(List<string> names, List<Money> costs, Money price)",
-            "        let tags = names;\n        let prices = costs;\n        tags.insert(0, \"a\");\n        const removed = tags.remove(\"a\".trim());\n        tags.clear();\n        return removed && prices.remove(price);\n"
+            "        let tags = names;\n        let prices = costs;\n        tags.insert(0, \"a\");\n        const removed = tags.remove(\"a\");\n        tags.clear();\n        return removed && prices.remove(price);\n"
         ),
         indoc! {r#"
             STMT_LIST
@@ -4660,7 +4660,7 @@ fn list_insert_remove_and_clear_change_the_list_where_it_lives() {
 fn a_change_through_a_list_index_runs_a_collection_method_on_the_index() {
     assert_eq!(
         Lowered::with(
-            "namespace App.Tenant;\n\npublic class Report\n{\n    private List<List<int>> grid = [[1, 2]];\n\n    private List<Set<int>> sets = [[1]];\n\n    private List<Map<string, int>> maps = [[\"c\": 1]];\n\n    public int? run(Map<string, List<int>> stock)\n    {\n        this.grid[0].clear();\n        this.sets[0].add(4);\n        this.maps[0][\"c\".trim()] = 3;\n        this.maps[0][\"d\".trim()] ??= 4;\n        this.grid[this.next()].remove(2);\n        return stock[\"a\".trim()]?.count();\n    }\n\n    private int next()\n    {\n        return 0;\n    }\n}\n",
+            "namespace App.Tenant;\n\npublic class Report\n{\n    private List<List<int>> grid = [[1, 2]];\n\n    private List<Set<int>> sets = [[1]];\n\n    private List<Map<string, int>> maps = [[\"c\": 1]];\n\n    public int? run(Map<string, List<int>> stock)\n    {\n        this.grid[0].clear();\n        this.sets[0].add(4);\n        this.maps[0][\"c\"] = 3;\n        this.maps[0][\"d\"] ??= 4;\n        this.grid[this.next()].remove(2);\n        return stock[\"a\"]?.count();\n    }\n\n    private int next()\n    {\n        return 0;\n    }\n}\n",
             &[]
         )
         .body(),
@@ -5240,7 +5240,7 @@ fn a_write_into_a_map_a_hooked_property_holds_stores_it_through_the_property() {
     assert_eq!(
         child_body(
             "void run(int extra)",
-            "        this.sizes[\"a\".trim()] = extra;\n        this.sizes[\"b\".trim()] ??= 2;\n        this.me().sizes[\"c\".trim()] ??= 3;\n    }\n\n    private Report me()\n    {\n        return this;\n",
+            "        this.sizes[\"a\"] = extra;\n        this.sizes[\"b\"] ??= 2;\n        this.me().sizes[\"c\"] ??= 3;\n    }\n\n    private Report me()\n    {\n        return this;\n",
             "<?php namespace App\\Tenant; class Base { /** @var array<string, int> */ public array $sizes = ['a' => 0] { set { $this->sizes = $value; } } }"
         ),
         indoc! {r#"
@@ -5433,7 +5433,7 @@ fn a_write_into_a_map_a_hooked_property_holds_stores_it_through_the_property() {
 fn a_write_into_a_map_a_hooked_property_holds_runs_its_value_before_it_reads_the_property() {
     let body = child_body(
         "void run()",
-        "        this.sizes[\"a\".trim()] = this.grown();\n    }\n\n    private int grown()\n    {\n        this.sizes[\"z\".trim()] = 9;\n        return 1;\n",
+        "        this.sizes[\"a\"] = this.grown();\n    }\n\n    private int grown()\n    {\n        this.sizes[\"z\"] = 9;\n        return 1;\n",
         "<?php namespace App\\Tenant; class Base { /** @var array<string, int> */ public array $sizes = ['a' => 0] { set { $this->sizes = $value; } } }",
     );
 
@@ -5542,7 +5542,7 @@ fn a_map_index_write_runs_the_map_s_set_member() {
     assert_eq!(
         body_in(
             "int run(Map<string, int> given, List<Map<string, int>> table, int extra)",
-            "        let counts = given;\n        let rows = table;\n        counts[\"a\".trim()] = extra;\n        rows[0][\"b\".trim()] = 2;\n        return counts.count() + rows.count();\n",
+            "        let counts = given;\n        let rows = table;\n        counts[\"a\"] = extra;\n        rows[0][\"b\"] = 2;\n        return counts.count() + rows.count();\n",
             &[]
         ),
         indoc! {r#"
@@ -6210,7 +6210,7 @@ fn a_collection_method_after_a_null_safe_link_tests_the_link_around_the_function
 #[test]
 fn a_set_method_changes_a_property_through_the_property() {
     let lowered = Lowered::new(
-        "namespace App.Tenant;\n\nclass Report\n{\n    public Set<string> tags { get => field; set => field = value; } = [];\n\n    public bool run()\n    {\n        this.tags.add(\"vip\".trim());\n        this.next().tags.remove(\"old\".trim());\n        this.next().tags.clear();\n        return this.names().contains(\"vip\".trim());\n    }\n\n    private Report next() => this;\n\n    private Set<string> names() => this.tags;\n}\n",
+        "namespace App.Tenant;\n\nclass Report\n{\n    public Set<string> tags { get => field; set => field = value; } = [];\n\n    public bool run()\n    {\n        this.tags.add(\"vip\");\n        this.next().tags.remove(\"old\");\n        this.next().tags.clear();\n        return this.names().contains(\"vip\");\n    }\n\n    private Report next() => this;\n\n    private Set<string> names() => this.tags;\n}\n",
     );
 
     assert_eq!(
@@ -6621,7 +6621,7 @@ fn a_change_runs_its_values_before_it_takes_its_place() {
 /// to a property with a `set` body, so its write goes through a copy, which is read after the value ran.
 #[test]
 fn a_coalescing_write_runs_its_value_before_it_takes_the_place_with_or_without_a_set_body() {
-    let code = "namespace App;\n\nclass Report\n{\n    public Map<string, int> counts { get; set => field = value; } = [:];\n\n    public Map<string, int> totals { get; set; } = [:];\n\n    public void run()\n    {\n        this.counts[\"a\".trim()] ??= this.bump();\n        this.totals[\"a\".trim()] ??= this.bump();\n    }\n\n    private int bump()\n    {\n        this.counts[\"z\".trim()] = 1;\n        this.totals[\"z\".trim()] = 1;\n        return 1;\n    }\n}\n";
+    let code = "namespace App;\n\nclass Report\n{\n    public Map<string, int> counts { get; set => field = value; } = [:];\n\n    public Map<string, int> totals { get; set; } = [:];\n\n    public void run()\n    {\n        this.counts[\"a\"] ??= this.bump();\n        this.totals[\"a\"] ??= this.bump();\n    }\n\n    private int bump()\n    {\n        this.counts[\"z\"] = 1;\n        this.totals[\"z\"] = 1;\n        return 1;\n    }\n}\n";
 
     assert_eq!(
         Lowered::new(code).body(),
@@ -6960,7 +6960,7 @@ fn a_change_holds_only_a_value_that_runs_code() {
 #[test]
 fn a_null_safe_set_method_tests_its_receiver_first() {
     let lowered = Lowered::new(
-        "namespace App.Tenant;\n\nclass Report\n{\n    private Set<string>? tags = null;\n\n    public bool? run(Set<string>? given, Report? other)\n    {\n        let names = given;\n        names?.add(\"vip\".trim());\n        other?.tags?.remove(\"old\".trim());\n        return names?.contains(\"vip\".trim());\n    }\n}\n",
+        "namespace App.Tenant;\n\nclass Report\n{\n    private Set<string>? tags = null;\n\n    public bool? run(Set<string>? given, Report? other)\n    {\n        let names = given;\n        names?.add(\"vip\");\n        other?.tags?.remove(\"old\");\n        return names?.contains(\"vip\");\n    }\n}\n",
     );
 
     assert_eq!(
@@ -10095,7 +10095,7 @@ fn a_null_safe_write_takes_its_value_as_a_write_through_a_dot() {
 #[test]
 fn a_null_safe_write_into_a_hooked_map_stores_it_through_the_property() {
     let lowered = Lowered::with(
-        "namespace App.Tenant;\n\nclass Report\n{\n    public Map<string, int> stock { get; set { field = value; } } = [:];\n\n    public void run(Report? other)\n    {\n        other?.stock[\"a\".trim()] = 1;\n    }\n}\n",
+        "namespace App.Tenant;\n\nclass Report\n{\n    public Map<string, int> stock { get; set { field = value; } } = [:];\n\n    public void run(Report? other)\n    {\n        other?.stock[\"a\"] = 1;\n    }\n}\n",
         &[],
     );
 
@@ -11780,7 +11780,7 @@ fn equality_with_null_is_identity() {
 fn equality_of_strings_ints_and_enums_is_identity() {
     let tree = body_in(
         "int run(string text, int total, Status status)",
-        "        let b = text == \"01\".trim();\n        b = text != \"01\".trim();\n        b = total == 1;\n        b = status == Status.Open;\n        return b ? 1 : 0;\n",
+        "        let b = text == \"01\";\n        b = text != \"01\";\n        b = total == 1;\n        b = status == Status.Open;\n        return b ? 1 : 0;\n",
         &[("src/App/Tenant/Status.php", "<?php namespace App\\Tenant; enum Status { case Open; case Closed; }")],
     );
 
@@ -12114,7 +12114,7 @@ fn a_set_or_a_map_an_interface_member_gives_becomes_the_object() {
     let body = Lowered::with(
         &method_with(
             "bool run(Taggable owner)",
-            "        Set<string> names = owner.names();\n        names.add(\"d\".trim());\n        return owner.names().contains(\"b\".trim()) && owner.counts().has(\"a\".trim()) && Calc.total(owner.counts()) > 0 && names.contains(\"d\".trim());\n",
+            "        Set<string> names = owner.names();\n        names.add(\"d\");\n        return owner.names().contains(\"b\") && owner.counts().has(\"a\") && Calc.total(owner.counts()) > 0 && names.contains(\"d\");\n",
         ),
         &[
             (
@@ -12148,7 +12148,7 @@ fn a_set_or_a_map_an_interface_member_gives_becomes_the_object() {
 fn a_map_a_class_method_gives_becomes_the_object_where_a_plain_override_may_give_it() {
     let source = (
         "src/App/Tenant/Source.sharp",
-        "namespace App.Tenant;\n\npublic class Source\n{\n    public virtual Map<string, string> status() => [\"status\": \"active\"];\n\n    public Map<string, string> closed() => [\"status\": \"closed\"];\n\n    public static Map<string, string> shared() => [\"status\": \"shared\"];\n\n    public string? own() => this.kept().get(\"status\".trim());\n\n    private Map<string, string> kept() => [\"status\": \"kept\"];\n}\n",
+        "namespace App.Tenant;\n\npublic class Source\n{\n    public virtual Map<string, string> status() => [\"status\": \"active\"];\n\n    public Map<string, string> closed() => [\"status\": \"closed\"];\n\n    public static Map<string, string> shared() => [\"status\": \"shared\"];\n\n    public string? own() => this.kept().get(\"status\");\n\n    private Map<string, string> kept() => [\"status\": \"kept\"];\n}\n",
     );
     let fixed = (
         "src/App/Tenant/Fixed.sharp",
@@ -12160,13 +12160,13 @@ fn a_map_a_class_method_gives_becomes_the_object_where_a_plain_override_may_give
         body.contains("ZVAL \"Sharp\\\\Internal\\\\returned\"") || body.contains("ZVAL \"crossing#")
     };
 
-    assert!(crossed("        return source.status().get(\"status\".trim());\n"));
-    assert!(crossed("        const status = source.status();\n        return status.get(\"status\".trim());\n"));
+    assert!(crossed("        return source.status().get(\"status\");\n"));
+    assert!(crossed("        const status = source.status();\n        return status.get(\"status\");\n"));
     assert!(crossed(
-        "        Map<string, string> status = source.closed();\n        return status.get(\"status\".trim());\n"
+        "        Map<string, string> status = source.closed();\n        return status.get(\"status\");\n"
     ));
-    assert!(!crossed("        return Source.shared().get(\"status\".trim());\n"));
-    assert!(!crossed("        return fixed.status().get(\"status\".trim());\n"));
+    assert!(!crossed("        return Source.shared().get(\"status\");\n"));
+    assert!(!crossed("        return fixed.status().get(\"status\");\n"));
     let own = Lowered::with(
         "namespace App.Tenant;\n\npublic final class Reader\n{\n    public string? run(Source source) => source.own();\n}\n",
         &[source],
@@ -13203,7 +13203,7 @@ fn a_tested_list_index_is_read_bare_and_a_tested_map_key_quietly() {
     assert_eq!(
         body_in(
             "bool run(List<int?> sizes, Map<string, int> counts)",
-            "        return sizes[0] is int && counts[\"a\".trim()] is int;\n",
+            "        return sizes[0] is int && counts[\"a\"] is int;\n",
             &[]
         )
         .lines()
@@ -13254,7 +13254,7 @@ fn null_safe_access_reads_a_missing_map_key_as_null_and_a_list_index_bare() {
     assert_eq!(
         body_in(
             "int? run(List<Calc?> extra, Map<string, Calc?> named)",
-            "        return extra[0]?.value ?? (extra[1])?.total() ?? named[\"a\".trim()]?.value;\n",
+            "        return extra[0]?.value ?? (extra[1])?.total() ?? named[\"a\"]?.value;\n",
             &[(
                 "src/Lib/Calc.php",
                 "<?php namespace Lib; final class Calc { public int $value = 0; public function total(): int { return 0; } }",
@@ -14949,7 +14949,7 @@ fn a_write_through_a_plain_php_property_read_as_a_list_changes_it_renumbered() {
         ("users.names.add(\"cy\")", "PROP"),
         ("users.names[0] = \"zed\"", "PROP"),
         ("users.scores[1]++", "PROP"),
-        ("users.names.remove(\"ada\".trim())", "PROP"),
+        ("users.names.remove(\"ada\")", "PROP"),
         ("Users.tags.add(\"z\")", "STATIC_PROP"),
         ("Users.make().names.add(\"x\")", "PROP"),
         ("users.aliases?.add(\"al\")", "PROP"),
@@ -16952,7 +16952,7 @@ fn a_map_written_into_a_plain_php_parent_s_or_set_s_storage_goes_in_as_its_type_
         final class Context { /** @var array<int, array<string, mixed>> */ public array $kept = []; }
         final class Attributes { public function __set(string $name, mixed $value): void {} }",
     );
-    let code = "namespace App.Tenant;\n\nimport Lib.Attributes;\nimport Lib.BaseJob;\nimport Lib.Context;\n\nclass Job : BaseJob\n{\n    public void run(Context context, Attributes attributes)\n    {\n        Map<string, int> stock = this.stock();\n        this.payload = stock;\n        Job.registry = stock;\n        this.rows[0][\"shelf\".trim()] = stock;\n        context.kept[0][\"shelf\".trim()] = stock;\n        this.payload += stock;\n        attributes.meta = stock;\n    }\n\n    private Map<string, int> stock() => [:];\n}\n";
+    let code = "namespace App.Tenant;\n\nimport Lib.Attributes;\nimport Lib.BaseJob;\nimport Lib.Context;\n\nclass Job : BaseJob\n{\n    public void run(Context context, Attributes attributes)\n    {\n        Map<string, int> stock = this.stock();\n        this.payload = stock;\n        Job.registry = stock;\n        this.rows[0][\"shelf\"] = stock;\n        context.kept[0][\"shelf\"] = stock;\n        this.payload += stock;\n        attributes.meta = stock;\n    }\n\n    private Map<string, int> stock() => [:];\n}\n";
 
     assert_eq!(
         statements_at(code, &[library], 1..7),
@@ -21320,7 +21320,7 @@ fn a_field_of_a_union_of_scalars_writes_the_order_it_declares() {
 #[test]
 fn a_backed_struct_with_no_fields_holds_the_value_its_constructor_takes() {
     let email = Lowered::new(
-        "namespace App;\n\npublic struct Email : string\n{\n    public Email(string value)\n    {\n        if (value == \"\".trim()) {\n            throw new ValueError(\"empty\");\n        }\n    }\n}\n",
+        "namespace App;\n\npublic struct Email : string\n{\n    public Email(string value)\n    {\n        if (value == \"\") {\n            throw new ValueError(\"empty\");\n        }\n    }\n}\n",
     );
     let user = Lowered::new("namespace App;\n\npublic struct UserId : int\n{\n}\n");
 

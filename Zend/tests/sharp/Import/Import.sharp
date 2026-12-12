@@ -15,7 +15,7 @@ public class Import
     {
         const lines = files.readLines(path) ?? throw new RuntimeException(`${path} does not exist`);
         for (const text of lines) {
-            if (text != "".trim()) {
+            if (text != "") {
                 yield text.split(",");
             }
         }

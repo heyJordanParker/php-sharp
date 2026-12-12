@@ -54,7 +54,7 @@ public class Report
     {
         let n = 0;
         for (const step of countdown) {
-            n += step["left".trim()] ?? 0;
+            n += step["left"] ?? 0;
         }
         return n;
     }

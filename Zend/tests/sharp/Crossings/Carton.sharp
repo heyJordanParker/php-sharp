@@ -48,7 +48,7 @@ public class Carton
     public int putMixedKeys()
     {
         this.mixedKeys[5] = "a";
-        this.mixedKeys["5".trim()] = "b";
+        this.mixedKeys["5"] = "b";
 
         return this.mixedKeys.count();
     }
@@ -57,7 +57,7 @@ public class Carton
 
     public void tagA()
     {
-        this.tags["a".trim()] = ["x"];
+        this.tags["a"] = ["x"];
     }
 
     public List<int> counts { get; set; } = [1, 2];
@@ -95,7 +95,7 @@ public class Carton
 
     public Map<string, List<string>> shelves { get; set; } = ["k" : ["a"]];
 
-    public string shelvesText() => Probe.join(",", this.shelves["k".trim()] ?? []);
+    public string shelvesText() => Probe.join(",", this.shelves["k"] ?? []);
 
     // Each other way PHP# code reads a Map's entries.
     public int shelvesValues() => this.shelves.values().count();
@@ -122,9 +122,9 @@ public class Carton
 
     public Map<string, Map<string, int>> nested { get; set; } = ["k" : ["n": 1]];
 
-    public string nestedText() => Probe.join(",", (this.nested["k".trim()] ?? [:]).values());
+    public string nestedText() => Probe.join(",", (this.nested["k"] ?? [:]).values());
 
-    public string tagsText() => Probe.join(",", (this.tags["a".trim()] ?? []).toList());
+    public string tagsText() => Probe.join(",", (this.tags["a"] ?? []).toList());
 
     public static Map<string, int> stock { get; set; } = ["a": 1];
 

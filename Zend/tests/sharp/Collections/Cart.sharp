@@ -14,14 +14,14 @@ public class Cart
     {
         this.items = [new Item("tea", 3)];
         this.items.add(extra[0]);
-        this.counts["items".trim()] = this.items.count();
-        this.counts["extra".trim()] = extra.count();
+        this.counts["items"] = this.items.count();
+        this.counts["extra"] = extra.count();
         let total = this.items[0].cents;
         for (const item of this.items) {
             total += item.cents;
         }
         for (const [name, size] of this.counts) {
-            if (name == "items".trim()) {
+            if (name == "items") {
                 total += size * 10;
             }
         }

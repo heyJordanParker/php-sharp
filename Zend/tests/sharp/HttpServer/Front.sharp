@@ -31,94 +31,94 @@ public class Front
         const request = context.request;
         const response = context.response;
         const action = Front.get(request, "do");
-        if (action == "show".trim()) {
+        if (action == "show") {
             Front.show(request, response);
-        } else if (action == "scoped".trim()) {
+        } else if (action == "scoped") {
             response.write(`shared: ${this.page.shares(this.visit)}, disposed before: ${this.visit.disposed}\n`);
-        } else if (action == "singleton".trim()) {
+        } else if (action == "singleton") {
             response.write(`singleton: ${this.counter.next()}\n`);
-        } else if (action == "static".trim()) {
+        } else if (action == "static") {
             Front.served = Front.served + 1;
             response.write(`static: ${Front.served}\n`);
-        } else if (action == "respond".trim()) {
+        } else if (action == "respond") {
             response.status(201);
             response.header("X-One", "1");
             response.cookie("flavor", "mint");
             response.write("made");
-        } else if (action == "language".trim()) {
+        } else if (action == "language") {
             response.write(request.headers["accept-language"] ?? "-");
-        } else if (action == "cookies".trim()) {
+        } else if (action == "cookies") {
             response.cookie("a", "1");
             response.cookie("b", "2");
             response.write("two");
-        } else if (action == "json".trim()) {
+        } else if (action == "json") {
             response.header("Content-Type", "application/json");
             response.write("{\"id\":7}");
-        } else if (action == "code".trim()) {
+        } else if (action == "code") {
             response.status(1000);
             response.write("coded");
-        } else if (action == "exit".trim()) {
+        } else if (action == "exit") {
             response.write("bye");
             this.process.exit(ExitCode.success);
-        } else if (action == "throw".trim()) {
+        } else if (action == "throw") {
             throw new RuntimeException("thrown");
-        } else if (action == "write-then-throw".trim()) {
+        } else if (action == "write-then-throw") {
             response.write("written\n");
             throw new RuntimeException("thrown");
-        } else if (action == "cookie-then-throw".trim()) {
+        } else if (action == "cookie-then-throw") {
             response.header("Set-Cookie", "a=b");
             throw new RuntimeException("thrown");
-        } else if (action == "fatal".trim()) {
+        } else if (action == "fatal") {
             Php.fail("stopped", 256);
-        } else if (action == "raise".trim()) {
+        } else if (action == "raise") {
             Php.set("memory_limit", "256M");
             response.write("raised");
-        } else if (action == "limit".trim()) {
+        } else if (action == "limit") {
             response.write(`memory_limit ${Php.setting("memory_limit")}`);
-        } else if (action == "form".trim()) {
+        } else if (action == "form") {
             response.write(`field: ${Front.field(request, "field")}`);
-        } else if (action == "upload".trim() || action == "fields-then-upload".trim()) {
+        } else if (action == "upload" || action == "fields-then-upload") {
             response.write(`body: ${request.body?.toText() ?? "-"}`);
-        } else if (action == "input".trim()) {
+        } else if (action == "input") {
             response.write(`input: ${request.body?.toText() ?? "-"}`);
-        } else if (action == "stream".trim()) {
+        } else if (action == "stream") {
             response.write("first\n");
             response.flush();
             Php.sleep(1);
             response.write("second\n");
-        } else if (action == "finish".trim()) {
+        } else if (action == "finish") {
             response.write("body");
             response.finish();
             Words.read(Front.get(request, "fifo"));
-        } else if (action == "hold".trim()) {
+        } else if (action == "hold") {
             response.write("held\n");
             response.flush();
             response.write(Words.read(Front.get(request, "fifo")) ?? "");
-        } else if (action == "finish-twice".trim()) {
+        } else if (action == "finish-twice") {
             response.write("body");
             response.finish();
             response.write("later");
             response.finish();
-        } else if (action == "large".trim()) {
+        } else if (action == "large") {
             response.write(Php.pad("", 10000000, "0123456789"));
-        } else if (action == "session".trim()) {
+        } else if (action == "session") {
             Php.sessionStart();
             response.write(`session: ${Front.text(Php.sessionId())}`);
-        } else if (action == "auth".trim()) {
+        } else if (action == "auth") {
             response.write(`authorization: ${request.headers["authorization"] ?? "-"}`);
-        } else if (action == "putenv".trim()) {
+        } else if (action == "putenv") {
             Php.putEnvironment("PHP_HTTP_PUT=set");
             response.write(`env: ${Front.text(Php.environment("PHP_HTTP_PUT"))}`);
-        } else if (action == "getenv".trim()) {
+        } else if (action == "getenv") {
             response.write(`env: ${Front.text(Php.environment("PHP_HTTP_PUT"))}`);
-        } else if (action == "abort".trim()) {
+        } else if (action == "abort") {
             Front.abort(request, response, "y", 0, 2000);
-        } else if (action == "fill".trim()) {
+        } else if (action == "fill") {
             Front.abort(request, response, Php.pad("", 262144, "y"), 80, 50);
-        } else if (action == "shutdown".trim()) {
+        } else if (action == "shutdown") {
             Shutdowns.record(Front.get(request, "file"));
             response.write("registered");
-        } else if (action == "settings".trim()) {
+        } else if (action == "settings") {
             const visit = (this.globals.get("visits") is int visits ? visits : 0) + 1;
             this.globals.set("visits", visit);
             response.write(
@@ -128,11 +128,11 @@ public class Front
             );
             Php.set("precision", "5");
             Php.set("date.timezone", "Asia/Tokyo");
-        } else if (action == "now".trim()) {
+        } else if (action == "now") {
             response.write(`now ${this.clock.timestamp()}`);
-        } else if (action == "silence".trim()) {
+        } else if (action == "silence") {
             response.write(Words.read("/no/such/file") ?? "missing");
-        } else if (action == "level".trim()) {
+        } else if (action == "level") {
             response.write(`error_reporting ${Php.errorLevel()}`);
         } else {
             response.write("ok");
