@@ -3,9 +3,12 @@ set -euo pipefail
 
 # The build record: one JSON line for each run of a build, compile, test or benchmark, and one for each step it runs,
 # appended to ${XDG_STATE_HOME:-$HOME/.local/state}/php-sharp/builds.jsonl, so a regression's start is read from it
-# instead of guessed. It is the one writer of that file. The checkout, every worktree and the sharp/docker image write the
-# same file, which sharp/docker/run mounts, and a CI job's lives under $RUNNER_TEMP, which the job uploads as its
-# build-log artifact. The file is only appended to, and nothing reads it to decide what to build or run.
+# instead of guessed. The checkout and every worktree write that file, and a CI job's lives under $RUNNER_TEMP, which the
+# job uploads as its build-log artifact. A record in the sharp/docker image writes the file of its own that
+# SHARP_RECORD_FILE names, in the same folder, which sharp/docker/run mounts and appends to builds.jsonl on the host once
+# the container ends: an append stays whole only among writers on one kernel, and the Mac's file sharing into Docker's
+# VM gives the host and the container two. The file is only appended to, and nothing reads it to decide what to build or
+# run.
 #
 # `record <name> -- <command…>` runs the command and appends its line when it ends, with the command's exit status,
 # which it exits with. The command's own records name this one as their parent through SHARP_RECORD_PARENT, so a run is
@@ -288,7 +291,7 @@ line+=",\"cpu_s\":$REPLY"
 line+=",\"peak_mib\":${peak_mib:-null}"
 line+=",\"exit\":$status"
 line+=",\"ci\":$ci}"
-printf '%s\n' "$line" >> "$state/builds.jsonl"
+printf '%s\n' "$line" >> "${SHARP_RECORD_FILE:-$state/builds.jsonl}"
 if [[ $mode == --measured ]]; then
   exit 0
 fi
