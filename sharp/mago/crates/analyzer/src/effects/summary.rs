@@ -116,11 +116,13 @@ pub(crate) fn record<'ast, 'arena>(
 
     let function_values = std::mem::take(&mut artifacts.function_values);
     let readonly_calls = std::mem::take(&mut artifacts.readonly_calls);
+    let fixed_calls = std::mem::take(&mut artifacts.fixed_calls);
     let (mut summary, mut lambdas, listings) =
         summarize(context, artifacts, class, body, member, parameters, initializer, code);
     artifacts.listings.extend(listings);
     summary.function_values = function_values;
     summary.readonly_calls = readonly_calls;
+    summary.fixed_calls = fixed_calls;
     // Code that reaches an object of an abstract effect class, the real one or a fake, has that effect, whatever its
     // members do (spec section 29), so each member has it too, except a constructor or a `parse`, which builds the
     // object and has no effect. A pure declaration then refuses such an implementation, and a call through an
@@ -182,6 +184,7 @@ pub(crate) fn record_behaviors(
             changes: Vec::new(),
             function_values: Vec::new(),
             readonly_calls: Vec::new(),
+            fixed_calls: Vec::new(),
             undeclared: Vec::new(),
             uses_none: None,
             imports: Arc::clone(&context.imported_names),
@@ -209,6 +212,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         changes: Vec::new(),
         function_values: Vec::new(),
         readonly_calls: Vec::new(),
+        fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
         imports: Arc::clone(&context.imported_names),
@@ -450,6 +454,7 @@ fn summarize<'ast, 'arena>(
         changes: Vec::new(),
         function_values: Vec::new(),
         readonly_calls: Vec::new(),
+        fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
         imports: Arc::clone(&imports),

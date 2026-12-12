@@ -4,6 +4,7 @@ use std::rc::Rc;
 use mago_bytes::BytesDisplay;
 use mago_codex::HASHED_CLASS;
 use mago_codex::context::ScopeContext;
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::property::PropertyMetadata;
 use mago_codex::ttype::atomic::TAtomic;
@@ -74,7 +75,7 @@ use crate::statement::class_like::r#struct::data_enum;
 use crate::statement::class_like::r#struct::declares_equality;
 use crate::statement::class_like::r#struct::value_properties;
 use crate::utils::expression::get_literal_array_key;
-use crate::utils::is_compile_time_string;
+use crate::utils::fixed_through_calls;
 use crate::utils::misc::unwrap_expression;
 use crate::utils::names::article;
 use crate::utils::names::display_bool;
@@ -83,6 +84,7 @@ use crate::utils::names::display_sharp_type;
 use crate::utils::names::display_type;
 use crate::utils::names::display_variable_name;
 use crate::utils::quoted_source;
+use crate::utils::report_fixed;
 use crate::utils::template::class_type_arguments;
 
 /// Analyzes standard comparison operations (e.g., `==`, `===`, `<`, `<=`, `>`, `>=`).
@@ -1366,7 +1368,7 @@ pub(crate) fn analyze_declared_comparison<'arena>(
 /// [`is_compile_time_string`] reads it, selects one of a closed set of values, as [`report_selection`] reports it.
 fn report_compile_time_selection(
     context: &mut Context<'_, '_>,
-    artifacts: &AnalysisArtifacts,
+    artifacts: &mut AnalysisArtifacts,
     binary: &Binary<'_>,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
@@ -1376,12 +1378,17 @@ fn report_compile_time_selection(
     {
         return;
     }
-    let (compared, fixed, fixed_type) = match (
-        is_compile_time_string(context, artifacts, binary.lhs),
-        is_compile_time_string(context, artifacts, binary.rhs),
-    ) {
-        (_, true) if lhs_type.has_string() => (binary.lhs, binary.rhs, rhs_type),
-        (true, false) if rhs_type.has_string() => (binary.rhs, binary.lhs, lhs_type),
+    let lhs_fixed = fixed_through_calls(context, artifacts, binary.lhs);
+    let rhs_fixed = fixed_through_calls(context, artifacts, binary.rhs);
+    let by_itself = |fixed: &Option<Vec<FunctionLikeIdentifier>>| fixed.as_ref().is_some_and(Vec::is_empty);
+    let (compared, fixed, fixed_type, callees) = match (by_itself(&lhs_fixed), by_itself(&rhs_fixed)) {
+        (_, true) if lhs_type.has_string() => (binary.lhs, binary.rhs, rhs_type, Vec::new()),
+        (true, false) if rhs_type.has_string() => (binary.rhs, binary.lhs, lhs_type, Vec::new()),
+        (false, false) => match (lhs_fixed, rhs_fixed) {
+            (_, Some(callees)) if lhs_type.has_string() => (binary.lhs, binary.rhs, rhs_type, callees),
+            (Some(callees), None) if rhs_type.has_string() => (binary.rhs, binary.lhs, lhs_type, callees),
+            _ => return,
+        },
         _ => return,
     };
     let is_pattern = operator == binary.lhs.span() || operator == binary.rhs.span();
@@ -1394,7 +1401,7 @@ fn report_compile_time_selection(
     });
     let span = if is_pattern { operator } else { binary.span() };
 
-    report_selection(context, artifacts, &selection, compared, fixed, empty_test, span);
+    report_selection(context, artifacts, &callees, &selection, compared, fixed, empty_test, span);
 }
 
 /// Whether `value` is the empty text alone, `""`.
@@ -1409,7 +1416,8 @@ pub(crate) fn is_empty_text(value: &TUnion) -> bool {
 /// a member's name from the code, as `method.name`, is no data, and the standard library and a package in `vendor/` are exempt.
 pub(crate) fn report_selection(
     context: &mut Context<'_, '_>,
-    artifacts: &AnalysisArtifacts,
+    artifacts: &mut AnalysisArtifacts,
+    callees: &[FunctionLikeIdentifier],
     selection: &str,
     compared: &Expression<'_>,
     fixed: &Expression<'_>,
@@ -1450,7 +1458,14 @@ pub(crate) fn report_selection(
         }
     };
 
-    context.collector.report_with_code(IssueCode::InvalidOperand, issue.with_annotation(Annotation::primary(span)));
+    report_fixed(
+        context,
+        artifacts,
+        callees,
+        IssueCode::InvalidOperand,
+        issue.with_annotation(Annotation::primary(span)),
+        None,
+    );
 }
 
 /// Whether `compared` reads a property the standard library marks `NamesMember`, as `method.name` of each value a

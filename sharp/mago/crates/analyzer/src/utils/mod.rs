@@ -1,5 +1,6 @@
 use diffy::PatchFormatter;
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
@@ -15,6 +16,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ArrayElement;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::LiteralInteger;
@@ -24,9 +26,12 @@ use mago_syntax::cst::UnaryPrefix;
 use mago_syntax::cst::UnaryPrefixOperator;
 
 use crate::artifacts::AnalysisArtifacts;
+use crate::artifacts::CallTarget;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
+use crate::effects::FixedCall;
+use crate::effects::Report;
 use crate::expression::call::function_call::Given;
 use crate::expression::call::function_call::returned_by;
 use crate::expression::call::function_call::stated_type_line;
@@ -308,6 +313,92 @@ pub(crate) fn is_compile_time_string(
                 .iter()
                 .all(|atomic| matches!(atomic, TAtomic::Scalar(scalar) if scalar.is_literal_origin_string()))
     }) && reads_no_member_of_data(context, expression)
+}
+
+/// The methods through which `expression` is a string fixed at compile time, spec sections 12 and 24: none when it is
+/// fixed by itself, as [`is_compile_time_string`] reads it, and each PHP# method of the calls that compute it, a
+/// string, from a receiver and arguments that are each fixed in turn, with at least one string fixed by itself among
+/// them, since a call of no fixed string computes its value from the code it runs. A plain PHP function the stubs mark
+/// `@pure` is such a call that adds no method. `None` when it is fixed in none of these ways. A value a PHP# method
+/// computes is fixed only where each of those methods has no effects, which only the solve knows, so a check reports
+/// it through [`report_fixed`].
+pub(crate) fn fixed_through_calls(
+    context: &Context<'_, '_>,
+    artifacts: &AnalysisArtifacts,
+    expression: &Expression<'_>,
+) -> Option<Vec<FunctionLikeIdentifier>> {
+    let mut callees = Vec::new();
+    let mut strings = 0;
+
+    (collect_fixed_calls(context, artifacts, expression, &mut callees, &mut strings) && strings > 0).then_some(callees)
+}
+
+fn collect_fixed_calls(
+    context: &Context<'_, '_>,
+    artifacts: &AnalysisArtifacts,
+    expression: &Expression<'_>,
+    callees: &mut Vec<FunctionLikeIdentifier>,
+    strings: &mut usize,
+) -> bool {
+    if is_compile_time_string(context, artifacts, expression) {
+        *strings += 1;
+
+        return true;
+    }
+    let Expression::Call(Call::Method(call)) = expression.unparenthesized() else {
+        return false;
+    };
+    let span = call.span();
+    let Some(targets) = artifacts.call_targets.get(&(span.start.offset, span.end.offset)) else {
+        return false;
+    };
+    if targets.is_empty() || !artifacts.get_expression_type(call).is_some_and(TUnion::is_string) {
+        return false;
+    }
+    let mut names_receiver = context.resolved_names.static_call_class(call).is_some();
+    for target in targets {
+        match target {
+            CallTarget::FunctionLike { callee: callee @ FunctionLikeIdentifier::Method(..), .. } => {
+                if !callees.contains(callee) {
+                    callees.push(*callee);
+                }
+            }
+            CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(name), .. }
+                if context.codebase.get_function(*name).is_some_and(|function| function.flags.is_pure()) =>
+            {
+                names_receiver = true;
+            }
+            _ => return false,
+        }
+    }
+
+    (names_receiver || collect_fixed_calls(context, artifacts, call.object, callees, strings))
+        && call.argument_list.arguments.iter().all(|argument| {
+            !argument.is_unpacked() && collect_fixed_calls(context, artifacts, argument.value(), callees, strings)
+        })
+}
+
+/// Reports `issue` under `code` for a value fixed through `callees`, as [`fixed_through_calls`] gives them: at once when
+/// there are none, and otherwise once the effects are solved, when the callees have none. A callee with an effect
+/// reports `otherwise`, the error the value gets from data, if there is one.
+pub(crate) fn report_fixed(
+    context: &mut Context<'_, '_>,
+    artifacts: &mut AnalysisArtifacts,
+    callees: &[FunctionLikeIdentifier],
+    code: IssueCode,
+    issue: Issue,
+    otherwise: Option<(IssueCode, &Issue)>,
+) {
+    if callees.is_empty() {
+        context.collector.report_with_code(code, issue);
+
+        return;
+    }
+    artifacts.fixed_calls.push(FixedCall {
+        callees: callees.to_vec(),
+        reported: Report::of(code, &issue),
+        otherwise: otherwise.map(|(code, issue)| Report::of(code, issue)),
+    });
 }
 
 /// Whether each member `expression` reads, itself or as a part of a join, a `??` or a conditional, is read from a value

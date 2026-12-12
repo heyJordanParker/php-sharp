@@ -620,6 +620,13 @@ pub(crate) fn check_declaration_uses(
     );
 }
 
+/// Spec sections 12 and 24: a string fixed at compile time stays fixed through a call with no effects, so the error a
+/// fixed string gets holds for a value computed from fixed values by such calls. The visit defers each of them, and
+/// this reports it once the effects are solved.
+pub(crate) fn fixed_calls_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+    effects.fixed_call_issues(codebase).into_iter().collect()
+}
+
 /// Spec section 13: through a readonly value only methods marked `readonly` run, so a call of an unmarked one is an
 /// error that names the fix: the marker, when the method changes nothing in `this`, or the write that keeps it off.
 pub(crate) fn readonly_values_call_readonly_methods(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {

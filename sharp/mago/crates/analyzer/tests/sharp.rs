@@ -473,6 +473,17 @@ fn scan_package<'database, 'arena>(
 fn analyze_package(
     files: &[(&'static str, &'static str)],
 ) -> (CodebaseMetadata, mago_codex::reference::SymbolReferences, Vec<Issue>) {
+    let (metadata, symbol_references, issues, _) = analyze_package_files(files, false);
+
+    (metadata, symbol_references, issues)
+}
+
+/// [`analyze_package`], with each file's effect summaries too. The standard library's files are analyzed only when
+/// `with_library` says so, for their summaries, and report no issue.
+fn analyze_package_files(
+    files: &[(&'static str, &'static str)],
+    with_library: bool,
+) -> (CodebaseMetadata, mago_codex::reference::SymbolReferences, Vec<Issue>, Vec<EffectSummary>) {
     let Prelude { mut database, mut metadata, mut symbol_references } = PACKAGE_LIBRARY.clone();
     let file_ids: Vec<_> = files
         .iter()
@@ -490,16 +501,44 @@ fn analyze_package(
     populate_on_prelude(&mut metadata, &mut symbol_references);
 
     let mut issues = Vec::new();
-    for (file, program, names) in programs.iter().filter(|(file, _, _)| !file.is_standard_library) {
+    let mut summaries = Vec::new();
+    for (file, program, names) in programs.iter().filter(|(file, _, _)| with_library || !file.is_standard_library) {
         let mut result = AnalysisResult::new(mago_codex::reference::SymbolReferences::new());
-        Analyzer::new(&arena, file, names, &metadata, &PLUGIN_REGISTRY, settings())
-            .analyze(program, &mut result)
+        let mut artifacts = Analyzer::new(&arena, file, names, &metadata, &PLUGIN_REGISTRY, settings())
+            .analyze_with_artifacts(program, &mut result)
             .expect("analysis succeeds");
-        symbol_references.extend(result.symbol_references);
-        issues.extend(result.issues);
+        summaries.append(&mut artifacts.effect_summaries);
+        if !file.is_standard_library {
+            symbol_references.extend(result.symbol_references);
+            issues.extend(result.issues);
+        }
     }
 
-    (metadata, symbol_references, issues)
+    (metadata, symbol_references, issues, summaries)
+}
+
+/// The errors of a package of `files` as `mago compile` gives them: the analysis's, then the effect rules' over every
+/// file's summaries, each as `path line:column code`, in the order the files and lines are written.
+fn solved_errors(files: &[(&'static str, &'static str)]) -> Vec<String> {
+    let (metadata, _, mut issues, summaries) = analyze_package_files(files, true);
+    issues.extend(Effects::solve(&metadata, &summaries.iter().collect::<Vec<_>>()).issues(&metadata));
+    assert_speaks_sharp(files.iter().map(|(name, _)| *name), issues.iter());
+
+    let mut errors: Vec<(usize, u32, String)> = issues
+        .iter()
+        .filter(|issue| issue.level == Level::Error)
+        .map(|issue| {
+            let span = issue.primary_span().expect("a primary span");
+            let index =
+                files.iter().position(|(name, _)| FileId::new(name.as_bytes()) == span.file_id).expect("a file");
+            let (name, code) = files[index];
+
+            (index, span.start.offset, format!("{name}:{}", located(code, issue)))
+        })
+        .collect();
+    errors.sort_unstable();
+
+    errors.into_iter().map(|(_, _, error)| error).collect()
 }
 
 /// The errors of the analysis of a package of `files`, as [`analyze_package`] analyzes it: each message, in the order
@@ -9212,6 +9251,98 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
         ]
     );
 }
+
+/// Spec sections 12 and 24: a string fixed at compile time stays fixed through a call with no effects, so
+/// `row.get("plan".trim())` and `plan == "pro".trim()` are refused as `row.get("plan")` and `plan == "pro"` are. A plain
+/// PHP function the stubs mark pure is such a call, as `Text.trim("plan")` of an imported namespace. A call with an
+/// effect depends on more than its inputs, a `key` from data is no fixed string, and a call with no fixed string among
+/// its inputs, as `Lookup.field()`, computes its value from the code it runs, so none of them is refused.
+#[test]
+fn a_fixed_string_through_a_call_with_no_effects_is_still_fixed() {
+    let plans = (
+        "app/Dodge/Plans.sharp",
+        "namespace App.Dodge;\n\ninternal final class Plans\n{\n    internal static int? literal(Map<string, int> row) => row.get(\"plan\");\n    internal static int? trimmed(Map<string, int> row) => row.get(\"plan\".trim());\n    internal static bool picks(string plan) => plan == \"pro\";\n    internal static bool picksTrimmed(string plan) => plan == \"pro\".trim();\n    internal static int? fromData(Map<string, int> row, string key) => row.get(key.trim());\n    internal static int? read(Map<string, int> row) => row.get(Lookup.read(\"plan\"));\n    internal static bool picksRead(string plan) => plan == Lookup.read(\"pro\");\n    internal static int? noInputs(Map<string, int> row) => row.get(Lookup.field());\n}\n",
+    );
+    let lookup = (
+        "app/Dodge/Lookup.sharp",
+        "namespace App.Dodge;\n\nimport Acme.Remote;\n\ninternal final class Lookup\n{\n    internal static string read(string key) => Remote.name(key);\n\n    internal static string field() => \"id\";\n}\n",
+    );
+    let name = (
+        "src/Acme/Remote/name.php",
+        "<?php\n\nnamespace Acme\\Remote;\n\nfunction name(string $key): string\n{\n    return $key;\n}\n",
+    );
+    let stub =
+        ("app/Stubs/Name.sharp", "namespace App.Stubs;\n\nimport Acme.Remote;\n\nextern Remote.name uses Database;\n");
+
+    let plain = (
+        "app/Dodge/Plain.sharp",
+        "namespace App.Dodge;\n\nimport Acme.Ids;\nimport Acme.Text;\n\ninternal final class Plain\n{\n    internal static int? viaText(Map<string, int> row) => row.get(Text.trim(\"plan\"));\n    internal static int? fromData(Map<string, int> row, string key) => row.get(Text.trim(key));\n    internal static int? impure(Map<string, int> row) => row.get(Ids.uniqid(\"plan\"));\n}\n",
+    );
+    let text = (
+        "src/Acme/Text/trim.php",
+        "<?php\n\nnamespace Acme\\Text;\n\n/**\n * @pure\n */\nfunction trim(string $string): string\n{\n    return $string;\n}\n",
+    );
+    let ids = (
+        "src/Acme/Ids/uniqid.php",
+        "<?php\n\nnamespace Acme\\Ids;\n\nfunction uniqid(string $prefix): string\n{\n    return $prefix;\n}\n",
+    );
+    let externs = (
+        "app/Stubs/Plain.sharp",
+        "namespace App.Stubs;\n\nimport Acme.Ids;\nimport Acme.Text;\n\nextern Text.trim uses none;\nextern Ids.uniqid uses Clock;\n",
+    );
+
+    assert_eq!(
+        solved_errors(&[plans, lookup, name, stub, plain, text, ids, externs, STRING_MEMBERS, NORMALIZATION_FORM]),
+        [
+            "app/Dodge/Plans.sharp:5:67 invalid-array-index",
+            "app/Dodge/Plans.sharp:6:67 invalid-array-index",
+            "app/Dodge/Plans.sharp:7:48 invalid-operand",
+            "app/Dodge/Plans.sharp:8:55 invalid-operand",
+            "app/Dodge/Plain.sharp:8:67 invalid-array-index",
+        ]
+    );
+}
+
+/// Spec section 12: a bare read of a `Map` whose key is a string fixed at compile time through a call with no effects
+/// is one error, the fixed key's, as a literal key gets. Where the call has an effect, the key is from data, and the
+/// read is the missing-key error a key from data gets.
+#[test]
+fn a_bare_map_read_of_a_fixed_key_through_a_call_reports_one_error() {
+    let plans = (
+        "app/Dodge/Plans.sharp",
+        "namespace App.Dodge;\n\ninternal final class Plans\n{\n    internal static int literal(Map<string, int> row) => row[\"plan\"];\n    internal static int trimmed(Map<string, int> row) => row[\"plan\".trim()];\n    internal static int read(Map<string, int> row) => row[Lookup.read(\"plan\")];\n}\n",
+    );
+    let lookup = (
+        "app/Dodge/Lookup.sharp",
+        "namespace App.Dodge;\n\nimport Acme.Remote;\n\ninternal final class Lookup\n{\n    internal static string read(string key) => Remote.name(key);\n}\n",
+    );
+    let name = (
+        "src/Acme/Remote/name.php",
+        "<?php\n\nnamespace Acme\\Remote;\n\nfunction name(string $key): string\n{\n    return $key;\n}\n",
+    );
+    let stub =
+        ("app/Stubs/Name.sharp", "namespace App.Stubs;\n\nimport Acme.Remote;\n\nextern Remote.name uses Database;\n");
+
+    assert_eq!(
+        solved_errors(&[plans, lookup, name, stub, STRING_MEMBERS, NORMALIZATION_FORM]),
+        [
+            "app/Dodge/Plans.sharp:5:62 invalid-array-index",
+            "app/Dodge/Plans.sharp:6:62 invalid-array-index",
+            "app/Dodge/Plans.sharp:7:55 possibly-undefined-array-index",
+        ]
+    );
+}
+
+/// The standard library's `StringMembers.sharp`, which a call on a `string` runs, and the file it needs.
+const STRING_MEMBERS: (&str, &str) = (
+    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
+    include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
+);
+
+const NORMALIZATION_FORM: (&str, &str) = (
+    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
+    include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
+);
 
 /// Spec section 25: the static of a class known only while the code runs is reached through `methods()`, as
 /// `type.methods().first(method => method.name == "defaultTag")`. A reflection value's `name` is a member's name from
