@@ -1,7 +1,7 @@
 namespace App.Invokers;
 
 // What a dispatcher may do: each call keeps to the effect `Database`.
-public interface Actions
+internal interface Actions
 {
     Any? pause(Billing billing, List<Any?> arguments) uses Database;
 

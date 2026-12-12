@@ -14,7 +14,7 @@ public class Report
     private static Method named(Class<Object> type, string name) => type.methods().first(method => method.name == name);
 
     // The approved program: `make`'s type parameter and its bound, and an invoker of `make` made with `InputElement`.
-    public static List<Any?> approved()
+    public static List<bool|string|List<string>> approved()
     {
         const make = typeof(Forms).methods().first(method => method.name == "make");
         const bounded = make.typeParameters()[0].bound() == typeof(Element);
@@ -29,13 +29,13 @@ public class Report
         ];
     }
 
-    public static Any? forwarded(Order order) =>
+    internal static Any? forwarded(Order order) =>
         Report
             .named(typeof(Repository), "forward")
             .makeGenericMethod([typeof(Order)])
             .createInvoker<Function<Any?(List<Any?>)>>()([order]);
 
-    public static Any? delegated(Order order) =>
+    internal static Any? delegated(Order order) =>
         Report
             .named(typeof(Repository), "forward")
             .makeGenericMethod([typeof(Order)])
@@ -84,7 +84,7 @@ public class Report
         return "no exception";
     }
 
-    public static Any? repeated(Order order) =>
+    internal static Any? repeated(Order order) =>
         Report
             .named(typeof(Import), "repeat")
             .makeGenericMethod([typeof(Order)])

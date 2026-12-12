@@ -45,13 +45,13 @@ public class Writes
         --order?.total;
     }
 
-    public void indexes(Order? order)
+    public void indexes(Order? order, string keyB, string keyA, string keyVip)
     {
-        order?.tags["vip"] = true;
+        order?.tags[keyVip] = true;
         order?.counts[0] += 5;
         order?.counts[1]++;
-        order?.stock["a"] = 1;
-        order?.stock["b"] ??= 2;
+        order?.stock[keyA] = 1;
+        order?.stock[keyB] ??= 2;
     }
 
     public void once(int id)

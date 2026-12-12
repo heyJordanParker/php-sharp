@@ -29,15 +29,15 @@ var_dump($reader->listed($violation), $reader->heldListed($violation));
 // A double PHPUnit's createMock or Mockery generates while the tests run is a plain PHP subclass made by eval.
 eval('namespace Lib; class SourceDouble extends \Arrivals\Source { public function status(): array { return ["status" => "doubled"]; } }');
 foreach ([new Arrivals\Source(), new MovedSource(), new Lib\SourceDouble()] as $source) {
-    echo $reader->status($source), ' ', $reader->heldStatus($source), ' ', $reader->typedStatus($source), "\n";
+    echo $reader->status($source, 'status'), ' ', $reader->heldStatus($source, 'status'), ' ', $reader->typedStatus($source, 'status'), "\n";
     // The call crosses where it is written: as an argument, a constructor's argument, a literal's element, a spread,
     // and a static method `Self.` or a class value reaches on the class the object is of.
-    echo $reader->argument($source), ' ', $reader->constructed($source), ' ', $reader->element($source), ' ',
-        $reader->spread($source), ' ', $reader->late($source), ' ', $reader->ofClass($source), "\n";
+    echo $reader->argument($source), ' ', $reader->constructed($source), ' ', $reader->element($source, 'status'), ' ',
+        $reader->spread($source, 'status'), ' ', $reader->late($source, 'status'), ' ', $reader->ofClass($source, 'status'), "\n";
 }
-var_dump($reader->fed(new Illuminate\Support\Collection(['status' => 'fed'])), $reader->named(new Illuminate\Support\Collection(['first', 'second'])));
+var_dump($reader->fed(new Illuminate\Support\Collection(['status' => 'fed']), 'status'), $reader->named(new Illuminate\Support\Collection(['first', 'second'])));
 // A null-safe call on null gives null, and on an override the `Map` its array crosses into.
-var_dump($reader->maybe(null), $reader->maybe(new MovedSource()));
+var_dump($reader->maybe(null, 'status'), $reader->maybe(new MovedSource(), 'status'));
 foreach (['List<', 'List<$0>'] as $types) {
     try {
         \Sharp\Internal\returned([], null, '', $types, 'x');

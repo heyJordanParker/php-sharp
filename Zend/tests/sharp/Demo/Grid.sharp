@@ -80,13 +80,13 @@ public class Grid
         return changed;
     }
 
-    public static List<Map<string, int>> maps(List<Map<string, int>> maps)
+    public static List<Map<string, int>> maps(List<Map<string, int>> maps, string keyD, string keyB, string keyC, string keyA)
     {
         let changed = maps;
-        changed[0].remove("a");
-        changed[1]["c"] = 3;
-        changed[1]["b"] ??= 9;
-        changed[0]["d"] ??= 4;
+        changed[0].remove(keyA);
+        changed[1][keyC] = 3;
+        changed[1][keyB] ??= 9;
+        changed[0][keyD] ??= 4;
         return changed;
     }
 
@@ -97,18 +97,18 @@ public class Grid
         return this.rows;
     }
 
-    public List<Map<string, int>> hooked()
+    public List<Map<string, int>> hooked(string keyA, string keyB)
     {
-        this.tallies[0]["b"] = 2;
-        this.tallies[0].remove("a");
+        this.tallies[0][keyB] = 2;
+        this.tallies[0].remove(keyA);
         return this.tallies;
     }
 
-    public Map<string, int> totalled()
+    public Map<string, int> totalled(string keyD, string keyA, string keyC)
     {
-        this.totals["c"] = 3;
-        this.totals["a"] ??= 9;
-        this.totals["d"] ??= 4;
+        this.totals[keyC] = 3;
+        this.totals[keyA] ??= 9;
+        this.totals[keyD] ??= 4;
         return this.totals;
     }
 
@@ -126,10 +126,10 @@ public class Grid
         return rows;
     }
 
-    public static List<Map<string, int>> missingWrite(List<Map<string, int>> maps, int row)
+    public static List<Map<string, int>> missingWrite(List<Map<string, int>> maps, int row, string keyC)
     {
         let changed = maps;
-        changed[row]["c"] = 3;
+        changed[row][keyC] = 3;
         return changed;
     }
 
@@ -139,7 +139,7 @@ public class Grid
         return this.table;
     }
 
-    public static List<Any?> skipped(List<List<int>?> grid)
+    public static List<(bool|int|List<List<int>?>)?> skipped(List<List<int>?> grid)
     {
         let rows = grid;
         rows[0]?.add(5);
@@ -148,7 +148,7 @@ public class Grid
         return [rows, rows[1]?.remove(1), rows[1]?.contains(1), rows[1]?.count()];
     }
 
-    public List<Any?> spareSkipped()
+    public List<(bool|int|List<List<int>?>)?> spareSkipped()
     {
         this.spare[0]?.add(5);
         this.spare[1]?.add(6);
@@ -156,7 +156,7 @@ public class Grid
         return [this.spare, this.spare[1]?.remove(1), this.spare[1]?.contains(1), this.spare[1]?.count()];
     }
 
-    public List<Any?> linesSkipped()
+    public List<(bool|int|List<List<int>?>)?> linesSkipped()
     {
         this.lines[0]?.add(5);
         this.lines[1]?.add(6);
@@ -164,7 +164,7 @@ public class Grid
         return [this.lines, this.lines[1]?.remove(1), this.lines[1]?.contains(1), this.lines[1]?.count()];
     }
 
-    public static List<Any?> otherSkips(List<List<int>?> grid, List<Map<string, int>?> maps, List<Set<int>?> sets)
+    public static List<(bool|int|List<(List<int>|Map<string, int>|Set<int>)?>|Map<int, int>)?> otherSkips(List<List<int>?> grid, List<Map<string, int>?> maps, List<Set<int>?> sets, string keyA)
     {
         let rows = grid;
         let tables = maps;
@@ -178,8 +178,8 @@ public class Grid
             rows[0]?.last(),
             rows[0]?.entries(),
             tables,
-            tables[0]?.remove("a"),
-            tables[0]?.has("a"),
+            tables[0]?.remove(keyA),
+            tables[0]?.has(keyA),
             groups,
             groups[0]?.remove(1),
             groups[0]?.contains(1),
@@ -211,7 +211,7 @@ public class Grid
 
     public static bool? pastContains(List<List<int>?> grid) => grid[9]?.contains(1);
 
-    public static Any? pastEntries(List<List<int>?> grid) => grid[9]?.entries();
+    public static Map<int, int>? pastEntries(List<List<int>?> grid) => grid[9]?.entries();
 
     public int? spareMissing() => this.spare[9]?.count();
 
@@ -265,7 +265,7 @@ public class Grid
         return [before, after, given, steps[0], steps[1], steps[2]];
     }
 
-    public static List<Any> joined(List<string> names, List<float> ratios)
+    public static List<float|List<float|string>> joined(List<string> names, List<float> ratios)
     {
         let marked = names;
         let raised = ratios;

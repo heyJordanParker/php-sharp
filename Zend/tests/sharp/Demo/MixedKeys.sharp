@@ -4,24 +4,24 @@ import Lib.Standing;
 
 public class MixedKeys
 {
-    public static Map<string|Standing, int> tally()
+    public static Map<string|Standing, int> tally(string keyActive)
     {
         Map<string|Standing, int> tally = [:];
-        tally["active"] = 1;
+        tally[keyActive] = 1;
         tally[Standing.Active] = 2;
-        tally["active"] = (tally["active"] ?? 0) + 10;
+        tally[keyActive] = (tally[keyActive] ?? 0) + 10;
         return tally;
     }
 
-    public static List<int> read()
+    public static List<int> read(string keyActive)
     {
-        Map<string|Standing, int> tally = MixedKeys.tally();
-        return [tally.get("active") ?? 0, tally[Standing.Active] ?? 0, tally.keys().count(), tally.count()];
+        Map<string|Standing, int> tally = MixedKeys.tally("active");
+        return [tally.get(keyActive) ?? 0, tally[Standing.Active] ?? 0, tally.keys().count(), tally.count()];
     }
 
     public static List<string> described()
     {
-        Map<string|Standing, int> tally = MixedKeys.tally();
+        Map<string|Standing, int> tally = MixedKeys.tally("active");
         List<string> lines = [];
         for (const [key, n] of tally) {
             if (key is Standing status) {

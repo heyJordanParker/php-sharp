@@ -80,9 +80,9 @@ public class Repository
 
     public static Box<Order> wrappedByParent(PlainWrapper wrapper, Order order) => wrapper.wrap(order);
 
-    public static bool boxed<T>(Any value) => value is Box<T>;
+    public static bool boxed<T, TValue>(TValue value) => value is Box<T>;
 
-    public static bool orderBoxed(Any value) => Repository.boxed<Order>(value);
+    public static bool orderBoxed<TValue>(TValue value) => Repository.boxed<Order, TValue>(value);
 
     public static T fresh<T : DatabaseEntity>(int id) => new T(id);
 
@@ -115,7 +115,7 @@ public class Repository
     public static Inspection<Order> orderInspection() => new Inspection<Order>();
 
     // Each row reads back a write to a static field of `Counter<T>`, whose statics no code used before the first.
-    public static List<int?> statics<T>(T item)
+    public static List<int?> statics<T>(T item, string keyK)
     {
         List<int?> seen = [];
         Counter<T>.count = 5;
@@ -129,19 +129,19 @@ public class Repository
         Counter<T>.track(item);
         seen.add(Counter<T>.items.count());
         seen.add(Counter<T>.count);
-        Counter<T>.byId["k"] = 3;
-        Counter<List<T>>.byId["k"] = 4;
+        Counter<T>.byId[keyK] = 3;
+        Counter<List<T>>.byId[keyK] = 4;
         Counter<List<T>>.count = 40;
-        seen.add(Counter<T>.byId["k"] ?? 0);
+        seen.add(Counter<T>.byId[keyK] ?? 0);
         seen.add(Counter<T>.count);
         seen.add(Counter<List<T>>.count);
         seen.add(Counter<List<T>>.items.count());
         return seen;
     }
 
-    public static List<int?> orderStatics(Order order) => Repository.statics<Order>(order);
+    public static List<int?> orderStatics(Order order) => Repository.statics<Order>(order, "k");
 
-    public static List<int?> shelfStatics(Shelf shelf) => Repository.statics<Shelf>(shelf);
+    public static List<int?> shelfStatics(Shelf shelf) => Repository.statics<Shelf>(shelf, "k");
 
     // `Orders : Counter<Order>` reads and writes the statics of `Counter<Order>`.
     public static List<int> inherited(Order order)

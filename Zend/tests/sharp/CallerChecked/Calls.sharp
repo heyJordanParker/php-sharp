@@ -23,29 +23,29 @@ public static class Calls
 
     // Each member of the Set a plain PHP member returns as the PHP array a Set crosses into, by name, as a call plain
     // PHP runs, so each one's error stands alone. A member that changes the Set changes a local that holds the array.
-    public static Map<string, Function<Any?()>> setMembers(Taggable owner) =>
+    internal static Map<string, Function<Any?()>> setMembers(Taggable owner, string expectedZ, string expectedB, string expectedC, string expectedA) =>
         [
             "count": () => owner.labels().count(),
             "isEmpty": () => owner.labels().isEmpty(),
             "isNotEmpty": () => owner.labels().isNotEmpty(),
-            "contains": () => [owner.labels().contains("b"), owner.labels().contains("z")],
+            "contains": () => [owner.labels().contains(expectedB), owner.labels().contains(expectedZ)],
             "toList": () => owner.labels().toList(),
             "filter": () => owner
                 .labels()
-                .filter(label => label != "b")
+                .filter(label => label != expectedB)
                 .toList(),
             "map": () => owner.labels().map(label => `${label}!`),
-            "sumOf": () => owner.labels().sumOf(label => label == "a" ? 1 : 2),
-            "first": () => owner.labels().first(label => label != "a"),
-            "any": () => owner.labels().any(label => label == "c"),
-            "sortedBy": () => owner.labels().sortedBy(label => label == "b" ? 0 : 1),
+            "sumOf": () => owner.labels().sumOf(label => label == expectedA ? 1 : 2),
+            "first": () => owner.labels().first(label => label != expectedA),
+            "any": () => owner.labels().any(label => label == expectedC),
+            "sortedBy": () => owner.labels().sortedBy(label => label == expectedB ? 0 : 1),
             "add": () => {
                 Set<string> labels = owner.labels();
                 return [labels.add("d"), labels.add("a"), labels.toList()];
             },
             "remove": () => {
                 Set<string> labels = owner.labels();
-                return [labels.remove("b"), labels.remove("z"), labels.toList()];
+                return [labels.remove(expectedB), labels.remove(expectedZ), labels.toList()];
             },
             "clear": () => {
                 Set<string> labels = owner.labels();
@@ -55,13 +55,13 @@ public static class Calls
         ];
 
     // Each member of the Map a plain PHP member returns as the PHP array a Map crosses into, as setMembers runs them.
-    public static Map<string, Function<Any?()>> mapMembers(Taggable owner) =>
+    internal static Map<string, Function<Any?()>> mapMembers(Taggable owner, string keyZ, string keyA, string key10, string keyB) =>
         [
             "count": () => owner.counts().count(),
             "isEmpty": () => owner.counts().isEmpty(),
             "isNotEmpty": () => owner.counts().isNotEmpty(),
-            "get": () => [owner.counts().get("b"), owner.counts().get("10"), owner.counts().get("z")],
-            "has": () => [owner.counts().has("a"), owner.counts().has("10"), owner.counts().has("z")],
+            "get": () => [owner.counts().get(keyB), owner.counts().get(key10), owner.counts().get(keyZ)],
+            "has": () => [owner.counts().has(keyA), owner.counts().has(key10), owner.counts().has(keyZ)],
             "keys": () => owner.counts().keys(),
             "values": () => owner.counts().values(),
             "toList": () => owner.counts().toList(),
@@ -84,7 +84,7 @@ public static class Calls
             "sortedBy": () => owner.counts().sortedBy(count => -count),
             "remove": () => {
                 Map<string, int> counts = owner.counts();
-                return [counts.remove("a"), counts.remove("z"), counts.toList()];
+                return [counts.remove(keyA), counts.remove(keyZ), counts.toList()];
             },
         ];
 

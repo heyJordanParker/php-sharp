@@ -2,9 +2,9 @@ namespace Demo;
 
 public interface Morphable
 {
-    Any? getKey();
-
     string getMorphClass();
+
+    (int|string)? getKey();
 
     string label() => `${this.getMorphClass()}:${this.getKey() as int ?? 0}`;
 }

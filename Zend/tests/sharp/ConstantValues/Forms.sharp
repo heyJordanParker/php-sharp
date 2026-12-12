@@ -28,9 +28,9 @@ public class Forms
 
     public static bool first(string plan) => plan is Billing.PLANS[0];
 
-    public static bool label(string text) => text is == `Trial: ${Billing.TRIAL_DAYS} days`;
+    public static bool label(string text, string expectedTrial) => text == expectedTrial;
 
     public static bool free(Tier tier) => tier is Tier.Free;
 
-    public static bool key(string plan) => plan is == Plan.Free.value;
+    public static bool key(string plan) => Plan.tryFrom(plan) == Plan.Free;
 }

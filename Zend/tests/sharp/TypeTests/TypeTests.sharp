@@ -2,7 +2,7 @@ namespace TypeTests;
 
 public class TypeTests
 {
-    public static List<bool> tested()
+    public static List<bool> tested(string expectedA)
     {
         Any? pair = [1, "a"];
         Any? triple = [1, "a", 2];
@@ -23,13 +23,13 @@ public class TypeTests
             triple is int|[int, string],
             swapped is int|[int, string],
             number is int|[int, string] n && n is int,
-            TypeTests.label(pair),
+            TypeTests.label(pair, "a"),
             (triple as [int, string]) == null,
             (swapped as [int, string]) == null,
             (number as [int, string]|int) is int,
             (text as [int, string]|int) == null,
             match (pair) {
-                int|[int, string] p => p is [1, "a"],
+                int|[int, string] p => p is [1, string label] && label == expectedA,
                 default => false,
             },
             match (swapped) {
@@ -76,28 +76,28 @@ public class TypeTests
             typeof(Shelf).methods()[0].parameters()[0].type == typeof(List),
             pair is [int, string]|int,
             swapped is [int, string]|int,
-            pair is [int, string] p && p[1] == "a",
-            TypeTests.unpacked(pair),
-            TypeTests.unpacked(swapped),
+            pair is [int, string] p && p[1] == expectedA,
+            TypeTests.unpacked(pair, "a"),
+            TypeTests.unpacked(swapped, "a"),
         ];
     }
 
-    private static bool unpacked(Any? value)
+    private static bool unpacked(Any? value, string expectedA)
     {
         if (value is [int, string]) {
             const [count, label] = value;
-            return count == 1 && label == "a";
+            return count == 1 && label == expectedA;
         }
         return false;
     }
 
-    private static bool label(Any? value)
+    private static bool label(Any? value, string expectedA)
     {
         const kept = value as [int, string];
         if (kept == null) {
             return false;
         }
         const [count, label] = kept;
-        return count == 1 && label == "a";
+        return count == 1 && label == expectedA;
     }
 }

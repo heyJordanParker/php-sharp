@@ -110,8 +110,8 @@ foreach ($calls as $name => $call) {
     echo $name, ': ', $result, "\n";
 }
 $members = [
-    'Set' => Calls::setMembers(new Contact()),
-    'Map' => Calls::mapMembers($given(['a' => 1, 'b' => 2, '10' => 3])),
+    'Set' => Calls::setMembers(new Contact(), 'z', 'b', 'c', 'a'),
+    'Map' => Calls::mapMembers($given(['a' => 1, 'b' => 2, '10' => 3]), 'z', 'a', '10', 'b'),
 ];
 foreach ($members as $kind => $calls) {
     foreach ($calls as $name => $call) {

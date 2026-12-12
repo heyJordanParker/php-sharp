@@ -6,7 +6,7 @@ public class Invoice : Record
 
     public Invoice.fromJson(Map<string, string> json) : this()
     {
-        this.id = `invoice ${json["id"] ?? ""}`;
+        this.id = `invoice ${json.values().getOrNull(0) ?? ""}`;
     }
 
     public override string kind() => "invoice";

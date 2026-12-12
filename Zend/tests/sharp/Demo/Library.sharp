@@ -26,7 +26,7 @@ public class Library
 
     public static float square(float side) => Math.pow(side, 2.0);
 
-    public static Any? decode(string json) => Json.parse<JsonValue>(json).unwrap().value;
+    internal static Any? decode(string json) => Json.parse<JsonValue>(json).unwrap().value;
 
     public static string digest(Bytes data) => Hash.sha256(data);
 
@@ -42,7 +42,7 @@ public class Library
 
     public static int zones() => TimeZone.names().count();
 
-    public static string query(Map<string, Any?> values) => Url.buildQuery(values);
+    public static string query<TValue>(Map<string, TValue?> values) => Url.buildQuery(values);
 
     public static bool isEmail(string address) => MailAddress.isValid(address);
 

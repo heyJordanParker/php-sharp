@@ -1,8 +1,8 @@
 namespace Demo;
 
-public struct Boxed
+public struct Boxed<TValue>
 {
     public Boxed(
-        public Any? value { get; },
+        public TValue? value { get; },
     ) {}
 }

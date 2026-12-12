@@ -54,7 +54,7 @@ function read_payload(string $payload): string
         shown($bySpeed) . ' ' . Payloads::express($bySpeed) . ' ' . var_export($bySpeed->keys()[0] === Queued\Speed::Express, true),
         shown($shipment) . ' ' . Payloads::kinds($shipment) . ' ' . var_export(Payloads::sameShipment($shipment), true),
         shown($ledger) . ' ' . Payloads::kinds($ledger),
-        shown($tags) . ' ' . var_export(Payloads::tagged($tags), true),
+        shown($tags) . ' ' . var_export(Payloads::tagged($tags, 'vip'), true),
         shown($byParcel) . ' ' . Payloads::parcel($byParcel),
         shown($byCourier) . ' ' . Payloads::courier($byCourier),
     ]);
@@ -90,7 +90,7 @@ function rows(): array
         },
         'a Set' => function () {
             $back = read_back(new Sharp\Set(['vip', 'new']));
-            return shown($back) . ' ' . var_export(Payloads::holdsTags($back), true) . ' ' . var_export(Payloads::tagged($back), true);
+            return shown($back) . ' ' . var_export(Payloads::holdsTags($back), true) . ' ' . var_export(Payloads::tagged($back, 'vip'), true);
         },
         'an empty Map' => function () {
             $back = read_back(new Sharp\Map());

@@ -13,7 +13,7 @@ public class SetLiteralsBesideASet
 
     public void main()
     {
-        this.console.writeLine(Json.encode(Owners.grouped(["a", "b", "a"])));
+        this.console.writeLine(Json.encode(Owners.grouped(["a", "b", "a"], "a")));
         this.console.writeLine(Json.encode(Owners.branches([], false, 0)));
     }
 }

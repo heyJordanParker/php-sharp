@@ -16,6 +16,6 @@ public class NameOf
         const order = new Order();
         this.console.writeLine(order.sortColumn());
         this.console.writeLine(order.columns().join(","));
-        this.console.writeLine(`${order.width()}`);
+        this.console.writeLine(`${order.width("total", "total")}`);
     }
 }

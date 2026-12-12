@@ -19,8 +19,8 @@ public class Copies
 
     public string limitsClass() => Probe.className(this.limits);
 
-    public static string reads() =>
+    public static string reads(string keyInner) =>
         `${Probe.className(Copies.COPY)} ${Copies.COPY.count()} ${Probe.className(
-     Copies.NESTED["inner"] ?? [:],
+     Copies.NESTED[keyInner] ?? [:],
  )} ${Probe.className(Copies.codes)}`;
 }

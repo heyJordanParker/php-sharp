@@ -2,19 +2,19 @@ namespace Floats;
 
 public static class FloatResults
 {
-    public static Any direct(Function<float(int)> f)
+    public static float direct(Function<float(int)> f)
     {
         const value = f(2);
         return value;
     }
 
-    public static Any nullable(Function<float?(int)> f)
+    public static float|string nullable(Function<float?(int)> f)
     {
         const value = f(2);
         return value ?? "none";
     }
 
-    public static Any maybe(Function<float(int)>? f)
+    public static float|string maybe(Function<float(int)>? f)
     {
         const value = f?.(2);
         return value ?? "none";
@@ -22,7 +22,7 @@ public static class FloatResults
 
     public static List<float> listed(Function<List<float>()> f) => f();
 
-    public static Any kept(Function<int(int)> f)
+    public static int kept(Function<int(int)> f)
     {
         const value = f(2);
         return value;

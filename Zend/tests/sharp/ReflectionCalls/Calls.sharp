@@ -9,11 +9,11 @@ public static class Calls
 
     public static Field field(string name) => typeof(Till).fields().first(stored => stored.name == name);
 
-    public static Function<Any?(Object, List<Any?>)> invoker(string name) =>
+    internal static Function<Any?(Object, List<Any?>)> invoker(string name) =>
         Calls.method(name).createInvoker<Function<Any?(Object, List<Any?>)>>();
 
-    public static Function<Any?(List<Any?>)> staticInvoker(string name) =>
+    internal static Function<Any?(List<Any?>)> staticInvoker(string name) =>
         Calls.method(name).createInvoker<Function<Any?(List<Any?>)>>();
 
-    public static Any? stockFromInside(Till till) => Calls.property("stock").get(till);
+    internal static Any? stockFromInside(Till till) => Calls.property("stock").get(till);
 }

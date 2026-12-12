@@ -106,12 +106,12 @@ public class Entry : Model
 
     // Entry's own members, and Eloquent's `attributes`, which holds each column, among Model's many.
     private static bool own(string name) =>
-        ["a", "stored", "totalCents", "note", "calls", "trace", "attributes"].contains(name);
+        Own.tryFrom(name) != null;
 
     private static Property property(string name) =>
         typeof(Entry).properties().filter(property => property.name == name)[0];
 
-    public List<Any?> reflected()
+    internal List<Any?> reflected()
     {
         const stored = Entry.property("stored");
         const totalCents = Entry.property("totalCents");

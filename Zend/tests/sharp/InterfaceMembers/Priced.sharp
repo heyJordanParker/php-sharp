@@ -5,9 +5,10 @@ public interface Priced
     const string CURRENCY = "USD";
     const List<string> CODES = [Priced.CURRENCY, "EUR"];
     const string LAST = Priced.CODES[1];
-    const string LOCAL = Priced.LAST == "EUR" ? "euro" : "dollar";
-    const string SIZE = match (Priced.LAST) {
-        "EUR" => "near",
+    const int LEVEL = 2;
+    const string LOCAL = Priced.LEVEL == 2 ? "euro" : "dollar";
+    const string SIZE = match (Priced.LEVEL) {
+        2 => "near",
         default => "far",
     };
     const string SIZED = `${Priced.SIZE} ${(int) 9.7}`;

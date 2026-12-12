@@ -26,13 +26,13 @@ public class Tagged
         public Set<string> labels { get; },
     ) {}
 
-    public static List<Any> strings(Set<string> tags)
+    public static List<bool|int|string|List<string>> strings(Set<string> tags, string expectedNew, string expected5, string expectedNone)
     {
         let tagged = tags;
         const added = tagged.add("vip");
         const again = tagged.add("vip");
-        const removed = tagged.remove("new");
-        const absent = tagged.remove("none");
+        const removed = tagged.remove(expectedNew);
+        const absent = tagged.remove(expectedNone);
         let joined = "";
         for (const tag of tagged) {
             joined = joined + tag + ";";
@@ -42,29 +42,29 @@ public class Tagged
             again,
             removed,
             absent,
-            tagged.contains("5"),
-            tagged.contains("new"),
+            tagged.contains(expected5),
+            tagged.contains(expectedNew),
             tagged.count(),
             tagged.toList(),
             joined,
         ];
     }
 
-    public static List<Any> reads(Set<string> tags)
+    public static List<bool|string|List<int|string>> reads(Set<string> tags, string expected5, string expectedVip)
     {
         return [
-            tags.filter(tag => tag != "vip").toList(),
+            tags.filter(tag => tag != expectedVip).toList(),
             tags.map(tag => tag.length()),
-            tags.any(tag => tag == "5"),
+            tags.any(tag => tag == expected5),
             tags.first(tag => tag.length() > 2),
             tags.sortedBy(tag => tag),
             Probe.join(",", tags),
         ];
     }
 
-    public static string missing(Set<string> tags) => tags.first(tag => tag == "none");
+    public static string missing(Set<string> tags, string expectedNone) => tags.first(tag => tag == expectedNone);
 
-    public static List<Any> ints(Set<int> ids)
+    public static List<bool|int|List<int>> ints(Set<int> ids)
     {
         Set<int> more = [3, 1, 3];
         let held = ids;
@@ -79,7 +79,7 @@ public class Tagged
         ];
     }
 
-    public static List<Any> cases(Set<Standing> states)
+    public static List<bool|List<Size|Standing>> cases(Set<Standing> states)
     {
         Set<Size> sizes = [Size.Large, Size.Small, Size.Large];
         let held = states;
@@ -90,11 +90,11 @@ public class Tagged
         return [closed, active, has, removed, held.toList(), sizes.toList(), sizes.contains(Size.Small)];
     }
 
-    public List<Any> properties(Standing state)
+    public List<bool|int|List<int|string>> properties(Standing state, string expectedNew)
     {
         const vip = this.tags.add("vip");
         const again = this.tags.add("vip");
-        const removed = this.tags.remove("new");
+        const removed = this.tags.remove(expectedNew);
         const tags = this.tags.toList();
         const added = this.states.add(state);
         const twice = this.states.add(state);
@@ -116,11 +116,11 @@ public class Tagged
         ];
     }
 
-    public List<Any?> once(Set<string>? maybe)
+    public List<(bool|int|List<string>)?> once(Set<string>? maybe, string expectedX, string expectedCopy)
     {
         let copy = this.copy();
         const copied = copy.add("copy");
-        const kept = this.tags.contains("copy");
+        const kept = this.tags.contains(expectedCopy);
         const added = this.tags.add(this.next());
         const named = this.tags.toList();
         this.tags.clear();
@@ -133,7 +133,7 @@ public class Tagged
             named,
             this.tags.toList(),
             given?.add("x"),
-            given?.contains("x"),
+            given?.contains(expectedX),
             given?.count(),
         ];
     }
@@ -146,9 +146,8 @@ public class Tagged
         return `n${this.calls}`;
     }
 
-    public static List<Any> lambdas(List<string> names)
+    public static List<bool|int> lambdas(List<string> names, string prefix)
     {
-        const prefix = "v";
         const check = (Set<string> tags) => tags.contains(prefix);
         const size =
             (Set<string> tags) => {
@@ -157,20 +156,20 @@ public class Tagged
         return [check(names.toSet()), check([prefix]), size(["a", "a", "b"])];
     }
 
-    public static List<bool> groups(Set<string> ...groups)
+    public static List<bool> groups(string expectedA, Set<string> ...groups)
     {
         List<bool> found = [];
         for (const group of groups) {
-            found.add(group.contains("a"));
+            found.add(group.contains(expectedA));
         }
         return found;
     }
 
-    public static List<Any?> maybe(Set<string>? ...groups)
+    internal static List<Any?> maybe(string expectedA, Set<string>? ...groups)
     {
         List<Any?> found = [];
         for (const group of groups) {
-            found.add(group?.contains("a"));
+            found.add(group?.contains(expectedA));
         }
         return found;
     }

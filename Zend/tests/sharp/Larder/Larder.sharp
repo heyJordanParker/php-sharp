@@ -22,25 +22,25 @@ public class Larder
 
     // What PHP# reads back from each property plain PHP wrote: "5" finds the key only as a string, Ripeness.Ripe
     // only as the case, and a nested Set counts only as a Set.
-    public List<string> read() =>
+    public List<string> read(string expected5, string key5, string keyTop) =>
         [
-            `${this.stock["5"] ?? -1}`,
-            `${this.labels.contains("5")}`,
+            `${this.stock[key5] ?? -1}`,
+            `${this.labels.contains(expected5)}`,
             `${this.ripeness[Ripeness.Ripe] ?? -1}`,
-            `${this.shelves["top"]?.count() ?? -1}`,
-            `${this.spare?.get("5") ?? -1}`,
-            `${this.counted.count()}:${this.counted["5"] ?? -1}`,
-            `${Larder.shared["5"] ?? -1}`,
-            `${Larder.tags.contains("5")}`,
-            `${this.bins.contains("5")}`,
-            `${this.crated()}`,
+            `${this.shelves[keyTop]?.count() ?? -1}`,
+            `${this.spare?.get(key5) ?? -1}`,
+            `${this.counted.count()}:${this.counted[key5] ?? -1}`,
+            `${Larder.shared[key5] ?? -1}`,
+            `${Larder.tags.contains(expected5)}`,
+            `${this.bins.contains(expected5)}`,
+            `${this.crated("box")}`,
             `${this.aisles[Aisle.First] ?? -1}`,
         ];
 
     // The Ripe count of the first Map in the "box" List, which reads only a case key.
-    public int crated()
+    public int crated(string keyBox)
     {
-        const box = this.crates["box"] ?? [];
+        const box = this.crates[keyBox] ?? [];
         return box.count() == 0 ? -1 : box[0][Ripeness.Ripe] ?? -1;
     }
 }

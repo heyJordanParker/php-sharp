@@ -70,7 +70,7 @@ $rows = [
         Holder::$shared['tea'] = 4;
         return [$kept, Holder::$shared];
     },
-    'PHP# static property' => fn () => Demo\Shared::write(),
+    'PHP# static property' => fn () => Demo\Shared::write('b', 'a'),
     'write in a loop' => function () {
         $prices = new Map(['tea', 3, 'jam', 5]);
         $seen = [];

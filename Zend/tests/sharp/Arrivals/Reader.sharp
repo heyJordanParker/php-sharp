@@ -36,61 +36,61 @@ public class Reader
         return listed as List<string> != null;
     }
 
-    public string? status(Source source) => source.status().get("status");
+    public string? status(Source source, string keyStatus) => source.status().get(keyStatus);
 
-    public string? heldStatus(Source source)
+    public string? heldStatus(Source source, string keyStatus)
     {
         const status = source.status();
-        return status.get("status");
+        return status.get(keyStatus);
     }
 
-    public string? typedStatus(Source source)
+    public string? typedStatus(Source source, string keyStatus)
     {
         Map<string, string> status = source.status();
-        return status.get("status");
+        return status.get(keyStatus);
     }
 
-    public string? argument(Source source) => this.first(source.status());
+    public string? argument(Source source) => this.first(source.status(), "status");
 
-    public string? constructed(Source source) => new Holder(source.status()).status();
+    public string? constructed(Source source) => new Holder(source.status()).status("status");
 
-    public string? element(Source source)
+    public string? element(Source source, string keyStatus)
     {
         List<Map<string, string>> all = [source.status()];
-        return all[0].get("status");
+        return all[0].get(keyStatus);
     }
 
-    public string? spread(Source source)
+    public string? spread(Source source, string keyStatus)
     {
         Map<string, string> all = [...source.status()];
-        return all.get("status");
+        return all.get(keyStatus);
     }
 
-    public string? late(Source source) => source.madeBySelf().get("status");
+    public string? late(Source source, string keyStatus) => source.madeBySelf().get(keyStatus);
 
     // Only the run-time class is known, so its static runs through reflection, spec section 25. An invoker states the
     // effects the static may have, so a plain PHP override no `extern` line declares, which may have every effect, is
     // refused.
-    public string? ofClass(Source source)
+    public string? ofClass(Source source, string keyStatus)
     {
         try {
             return (Class
                 .of(source)
                 .methods()
                 .first(method => method.name == "made")
-                .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)?.get("status");
+                .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)?.get(keyStatus);
         } catch (ValueError refused) {
             return refused.getMessage();
         }
     }
 
-    public string? maybe(Source? source) => source?.status().get("status");
+    public string? maybe(Source? source, string keyStatus) => source?.status().get(keyStatus);
 
     // Arrayable::toArray() and Collection::all() document array<TKey, TValue>.
-    public string? fed(Arrayable<string, string> feed)
+    public string? fed(Arrayable<string, string> feed, string keyStatus)
     {
         Map<int|string, Any?> payload = [...feed.toArray(), "extra": "kept"];
-        return payload.get("status") as string;
+        return payload.get(keyStatus) as string;
     }
 
     public int named(Collection<int, string> feed)
@@ -99,5 +99,5 @@ public class Reader
         return names.count();
     }
 
-    private string? first(Map<string, string> status) => status.get("status");
+    private string? first(Map<string, string> status, string keyStatus) => status.get(keyStatus);
 }

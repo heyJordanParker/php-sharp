@@ -46,17 +46,17 @@ public class CollectionQueries
         return [removed, kept];
     }
 
-    public static [int, int, Map<string, int>, int] counted(Map<string, int> counts)
+    public static [int, int, Map<string, int>, int] counted(Map<string, int> counts, string keyJam, string keyTea)
     {
         let calls = 0;
         let filled = counts;
         const held =
-            filled.getOrPut("tea", () => {
+            filled.getOrPut(keyTea, () => {
                 calls += 1;
                 return 9;
             });
         const added =
-            filled.getOrPut("jam", () => {
+            filled.getOrPut(keyJam, () => {
                 calls += 1;
                 return 4;
             });

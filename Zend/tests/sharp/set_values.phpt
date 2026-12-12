@@ -24,7 +24,7 @@ function rows(): array
         'a Set<Set<int>>' => fn () => Report::groups([[1, 2], [3]], [[3], [2, 1]]),
         'contains on a List<Set<int>>' => fn () => [Report::holdsInAnyOrder(), Report::holds([[1, 2]], [1])],
         'indexOf on a List<Set<int>>' => fn () => [Report::at([[3], [1, 2]], [2, 1]), Report::at([[3]], [1])],
-        'remove on a List<Set<int>>' => fn () => Report::left([[3], [1, 2], [2, 1]], [2, 1]),
+        'remove on a List<Set<int>>' => fn () => Report::left([[3], [1, 2], [2, 1]], [2, 1], 'left'),
         'equal sets hash alike in any order' => fn () => Report::distinct([[1, 2], [2, 1], [3]]),
         'a struct with a Set field' => fn () => [
             Report::labels(new Labels(['a', 'b']), new Labels(['b', 'a'])),
@@ -34,15 +34,15 @@ function rows(): array
         'an event with a Set parameter, emitted and heard' => fn () => Report::emitted(),
         'an event built in plain PHP' => function () {
             $tagged = new Tagged(['vip', 'new'], 8);
-            return [Report::described($tagged), Report::taggedHolds($tagged), $tagged->tags];
+            return [Report::described($tagged, 'vip'), Report::taggedHolds($tagged), $tagged->tags];
         },
         'a case with a Set field, built and matched' => function () {
             $marked = new Badge\Marked(['new', 'vip']);
-            return [Report::marked(), Report::matched($marked), Report::badgeHolds($marked), $marked->tags, Report::sameBadges()];
+            return [Report::marked(), Report::matched($marked, 'vip'), Report::badgeHolds($marked), $marked->tags, Report::sameBadges()];
         },
         'a case with a Map field, built in plain PHP' => function () {
             $counted = new Badge\Counted(['vip' => 3]);
-            return [Report::matched($counted), Report::badgeHolds($counted), $counted->counts];
+            return [Report::matched($counted, 'vip'), Report::badgeHolds($counted), $counted->counts];
         },
         'an event checks the elements plain PHP passes' => fn () => new Tagged([1, 2], 9),
         'a case checks the elements plain PHP passes' => fn () => new Badge\Marked([1, 2]),
@@ -52,7 +52,7 @@ function rows(): array
         },
         'a case with a List<Set<int>>, built in plain PHP' => function () {
             $nested = new Badge\Nested([[1, 2]]);
-            return [Report::badgeHolds($nested), $nested->rows, Report::matched($nested), Report::sameNested()];
+            return [Report::badgeHolds($nested), $nested->rows, Report::matched($nested, 'vip'), Report::sameNested()];
         },
         'a struct whose only collection is a List<Set<int>>' => fn () => [
             Report::gridHolds(new Grid([[1, 2]])),

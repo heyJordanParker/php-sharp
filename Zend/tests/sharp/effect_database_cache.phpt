@@ -16,7 +16,7 @@ var_dump(count($rows), get_debug_type($rows[0]));
 var_dump($database->query('SELECT sku FROM orders WHERE cents > ?', [1000]));
 var_dump(get_debug_type($database->queryFirst('SELECT sku FROM orders WHERE cents < ?', [400])), $database->queryFirst('SELECT sku FROM orders WHERE id = 9'));
 $ledger = new Demo\Ledger($database);
-var_dump($ledger->skus(), $ledger->cheapest());
+var_dump($ledger->skus('sku'), $ledger->cheapest('cents'));
 var_dump($database->scalar('SELECT SUM(cents) FROM orders'), $database->scalar('SELECT sku FROM orders WHERE id = 9'));
 
 try {

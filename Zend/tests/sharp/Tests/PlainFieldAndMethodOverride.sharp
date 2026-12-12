@@ -1,4 +1,4 @@
-namespace Tests;
+namespace App.Casts.Tests;
 
 import App.Casts.Invoice;
 import App.Casts.Order;

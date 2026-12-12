@@ -16,7 +16,7 @@ final class Summary
 require __DIR__ . '/vendor/autoload.php';
 
 $cart = new \Demo\Cart();
-echo $cart->fill([new \Demo\Item('pie', 7)]), "\n";
+echo $cart->fill([new \Demo\Item('pie', 7)], 'items', 'extra', 'items'), "\n";
 echo implode(',', $cart->prices()), ' ', Summary::sum($cart->prices()), "\n";
 echo array_is_list($cart->items) ? 'list' : 'map', ' ', count($cart->items), "\n";
 echo $cart->bump('items'), ' ', $cart->bump('extra'), "\n";

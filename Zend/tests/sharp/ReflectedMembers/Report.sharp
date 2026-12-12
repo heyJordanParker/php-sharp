@@ -9,7 +9,7 @@ public static class Report
     private static Field field(Class<Object> type, string name) => type.fields().first(field => field.name == name);
 
     // A static read and written through its Property, and a static method invoked with no receiver, through an invoker.
-    public static List<Any?> statics()
+    internal static List<Any?> statics()
     {
         const opened = Report.property(typeof(Account), "opened");
         opened.set(null, 4);
@@ -25,7 +25,7 @@ public static class Report
     }
 
     // An object made from its class value, with its constructor's arguments, and the arguments it refuses.
-    public static List<Any?> created()
+    internal static List<Any?> created()
     {
         const account = typeof(Account).createInstance(["ada"]);
         List<Any?> facts = [account.owner, account.balance];
@@ -57,7 +57,7 @@ public static class Report
     }
 
     // The accessors of a computed property, of an observed one, and of a plain stored one, which has none.
-    public static List<Any?> accessors()
+    public static List<(bool|int|string|Method|List<bool>)?> accessors()
     {
         const account = new Account("ada");
         const doubled = Report.property(typeof(Account), "doubled");
@@ -81,7 +81,7 @@ public static class Report
     }
 
     // Each reflection member value is one key whenever reflection read it, as C#'s MethodInfo compares.
-    public static List<Any?> keys()
+    public static List<bool|int|List<string>> keys()
     {
         const deposit = typeof(Account).methods().first(method => method.name == "deposit");
         const again = typeof(Account).methods().first(method => method.name == "deposit");
@@ -105,7 +105,7 @@ public static class Report
 
     // The statics that run accessors, listed with the others, read and written through them, as a direct use reaches
     // them.
-    public static List<Any?> staticAccessors()
+    internal static List<Any?> staticAccessors()
     {
         const count = Report.property(typeof(Counter), "count");
         const label = Report.property(typeof(Counter), "label");
@@ -150,7 +150,7 @@ public static class Report
     }
 
     // The initial values a declaration gives, a constant one and one that runs code on each read.
-    public static List<Any?> defaults()
+    internal static List<Any?> defaults()
     {
         const property = (string name) => Report.property(typeof(Counter), name);
         const draft = property("draft");

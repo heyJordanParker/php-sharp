@@ -14,7 +14,7 @@ var_dump($report->paid($bag));
 var_dump($report->first($bag));
 var_dump($report->counted($tally));
 var_dump($report->entries($tally));
-var_dump($report->left(new Bags\Countdown()));
+var_dump($report->left(new Bags\Countdown(), 'left'));
 var_dump($report->holdsOrders($bag), $report->holdsNumbers($bag));
 
 var_dump($bag instanceof Traversable, $bag instanceof IteratorAggregate);

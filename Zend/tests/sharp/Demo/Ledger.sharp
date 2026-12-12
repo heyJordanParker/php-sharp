@@ -9,16 +9,16 @@ public class Ledger
         private Database database,
     ) {}
 
-    public List<string> skus() => this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get(
-            "sku",
+    public List<string> skus(string keySku) => this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get(
+            keySku,
         ) is string sku
                 ? sku
                 : "");
 
-    public int? cheapest()
+    public int? cheapest(string keyCents)
     {
         const row = this.database.queryFirst("SELECT cents FROM orders ORDER BY cents");
 
-        return row?.get("cents") is int cents ? cents : null;
+        return row?.get(keyCents) is int cents ? cents : null;
     }
 }

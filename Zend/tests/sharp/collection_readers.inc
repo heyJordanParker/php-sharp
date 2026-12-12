@@ -105,14 +105,14 @@ function reader_index_write_after_ksort(): string
     $levels = $box->putLevel();
     ksort($box->mixedKeys);
 
-    return "$levels " . $box->putMixedKeys();
+    return "$levels " . $box->putMixedKeys('5');
 }
 
 function reader_index_write_while_held(): string
 {
     $box = new Carton();
     $r = &$box->tags;
-    $box->tagA();
+    $box->tagA('a');
 
     return get_debug_type($r['a'] ?? null) . ' ' . json_encode($r);
 }
@@ -195,7 +195,7 @@ function reader_union_setter(): string
 
 function reader_union_parameters(): string
 {
-    return Crossings::unioned(['a', 'b']) . ' / ' . Crossings::unioned(7) . ' / ' . Crossings::mapOrInt(['a' => 1]);
+    return Crossings::unioned(['a', 'b']) . ' / ' . Crossings::unioned(7) . ' / ' . Crossings::mapOrInt(['a' => 1], 'a');
 }
 
 function reader_array_iterator(): string
@@ -468,7 +468,7 @@ function reader_table_value_writes_that_fit(): string
     $box->tallies['low']++;
     $box->payload['a'] += 10;
 
-    return implode(' / ', [$box->shelvesText(), $box->tagsText(), $box->nestedText(), $box->talliesText(),
+    return implode(' / ', [$box->shelvesText('k'), $box->tagsText('a'), $box->nestedText('k'), $box->talliesText(),
         $box->payloadText()]);
 }
 

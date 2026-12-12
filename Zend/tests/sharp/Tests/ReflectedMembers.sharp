@@ -1,4 +1,4 @@
-namespace Tests;
+namespace ReflectedMembers.Tests;
 
 import ReflectedMembers.Report;
 import Sharp.IO.Console;

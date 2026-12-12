@@ -20,11 +20,11 @@ function function_values(): array
     $rows = [];
     for ($run = 0; $run < 2; $run++) {
         $rows = [
-            ...$values->calls(),
+            ...$values->calls('missing', 'negate'),
             $values->forOfPasses(),
             $values->forCounterPasses(),
             $values->forCounterChangedByALambda(),
-            ...$values->methodValues(),
+            ...$values->methodValues('coffee'),
             $values->nestedCounterPasses(),
             ...$values->crossings(),
             ...array_map(described(...), $values->described()),

@@ -1,0 +1,9 @@
+namespace Served;
+
+internal enum UploadsAction : string
+{
+    case Upload = "upload";
+    case Tags = "tags";
+    case Fields = "fields";
+    case Size = "size";
+}

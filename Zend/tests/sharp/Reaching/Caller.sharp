@@ -9,7 +9,7 @@ extern Dispatch uses any;
 // plain PHP, which calls it.
 public final class Caller
 {
-    public static Any? byName() => Dispatch.call("Demo\\InternalReach\\Ledger::doubled", 2);
+    internal static Any? byName() => Dispatch.call("Demo\\InternalReach\\Ledger::doubled", 2);
 
-    public static Any? byArray(Ledger ledger) => Dispatch.call([ledger, "total"]);
+    internal static Any? byArray(Ledger ledger) => Dispatch.call([ledger, "total"]);
 }

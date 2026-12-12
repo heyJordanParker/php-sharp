@@ -10,18 +10,18 @@ public class Cart
     } = [];
     private Map<string, int> counts = [:];
 
-    public int fill(List<Item> extra)
+    public int fill(List<Item> extra, string expectedItems, string keyExtra, string keyItems)
     {
         this.items = [new Item("tea", 3)];
         this.items.add(extra[0]);
-        this.counts["items"] = this.items.count();
-        this.counts["extra"] = extra.count();
+        this.counts[keyItems] = this.items.count();
+        this.counts[keyExtra] = extra.count();
         let total = this.items[0].cents;
         for (const item of this.items) {
             total += item.cents;
         }
         for (const [name, size] of this.counts) {
-            if (name == "items") {
+            if (name == expectedItems) {
                 total += size * 10;
             }
         }

@@ -13,11 +13,11 @@ public class Order : Line
 
     public List<string> columns() => [nameof(Order.total), nameof(Order.quantity), nameof(Order.count)];
 
-    public int width()
+    public int width(string keyTotal, string expectedTotal)
     {
         Map<string, int> widths = [nameof(Order.total): 1];
         Set<string> shown = [nameof(Order.total), nameof(Order.count)];
 
-        return shown.contains("total") ? (widths["total"] ?? 0) : 0;
+        return shown.contains(expectedTotal) ? (widths[keyTotal] ?? 0) : 0;
     }
 }

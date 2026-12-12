@@ -6,7 +6,7 @@ import Lib.Field;
 public static class Facts
 {
     // Its base and interfaces, applied, and what kind of class it is.
-    public static List<Any?> shape() =>
+    internal static List<Any?> shape() =>
         [
             typeof(Dictionary).baseType()?.name(),
             typeof(Dictionary).interfaces().map(type => type.name()),
@@ -23,7 +23,7 @@ public static class Facts
         ];
 
     // An enum's backing type and cases.
-    public static List<Any?> cases() =>
+    internal static List<Any?> cases() =>
         [
             typeof(Level).enumBackingType() == typeof(int),
             typeof(Dictionary).enumBackingType(),
@@ -34,7 +34,7 @@ public static class Facts
         ];
 
     // A generic type made from its definition, and the arguments it refuses.
-    public static List<Any?> made()
+    internal static List<Any?> made()
     {
         List<Any?> facts =
             [
@@ -51,7 +51,7 @@ public static class Facts
     }
 
     // The constructor, kept apart from the methods, with its parameters, promoted or not.
-    public static List<Any?> constructed()
+    public static List<(bool|int|Constructor|List<bool|string>)?> constructed()
     {
         const constructor = typeof(Dictionary).constructor() ?? throw new ValueError("none");
         return [
@@ -82,7 +82,7 @@ public static class Facts
         };
 
     // A void and a never method's result type, which a local holds and a Map keys as any class value.
-    public static List<bool> results()
+    public static List<bool> results(string expectedFail, string expectedTouch, string expectedVoid, string expectedNever)
     {
         const methods = typeof(Dictionary).methods();
         Class<void> nothing = typeof(void);
@@ -90,13 +90,13 @@ public static class Facts
         return [
             methods.first(method => method.name == "touch").type == typeof(void),
             methods.first(method => method.name == "fail").type == typeof(never),
-            results.get(methods.first(method => method.name == "touch").type) == "void",
-            results.get(methods.first(method => method.name == "fail").type) == "never",
+            results.get(methods.first(method => method.name == expectedTouch).type) == expectedVoid,
+            results.get(methods.first(method => method.name == expectedFail).type) == expectedNever,
         ];
     }
 
     // A class value keys a Map by its whole type.
-    public static List<Any?> keys()
+    public static List<int> keys()
     {
         Map<Class<Any?>, int> counts = [:];
         counts[typeof(ValueList<int>)] = 1;
@@ -106,7 +106,7 @@ public static class Facts
     }
 
     // A static method invoked through the class value it was read from, and an instance method given no receiver.
-    public static List<Any?> statics()
+    internal static List<Any?> statics()
     {
         const which = typeof(Dictionary).methods().first(method => method.name == "which");
         List<Any?> facts =

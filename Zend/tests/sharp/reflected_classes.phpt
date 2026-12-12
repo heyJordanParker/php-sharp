@@ -12,7 +12,7 @@ var_dump(ReflectedClasses\Facts::constructed());
 foreach (ReflectedClasses\Facts::writers() as $line) {
     echo $line, "\n";
 }
-var_dump(ReflectedClasses\Facts::results());
+var_dump(ReflectedClasses\Facts::results('fail', 'touch', 'void', 'never'));
 var_dump(ReflectedClasses\Facts::keys());
 var_dump(ReflectedClasses\Facts::statics());
 ?>

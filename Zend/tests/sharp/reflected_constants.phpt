@@ -7,7 +7,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Limits::class));
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Sized::class));
-var_dump(ReflectedConstants\Reads::values());
+var_dump(ReflectedConstants\Reads::values('large'));
 var_dump(ReflectedConstants\Reads::refused());
 ?>
 --EXPECT--

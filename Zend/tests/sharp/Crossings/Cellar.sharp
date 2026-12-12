@@ -5,12 +5,12 @@ import Illuminate.Support.Collection;
 // A PHP# subclass that writes plain PHP's arrays into the collection properties its PHP# base declares.
 public class Cellar : Stockroom
 {
-    public string restocked(Collection<string, int> prices, Collection<int, string> names)
+    public string restocked(Collection<string, int> prices, Collection<int, string> names, string key5)
     {
         this.stock = prices.all();
         this.names = names.all();
 
-        return `${this.stock.count()} ${this.stock.has("5")} ${this.names.count()} ${this.names.getOrNull(0)
+        return `${this.stock.count()} ${this.stock.has(key5)} ${this.names.count()} ${this.names.getOrNull(0)
      ?? "none"}`;
     }
 }

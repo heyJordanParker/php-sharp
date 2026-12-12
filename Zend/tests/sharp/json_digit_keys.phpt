@@ -8,7 +8,7 @@ use Demo\JsonKeys;
 
 $json = '{"4156": "Launch Lab", "name": "Studio"}';
 var_dump(JsonKeys::named($json));
-var_dump(JsonKeys::label($json));
+var_dump(JsonKeys::label($json, '4156'));
 var_dump(JsonKeys::options('{"labels": ' . $json . '}'));
 var_dump(JsonKeys::decoded(['labels' => [4156 => 'Launch Lab']]));
 ?>

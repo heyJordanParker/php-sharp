@@ -21,7 +21,7 @@ $roster = new Lib\Roster();
 echo $editor->bump($roster), ' ', $show($roster->scores), "\n";
 
 $roster = new Lib\Roster();
-$editor->remove($roster);
+$editor->remove($roster, 'ada');
 echo $show($roster->names), "\n";
 
 $roster = new Lib\Roster();

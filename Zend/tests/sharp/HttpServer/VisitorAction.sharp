@@ -1,0 +1,9 @@
+namespace Served;
+
+internal enum VisitorAction : string
+{
+    case Cookies = "cookies";
+    case Cookie = "cookie";
+    case Store = "store";
+    case Read = "read";
+}

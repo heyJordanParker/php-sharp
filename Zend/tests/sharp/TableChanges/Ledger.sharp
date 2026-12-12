@@ -15,31 +15,31 @@ public class Ledger
         return [tags.count(), copy.count()];
     }
 
-    public static List<int> copiedMap()
+    public static List<int> copiedMap(string keyZ, string keyX)
     {
         Map<string, int> counts = ["x": 1, "y": 2];
         let removed = counts;
-        removed.remove("x");
+        removed.remove(keyX);
         let written = counts;
-        written["z"] = 3;
+        written[keyZ] = 3;
         return [counts.count(), removed.count(), written.count()];
     }
 
     // A change through an element of a List changes the table at that index, and a copy of the List keeps its own.
-    public static List<int> elements()
+    public static List<int> elements(string keyA, string keyB)
     {
         List<Set<int>> sets = [[1]];
         List<Map<string, int>> maps = [["a": 1]];
         let copied = sets;
         let mapped = maps;
         sets[0].add(2);
-        maps[0]["b"] = 2;
-        maps[0]["a"] ??= 9;
-        return [sets[0].count(), copied[0].count(), maps[0].count(), mapped[0].count(), maps[0]["a"] ?? 0];
+        maps[0][keyB] = 2;
+        maps[0][keyA] ??= 9;
+        return [sets[0].count(), copied[0].count(), maps[0].count(), mapped[0].count(), maps[0][keyA] ?? 0];
     }
 
     // A filter keeps the keys and the type of what it filters.
-    public static List<Any> kept(Map<string, int> counts, Set<int> tags)
+    public static List<bool|List<string>> kept(Map<string, int> counts, Set<int> tags)
     {
         Any keptCounts = counts.filter(count => count > 1);
         Any keptTags = tags.filter(tag => tag > 1);

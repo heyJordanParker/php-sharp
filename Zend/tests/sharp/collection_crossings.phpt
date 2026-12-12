@@ -143,17 +143,17 @@ for ($round = 0; $round < 100; $round++) {
     $prices = new Map(['tea', 3]);
     echo 'a plain PHP write leaves the Map: ', Crossings::written($prices), ' / ', show($prices), "\n";
     $plain = new Collection(['tea' => 3, '5' => 1]);
-    echo 'a plain PHP result into a Map local: ', show(Crossings::local($plain)), "\n";
+    echo 'a plain PHP result into a Map local: ', show(Crossings::local($plain, 'jam')), "\n";
     echo 'a plain PHP result into a Map return: ', show(Crossings::returned($plain)), "\n";
-    echo 'Map methods on a plain PHP result: ', implode(' / ', Crossings::plainMapCalls($plain)), "\n";
-    echo 'a plain PHP result in a local without a type: ', Crossings::untypedLocal($plain), "\n";
+    echo 'Map methods on a plain PHP result: ', implode(' / ', Crossings::plainMapCalls($plain, '5', 'tea')), "\n";
+    echo 'a plain PHP result in a local without a type: ', Crossings::untypedLocal($plain, '5'), "\n";
     echo 'a loop over a plain PHP result keyed by string: ', implode(' ', Crossings::plainLoops($plain)), "\n";
     echo 'a PHP array into a Map<string, int> parameter: ', show(Crossings::received(['5' => 1, 'x' => 2])), "\n";
     echo 'a Map or a Set into a Countable, an iterable, a JsonSerializable and a documented iterable parameter: ', implode(' / ', Crossings::interfaces(new Map(['tea', 3, '5', 1]), new Set(['a', 'b']))), "\n";
     echo 'a Map and a Set into an object parameter: ', Crossings::dispatched(new Map(['tea', 3]), new Set(['a', 'b'])), "\n";
     echo 'a plain PHP closure behind a PHP# function type: ', Crossings::applied(fn ($values) => get_debug_type($values), new Map(['a', 1])), "\n";
     echo 'a PHP# lambda behind a PHP# function type takes the same Map: ', Crossings::appliedOwn(new Map(['a', 1])), "\n";
-    echo 'a PHP array into a Map<string|Level, int> parameter: ', json_encode(Crossings::named(['5' => 1])), "\n";
+    echo 'a PHP array into a Map<string|Level, int> parameter: ', json_encode(Crossings::named(['5' => 1], '5')), "\n";
     // A lazy plain PHP source is checked element by element as a loop reads it, so a bad element throws at the
     // read and not before, and the source is never read ahead.
     Names::$given = 0;
@@ -266,7 +266,7 @@ for ($round = 0; $round < 100; $round++) {
     Crossings::filledStatic(new Map(['cache', 'config:cache']));
     echo 'a Map written to a static array property: ', received(ServiceProvider::$optimizeCommands, property_type(ServiceProvider::class, 'optimizeCommands')), "\n";
     $event = new MigrationsStarted('up');
-    Crossings::filledElement($event, new Map(['tea', 3, 'pie', 7]));
+    Crossings::filledElement($event, new Map(['tea', 3, 'pie', 7]), 'first');
     echo 'a Map written to an element of an array property: ', received($event->options['first']), "\n";
     Crossings::filledNested($event, $config, new Map(['tea', 3]), new Set(['a']));
     echo 'a Map in a Map: ', received($event->options), ' / a Map and a Set in a List: ', received($config->default), "\n";
@@ -287,12 +287,12 @@ for ($round = 0; $round < 100; $round++) {
     $job->fill(new Map(['tea', 3, 'pie', 7]));
     echo 'a Map written to an inherited array property: ', received($job->options), "\n";
     $job = new Demo\SendOptin();
-    $job->fillElement(new Map(['tea', 3, 'pie', 7]));
+    $job->fillElement(new Map(['tea', 3, 'pie', 7]), 'first');
     echo 'a Map written to an element of an inherited array property: ', received($job->options['first']), "\n";
     echo 'a Map in an initializer of a subclass: ', received(Crossings::jobInitialized(new Map(['tea', 3]))->options), "\n";
     echo 'a Map in a with of a subclass: ', received(Crossings::jobCopied(new Demo\SendOptin(), new Map(['tea', 3]))->options), "\n";
     echo 'a Map in a new Self initializer: ', received(Demo\SendOptin::made(new Map(['tea', 3]))->options), "\n";
-    echo "plain PHP's arrays written to a PHP# base's collection properties: ", (new Demo\Cellar())->restocked(new Collection(['tea' => 3, '5' => 1]), new Collection([4 => 'jam', 8 => 'tea'])), "\n";
+    echo "plain PHP's arrays written to a PHP# base's collection properties: ", (new Demo\Cellar())->restocked(new Collection(['tea' => 3, '5' => 1]), new Collection([4 => 'jam', 8 => 'tea']), '5'), "\n";
 
     // A parameter's type, an attribute's argument and a constant.
     echo 'a Map parameter: ', (new ReflectionMethod(Holdings::class, 'accepted'))->getParameters()[0]->getType(), ' ', $holdings->accepted(['a' => 'b']), "\n";
@@ -361,7 +361,7 @@ for ($round = 0; $round < 100; $round++) {
 
     // A Map or a Set constant read where PHP evaluates a constant expression.
     $copies = new Demo\Copies();
-    echo 'a constant copied into a constant, a literal and a static: ', Demo\Copies::reads(), "\n";
+    echo 'a constant copied into a constant, a literal and a static: ', Demo\Copies::reads('inner'), "\n";
     echo 'a constant as a property default: ', $copies->limitsClass(), ' / ', received($copies->limits), "\n";
     echo 'a constant as a parameter default: ', $copies->sized(), "\n";
     $copiesLabel = (new ReflectionMethod(Demo\Copies::class, 'sized'))->getParameters()[0]->getAttributes(Give::class)[0];

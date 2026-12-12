@@ -17,9 +17,9 @@ public class Editor
 
     public int bump(Roster roster) => roster.scores[1]++;
 
-    public void remove(Roster roster)
+    public void remove(Roster roster, string expectedAda)
     {
-        roster.names.remove("ada");
+        roster.names.remove(expectedAda);
     }
 
     public void replace(Roster roster)

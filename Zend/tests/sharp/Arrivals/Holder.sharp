@@ -9,5 +9,5 @@ public final class Holder
         this.held = held;
     }
 
-    public string? status() => this.held.get("status");
+    public string? status(string keyStatus) => this.held.get(keyStatus);
 }

@@ -5,48 +5,48 @@ namespace ReflectedTypes;
 public static class Report
 {
     // The type as its parts spell it, each kind through its own members.
-    public static string spell(Class<Any?> type)
+    public static string spell<TValue>(Class<TValue?> type, string expectedCallable)
     {
         const whole = type.nonNullable();
         const text = match (whole.kind()) {
                 TypeKind.Named => whole.typeArguments().isEmpty()
                     ? whole.name()
                     : `${whole.genericDefinition()?.name() ?? "?"}<${whole.typeArguments().map(
-                        argument => Report.spell(argument),
+                        argument => Report.spell(argument, "callable"),
                     ).join(", ")}>`,
-                TypeKind.Union => whole.unionMembers().map(member => Report.spell(member)).join("|"),
-                TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member)).join(" & "),
+                TypeKind.Union => whole.unionMembers().map(member => Report.spell(member, "callable")).join("|"),
+                TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member, "callable")).join(" & "),
                 TypeKind.Tuple => `[${whole.tupleElements().map(element => Report.element(element)).join(", ")}]`,
-                TypeKind.Function => whole.name() == "callable"
+                TypeKind.Function => whole.name() == expectedCallable
                     ? "callable"
-                    : `Function<${Report.spell(whole.returnType())}(${whole.parameterTypes().map(
-                        parameter => Report.spell(parameter),
+                    : `Function<${Report.spell(whole.returnType(), "callable")}(${whole.parameterTypes().map(
+                        parameter => Report.spell(parameter, "callable"),
                     ).join(", ")})>`,
-                TypeKind.TypeParameter => `${whole.name()} : ${Report.spell(whole.bound())}`,
+                TypeKind.TypeParameter => `${whole.name()} : ${Report.spell(whole.bound(), "callable")}`,
             };
         return type.isNullable() ? `(${text})?` : text;
     }
 
     private static string element(TupleElement element) =>
-        element.name is string name ? `${Report.spell(element.type)} ${name}` : Report.spell(element.type);
+        element.name is string name ? `${Report.spell(element.type, "callable")} ${name}` : Report.spell(element.type, "callable");
 
     // Each property of the class, then each method's result and parameters, spelled.
-    public static List<string> members(Class<Object> type)
+    public static List<string> members<TValue>(Class<TValue> type)
     {
         List<string> lines = [];
         for (const property of type.properties()) {
-            lines.add(`${property.name}: ${Report.spell(property.type)}`);
+            lines.add(`${property.name}: ${Report.spell(property.type, "callable")}`);
         }
         for (const method of type.methods()) {
             const parameters =
-                method.parameters().map(parameter => `${parameter.name}: ${Report.spell(parameter.type)}`);
-            lines.add(`${method.name}(${parameters.join(", ")}): ${Report.spell(method.type)}`);
+                method.parameters().map(parameter => `${parameter.name}: ${Report.spell(parameter.type, "callable")}`);
+            lines.add(`${method.name}(${parameters.join(", ")}): ${Report.spell(method.type, "callable")}`);
         }
         return lines;
     }
 
     // Each fact a Story line asks of a member's type, read through `properties()`, and of `typeof(Crate)`.
-    public static List<Any?> facts()
+    public static List<(bool|string|List<string?>)?> facts()
     {
         const holder = typeof(Holder).properties();
         const toneClass = holder.first(property => property.name == "toneClass").type;

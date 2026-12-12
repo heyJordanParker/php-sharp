@@ -10,7 +10,7 @@ public static class Probe
 
     public static bool hasConstantDefault(string name) => Probe.last(name).hasConstantDefault;
 
-    public static Object table(string name)
+    internal static Object table(string name)
     {
         if (Probe.last(name).defaultValue() is Object table) {
             return table;
@@ -35,6 +35,6 @@ public static class Probe
         return "another value";
     }
 
-    public static Any? invoke(string name, List<Any?> arguments) =>
+    internal static Any? invoke(string name, List<Any?> arguments) =>
         Probe.method(name).createInvoker<Function<Any?(List<Any?>) uses Clock>>()(arguments);
 }

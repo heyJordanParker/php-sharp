@@ -22,14 +22,14 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\Grid::kept([[1, 2], [3]]));
     attempt(fn () => Demo\Grid::deep([[[1]], [[2]]]));
     attempt(fn () => Demo\Grid::sets([[1 => 1], [2 => 2]]));
-    attempt(fn () => Demo\Grid::maps([['a' => 1], ['b' => 2]]));
+    attempt(fn () => Demo\Grid::maps([['a' => 1], ['b' => 2]], 'd', 'b', 'c', 'a'));
     // Through a property, and through a property's set hook, which runs once for each change.
     $grid = new Demo\Grid();
     attempt(fn () => $grid->held());
-    attempt(fn () => [$grid->hooked(), $grid->writes]);
+    attempt(fn () => [$grid->hooked('a', 'b'), $grid->writes]);
     // A write into a Map a property holds goes through the property, and its set hook, as a change does.
     $grid = new Demo\Grid();
-    attempt(fn () => [$grid->totalled(), $grid->writes]);
+    attempt(fn () => [$grid->totalled('d', 'a', 'c'), $grid->writes]);
     // A clear writes the element back through the property's set hook.
     $grid = new Demo\Grid();
     attempt(fn () => [$grid->emptied(), $grid->writes]);
@@ -39,7 +39,7 @@ for ($round = 0; $round < 100; $round++) {
     $grid = new Demo\Grid();
     attempt(fn () => $grid->spareSkipped());
     attempt(fn () => [$grid->linesSkipped(), $grid->writes]);
-    attempt(fn () => Demo\Grid::otherSkips([null], [null], [null]));
+    attempt(fn () => Demo\Grid::otherSkips([null], [null], [null], 'a'));
     // The index before ?. is a bare read, so a missing index throws, whatever the method, and on a
     // property and a property's set hook, which never runs.
     attempt(fn () => Demo\Grid::pastAdd([[1]]));
@@ -80,7 +80,7 @@ for ($round = 0; $round < 100; $round++) {
     // A missing index throws as a bare read does, and leaves no gap in the list.
     attempt(fn () => Demo\Grid::missing([[1]], 5));
     attempt(fn () => Demo\Grid::cleared([[1]], 1));
-    attempt(fn () => Demo\Grid::missingWrite([['a' => 1]], 2));
+    attempt(fn () => Demo\Grid::missingWrite([['a' => 1]], 2, 'c'));
     attempt(fn () => (new Demo\Grid())->rowsMissing(9));
     $grid = new Demo\Grid();
     attempt(fn () => [$grid->tableMissing(9), $grid->writes]);

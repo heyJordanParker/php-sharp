@@ -16,8 +16,8 @@ use TableChanges\Shelf;
 for ($round = 0; $round < 3; $round++) {
     ob_start();
     echo json_encode(Ledger::emptiness([], [])), ' ', json_encode(Ledger::emptiness(['a' => 1], [1])), "\n";
-    echo json_encode(Ledger::copiedSet()), ' ', json_encode(Ledger::copiedMap()), "\n";
-    echo json_encode(Ledger::elements()), "\n";
+    echo json_encode(Ledger::copiedSet()), ' ', json_encode(Ledger::copiedMap('z', 'x')), "\n";
+    echo json_encode(Ledger::elements('a', 'b')), "\n";
 
     $journal = new Journal();
     $journal->put('tea', 1);
@@ -80,7 +80,7 @@ for ($round = 0; $round < 3; $round++) {
 
     $memo = new Memo();
     echo $memo->at(10), ' ', Memo::cached(10), ' ', json_encode($memo->stepped()), ' ', json_encode($memo->tagged()), "\n";
-    echo json_encode(Memo::counted(new TableChanges\Basket())), ' ', json_encode(Memo::raised(new TableChanges\Basket())), "\n";
+    echo json_encode(Memo::counted(new TableChanges\Basket(), 'a')), ' ', json_encode(Memo::raised(new TableChanges\Basket())), "\n";
 
     // The statics keep their values from round to round.
     Registry::count('tea', $round);

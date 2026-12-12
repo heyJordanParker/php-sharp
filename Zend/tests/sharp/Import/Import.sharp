@@ -15,7 +15,7 @@ public class Import
     {
         const lines = files.readLines(path) ?? throw new RuntimeException(`${path} does not exist`);
         for (const text of lines) {
-            if (text != "") {
+            if (text.isNotEmpty()) {
                 yield text.split(",");
             }
         }
@@ -53,13 +53,13 @@ public class Import
         yield value;
     }
 
-    public static Any repeatRow(Row row) => Import.repeat<Row>(row);
+    public static Iterable<Row> repeatRow(Row row) => Import.repeat<Row>(row);
 
-    public static bool holdsRows(Any value) => value is Iterable<Row>;
+    public static bool holdsRows<TValue>(TValue value) => value is Iterable<Row>;
 
-    public static bool holdsTexts(Any value) => value is Iterable<string>;
+    public static bool holdsTexts<TValue>(TValue value) => value is Iterable<string>;
 
-    public static bool holdsInts(Any value) => value is Iterable<int>;
+    public static bool holdsInts<TValue>(TValue value) => value is Iterable<int>;
 
     public Iterable<Row> printed()
     {
