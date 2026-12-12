@@ -2620,7 +2620,21 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 /// Returns the error of loading the project or of reading the library's codex.
 fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
     let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
-    let (database, included) = with_packages(database.into_static());
+
+    server_over(database.into_static(), configuration, orchestrator)
+}
+
+/// The [`project_server`] over `database`, the project's files as the loader read them.
+///
+/// # Errors
+///
+/// Returns the error of reading the library's codex.
+fn server_over(
+    database: Database<'static>,
+    configuration: &Configuration,
+    orchestrator: &Orchestrator<'_>,
+) -> Result<Server, Error> {
+    let (database, included) = with_packages(database);
     let codex = library_codex(&configuration.source.workspace, &database).map_err(OrchestratorError::General)?;
 
     Ok(Server::new(database, decode_prelude, server_settings(orchestrator))
@@ -2631,7 +2645,8 @@ fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>
 /// The [`project_server`] with the analysis the last compile of the project left restored while every input of that
 /// compile but the source files is current, so its first pass rechecks only what changed since: with the part of the
 /// extension hosts whose key is `hosts`, as [`hosted`] restores it, or without it. The compile keeps that analysis under
-/// the key of `configuration` without its extension hosts, and never writes it here.
+/// the key of `configuration` without its extension hosts, and never writes it here. Each file whose status the
+/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed.
 ///
 /// # Errors
 ///
@@ -2641,21 +2656,30 @@ pub(crate) fn restored_server(
     orchestrator: &Orchestrator<'_>,
     hosts: Option<&[u8]>,
 ) -> Result<Server, Error> {
-    let mut server = project_server(configuration, orchestrator)?;
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
+    let mut filesystems = Filesystems::new();
+    let recorded = RecordFile::read(compiled_folder.join(INPUTS), &mut filesystems);
+    let mut listing = orchestrator.list_database(workspace, &recorded.listed_folders())?;
+    let sources = source_files(&root, &listing, &mut filesystems, orchestrator.autoloader().as_deref());
+    let verdicts = Verdicts::new(filesystems);
+    // As the compile's own load takes the hash of each source file whose status the record holds, and reads the file
+    // only when something needs its bytes.
+    if let Some(record) = &recorded.record {
+        listing.reuse_source_hashes(|listed| {
+            let name = source_name(&root, &listed.path);
+
+            record.source_hash(&root, &name, sources.get(&name)?, &verdicts)
+        });
+    }
+    let mut server =
+        server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
     let stamps = unit::Stamps::new(&root);
     stamps.load(server.database().files());
     let folders = CanonicalFolders::default();
-    if let Some(record) = Record::read(&compiled_folder.join(INPUTS))
-        && every_input_but_the_sources_is_current(
-            &record,
-            configuration,
-            &root,
-            &Verdicts::new(Filesystems::new()),
-            &stamps,
-        )
+    if let Some(record) = recorded.record
+        && every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps)
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&compiled_folder);
