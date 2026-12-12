@@ -2,5 +2,5 @@ namespace App;
 
 public class Tab
 {
-    public Any? total { get; set; } = 1;
+    public int|string total { get; set; } = 1;
 }
