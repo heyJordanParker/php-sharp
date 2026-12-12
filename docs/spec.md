@@ -6040,7 +6040,7 @@ public class Layout
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess` and `Environment`.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage` and `MailAddress`.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
-- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification` and `Cache`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page` and `Cache`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
 - `Sharp.Security` holds `Hash`, `Hmac`, `Secret` and `Hashed`.
 - `Sharp.Interop` holds every API that names PHP, which a program imports only to work with plain PHP: `PhpGlobals` and `Superglobal`, the members of a plain PHP date and `toPhpDateTime()` in `PhpDates` and `PhpDateTimes`, and `PhpLiteral`.
@@ -8714,6 +8714,8 @@ public class Stock
         => this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database and Events
 }
 ```
+
+**`Database.page(sql, parameters, index, size)` gives one page of a query's rows.** It returns a `Sharp.Data.Page<Map<string, Any?>>` that holds the page's `items`, its `index`, its `size`, the query's `total` row count, and `totalPages()`, `hasPreviousPage()` and `hasNextPage()`. `index` counts from 1, and an `index` or a `size` below 1 throws `ValueError` that names the argument and its value. The query orders its rows and has no `LIMIT` of its own: `page` appends `LIMIT size OFFSET (index - 1) * size` to it, with the two integers written into the SQL since MySQL refuses them bound, and counts the rows with `SELECT count(*) FROM (<the query>) AS page`. The query's own parameters stay bound for both statements. A count that is no `int` throws `UnexpectedValueException`. A list page's links to its other pages come from the route's own struct through `RoutePath` (section 27), as `Paths.orders.path(new OrdersRoute(page.index + 1))` does.
 
 **`Dns.addresses(host)` gives every IPv4 and IPv6 address of a host,** each once, as an `IpAddress`, in the order the system resolver gives them. The system resolver reads the hosts file before it asks a DNS server, so `localhost` resolves with no network. A name that is no host name throws `ValueError` before any lookup, and a host the resolver can't find throws `RuntimeException`:
 
