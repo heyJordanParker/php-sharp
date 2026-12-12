@@ -418,6 +418,13 @@ function processorCount(): int {}
 function writeResponse(string $text): void {}
 
 /**
+ * Counts one request against `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
+ * request, in the process of the server whose worker threads all call it: 0 when the request is counted, else the
+ * milliseconds until the window ends. php-http defines it, and the standard library's `SystemRateLimits.take` calls it.
+ */
+function rateLimit(string $key, int $permits, int $windowMilliseconds): int {}
+
+/**
  * The entries of the folder `$directory`, in the name order `scandir` gives, without `.` and `..`, each name mapped to
  * whether it is a folder that is not a link, or null when the folder can't be opened. It reads each entry's kind from
  * the folder's listing, so it stats no entry. The standard library's `Files.walk` lists each folder by it.

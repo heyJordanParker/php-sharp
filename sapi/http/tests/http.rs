@@ -1487,6 +1487,26 @@ fn a_group_s_filter_runs_before_its_routes_and_can_stop_them() {
 }
 
 #[test]
+fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
+    let server = routed();
+
+    let replies: Vec<Reply> = std::thread::scope(|scope| {
+        let requests: Vec<_> = (0..8).map(|_| scope.spawn(|| server.get("/limited/ping", &[]))).collect();
+        requests.into_iter().map(|request| request.join().expect("the request's thread")).collect()
+    });
+
+    let allowed = replies.iter().filter(|reply| reply.status == 200).count();
+    let refused: Vec<&Reply> = replies.iter().filter(|reply| reply.status == 429).collect();
+    assert_eq!((allowed, refused.len()), (5, 3), "{replies:?}");
+    for reply in refused {
+        assert_eq!(reply.header("content-type"), Some("application/problem+json"));
+        assert!(reply.body.contains(r#""status":429"#), "{}", reply.body);
+        let wait: u32 = reply.header("retry-after").expect("a Retry-After header").parse().expect("whole seconds");
+        assert!((1..=60).contains(&wait), "{wait}");
+    }
+}
+
+#[test]
 fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
     let server = routed();
     let origin = "https://app.example";
