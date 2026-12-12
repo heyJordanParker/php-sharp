@@ -323,7 +323,7 @@ for ($round = 0; $round < 100; $round++) {
     }
     echo 'a PHP# generator yields: ', implode(' / ', $yielded), "\n";
     echo 'an Any result: ', received(\Demo\Reach::stat(\Demo\Holdings::class, 'anyResult')), "\n";
-    echo 'an Any? property: ', received($holdings->loose, property_type(Holdings::class, 'loose')), "\n";
+    echo 'an Any? property: ', received(\Demo\Reach::read($holdings, 'loose'), property_type(Holdings::class, 'loose')), "\n";
     echo 'an Iterable<Map> property: ', received($holdings->shelved, property_type(Holdings::class, 'shelved')), ' of ', get_debug_type($holdings->shelved[0]), "\n";
     $held = Demo\Held::ofMap();
     echo 'a type parameter property and result: ', received($held->value), ' / ', received($held->get()), "\n";
