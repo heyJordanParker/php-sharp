@@ -1041,6 +1041,37 @@ fn a_caller_inlines_the_library_form_and_a_library_body_edit_changes_its_key() {
     assert_ne!(compiled_key(title), compiled_key(accepted(&after, "app/Title.sharp")));
 }
 
+const MAP_MEMBERS_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/MapMembers.sharp";
+const MAP_MEMBERS: &str = "namespace Sharp;\n\nimport Sharp.Internal;\n\nextern Internal.containsKey uses none;\n\npublic static class MapMembers\n{\n    extension<TKey, TValue>(Map<TKey, TValue> map)\n    {\n        public bool has(TKey key) => Internal.containsKey(map, key);\n    }\n}\n";
+const PROBE_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Probe.sharp";
+const PROBE: &str = "namespace Sharp;\n\npublic class Probe\n{\n    public bool found(Map<string, string> map, string key) => map.has(key);\n}\n";
+
+/// A standard library file's call of a member whose body is one call of an engine function runs as that call, as a
+/// project's does, with no call of the member's own method between.
+#[test]
+fn a_library_file_calls_the_engine_function_a_member_whose_body_is_that_call_runs() {
+    let database = project(&[(MAP_MEMBERS_PATH, MAP_MEMBERS), (PROBE_PATH, PROBE)]);
+
+    let compiled = compile(&mut analyzed(&database), empty_stamp);
+
+    let probe = accepted(&compiled, PROBE_PATH);
+    assert!(probe.windows(b"containsKey".len()).any(|window| window == b"containsKey"), "the engine call is inlined");
+    assert!(!probe.windows(b"MapMembers".len()).any(|window| window == b"MapMembers"), "no call of the member remains");
+}
+
+/// A library file that inlined a member's form is compiled again when the form's body changes.
+#[test]
+fn a_leaf_form_edit_changes_the_key_of_the_library_file_that_inlined_it() {
+    let edited = MAP_MEMBERS.replace("containsKey", "removeKey");
+    let before = project(&[(MAP_MEMBERS_PATH, MAP_MEMBERS), (PROBE_PATH, PROBE)]);
+    let after = project(&[(MAP_MEMBERS_PATH, edited.as_str()), (PROBE_PATH, PROBE)]);
+
+    let before = compile(&mut analyzed(&before), empty_stamp);
+    let after = compile(&mut analyzed(&after), empty_stamp);
+
+    assert_ne!(compiled_key(accepted(&before, PROBE_PATH)), compiled_key(accepted(&after, PROBE_PATH)));
+}
+
 /// Decision 13: the standard library's forms come from the library files `compile` lowers and accepts, so neither a
 /// library file it refuses for an error nor one the database holds as a package's, which it doesn't lower, gives
 /// one.

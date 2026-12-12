@@ -1240,17 +1240,28 @@ impl IncrementalAnalysisService {
         let reads = self.reads(effects);
         let mut lowerings: Vec<Lowering> = Vec::new();
 
-        // A library file inlines no form, so whether it keeps its compiled file needs none, and the files that keep
-        // theirs give the forms the others' lowering and keys read.
-        let no_forms = InlineForms::default();
-        let no_fingerprints = Fingerprints::of(&[], None);
+        // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
+        // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
+        // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
+        let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
+        let engine_fingerprints = Fingerprints::of(&engine_calls, None);
+        let engine_forms: InlineForms = engine_calls.into_iter().collect();
         for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            self.keep(target, &library, &reads, &no_fingerprints, effects)?;
+            self.keep(target, &library, &reads, &engine_fingerprints, effects)?;
         }
-        self.lower_into(&mut first, &library, None, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+        self.lower_into(&mut first, &library, None, &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let Some(hosts) = hosts.as_mut() {
             let lowered = Some(&first);
-            self.lower_into(hosts, &library, lowered, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+            self.lower_into(
+                hosts,
+                &library,
+                lowered,
+                &engine_forms,
+                &reach,
+                effects,
+                session.as_ref(),
+                &mut lowerings,
+            )?;
         }
         let forms = first.library_forms(&library, &lowerings);
         let codex = self.library.as_deref();
@@ -2616,6 +2627,23 @@ impl IncrementalAnalysisService {
             Some(library) => forms.with_library(Arc::clone(library) as Arc<dyn LibraryForms>),
             None => forms,
         }
+    }
+
+    /// The inline forms of `library`'s files, lowered with no form to inline, whose body is one call of an engine
+    /// function on the member's own receiver and parameters, as [`InlineForm::is_engine_call`] says: the forms a
+    /// library file inlines. A file `errors` refuses gives none.
+    fn engine_call_forms(
+        &self,
+        library: &[&Arc<File>],
+        errors: &HashMap<FileId, IssueCollection>,
+        effects: &Effects,
+        session: Option<&ExternalAnalysisSession>,
+    ) -> Result<Vec<(Vec<u8>, InlineForm)>, OrchestratorError> {
+        let forms = self.checked_all(library, &InlineForms::default(), errors, effects, session, |checked, _, _| {
+            inline_forms(checked)
+        })?;
+
+        Ok(forms.into_iter().filter_map(Result::ok).flatten().filter(|(_, form)| form.is_engine_call()).collect())
     }
 
     /// The inline forms of the standard library files [`Self::compile`] lowers and doesn't refuse, by `refusing`.

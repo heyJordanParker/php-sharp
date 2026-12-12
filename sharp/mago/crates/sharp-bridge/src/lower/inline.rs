@@ -2,9 +2,11 @@
 //! the call's receiver and arguments in the expression's slots, the way a compiler inlines a one-line method. An
 //! `extern` method's body is the call of its native function, so its call runs as that call.
 //!
-//! The orchestrator takes forms only from the standard library's files, those `File::is_standard_library` marks, and
-//! lowers each of them with an empty [`InlineForms`], so in v1 one library form inlines no other, but the native call
-//! of an `extern` method of its own class.
+//! The orchestrator takes forms only from the standard library's files, those `File::is_standard_library` marks. It
+//! lowers each of them with the forms [`InlineForm::is_engine_call`] finds, the ones whose body is one call of an engine
+//! function on the member's own receiver and parameters, in their order, and no other, so a library file's call of
+//! `m.has(k)` runs as `\Sharp\Internal\containsKey($m, $k)` as a project's does, and one library form inlines no other
+//! form but the native call of an `extern` method of its own class.
 
 use mago_hash::HashMap;
 use mago_word::word;
@@ -53,8 +55,10 @@ use super::types::DeclarationKind;
 use super::types::KeyOrder;
 use super::types::receiver_classes;
 use crate::lower::checked::CheckedProgram;
+use crate::sharp_kind::SHARP_AST_ARG_LIST;
 use crate::sharp_kind::SHARP_AST_ARRAY;
 use crate::sharp_kind::SHARP_AST_ARRAY_ELEM;
+use crate::sharp_kind::SHARP_AST_CALL;
 use crate::sharp_kind::SHARP_AST_CALLABLE_CONVERT;
 use crate::sharp_kind::SHARP_AST_VAR;
 use crate::sharp_node;
@@ -226,6 +230,35 @@ impl InlineForm {
     #[must_use]
     pub const fn in_order(&self) -> usize {
         self.in_order
+    }
+
+    /// Whether the form's body is one call of an engine function of `Sharp\Internal`, with the form's slots as its
+    /// arguments, in their order, and nothing else: no type arguments, key order or fixed argument. Such a form calls no
+    /// other form, so a standard library file inlines it without lowering another library file first.
+    #[must_use]
+    pub fn is_engine_call(&self) -> bool {
+        if self.result_type.is_some() || self.key_order.is_some() || !self.fixed.is_empty() {
+            return false;
+        }
+        let children = |node: &sharp_node| {
+            let first = node.first_child as usize;
+
+            &self.children[first..first + node.child_count as usize]
+        };
+        let root = &self.nodes[self.root as usize];
+        if root.kind != SHARP_AST_CALL || root.child_count != 2 {
+            return false;
+        }
+        let [name, arguments] = children(root) else {
+            return false;
+        };
+        let name = &self.nodes[*name as usize];
+        let arguments = &self.nodes[*arguments as usize];
+        let text = &self.texts[name.text.offset as usize..(name.text.offset + name.text.len) as usize];
+
+        text.starts_with(b"Sharp\\Internal\\")
+            && arguments.kind == SHARP_AST_ARG_LIST
+            && children(arguments) == self.slots
     }
 }
 
