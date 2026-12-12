@@ -785,6 +785,25 @@ static int form_of(zval *fields, zval *files) {
   return refusal;
 }
 
+/* Whether the Content-Type field names a form body, `application/x-www-form-urlencoded` or `multipart/form-data`, as
+ * RFC 9110 section 8.3.1 compares a media type: in any case, its parameters and the spaces around it ignored. */
+static bool is_form_content_type(http_bytes type) {
+  size_t start = 0, end = 0;
+  while (end < type.len && type.ptr[end] != ';') {
+    end++;
+  }
+  while (start < end && (type.ptr[start] == ' ' || type.ptr[start] == '\t')) {
+    start++;
+  }
+  while (end > start && (type.ptr[end - 1] == ' ' || type.ptr[end - 1] == '\t')) {
+    end--;
+  }
+  size_t length = end - start;
+  return (length == sizeof("application/x-www-form-urlencoded") - 1 &&
+          strncasecmp(type.ptr + start, "application/x-www-form-urlencoded", length) == 0) ||
+         (length == sizeof("multipart/form-data") - 1 && strncasecmp(type.ptr + start, "multipart/form-data", length) == 0);
+}
+
 /* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
  * header fields by name, the fields of one name joined by ", " and the Cookie fields by "; " (RFC 9113 section 8.2.3),
  * and its body as Bytes, or null when it has none. False when its build throws. */
@@ -851,7 +870,13 @@ static bool request_of(const http_request *r, zval *request) {
   }
   ZVAL_NULL(&arguments[4]);
   zval form_fields;
-  upload_refusal = form_of(&form_fields, &arguments[6]);
+  if (is_form_content_type(r->content_type)) {
+    upload_refusal = form_of(&form_fields, &arguments[6]);
+  } else {
+    array_init(&form_fields);
+    array_init(&arguments[6]);
+    upload_refusal = 0;
+  }
   zend_string *form_types = zend_string_init(ZEND_STRL("int|string, Any?"), false);
   zend_object *form = sharp_map_of(Z_ARRVAL(form_fields), form_types);
   zend_string_release(form_types);
