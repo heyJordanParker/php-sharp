@@ -213,6 +213,22 @@ class ClassListBriefs(unittest.TestCase):
                 self.assertTrue(refused, text)
 
 
+class TestedPaths(unittest.TestCase):
+    def test_a_criterion_runs_a_test_the_brief_adds(self):
+        # 12-12: #2362's brief adds two .phpt files and runs them in its criteria, and the gate refused it.
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        criterion = "1. `sharp/bin/test --no-build Zend/tests/sharp/a_test_no_commit_holds.phpt` passes.\n"
+        for files, refused in (("", True), ("- `Zend/tests/sharp/a_test_no_commit_holds.phpt` (new)\n", False)):
+            text = f"## Agent Brief\n\n**Files:**\n{files}\n**Acceptance criteria:**\n{criterion}"
+            try:
+                gate["require_tested_paths"]("1", text)
+                self.assertFalse(refused, text)
+            except gate["Refused"]:
+                self.assertTrue(refused, text)
+
+
 class DecidedTypes(unittest.TestCase):
     # 12-12: #2408's brief made a type a pure `public interface` no run had compiled, and the builder blocked on it.
     BODY = f"{LINE}\n\nBrief update: `HttpResponseFeature` is a `public effect abstract class`.\n"
