@@ -5,7 +5,7 @@ A plain PHP method that declares no return type implements a PHP# interface's me
 
 namespace Plain;
 
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use CallerChecked\Article;
 use CallerChecked\Calls;
@@ -110,8 +110,8 @@ foreach ($calls as $name => $call) {
     echo $name, ': ', $result, "\n";
 }
 $members = [
-    'Set' => Calls::setMembers(new Contact()),
-    'Map' => Calls::mapMembers($given(['a' => 1, 'b' => 2, '10' => 3])),
+    'Set' => \CallerChecked\Reach::stat(\CallerChecked\Calls::class, 'setMembers', new Contact(), 'z', 'b', 'c', 'a'),
+    'Map' => \CallerChecked\Reach::stat(\CallerChecked\Calls::class, 'mapMembers', $given(['a' => 1, 'b' => 2, '10' => 3]), 'z', 'a', '10', 'b'),
 ];
 foreach ($members as $kind => $calls) {
     foreach ($calls as $name => $call) {

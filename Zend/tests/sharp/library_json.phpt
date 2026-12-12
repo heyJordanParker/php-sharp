@@ -2,15 +2,15 @@
 A PHP# class calls Sharp.Encoding.Json: parse<JsonValue> gives objects as maps and an Err for invalid JSON, parse<T> reads a struct and a nested struct through T's parse and gives an Err of ParseError for a bad field and for JSON that holds no object, and encode writes a Map as an object and a List as an array, a struct key through its toString(), floats with their fraction and NaN and infinity as null, and slashes and Unicode as they are, and the checker's mark on encode's parameter never reaches the code that runs
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\JsonCalls;
 
-var_dump(JsonCalls::parsed('{"a":1,"b":[true,null],"c":"x"}'));
-var_dump(JsonCalls::parsed('null'), JsonCalls::parsed('2.5'));
+var_dump(\Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '{"a":1,"b":[true,null],"c":"x"}'));
+var_dump(\Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', 'null'), \Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '2.5'));
 
 try {
-    JsonCalls::parsed('{');
+    \Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '{');
 } catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
@@ -29,7 +29,7 @@ foreach (['{"x":"four"}', '{"other":1}', '3', '{'] as $json) {
 foreach (JsonCalls::shapes() as $json) {
     echo $json, "\n";
 }
-echo JsonCalls::encode(['plain' => [1, 2]]), "\n";
+echo \Demo\Reach::stat(\Demo\JsonCalls::class, 'encode', ['plain' => [1, 2]]), "\n";
 
 try {
     JsonCalls::untagged();
@@ -39,14 +39,14 @@ try {
 
 // JSON has no number for NaN or infinity, so encode writes null, alone and inside a List and a Map.
 foreach ([NAN, INF, -INF, [1.5, NAN, INF, -INF], ['nan' => NAN, 'up' => INF, 'down' => -INF]] as $value) {
-    echo JsonCalls::encode($value), "\n";
+    echo \Demo\Reach::stat(\Demo\JsonCalls::class, 'encode', $value), "\n";
 }
 
 // JsonValue reads a nested document as json_decode reads it, and refuses a part JSON can't hold by its path.
 $nested = '{"a":{"b":[1,{"c":null,"d":[true,"x"]}]},"e":-2.5,"f":[]}';
-var_dump(JsonCalls::parsed($nested) === json_decode($nested, true));
+var_dump(\Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', $nested) === json_decode($nested, true));
 try {
-    JsonCalls::parsed('[1e999]');
+    \Demo\Reach::stat(\Demo\JsonCalls::class, 'parsed', '[1e999]');
 } catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }

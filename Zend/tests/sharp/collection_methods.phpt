@@ -12,7 +12,7 @@ namespace {
             echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
         }
     }
-    require __DIR__ . '/vendor/autoload.php';
+    require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
     for ($round = 0; $round < 100; $round++) {
         ob_start();
@@ -94,7 +94,7 @@ namespace {
         attempt(fn () => Demo\Pantry::amounts(['tea' => 2, 'pie' => 7, 'cake' => 2]));
         attempt(fn () => Demo\Pantry::unique([3, 1, 3, 2, 1]));
         // A collection keys a Map and joins a Set by its elements: a List in order, a Set in any order.
-        attempt(fn () => Demo\Pantry::keyedByCollections());
+        attempt(fn () => \Demo\Reach::stat(\Demo\Pantry::class, 'keyedByCollections'));
         attempt(fn () => Demo\Pantry::cheap(['tea' => 3, 'cake' => 300, 'pie' => 7]));
         attempt(fn () => Demo\Pantry::sold(['tea' => 3], 'tea'));
         attempt(fn () => Demo\Pantry::sold(['tea' => 3], 'pie'));
@@ -108,8 +108,8 @@ namespace {
 
     // remove, contains and clear on a value that may be a List or another collection run the List's or the
     // collection's own. They run once, after the rounds, so the objects they make leave the numbers above as they are.
-    attempt(fn () => Demo\Pantry::shared(true, ['tea', 'pie'], ['tea' => 1, 'pie' => 2], ['cake']));
-    attempt(fn () => Demo\Pantry::shared(false, ['tea', 'pie'], ['tea' => 1, 'pie' => 2], ['cake']));
+    attempt(fn () => Demo\Pantry::shared(true, ['tea', 'pie'], ['tea' => 1, 'pie' => 2], ['cake'], 'pie', 'tea'));
+    attempt(fn () => Demo\Pantry::shared(false, ['tea', 'pie'], ['tea' => 1, 'pie' => 2], ['cake'], 'pie', 'tea'));
 
     // A call that changes a property lets go of the object when it returns.
     $basket = new Demo\Basket();

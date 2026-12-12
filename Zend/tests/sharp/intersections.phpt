@@ -2,7 +2,7 @@
 An intersection parameter, property, pattern and local take a value of every type the intersection joins, a plain PHP object included, a union holds an intersection with or without parentheses, and plain PHP that passes a value of one of them gets a TypeError
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 use Intersections\Billable;
 use Intersections\Desk;
 use Intersections\Parcel;
@@ -48,13 +48,13 @@ for ($run = 0; $run < 2; $run++) {
         $desk->last = null;
         return $desk->last;
     });
-    row('as, of a value that is both and of one that is not', fn () => [$desk->keep(new PlainBoth())::class, $desk->keep(new PlainShippable())::class]);
-    row('is, of a value that is both and of one that is not', fn () => [$desk->test(new PlainBoth()), $desk->test(new PlainShippable())]);
+    row('as, of a value that is both and of one that is not', fn () => [\Intersections\Reach::call($desk, 'keep', new PlainBoth())::class, \Intersections\Reach::call($desk, 'keep', new PlainShippable())::class]);
+    row('is, of a value that is both and of one that is not', fn () => [\Intersections\Reach::call($desk, 'test', new PlainBoth()), \Intersections\Reach::call($desk, 'test', new PlainShippable())]);
     row('a local of the intersection', fn () => $desk->local());
     row('the type reflection reports', fn () => (string) (new ReflectionMethod(Desk::class, 'cost'))->getParameters()[0]->getType());
     row('a union that holds an intersection, as a parameter', fn () => [$desk->sort(new PlainBoth()), $desk->sort($desk), $desk->grouped(new Parcel())]);
     row('a plain PHP class that is only Shippable, as the union', fn () => $desk->sort(new PlainShippable()));
-    row('is, of the union that holds an intersection', fn () => [$desk->either(new PlainBoth()), $desk->either($desk), $desk->either(new PlainShippable())]);
+    row('is, of the union that holds an intersection', fn () => [\Intersections\Reach::call($desk, 'either', new PlainBoth()), \Intersections\Reach::call($desk, 'either', $desk), \Intersections\Reach::call($desk, 'either', new PlainShippable())]);
     row('the union type reflection reports', fn () => [(string) (new ReflectionMethod(Desk::class, 'sort'))->getParameters()[0]->getType(), (string) (new ReflectionMethod(Desk::class, 'grouped'))->getParameters()[0]->getType()]);
 }
 ?>

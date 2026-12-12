@@ -5,7 +5,7 @@ Plain PHP's array keyed by int alone arrives as a List wherever it sits: an int-
 require __DIR__ . '/harness/Pivot.inc';
 require __DIR__ . '/vendor/autoload.php';
 
-echo implode("\n", Demo\ShapedLists::read()), "\n";
+echo implode("\n", Demo\ShapedLists::read('b', 'a', 'kept', 'attached')), "\n";
 ?>
 --EXPECT--
 an int-keyed shape is List<int>: true

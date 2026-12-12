@@ -13,7 +13,7 @@ public static class Report
         ];
 
     // What a Field reads of its declaration.
-    public static List<Any?> facts()
+    internal static List<Any?> facts()
     {
         const total = Report.field("total");
         return [
@@ -32,7 +32,7 @@ public static class Report
     }
 
     // A private field read and written from the class that declares it.
-    public static List<Any?> own()
+    internal static List<Any?> own()
     {
         const row = new Row();
         Row.writeTotal(row, 8);
@@ -40,7 +40,7 @@ public static class Report
     }
 
     // An auto-property's storage read and written through its Field, as the property's `get` and `set` reach it.
-    public static List<Any?> autoProperty()
+    internal static List<Any?> autoProperty()
     {
         const row = new Row();
         const name = Report.field("name");

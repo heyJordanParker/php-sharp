@@ -2,7 +2,7 @@
 An out type parameter takes a subtype and an in one a supertype, at any depth, when plain PHP enters a PHP# method, and a plain PHP object's bound takes neither
 --FILE--
 <?php
-require __DIR__ . '/type_arguments_entry.inc';
+require __DIR__ . '/type_arguments_entry.inc'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Checks\Pages;
 use Checks\Stream;
@@ -12,7 +12,7 @@ attempt(fn () => Pages::nested(Pages::streams()));
 attempt(fn () => Pages::read(new Stream()));
 attempt(fn () => Pages::drain(Pages::entities()));
 attempt(fn () => Pages::drain(Pages::customerDrain()));
-var_dump(Pages::fed(Pages::orders()), Pages::fed(Pages::customerStream()), Pages::fed(Pages::streams()));
+var_dump(\Checks\Reach::stat(\Checks\Pages::class, 'fed', Pages::orders()), \Checks\Reach::stat(\Checks\Pages::class, 'fed', Pages::customerStream()), \Checks\Reach::stat(\Checks\Pages::class, 'fed', Pages::streams()));
 ?>
 --EXPECTF--
 read

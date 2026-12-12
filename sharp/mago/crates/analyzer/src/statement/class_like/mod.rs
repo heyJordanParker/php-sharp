@@ -1915,14 +1915,18 @@ fn check_sharp_elements(context: &mut Context<'_, '_>, class_like_metadata: &Cla
     }
 }
 
-/// Spec section 5: a public member of an application names its types, as TypeScript's `noImplicitAny` and C#'s
-/// nullable public API analyzers keep `any` and `object` out of an app's API. Its property's type, each parameter's
-/// and its return type hold no `Any`, `Any?` or `Object` at any depth, while a type parameter is a named type. It runs
-/// in a project, as too wide does, since a library's callers are unknown: an interface's members count, and an
-/// `internal` or private member, an `internal` class's members and an override, which keeps its parent's types, as
-/// a plain PHP parent's `mixed` is `Any?`, are exempt.
+/// Spec section 5: a public member names its types, as TypeScript's `noImplicitAny` and C#'s nullable public API
+/// analyzers keep `any` and `object` out of an API. Its property's type, each parameter's and its return type hold no
+/// `Any`, `Any?` or `Object` at any depth, while a type parameter is a named type. It runs in every file but the
+/// standard library's and a package's in `vendor/`, a library's included, since it counts no use: an interface's
+/// members count, and an `internal` or private member, an `internal` class's members and an override, which keeps its
+/// parent's types, as a plain PHP parent's `mixed` is `Any?`, are exempt.
 fn check_public_types_named(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
-    if !class.flags.is_project() || class.flags.is_internal_reach() {
+    if !context.dialect.is_sharp()
+        || context.source_file.is_standard_library
+        || context.source_file.file_type.is_vendored()
+        || class.flags.is_internal_reach()
+    {
         return;
     }
 
@@ -1974,7 +1978,7 @@ fn check_public_types_named(context: &mut Context<'_, '_>, class: &ClassLikeMeta
 
         context.collector.report_with_code(
             IssueCode::ImpreciseType,
-            Issue::error(format!("`{member}` is public, and a public member of an application names its types: {named}."))
+            Issue::error(format!("`{member}` is public, and a public member names its types: {named}."))
                 .with_annotation(Annotation::primary(declared.span).with_message(format!("{wide} here.")))
                 .with_help("Name the type it holds, as a class, a struct, an interface or a type parameter, or make the member `internal`."),
         );

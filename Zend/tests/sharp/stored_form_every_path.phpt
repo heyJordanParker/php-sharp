@@ -2,14 +2,14 @@
 A class's stored form holds every stored field on every path that reads or writes it, spec section 10: Json.parse<T>, parse, Query.parse<T> and PHP's serialize() and unserialize() keep a property with a private set and a machine's case, and a get-only property reads back its stored value
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use DataInOut\Accounts;
 
 $text = '{"id":7,"balance":"12.50","status":"frozen"}';
 $account = Accounts::decoded($text);
 echo 'Json.parse: ', Accounts::encoded($account), "\n";
-echo 'parse: ', Accounts::encoded(Accounts::parsed(['id' => 7, 'balance' => '12.50', 'status' => 'frozen'])), "\n";
+echo 'parse: ', Accounts::encoded(\DataInOut\Reach::stat(\DataInOut\Accounts::class, 'parsed', ['id' => 7, 'balance' => '12.50', 'status' => 'frozen'])), "\n";
 echo 'Query.parse: ', Accounts::encoded(Accounts::queried('id=7&balance=12.50&status=frozen')), "\n";
 $stored = serialize($account);
 echo 'serialize: ', $stored, "\n";

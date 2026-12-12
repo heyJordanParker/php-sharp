@@ -1,4 +1,4 @@
-namespace Tests;
+namespace Demo.Tests;
 
 import Demo.Parsing;
 import Sharp.IO.Console;

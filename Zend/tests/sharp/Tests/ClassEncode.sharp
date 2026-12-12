@@ -1,4 +1,4 @@
-namespace Tests;
+namespace Demo.Tests;
 
 import Demo.StoredCalls;
 import Sharp.IO.Console;

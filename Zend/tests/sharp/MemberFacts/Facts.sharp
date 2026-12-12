@@ -60,7 +60,7 @@ public static class Facts
 
     // A default that runs code, PHP#'s `new Tag("first")` and plain PHP's `new Tag('plain')`, is refused, and no `Tag`
     // is created.
-    public static List<Any?> refusedDefaults()
+    internal static List<Any?> refusedDefaults()
     {
         Tag.made = 0;
         List<Any?> facts = [];

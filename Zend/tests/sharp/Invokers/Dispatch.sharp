@@ -14,23 +14,23 @@ public class Dispatch : Actions
     public Any? create(List<Any?> arguments) =>
         this.method("create").createInvoker<Function<Any?(List<Any?>) uses Database>>()(arguments);
 
-    public Any? notifier() => this.method("notify").createInvoker<Function<Any?(Object, List<Any?>) uses Database>>();
+    internal Any? notifier() => this.method("notify").createInvoker<Function<Any?(Object, List<Any?>) uses Database>>();
 
-    public Any? stamped(List<Any?> arguments) =>
+    internal Any? stamped(List<Any?> arguments) =>
         this.method("stamp").createInvoker<Function<string(List<Any?>)>>()(arguments);
 
-    public Any? read(Billing billing, List<Any?> arguments) =>
+    internal Any? read(Billing billing, List<Any?> arguments) =>
         (this.note().getter() ?? throw new ValueError("none")).createInvoker<Function<string(Object, List<Any?>)>>()(
             billing,
             arguments,
         );
 
-    public void write(Billing billing, List<Any?> arguments) =>
+    internal void write(Billing billing, List<Any?> arguments) =>
         (this.note().setter() ?? throw new ValueError("none")).createInvoker<Function<void(Object, List<Any?>)>>()(
             billing,
             arguments,
         );
 
-    public Any? spread() =>
+    internal Any? spread() =>
         this.method("pause").createInvoker<Function<Any?(Object, Subscription, VerifiedUser) uses Database>>();
 }

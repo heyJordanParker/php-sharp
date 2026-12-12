@@ -2,7 +2,7 @@
 The engine holds an internal member, an internal class's `new` and each public member of an internal class that replaces no wider one, to its namespace and the namespaces below it, spec section 5: plain PHP and a PHP# call the checker can't follow throw Error from outside, through a call, a property read or write, a write through an internal set, a constant, `new`, a callable string or array, call_user_func and Closure::fromCallable, and get_object_vars, var_export and an array cast that plain PHP makes leave an internal property out, while json_encode writes the class's stored form, internal fields included, while plain PHP and PHP# of the namespace, PHP# of one below it and of a test folder that declares it reach every member, and Json.encode lists every one
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/harness/Dispatch.inc';
 
 use Demo\InternalReach\Below\Audit;
@@ -43,8 +43,8 @@ attempt('callable array', fn () => [$ledger, 'total']());
 attempt('call_user_func string', fn () => call_user_func('Demo\InternalReach\Ledger::doubled', 2));
 attempt('call_user_func array', fn () => call_user_func([$ledger, 'total']));
 attempt('Closure::fromCallable', fn () => Closure::fromCallable([$ledger, 'total']));
-attempt('PHP# by name', fn () => Caller::byName());
-attempt('PHP# by array', fn () => Caller::byArray($ledger));
+attempt('PHP# by name', fn () => \Demo\Reaching\Reach::stat(\Demo\Reaching\Caller::class, 'byName'));
+attempt('PHP# by array', fn () => \Demo\Reaching\Reach::stat(\Demo\Reaching\Caller::class, 'byArray', $ledger));
 attempt('plain PHP of its namespace by name', fn () => Dispatch::call('Demo\InternalReach\Ledger::doubled', 2));
 attempt('plain PHP of its namespace by array', fn () => Dispatch::call([$ledger, 'total']));
 attempt('plain PHP of its namespace reads', fn () => Dispatch::read($ledger, 'balance'));

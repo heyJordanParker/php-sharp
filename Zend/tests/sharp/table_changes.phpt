@@ -2,7 +2,7 @@
 A Map's and a Set's isEmpty and isNotEmpty read it, a change to a copy of one leaves the original as it was, a change through a List element or a property with a set body reaches where it lives, a change whose value writes the property it changes keeps that write, a filter keeps its keys and its type, and a member of a value that may be any collection or an object runs the one the value holds, makes a Map or a Set of that kind's type, and changes a property plain PHP holds a reference to
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use TableChanges\Box;
 use TableChanges\Drawer;
@@ -16,8 +16,8 @@ use TableChanges\Shelf;
 for ($round = 0; $round < 3; $round++) {
     ob_start();
     echo json_encode(Ledger::emptiness([], [])), ' ', json_encode(Ledger::emptiness(['a' => 1], [1])), "\n";
-    echo json_encode(Ledger::copiedSet()), ' ', json_encode(Ledger::copiedMap()), "\n";
-    echo json_encode(Ledger::elements()), "\n";
+    echo json_encode(Ledger::copiedSet()), ' ', json_encode(Ledger::copiedMap('z', 'x')), "\n";
+    echo json_encode(Ledger::elements('a', 'b')), "\n";
 
     $journal = new Journal();
     $journal->put('tea', 1);
@@ -26,7 +26,7 @@ for ($round = 0; $round < 3; $round++) {
     var_dump($journal->tag('vip'), $journal->tag('vip'));
     echo json_encode($journal->stock), ' ', $journal->writes, "\n";
 
-    echo json_encode(Ledger::kept(['a' => 1, 'b' => 2, '7' => 3], [1, 2, 3])), "\n";
+    echo json_encode(\TableChanges\Reach::stat(\TableChanges\Ledger::class, 'kept', ['a' => 1, 'b' => 2, '7' => 3], [1, 2, 3])), "\n";
 
     $box = new Box();
     echo implode(' ', array_map(fn ($pick) => Ledger::counted($pick, [1], ['a' => 1, 'b' => 2], [1, 2, 3], $box), [0, 1, 2, 3])), "\n";
@@ -80,7 +80,7 @@ for ($round = 0; $round < 3; $round++) {
 
     $memo = new Memo();
     echo $memo->at(10), ' ', Memo::cached(10), ' ', json_encode($memo->stepped()), ' ', json_encode($memo->tagged()), "\n";
-    echo json_encode(Memo::counted(new TableChanges\Basket())), ' ', json_encode(Memo::raised(new TableChanges\Basket())), "\n";
+    echo json_encode(Memo::counted(new TableChanges\Basket(), 'a')), ' ', json_encode(Memo::raised(new TableChanges\Basket())), "\n";
 
     // The statics keep their values from round to round.
     Registry::count('tea', $round);

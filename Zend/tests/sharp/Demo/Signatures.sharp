@@ -14,9 +14,9 @@ public class Signatures
         }
     }
 
-    public int|string label(int|string id)
+    public int|string label(int|string id, string expectedEmpty)
     {
-        if (id == "") {
+        if (id == expectedEmpty) {
             return this.id;
         }
         return id;
@@ -71,6 +71,6 @@ public class Signatures
 
     public static int|string made(int ...values)
     {
-        return new Signatures("none", ...values).label("");
+        return new Signatures("none", ...values).label("", "");
     }
 }

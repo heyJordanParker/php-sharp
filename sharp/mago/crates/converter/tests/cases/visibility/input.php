@@ -7,7 +7,7 @@ namespace App;
 // PHP reaches every class and every member written without a visibility, so PHP# writes `public` (spec section 5).
 class Legacy
 {
-    var $note;
+    var int $note = 0;
 
     function describe(): string
     {

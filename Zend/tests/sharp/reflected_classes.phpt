@@ -2,19 +2,19 @@
 A class value reads every fact a class declaration states: its applied base and interfaces, whether it is abstract, an interface, a struct or an enum, an enum's backing type and cases with their attributes, a generic type made from its definition, the constructor apart from the methods, each property's writer, a void and a never method's result, its use as a Map key, and a static method invoked through reflection on the class value it was read from
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
-var_dump(ReflectedClasses\Facts::shape());
-var_dump(ReflectedClasses\Facts::cases());
-var_dump(ReflectedClasses\Facts::made());
-var_dump(ReflectedClasses\Facts::constructed());
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'shape'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'cases'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'made'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'constructed'));
 foreach (ReflectedClasses\Facts::writers() as $line) {
     echo $line, "\n";
 }
-var_dump(ReflectedClasses\Facts::results());
-var_dump(ReflectedClasses\Facts::keys());
-var_dump(ReflectedClasses\Facts::statics());
+var_dump(ReflectedClasses\Facts::results('fail', 'touch', 'void', 'never'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'keys'));
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'statics'));
 ?>
 --EXPECT--
 array(7) {

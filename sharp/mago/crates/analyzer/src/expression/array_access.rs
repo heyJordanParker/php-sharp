@@ -268,11 +268,14 @@ pub(crate) fn check_sharp_map_read<'arena>(
     }
 }
 
-/// Spec section 12: in an application, a `Map` key that is a string fixed at compile time, read or written, names a
-/// field of a fixed shape, and a fixed shape is a struct. Keys from data, as `counts[tag]`, are a `Map`'s own. Gives
-/// whether it reported `key`, which a library never is.
+/// Spec section 12: a `Map` key that is a string fixed at compile time, read or written, names a field of a fixed
+/// shape, and a fixed shape is a struct. Keys from data, as `counts[tag]`, are a `Map`'s own. Gives whether it reported
+/// `key`, which the standard library's code and a package's in `vendor/` never are.
 pub(crate) fn report_fixed_map_key(context: &mut Context<'_, '_>, key: &Expression<'_>) -> bool {
-    if !context.dialect.is_sharp() || !context.source_file.is_project {
+    if !context.dialect.is_sharp()
+        || context.source_file.is_standard_library
+        || context.source_file.file_type.is_vendored()
+    {
         return false;
     }
     let written = quoted_source(context, key.span());

@@ -61,7 +61,7 @@ function constant_values(): string
             Forms::grade(999),
             Forms::grade(5),
             Forms::first('free'),
-            Forms::label('Trial: 14 days'),
+            Forms::label('Trial: 14 days', 'Trial: 14 days'),
             Forms::free(Tier\Free::instance()),
             Forms::key('free'),
         ],

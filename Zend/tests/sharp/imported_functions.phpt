@@ -2,7 +2,7 @@
 An [Import] method runs the PHP function it names: each Map argument passes as a PHP array, at every depth and whatever type holds it, the result crosses into the declared type, renumbered or made a Map, a result of another type throws a TypeError naming the function, and a function PHP doesn't declare throws at the call. A plain PHP function takes each Map as a PHP array too, held as Any?, in a List, in a union or as a generic member's type parameter. A nullable result reads the false file_get_contents and stream_get_contents return for a failure as null, without PHP's warning
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Imports\Report;
 use Imports\Words;
@@ -12,14 +12,14 @@ var_dump(Report::unique());
 var_dump(Report::position('y'), Report::position('w'));
 var_dump(Report::keys());
 var_dump(Report::heldMaps());
-var_dump(array_map(serialize(...), Report::passedMaps()));
+var_dump(array_map(serialize(...), \Imports\Reach::stat(\Imports\Report::class, 'passedMaps')));
 $path = sys_get_temp_dir() . '/sharp-imported-read-' . getmypid() . '.txt';
 file_put_contents($path, 'imported');
 var_dump(Words::read($path), Words::read("$path.missing"));
 unlink($path);
 $memory = fopen('php://memory', 'w+');
 fwrite($memory, 'streamed');
-var_dump(Words::contents($memory, null, 0), Words::contents(fopen('php://output', 'w'), null, 1));
+var_dump(\Imports\Reach::stat(\Imports\Words::class, 'contents', $memory, null, 0), \Imports\Reach::stat(\Imports\Words::class, 'contents', fopen('php://output', 'w'), null, 1));
 foreach (['repeated', 'missing'] as $method) {
     try {
         Report::$method();

@@ -1,0 +1,12 @@
+namespace ExternProperties;
+
+internal enum Own : string
+{
+    case A = "a";
+    case Stored = "stored";
+    case TotalCents = "totalCents";
+    case Note = "note";
+    case Calls = "calls";
+    case Trace = "trace";
+    case Attributes = "attributes";
+}

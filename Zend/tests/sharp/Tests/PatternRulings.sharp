@@ -1,4 +1,4 @@
-namespace Tests;
+namespace Matched.Tests;
 
 import Matched.Checks;
 import Sharp.IO.Console;

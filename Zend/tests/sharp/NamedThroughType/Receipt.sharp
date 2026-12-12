@@ -6,7 +6,7 @@ public class Receipt : Document
 
     public Receipt.fromJson(Map<string, string> json) : this()
     {
-        this.id = `receipt ${json["id"] ?? ""}`;
+        this.id = `receipt ${json.values().getOrNull(0) ?? ""}`;
     }
 
     public override string kind() => "receipt";

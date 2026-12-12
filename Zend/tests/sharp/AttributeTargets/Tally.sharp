@@ -18,14 +18,14 @@ public class Tally
         set;
     } = [:];
 
-    public int count()
+    public int count(string keyC, string keyD, string keyA, string keyB)
     {
-        this.read["a"] = 1;
-        this.read["b"] = 2;
-        this.read.remove("a");
-        this.written["c"] = 3;
-        this.written["d"] = 4;
-        this.written.remove("c");
+        this.read[keyA] = 1;
+        this.read[keyB] = 2;
+        this.read.remove(keyA);
+        this.written[keyC] = 3;
+        this.written[keyD] = 4;
+        this.written.remove(keyC);
 
         return this.read.count() * 10 + this.written.count();
     }

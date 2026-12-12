@@ -11,7 +11,7 @@ function attempt(callable $call): void
         echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
     }
 }
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 for ($round = 0; $round < 100; $round++) {
     ob_start();
@@ -22,24 +22,24 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\Grid::kept([[1, 2], [3]]));
     attempt(fn () => Demo\Grid::deep([[[1]], [[2]]]));
     attempt(fn () => Demo\Grid::sets([[1 => 1], [2 => 2]]));
-    attempt(fn () => Demo\Grid::maps([['a' => 1], ['b' => 2]]));
+    attempt(fn () => Demo\Grid::maps([['a' => 1], ['b' => 2]], 'd', 'b', 'c', 'a'));
     // Through a property, and through a property's set hook, which runs once for each change.
     $grid = new Demo\Grid();
     attempt(fn () => $grid->held());
-    attempt(fn () => [$grid->hooked(), $grid->writes]);
+    attempt(fn () => [$grid->hooked('a', 'b'), $grid->writes]);
     // A write into a Map a property holds goes through the property, and its set hook, as a change does.
     $grid = new Demo\Grid();
-    attempt(fn () => [$grid->totalled(), $grid->writes]);
+    attempt(fn () => [$grid->totalled('d', 'a', 'c'), $grid->writes]);
     // A clear writes the element back through the property's set hook.
     $grid = new Demo\Grid();
     attempt(fn () => [$grid->emptied(), $grid->writes]);
     // After ?., a change reaches the element the list stores, and a null element skips the call, on a
     // local, a property and a property's set hook, whichever path the method takes.
-    attempt(fn () => Demo\Grid::skipped([[1], null]));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'skipped', [[1], null]));
     $grid = new Demo\Grid();
-    attempt(fn () => $grid->spareSkipped());
-    attempt(fn () => [$grid->linesSkipped(), $grid->writes]);
-    attempt(fn () => Demo\Grid::otherSkips([null], [null], [null]));
+    attempt(fn () => \Demo\Reach::call($grid, 'spareSkipped'));
+    attempt(fn () => [\Demo\Reach::call($grid, 'linesSkipped'), $grid->writes]);
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'otherSkips', [null], [null], [null], 'a'));
     // The index before ?. is a bare read, so a missing index throws, whatever the method, and on a
     // property and a property's set hook, which never runs.
     attempt(fn () => Demo\Grid::pastAdd([[1]]));
@@ -47,7 +47,7 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\Grid::pastRemove([[1]]));
     attempt(fn () => Demo\Grid::pastCount([[1]]));
     attempt(fn () => Demo\Grid::pastContains([[1]]));
-    attempt(fn () => Demo\Grid::pastEntries([[1]]));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'pastEntries', [[1]]));
     $grid = new Demo\Grid();
     attempt(fn () => $grid->spareMissing());
     attempt(function () use ($grid) { $grid->linesMissing(); });
@@ -65,7 +65,7 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\Grid::replaced([1, 2], -1, 5));
     // op=, ++ and -- write what the operator gives; x[i]++ gives the element before, and x[i] = v gives v.
     attempt(fn () => Demo\Grid::stepped([1, 2, 7]));
-    attempt(fn () => Demo\Grid::joined(['a'], [1.25]));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'joined', ['a'], [1.25]));
     attempt(fn () => Demo\Grid::stepPast([1]));
     // Through a property, and through a property's set hook, which runs once for each write.
     $grid = new Demo\Grid();
@@ -80,7 +80,7 @@ for ($round = 0; $round < 100; $round++) {
     // A missing index throws as a bare read does, and leaves no gap in the list.
     attempt(fn () => Demo\Grid::missing([[1]], 5));
     attempt(fn () => Demo\Grid::cleared([[1]], 1));
-    attempt(fn () => Demo\Grid::missingWrite([['a' => 1]], 2));
+    attempt(fn () => Demo\Grid::missingWrite([['a' => 1]], 2, 'c'));
     attempt(fn () => (new Demo\Grid())->rowsMissing(9));
     $grid = new Demo\Grid();
     attempt(fn () => [$grid->tableMissing(9), $grid->writes]);
@@ -337,14 +337,14 @@ array(10) {
   [9]=>
   NULL
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 192
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 199
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 206
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 210
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 212
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 214
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 216
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 229
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 201
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 208
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 215
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 219
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 221
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 223
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 225
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 238
 int(0)
 array(2) {
   [0]=>
@@ -352,29 +352,29 @@ array(2) {
   [1]=>
   bool(false)
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 218
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 227
 array(2) {
   [0]=>
   int(3)
   [1]=>
   NULL
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 220
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 229
 array(2) {
   [0]=>
   string(6) "size 3"
   [1]=>
   string(4) "none"
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 222
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 231
 array(2) {
   [0]=>
   int(1)
   [1]=>
   int(5)
 }
-OutOfRangeException: Undefined array key 2 in Grid.sharp on line 249
-OutOfRangeException: Undefined array key -1 in Grid.sharp on line 249
+OutOfRangeException: Undefined array key 2 in Grid.sharp on line 258
+OutOfRangeException: Undefined array key -1 in Grid.sharp on line 258
 array(6) {
   [0]=>
   int(12)
@@ -403,7 +403,7 @@ array(3) {
   [2]=>
   float(1.75)
 }
-OutOfRangeException: Undefined array key 5 in Grid.sharp on line 281
+OutOfRangeException: Undefined array key 5 in Grid.sharp on line 290
 array(2) {
   [0]=>
   array(2) {
@@ -473,11 +473,11 @@ array(2) {
     int(3)
   }
 }
-OutOfRangeException: Undefined array key 5 in Grid.sharp on line 125
+OutOfRangeException: Undefined array key 5 in Grid.sharp on line 130
 OutOfRangeException: Undefined array key 1 in Grid.sharp on line 56
-OutOfRangeException: Undefined array key 2 in Grid.sharp on line 132
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 234
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 240
+OutOfRangeException: Undefined array key 2 in Grid.sharp on line 137
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 243
+OutOfRangeException: Undefined array key 9 in Grid.sharp on line 249
 int(8)
 OutOfRangeException: Undefined array key 5 in Point.sharp on line 39
 array(7) {

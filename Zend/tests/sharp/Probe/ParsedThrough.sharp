@@ -10,7 +10,7 @@ public static class ParsedThrough
             .first(method => method.name == "parse")
             .createInvoker<Function<Any?(List<Any?>)>>();
 
-    public static Any? userId() => ParsedThrough.invoker(typeof(UserId))([7]);
+    internal static Any? userId() => ParsedThrough.invoker(typeof(UserId))([7]);
 
-    public static Any? money() => ParsedThrough.invoker(typeof(Money))([["cents": 7]]);
+    internal static Any? money() => ParsedThrough.invoker(typeof(Money))([["cents": 7]]);
 }

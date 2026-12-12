@@ -41,16 +41,16 @@ public class Memo
 
     // A `??=` into a `Map` another object's property holds runs its value only for a missing key, and keeps what the
     // value wrote to the same property.
-    public static Map<string, int> counted(Basket basket)
+    public static Map<string, int> counted(Basket basket, string keyA)
     {
-        basket.counts["a"] ??= Memo.count(basket);
-        basket.counts["a"] ??= Memo.count(basket);
+        basket.counts[keyA] ??= Memo.count(basket, "z");
+        basket.counts[keyA] ??= Memo.count(basket, "z");
         return basket.counts;
     }
 
-    private static int count(Basket basket)
+    private static int count(Basket basket, string keyZ)
     {
-        basket.counts["z"] = basket.counts.count() + 1;
+        basket.counts[keyZ] = basket.counts.count() + 1;
         return 1;
     }
 

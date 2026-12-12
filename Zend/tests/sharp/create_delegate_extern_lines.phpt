@@ -2,7 +2,7 @@
 Method.createDelegate holds a plain PHP method to the extern lines the checker holds a call to: the method's own line, else the line of the class or trait that declares it, never a parent's, so an inherited method takes its declaring class's line, a method a class takes from a trait takes the trait's line, a method whose line says uses any may have every effect, and a method of a subclass no line declares may have every effect
 --FILE--
 <?php
-require __DIR__ . '/harness/Lineage.inc';
+require __DIR__ . '/harness/Lineage.inc'; require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use App\Delegates\Lineage;
@@ -22,9 +22,9 @@ function attempt(string $label, Closure $body): void
 
 attempt('inherited from a pure class', fn () => Lineage::inherited()(new Sub()));
 attempt('declared Http', fn () => Lineage::declared()(new Sub()));
-attempt('uses any', fn () => Lineage::anyEffect());
-attempt('no line', fn () => Lineage::undeclared());
-attempt('from a trait, as pure', fn () => Lineage::fromTraitAsPure());
+attempt('uses any', fn () => \App\Delegates\Reach::stat(\App\Delegates\Lineage::class, 'anyEffect'));
+attempt('no line', fn () => \App\Delegates\Reach::stat(\App\Delegates\Lineage::class, 'undeclared'));
+attempt('from a trait, as pure', fn () => \App\Delegates\Reach::stat(\App\Delegates\Lineage::class, 'fromTraitAsPure'));
 attempt('from a trait', fn () => Lineage::fromTrait()(new Courier()));
 ?>
 --EXPECT--

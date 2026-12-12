@@ -25,7 +25,7 @@ for ($round = 0; $round < 100; $round++) {
     $larder->aisles = [1 => 8];
     // Plain PHP reads each back as its PHP array, spec section 12, and PHP# reads each as the object.
     echo 'plain PHP reads them back: ', implode(' ', array_map(get_debug_type(...), [$larder->stock, $larder->labels, $larder->ripeness, $larder->shelves, $larder->spare, $larder->counted, Larder::$shared, Larder::$tags, $larder->bins, $larder->crates, $larder->crates['box'][0], $larder->aisles])), "\n";
-    echo 'PHP# reads them back: ', implode(' ', $larder->read()), "\n";
+    echo 'PHP# reads them back: ', implode(' ', $larder->read('5', '5', 'top')), "\n";
 
     $larder->stock['6'] = 6;
     $larder->labels[] = 'new';

@@ -2,6 +2,7 @@ namespace Served;
 
 import Sharp.Encoding.Query;
 import Sharp.Net.HttpContext;
+import Sharp.Net.HttpRequest;
 import Sharp.Net.Sessions;
 
 // php-http's front controller for cookies and sessions, in sapi/http/tests: the `do` query parameter names what the
@@ -16,18 +17,21 @@ public class Visitor
     {
         const request = context.request;
         const response = context.response;
-        const action = Query.values(request.url.split("?", 2).getOrNull(1) ?? "")["do"] is string value ? value : "-";
-        if (action == "cookies") {
+        const action = VisitorAction.tryFrom(Visitor.get(request, "do"));
+        if (action == VisitorAction.Cookies) {
             response.write(`a=${request.cookies["a"] ?? "-"},b=${request.cookies["b"] ?? "-"}`);
-        } else if (action == "cookie") {
+        } else if (action == VisitorAction.Cookie) {
             response.cookie("cart", "3");
-        } else if (action == "store") {
+        } else if (action == VisitorAction.Store) {
             this.sessions.of(context).set("cart", "3".toBytes());
             response.write("stored");
-        } else if (action == "read") {
+        } else if (action == VisitorAction.Read) {
             response.write(`cart=${this.sessions.of(context).get("cart")?.toText() ?? "-"}`);
         } else {
             response.write("ok");
         }
     }
+
+    private static string get(HttpRequest request, string key) =>
+        Query.values(request.url.split("?", 2).getOrNull(1) ?? "")[key] is string value ? value : "-";
 }

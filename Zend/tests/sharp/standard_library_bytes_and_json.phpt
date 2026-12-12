@@ -2,12 +2,12 @@
 A string gives its UTF-8 bytes, which read back as text with U+FFFD for each byte sequence that is not UTF-8, trims the characters it is given, Json.encode takes its switches, Json.parse compares by structure, and a string-backed enum case gives its value, and no other name becomes one
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 use Payloads\Report;
 use Payloads\SortColumn;
 
-echo json_encode(Report::bytes(), JSON_UNESCAPED_UNICODE), "\n";
+echo json_encode(\Payloads\Reach::stat(\Payloads\Report::class, 'bytes'), JSON_UNESCAPED_UNICODE), "\n";
 foreach ([[0, 9], [3, 2], [-1, 2]] as [$start, $end]) {
     try {
         Report::byteRange($start, $end);
@@ -20,7 +20,7 @@ foreach (Report::encodings() as $encoded) {
     echo $encoded, "\n";
 }
 var_dump(Report::comparisons());
-var_dump(Report::value('{"a":[1,2]}'));
+var_dump(\Payloads\Reach::stat(\Payloads\Report::class, 'value', '{"a":[1,2]}'));
 echo Report::column(SortColumn::CreatedAt), "\n";
 try {
     Report::column(SortColumn::from('name; drop table orders'));

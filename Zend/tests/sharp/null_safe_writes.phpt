@@ -58,7 +58,7 @@ function null_safe_rows(): array
             return null_safe_state($order);
         }),
         'index writes' => $each(static function (?Order $order) use ($writes): ?array {
-            $writes($order)->indexes($order);
+            $writes($order)->indexes($order, 'b', 'a', 'vip');
 
             return null_safe_state($order);
         }),

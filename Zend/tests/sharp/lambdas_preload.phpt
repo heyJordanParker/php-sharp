@@ -14,6 +14,7 @@ is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
 require TESTS . '/vendor/autoload.php';
+require TESTS . '/harness/Reach.inc';
 require TESTS . '/PreloadedLambdas/Labeled.sharp';
 require TESTS . '/PreloadedLambdas/Shapes.sharp';
 require TESTS . '/PreloadedLambdas/StoredStep.sharp';
@@ -28,7 +29,7 @@ function lambda_shapes(): string
         $shapes->capturesLocal(),
         $shapes->usesThis(),
         PreloadedLambdas\Shapes::inStaticMethod(),
-        $shapes->passedToPlainPhp(),
+        \PreloadedLambdas\Reach::call($shapes, 'passedToPlainPhp'),
         $stored->run(),
         $shapes->label(),
         $stored->label(),

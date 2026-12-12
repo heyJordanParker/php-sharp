@@ -8,7 +8,7 @@ public static class Auth
     public static string redirect(string to, int status = 302) => `${status} ${to}`;
 
     [Export("sharp_test_auth_kept")]
-    public static List<string> kept(List<string> given) => given.filter(item => item != "");
+    public static List<string> kept(List<string> given) => given.filter(item => item.isNotEmpty());
 
     public static string plain() => "not exported";
 }

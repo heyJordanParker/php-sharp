@@ -15,7 +15,7 @@ public class TypeTests
     {
         List<bool> results = [];
         for (int round = 0; round < 100; round++) {
-            results = Tested.tested();
+            results = Tested.tested("a");
         }
         int index = 0;
         for (const result of results) {

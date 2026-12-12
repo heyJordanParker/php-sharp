@@ -8,7 +8,7 @@ public struct JsonTag : string
 
     public string value => `#${this.name}`;
 
-    public static Result<JsonTag, ParseError> parse(Any? value) =>
+    internal static Result<JsonTag, ParseError> parse(Any? value) =>
         value is string text
             ? Result.Ok(new JsonTag(text.removePrefix("#")))
             : Result.Err(new ParseError(["": "expected string"]));

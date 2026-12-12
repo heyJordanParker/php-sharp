@@ -9,9 +9,9 @@ public static class Rates
     static Rates()
     {
         Journal.note("static constructor", 0);
-        Rates.byCurrency["USD"] = 100;
-        Rates.byCurrency["EUR"] = 92;
-        Rates.fallback = Rates.byCurrency["USD"] ?? 0;
+        const dollars = 100;
+        Rates.byCurrency = ["USD": dollars, "EUR": 92];
+        Rates.fallback = dollars;
         Rates.runs++;
     }
 

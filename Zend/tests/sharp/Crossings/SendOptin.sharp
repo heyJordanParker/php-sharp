@@ -12,9 +12,9 @@ public class SendOptin : MigrationsStarted
         this.options = prices;
     }
 
-    public void fillElement(Map<string, int> prices)
+    public void fillElement(Map<string, int> prices, string keyFirst)
     {
-        this.options["first"] = prices;
+        this.options[keyFirst] = prices;
     }
 
     public static SendOptin made(Map<string, int> prices) => new Self { options: prices };

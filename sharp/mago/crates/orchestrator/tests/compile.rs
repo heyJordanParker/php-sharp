@@ -1197,7 +1197,7 @@ fn a_body_edit_two_calls_away_that_changes_its_effects_changes_the_callers_funct
         format!("namespace App;\n\npublic class Ledger\n{{\n    public int tally(Meter meter) => {tally};\n}}\n")
     };
     // Desk names neither `Ledger` nor its method, so only the effects reach its file from there.
-    let desk = "namespace App;\n\npublic class Desk\n{\n    public Any? counter(Clerk clerk, Meter meter) => () => clerk.count(meter);\n}\n";
+    let desk = "namespace App;\n\npublic class Desk\n{\n    internal Any? counter(Clerk clerk, Meter meter) => () => clerk.count(meter);\n}\n";
     let files = |tally: &str| {
         let ledger = ledger(tally);
 
@@ -2244,7 +2244,7 @@ fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
     let ledger = |tally: &str| {
         format!("namespace App;\n\npublic class Ledger\n{{\n    public int tally(Meter meter) => {tally};\n}}\n")
     };
-    let desk = "namespace App;\n\npublic class Desk\n{\n    public Any? counter(Clerk clerk, Meter meter) => () => clerk.count(meter);\n}\n";
+    let desk = "namespace App;\n\npublic class Desk\n{\n    internal Any? counter(Clerk clerk, Meter meter) => () => clerk.count(meter);\n}\n";
     let files = |tally: &str| {
         let ledger = ledger(tally);
 
@@ -2840,7 +2840,7 @@ fn a_call_of_a_member_of_a_class_whose_base_class_is_missing_refuses_its_file() 
         ("app/Row.sharp", "namespace App;\n\npublic class Row : Missing\n{\n}\n"),
         (
             "app/Reader.sharp",
-            "namespace App;\n\npublic class Reader\n{\n    public Any? key(Row row) => row.key();\n}\n",
+            "namespace App;\n\npublic class Reader\n{\n    public int? key(Row row) => row.key();\n}\n",
         ),
     ]);
     let mut service = analyzed(&database);

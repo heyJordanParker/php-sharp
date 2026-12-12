@@ -1,4 +1,4 @@
-namespace Tests;
+namespace Fields.Tests;
 
 import Fields.Report;
 import Sharp.IO.Console;

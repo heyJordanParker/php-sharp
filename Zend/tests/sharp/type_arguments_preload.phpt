@@ -25,6 +25,7 @@ require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result
 require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp';
 require TESTS . '/Demo/Stamp.sharp';
 require TESTS . '/harness/Probe.inc';
+require TESTS . '/harness/Reach.inc';
 require TESTS . '/Structs/Pair.sharp';
 require TESTS . '/Structs/Wrapped.sharp';
 require TESTS . '/Structs/Structs.sharp';
@@ -48,7 +49,7 @@ echo implode(', ', (new ReflectionObject($pair))->getTypeArguments()), "\n";
 echo Demo\Structs::made(), "\n";
 var_dump(Demo\Structs::samePairs($pair, Demo\Structs::pair(1, 'a')), Demo\Structs::keys($pair, Demo\Structs::pair(1, 'a')));
 try {
-    Demo\Structs::parsed(['first' => 'x', 'second' => 'c']);
+    \Demo\Reach::stat(\Demo\Structs::class, 'parsed', ['first' => 'x', 'second' => 'c']);
 } catch (LogicException $error) {
     echo $error->getMessage(), "\n";
 }

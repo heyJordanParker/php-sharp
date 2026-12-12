@@ -43,7 +43,7 @@ var_dump(CollectionQueries::insertionPoint([1, 3, 5, 7], 4), CollectionQueries::
 
 echo json_encode(CollectionQueries::withoutNegatives([3, -1, 4, -5])), ' ', json_encode(CollectionQueries::withoutNegatives([1, 2])), "\n";
 
-[$held, $added, $counts, $calls] = CollectionQueries::counted(['tea' => 3]);
+[$held, $added, $counts, $calls] = CollectionQueries::counted(['tea' => 3], 'jam', 'tea');
 echo $held, ' ', $added, ' ', json_encode($counts), ' ', $calls, "\n";
 
 echo json_encode(CollectionQueries::union(['a', 'b'], ['b', 'c'])), ' ';

@@ -2,7 +2,7 @@
 A class whose header names Iterable<T> is an Iterable<T> of its elements(): a PHP# loop, an Iterable<T> parameter, toList() and the lazy operations read each element, and plain PHP's foreach and iterator_to_array() receive the object as a Traversable whose keys count from 0, or whose [key, value] tuples give their key and value
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/autoload.php'; require_once __DIR__ . '/harness/Reach.inc';
 
 $report = new Bags\Report();
 $bag = $report->made();
@@ -14,8 +14,8 @@ var_dump($report->paid($bag));
 var_dump($report->first($bag));
 var_dump($report->counted($tally));
 var_dump($report->entries($tally));
-var_dump($report->left(new Bags\Countdown()));
-var_dump($report->holdsOrders($bag), $report->holdsNumbers($bag));
+var_dump($report->left(new Bags\Countdown(), 'left'));
+var_dump(\Bags\Reach::call($report, 'holdsOrders', $bag), \Bags\Reach::call($report, 'holdsNumbers', $bag));
 
 var_dump($bag instanceof Traversable, $bag instanceof IteratorAggregate);
 foreach ($bag as $i => $order) {

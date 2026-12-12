@@ -42,7 +42,7 @@ var_dump($labels((new ReflectionProperty($class, 'balance'))->getHook(PropertyHo
 $ledger->balance = 3;
 var_dump($ledger->balance, $ledger->writes, AttributeTargets\Ledger::date(4), AttributeTargets\Ledger::ticked());
 // A Map's index writes and `remove` reach the storage through a hook an attribute makes.
-var_dump((new AttributeTargets\Tally())->count());
+var_dump((new AttributeTargets\Tally())->count('c', 'd', 'a', 'b'));
 // An event's and a data case's parameters declare properties, and each list goes on the part its target names.
 $settled = new AttributeTargets\Settled(1, 2, 'EUR');
 $parameters = (new ReflectionMethod(AttributeTargets\Settled::class, '__construct'))->getParameters();

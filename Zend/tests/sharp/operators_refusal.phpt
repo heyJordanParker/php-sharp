@@ -61,13 +61,13 @@ public class Refusals
         return size;
     }
 
-    public Any? total(Tab order)
+    internal Any? total(Tab order)
     {
         if (order.total is int) { return order.total + 1; }
         return null;
     }
 
-    public float radius(Any? shape)
+    internal float radius(Any? shape)
     {
         let area = 0.0;
         if (shape is Circle circle) {
@@ -76,7 +76,7 @@ public class Refusals
         return circle.radius;
     }
 
-    public bool undesigned(Any? entity)
+    internal bool undesigned(Any? entity)
     {
         if (!entity is HasDesign) {
             return true;

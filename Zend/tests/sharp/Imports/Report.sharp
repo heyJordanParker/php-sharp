@@ -22,7 +22,7 @@ public static class Report
         ];
 
     // Arr::wrap documents mixed, and gives back an array it takes as it is.
-    public static List<Any?> passedMaps()
+    internal static List<Any?> passedMaps()
     {
         Any? held = [["id": "a"]];
         List<Any?> rows = [["id": "a"]];

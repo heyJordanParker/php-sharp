@@ -1,0 +1,41 @@
+namespace Served;
+
+internal enum FrontAction : string
+{
+    case Show = "show";
+    case Scoped = "scoped";
+    case Singleton = "singleton";
+    case Static = "static";
+    case Respond = "respond";
+    case Language = "language";
+    case Cookies = "cookies";
+    case Json = "json";
+    case Code = "code";
+    case Exit = "exit";
+    case Throw = "throw";
+    case WriteThenThrow = "write-then-throw";
+    case CookieThenThrow = "cookie-then-throw";
+    case Fatal = "fatal";
+    case Raise = "raise";
+    case Limit = "limit";
+    case Form = "form";
+    case Upload = "upload";
+    case FieldsThenUpload = "fields-then-upload";
+    case Input = "input";
+    case Stream = "stream";
+    case Finish = "finish";
+    case Hold = "hold";
+    case FinishTwice = "finish-twice";
+    case Large = "large";
+    case Session = "session";
+    case Auth = "auth";
+    case Putenv = "putenv";
+    case Getenv = "getenv";
+    case Abort = "abort";
+    case Fill = "fill";
+    case Shutdown = "shutdown";
+    case Settings = "settings";
+    case Now = "now";
+    case Silence = "silence";
+    case Level = "level";
+}

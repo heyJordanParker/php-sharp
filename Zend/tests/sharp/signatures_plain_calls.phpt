@@ -15,11 +15,11 @@ var_dump(
     Demo\Signatures::made(4, 5),
     Demo\Signatures::made(...[4, 5]),
     Demo\Signatures::made(),
-    $empty->label(""),
-    $made->label(""),
-    $made->label(7),
-    $made->label("seven"),
-    new Demo\Signatures(3)->label(""),
+    $empty->label("", ""),
+    $made->label("", ""),
+    $made->label(7, ""),
+    $made->label("seven", ""),
+    new Demo\Signatures(3)->label("", ""),
     $made->matching(9),
     $empty->matching("none"),
     $made->matching("none"),
@@ -39,7 +39,7 @@ var_dump(
 );
 
 try {
-    $made->label([]);
+    $made->label([], "");
 } catch (TypeError $e) {
     echo $e->getMessage(), "\n";
 }

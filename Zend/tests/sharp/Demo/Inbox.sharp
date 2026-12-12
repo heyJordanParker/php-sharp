@@ -13,15 +13,15 @@ public class Inbox
         private Map<string, Any?> settings,
     ) {}
 
-    public Any? read(string key) => Arr.get(this.settings, key);
+    internal Any? read(string key) => Arr.get(this.settings, key);
 
-    public Any? raw(string key)
+    internal Any? raw(string key)
     {
         Any? value = Arr.get(this.settings, key);
         return value;
     }
 
-    public Any keep(Any value)
+    internal Any keep(Any value)
     {
         this.first = value;
         return this.first;
@@ -36,7 +36,7 @@ public class Inbox
         this.saved[key] = Arr.get(this.settings, key);
     }
 
-    public Any? load(string key) => this.saved[key] ?? null;
+    internal Any? load(string key) => this.saved[key] ?? null;
 
     public string showSaved(string key) => Json.encode(this.saved[key] ?? null) as string ?? "";
 }

@@ -18,7 +18,7 @@ require TESTS . '/ShapedLists/ShapedLists.sharp';
 SCRIPT);
 file_put_contents("$folder/request.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 var_dump(class_exists(Demo\Pivot::class, false), class_exists(Demo\ShapedLists::class, false));
-echo implode("\n", Demo\ShapedLists::read()), "\n";
+echo implode("\n", Demo\ShapedLists::read('b', 'a', 'kept', 'attached')), "\n";
 SCRIPT);
 echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.optimization_level=-1'
     . ' -d ' . escapeshellarg("opcache.preload=$folder/preload.php") . ' ' . escapeshellarg("$folder/request.php") . ' 2>&1');

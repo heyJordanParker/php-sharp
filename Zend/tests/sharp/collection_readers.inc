@@ -1,4 +1,4 @@
-<?php
+<?php require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\Carton;
 use Demo\Crossings;
@@ -85,14 +85,19 @@ function reader_copy_while_held(): string
     return implode(' / ', [$box->payloadText(), json_encode($r), $clone->payloadText(), $copied->payloadText()]);
 }
 
+function reader_keys(string $method): array
+{
+    return ['putMixedKeys' => ['5'], 'tagA' => ['a'], 'tagsText' => ['a'], 'nestedText' => ['k'], 'shelvesText' => ['k']][$method] ?? [];
+}
+
 function reader_reference_to_what_no_plan_rebuilds(): string
 {
     $seen = [];
     foreach (['loose' => 'looseType', 'shelved' => 'shelvedType', 'anyValues' => 'anyValuesType'] as $property => $type) {
         $loosely = new Loosely();
-        $r = &$loosely->$property;
+        $r = &\Demo\Reach::ref($loosely, $property);
         unset($r);
-        $seen[] = "$property " . $loosely->$type();
+        $seen[] = "$property " . ($type === 'anyValuesType' ? $loosely->$type('m') : $loosely->$type());
     }
 
     return implode(' / ', $seen);
@@ -105,14 +110,14 @@ function reader_index_write_after_ksort(): string
     $levels = $box->putLevel();
     ksort($box->mixedKeys);
 
-    return "$levels " . $box->putMixedKeys();
+    return "$levels " . $box->putMixedKeys('5');
 }
 
 function reader_index_write_while_held(): string
 {
     $box = new Carton();
     $r = &$box->tags;
-    $box->tagA();
+    $box->tagA('a');
 
     return get_debug_type($r['a'] ?? null) . ' ' . json_encode($r);
 }
@@ -195,7 +200,7 @@ function reader_union_setter(): string
 
 function reader_union_parameters(): string
 {
-    return Crossings::unioned(['a', 'b']) . ' / ' . Crossings::unioned(7) . ' / ' . Crossings::mapOrInt(['a' => 1]);
+    return Crossings::unioned(['a', 'b']) . ' / ' . Crossings::unioned(7) . ' / ' . Crossings::mapOrInt(['a' => 1], 'a');
 }
 
 function reader_array_iterator(): string
@@ -353,15 +358,15 @@ function reader_tables_typed_from_creation(): string
 {
     $box = new Carton();
     $writes = [
-        'a literal' => fn () => $box->handLiteral('k', 'x'),
-        'groupBy()' => fn () => $box->handGrouped('k', 5),
-        'associateBy()' => fn () => $box->handAssociated('k', 'x'),
-        'entries()' => fn () => $box->handEntries('k', 5),
-        'toSet()' => fn () => $box->handSet('x'),
+        'a literal' => fn () => \Demo\Reach::call($box, 'handLiteral', 'k', 'x'),
+        'groupBy()' => fn () => \Demo\Reach::call($box, 'handGrouped', 'k', 5),
+        'associateBy()' => fn () => \Demo\Reach::call($box, 'handAssociated', 'k', 'x'),
+        'entries()' => fn () => \Demo\Reach::call($box, 'handEntries', 'k', 5),
+        'toSet()' => fn () => \Demo\Reach::call($box, 'handSet', 'x'),
         'writes that fit' => function () use ($box) {
-            $box->handLiteral('k', 2);
-            $box->handGrouped('odd', [3]);
-            $box->handSet(4);
+            \Demo\Reach::call($box, 'handLiteral', 'k', 2);
+            \Demo\Reach::call($box, 'handGrouped', 'odd', [3]);
+            \Demo\Reach::call($box, 'handSet', 4);
             return 'no TypeError';
         },
     ];
@@ -383,24 +388,24 @@ function reader_tables_typed_by_names(): string
     $box = new Carton();
     $held = Held::ofInt();
     $writes = [
-        'an initial value of a Map<string, T>' => fn () => $held->handIndex('k', 'x'),
-        'a static of a Map<string, T>' => fn () => $held->handPool('k', 'x'),
-        'a Map<Demo.Level, Demo.Carton> parameter' => fn () => $box->handGiven(['high' => new Carton()], 'high', 5),
-        'a Map<string, Demo.Carton> result' => fn () => $box->handResult(['a' => new Carton()], 'k', 5),
-        'a Map<string, Demo.Carton> local' => fn () => $box->handLocal(['a' => new Carton()], 'k', 5),
-        'entries() as a method value in a generic method' => fn () => $box->handEntriesValue('k', 'x'),
-        'a Map<string, TItem> [:] local in a generic method' => fn () => $box->handPlaced('k', 'x'),
-        'a Map<string, T> [:] a lambda in a generic method returns' => fn () => $box->handKeyed('j', 'x'),
-        'a Map<string, T> [:] a lambda in a lambda in a generic method returns' => fn () => $box->handNested('j', 'x'),
+        'an initial value of a Map<string, T>' => fn () => \Demo\Reach::call($held, 'handIndex', 'k', 'x'),
+        'a static of a Map<string, T>' => fn () => \Demo\Reach::call($held, 'handPool', 'k', 'x'),
+        'a Map<Demo.Level, Demo.Carton> parameter' => fn () => \Demo\Reach::call($box, 'handGiven', ['high' => new Carton()], 'high', 5),
+        'a Map<string, Demo.Carton> result' => fn () => \Demo\Reach::call($box, 'handResult', ['a' => new Carton()], 'k', 5),
+        'a Map<string, Demo.Carton> local' => fn () => \Demo\Reach::call($box, 'handLocal', ['a' => new Carton()], 'k', 5),
+        'entries() as a method value in a generic method' => fn () => \Demo\Reach::call($box, 'handEntriesValue', 'k', 'x'),
+        'a Map<string, TItem> [:] local in a generic method' => fn () => \Demo\Reach::call($box, 'handPlaced', 'k', 'x'),
+        'a Map<string, T> [:] a lambda in a generic method returns' => fn () => \Demo\Reach::call($box, 'handKeyed', 'j', 'x'),
+        'a Map<string, T> [:] a lambda in a lambda in a generic method returns' => fn () => \Demo\Reach::call($box, 'handNested', 'j', 'x'),
         'writes that fit' => function () use ($box, $held) {
-            $box->handPlaced('k', 4);
-            $box->handKeyed('j', 4);
-            $box->handNested('j', 4);
-            $held->handIndex('k', 2);
-            $held->handPool('k', 3);
-            $box->handGiven(['high' => new Carton()], 'low', new Carton());
-            $box->handResult(['a' => new Carton()], 'k', new Carton());
-            $box->handLocal(['a' => new Carton()], 'k', new Carton());
+            \Demo\Reach::call($box, 'handPlaced', 'k', 4);
+            \Demo\Reach::call($box, 'handKeyed', 'j', 4);
+            \Demo\Reach::call($box, 'handNested', 'j', 4);
+            \Demo\Reach::call($held, 'handIndex', 'k', 2);
+            \Demo\Reach::call($held, 'handPool', 'k', 3);
+            \Demo\Reach::call($box, 'handGiven', ['high' => new Carton()], 'low', new Carton());
+            \Demo\Reach::call($box, 'handResult', ['a' => new Carton()], 'k', new Carton());
+            \Demo\Reach::call($box, 'handLocal', ['a' => new Carton()], 'k', new Carton());
         },
     ];
     $seen = [];
@@ -431,7 +436,7 @@ function reader_table_value_writes_checked_on_read(): string
             $run($box);
             return '';
         });
-        $seen[] = "$write " . reader_attempt(fn () => $box->$read());
+        $seen[] = "$write " . reader_attempt(fn () => $box->$read(...reader_keys($read)));
     }
 
     return implode(' / ', $seen);
@@ -452,7 +457,7 @@ function reader_table_entry_reads_checked(): string
     foreach ($reads as $read) {
         $box = new Carton();
         $box->shelves['k'][] = 5;
-        $seen[] = "$read " . reader_attempt(fn () => (string) $box->$read());
+        $seen[] = "$read " . reader_attempt(fn () => (string) $box->$read(...reader_keys($read)));
     }
 
     return implode(' / ', $seen);
@@ -468,7 +473,7 @@ function reader_table_value_writes_that_fit(): string
     $box->tallies['low']++;
     $box->payload['a'] += 10;
 
-    return implode(' / ', [$box->shelvesText(), $box->tagsText(), $box->nestedText(), $box->talliesText(),
+    return implode(' / ', [$box->shelvesText('k'), $box->tagsText('a'), $box->nestedText('k'), $box->talliesText(),
         $box->payloadText()]);
 }
 
@@ -479,10 +484,10 @@ function reader_sharp_changes_checked(): string
     foreach (['+= 1' => 'bumpSecond', '++' => 'incrementSecond'] as $change => $method) {
         $box = new Carton();
         $box->counts[1] = 1.5;
-        $seen[] = "$change " . reader_attempt(fn () => (string) $box->$method());
+        $seen[] = "$change " . reader_attempt(fn () => (string) $box->$method(...reader_keys($method)));
         $box = new Carton();
         $box->counts[1] = 4;
-        $seen[] = "$change that fits " . $box->$method();
+        $seen[] = "$change that fits " . $box->$method(...reader_keys($method));
     }
     Carton::$totals = [1, 2];
     Carton::$totals[1] = 1.5;

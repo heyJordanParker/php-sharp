@@ -10,10 +10,10 @@ use Demo\MixedKeys;
 // Each round runs every row, so the JIT variants compile them before the last round, whose output is printed.
 for ($round = 0; $round < 100; $round++) {
     ob_start();
-    echo 'get, index, keys and count: ', implode(' ', MixedKeys::read()), "\n";
+    echo 'get, index, keys and count: ', implode(' ', MixedKeys::read('active')), "\n";
     echo 'the loop: ', implode(', ', MixedKeys::described()), "\n";
     try {
-        MixedKeys::tally();
+        MixedKeys::tally('active');
     } catch (ValueError $e) {
         echo 'plain PHP: ', $e->getMessage(), "\n";
     }
