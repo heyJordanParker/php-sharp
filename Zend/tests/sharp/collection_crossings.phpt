@@ -3,8 +3,8 @@ A Map or a Set reaches plain PHP as a PHP array at every crossing, and as the ob
 --FILE--
 <?php
 require __DIR__ . '/harness/Probe.inc';
-require __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use Demo\Crossings;
 use Demo\Envelope;

@@ -29,11 +29,11 @@ foreach ($calls as $name => $call) {
 }
 --EXPECTF--
 keep 1: 1
-keep null: \Strict\Reach::stat(\Strict\NonNull::class, 'keep'): Argument #1 ($value) must be of type Any, null given, called in %s on line %d
+keep null: Strict\NonNull::keep(): Argument #1 ($value) must be of type Any, null given, called in %s on line %d
 count [1, "a"]: 2
-count [1, null]: \Strict\Reach::stat(\Strict\NonNull::class, 'count'): Argument #1 ($values) must be of type List<Any>, array given: [1] expected Any, got null, called in %s on line %d
+count [1, null]: Strict\NonNull::count(): Argument #1 ($values) must be of type List<Any>, array given: [1] expected Any, got null, called in %s on line %d
 size [a: 1]: 1
-size [a: null]: \Strict\Reach::stat(\Strict\NonNull::class, 'size'): Argument #1 ($values) must be of type Map<string, Any>, Sharp.Map given: ["a"] expected Any, got null, called in %s on line %d
+size [a: null]: Strict\NonNull::size(): Argument #1 ($values) must be of type Map<string, Any>, Sharp.Map given: ["a"] expected Any, got null, called in %s on line %d
 loose null: NULL
 set 2: 2
 set null: Cannot assign null to property Strict\NonNull::$value of type Any

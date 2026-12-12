@@ -3,8 +3,8 @@ A class value reads every fact a class declaration states: its applied base and 
 --FILE--
 <?php
 require __DIR__ . '/harness/Attributes.inc';
-require __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'shape'));
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'cases'));

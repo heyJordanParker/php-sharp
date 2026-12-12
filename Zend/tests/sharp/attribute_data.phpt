@@ -3,8 +3,8 @@ PHP# attributeData<T>() reads each attribute as written, its class and the call 
 --FILE--
 <?php
 require __DIR__ . '/harness/Attributes.inc';
-require __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use WrittenAttributes\Reader;
 

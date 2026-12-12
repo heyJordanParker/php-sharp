@@ -39,9 +39,9 @@ public static class Walk
 
     public static Function<int()>? stock() => Walk.property("stock").getter()?.createDelegate<Function<int()>>();
 
-    public static int noFunction() => Walk.method("add").createDelegate<int>();
+    internal static Any? wrongParameter() => Walk.method("add").createDelegate<Function<int(Order, string)>>();
 
-    public static bool isCounter<TValue>(TValue? value) => value is Function<int()>;
+    internal static Any? wrongResult() => Walk.method("add").createDelegate<Function<string(Order, int)>>();
 
     internal static Any? effectNotAllowed() => Walk.method("notify").createDelegate<Function<int(Order) uses Database>>();
 
@@ -50,6 +50,8 @@ public static class Walk
     internal static Any? otherReceiver() => Walk.method("add").createDelegate<Function<int(string, int)>>();
 
     internal static Any? tooFew() => Walk.method("add").createDelegate<Function<int(Order)>>();
+
+    internal static Any? noFunction() => Walk.method("add").createDelegate<int>();
 
     internal static Any? plainPhp() =>
         typeof(ContainerInterface)
@@ -63,6 +65,8 @@ public static class Walk
     internal static Function<Object(Order)> itself() => Walk.method("itself").createDelegate<Function<Object(Order)>>();
 
     internal static Any? functionResult() => Walk.method("counter").createDelegate<Function<Function<int()>(Order)>>();
+
+    internal static bool isCounter(Any? value) => value is Function<int()>;
 
     public static Function<string(RuntimeException)> declaredPure() =>
         typeof(RuntimeException)

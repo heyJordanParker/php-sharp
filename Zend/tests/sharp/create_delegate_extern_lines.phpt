@@ -3,8 +3,8 @@ Method.createDelegate holds a plain PHP method to the extern lines the checker h
 --FILE--
 <?php
 require __DIR__ . '/harness/Lineage.inc';
-require __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use App\Delegates\Lineage;
 use Lib\Lineage\Courier;

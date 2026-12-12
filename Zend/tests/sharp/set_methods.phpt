@@ -13,9 +13,9 @@ namespace {
         }
     }
     require __DIR__ . '/harness/Probe.inc';
+require_once __DIR__ . '/harness/Reach.inc';
     require __DIR__ . '/harness/Standing.inc';
     require __DIR__ . '/vendor/autoload.php';
-require_once __DIR__ . '/harness/Reach.inc';
 
     // Each round runs every method, so the JIT variants compile them before the last round, whose output is printed.
     for ($round = 0; $round < 100; $round++) {

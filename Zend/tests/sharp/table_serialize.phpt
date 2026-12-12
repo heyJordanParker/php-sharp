@@ -3,8 +3,8 @@ A Map or a Set serializes and reads back as itself, alone or inside a List, a st
 --FILE--
 <?php
 require __DIR__ . '/harness/Probe.inc';
-require __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/harness/Reach.inc';
+require __DIR__ . '/vendor/autoload.php';
 use Queued\Payloads;
 
 /**
