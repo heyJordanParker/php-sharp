@@ -105,8 +105,7 @@ public class Entry : Model
     public List<string?> noted(string value) => [this.note ??= value, this.note ??= "unused"];
 
     // Entry's own members, and Eloquent's `attributes`, which holds each column, among Model's many.
-    private static bool own(string name) =>
-        Own.tryFrom(name) != null;
+    private static bool own(string name) => Own.tryFrom(name) != null;
 
     private static Property property(string name) =>
         typeof(Entry).properties().filter(property => property.name == name)[0];

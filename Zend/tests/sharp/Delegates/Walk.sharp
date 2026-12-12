@@ -43,7 +43,8 @@ public static class Walk
 
     internal static Any? wrongResult() => Walk.method("add").createDelegate<Function<string(Order, int)>>();
 
-    internal static Any? effectNotAllowed() => Walk.method("notify").createDelegate<Function<int(Order) uses Database>>();
+    internal static Any? effectNotAllowed() =>
+        Walk.method("notify").createDelegate<Function<int(Order) uses Database>>();
 
     internal static Any? noReceiver() => Walk.method("add").createDelegate<Function<int()>>();
 

@@ -82,8 +82,12 @@ public static class Facts
         };
 
     // A void and a never method's result type, which a local holds and a Map keys as any class value.
-    public static List<bool> results(string expectedFail, string expectedTouch, string expectedVoid, string expectedNever)
-    {
+    public static List<bool> results(
+        string expectedFail,
+        string expectedTouch,
+        string expectedVoid,
+        string expectedNever,
+    ) {
         const methods = typeof(Dictionary).methods();
         Class<void> nothing = typeof(void);
         Map<Class<Any?>, string> results = [nothing: "void", typeof(never): "never"];

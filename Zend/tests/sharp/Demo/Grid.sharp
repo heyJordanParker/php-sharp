@@ -80,8 +80,13 @@ public class Grid
         return changed;
     }
 
-    public static List<Map<string, int>> maps(List<Map<string, int>> maps, string keyD, string keyB, string keyC, string keyA)
-    {
+    public static List<Map<string, int>> maps(
+        List<Map<string, int>> maps,
+        string keyD,
+        string keyB,
+        string keyC,
+        string keyA,
+    ) {
         let changed = maps;
         changed[0].remove(keyA);
         changed[1][keyC] = 3;
@@ -164,8 +169,12 @@ public class Grid
         return [this.lines, this.lines[1]?.remove(1), this.lines[1]?.contains(1), this.lines[1]?.count()];
     }
 
-    internal static List<Any?> otherSkips(List<List<int>?> grid, List<Map<string, int>?> maps, List<Set<int>?> sets, string keyA)
-    {
+    internal static List<Any?> otherSkips(
+        List<List<int>?> grid,
+        List<Map<string, int>?> maps,
+        List<Set<int>?> sets,
+        string keyA,
+    ) {
         let rows = grid;
         let tables = maps;
         let groups = sets;

@@ -9,11 +9,8 @@ public class Ledger
         private Database database,
     ) {}
 
-    public List<string> skus(string keySku) => this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get(
-            keySku,
-        ) is string sku
-                ? sku
-                : "");
+    public List<string> skus(string keySku) =>
+        this.database.query("SELECT sku FROM orders ORDER BY id").map(row => row.get(keySku) is string sku ? sku : "");
 
     public int? cheapest(string keyCents)
     {

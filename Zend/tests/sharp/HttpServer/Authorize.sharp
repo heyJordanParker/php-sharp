@@ -15,5 +15,6 @@ public class Authorize
 
     public bool admins(string user) => Account.tryFrom(user) == Account.Ada && this.clock.now().epochSeconds > 0;
 
-    public bool owns(string user, OrderRoute order) => Account.tryFrom(user) == (order.id == 7 ? Account.Ada : Account.Bob);
+    public bool owns(string user, OrderRoute order) =>
+        Account.tryFrom(user) == (order.id == 7 ? Account.Ada : Account.Bob);
 }

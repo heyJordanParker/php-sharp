@@ -311,8 +311,14 @@ public class Report
     }
 
     [Entity(["a", "b"], ["x": 1])]
-    public Map<string, List<int>>? collect(List<Calc> items, string keyA, string keyB, string keyC, Map<string, int> start = ["a": 1], List<int> none = [])
-    {
+    public Map<string, List<int>>? collect(
+        List<Calc> items,
+        string keyA,
+        string keyB,
+        string keyC,
+        Map<string, int> start = ["a": 1],
+        List<int> none = [],
+    ) {
         let sizes = start;
         List<int> numbers = [1, 2];
         const named = ["a": 1, 2: numbers[0]];

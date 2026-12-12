@@ -185,8 +185,14 @@ public class Pantry
         return held.count();
     }
 
-    public static string shared(bool listed, List<string> names, Map<string, int> stock, Set<string> tags, string expectedPie, string keyTea)
-    {
+    public static string shared(
+        bool listed,
+        List<string> names,
+        Map<string, int> stock,
+        Set<string> tags,
+        string expectedPie,
+        string keyTea,
+    ) {
         let held = listed ? names : stock;
         let kept = listed ? names : tags;
         const removed = held.remove(keyTea);

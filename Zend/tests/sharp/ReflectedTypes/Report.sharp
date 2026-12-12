@@ -15,7 +15,9 @@ public static class Report
                         argument => Report.spell(argument, "callable"),
                     ).join(", ")}>`,
                 TypeKind.Union => whole.unionMembers().map(member => Report.spell(member, "callable")).join("|"),
-                TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member, "callable")).join(" & "),
+                TypeKind.Intersection => whole.intersectionMembers().map(
+                    member => Report.spell(member, "callable"),
+                ).join(" & "),
                 TypeKind.Tuple => `[${whole.tupleElements().map(element => Report.element(element)).join(", ")}]`,
                 TypeKind.Function => whole.name() == expectedCallable
                     ? "callable"
@@ -28,7 +30,9 @@ public static class Report
     }
 
     private static string element(TupleElement element) =>
-        element.name is string name ? `${Report.spell(element.type, "callable")} ${name}` : Report.spell(element.type, "callable");
+        element.name is string name
+            ? `${Report.spell(element.type, "callable")} ${name}`
+            : Report.spell(element.type, "callable");
 
     // Each property of the class, then each method's result and parameters, spelled.
     internal static List<string> members(Class<Any> type)
