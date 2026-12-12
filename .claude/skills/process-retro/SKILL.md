@@ -1,43 +1,43 @@
 ---
 name: process-retro
-description: Run PHP#'s 4-hourly process retro of the maintainer loop, a project manager's review of how the whole loop delivers the Goal, never a code review. TRIGGER when a `Loop retro` dispatch names it. DO NOT TRIGGER to review PHP#'s code or a diff.
+description: Run PHP#'s 4-hourly process retro, a review of the orchestrator's own behavior and the SOPs that drive it, judged by results and against each SOP's precedent, never a code review. TRIGGER when a `Loop retro` dispatch names it. DO NOT TRIGGER to review PHP#'s code or a diff.
 ---
 
 # Process retro
 
-- The retro judges whether the loop delivers the Goal fast: the server replaces Laravel, then the speed targets meet their goals. It reviews the whole process as a project manager does, never single slips.
-- Its precedent is the Kanban Method's service delivery review: delivery against what the customer expects, lead time, where work waits, and work in progress, each change to the process made from those numbers.
-- The window starts at what `python3 .claude/hooks/maintain_tick.py retro-window` prints and ends at the dispatch. Each finding also reads the 24 hours before it, since a process problem shows across days.
+- The retro reviews the orchestrator, the one agent that decides and briefs. The lanes only build what it hands them, so their idle hours and rework are symptoms of its behavior, read second.
+- It works backwards from results: what the Goal got in the window, then the orchestrator's behavior that produced it, then the SOP text or structure that produced the behavior.
+- Its precedent is Toyota's review of standard work: the result, then the work method that made it, then the written standard behind the method, each step checked for waste against the reference it copies.
+- The window starts at what `python3 .claude/hooks/maintain_tick.py retro-window` prints and ends at the dispatch, and each finding also reads the 24 hours before it.
 - It changes nothing: the orchestrator acts on each finding.
 
-## 1. Read the window
+## 1. Read the results
 
-- `~/.claude/orchestrate/php-sharp/log.md`, `state.md`, `proposals/laravel-parity.md` and the last `## Retro` entry in `intake.md`.
-- The orchestrator's and each lane builder's session, through `cmod sessions read`.
-- `gh pr list`, `gh run list`, `gh issue list` and `gh release list` for the window and the 24 hours before it.
+- The Goal: the server replaces Laravel, then the speed targets. Read `~/.claude/orchestrate/php-sharp/proposals/laravel-parity.md` and `state.md`: capabilities shipped and missing, each missing one's stage, and the runtime's time per request against its goal.
+- What shipped: `gh release list`, `gh pr list --state merged` and `gh issue list --state closed` for the window, split into Goal work and loop or CI work.
 
-Never read PHP#'s code for a finding. A bug in PHP# is no retro finding.
+## 2. Read the orchestrator's behavior
 
-## 2. Measure the delivery
+Read the orchestrator's session through `cmod sessions read`, and `log.md`. Count and name:
+1. **Turns by purpose:** a decision that moved Goal work, a brief or dispatch, a gate refusal and its retry, a record box, a reply to the language owner, and repeated status.
+2. **Prompts it wrote:** each brief, Brief update and research part. How many parts an issue took before a build, how many briefs came back as a Brief update, and which said too much or too little for the builder to act.
+3. **How it organized work:** how long each lane waited between a return and its next dispatch, whether a lane ever held a queued brief, and which Goal items sat with no issue.
+4. **Its replies to the language owner:** each one he had to correct or ask again, and why.
 
-1. **The Goal.** Laravel capabilities shipped and still missing, each missing one's issue and stage, or `unfiled`. The runtime's time per request against its goal. Name each Goal item that made no progress in the 24 hours.
-2. **Where the lanes' hours went.** For each lane, its hours on Goal work, on CI and loop work, on rework a brief update or a red check caused, and idle or blocked, from its dispatches and returns.
-3. **Where the orchestrator's turns went.** Its turns on decisions that moved Goal work, against turns on gate refusals, intake boxes, rulings, reports and repeated status.
-4. **Where an issue waits.** For each issue shipped in the window: filed to brief, brief to built, built to REVIEW, REVIEW to merged, merged to released, each in minutes, and the share of its lead time spent waiting.
+## 3. Read the SOPs that caused it
 
-## 3. Find the process's biggest problems
-
-Rank by the hours each costs the Goal. A finding is a part of the process: a stage, a rule, a gate, a lane's plan or the order of work, never one slip. Name what it costs every day, and why the process lets it happen.
-
-### Give each finding a change to the process
-The change deletes a step, a rule or a gate check, moves work between lanes, changes what comes first, or replaces a stage with a program. Deleting comes first. A new sentence in loop.md is never the change: loop.md is one part, and hook.py refuses a longer one.
+For each behavior above, find the SOP that produced it: `.claude/loop/loop.md`, `.claude/skills/implement/SKILL.md`, the hooks in `.claude/hooks/` and the gate checks in `intake_gate.py` and `maintain_tick.py`, and `~/.claude/orchestrate/php-sharp/precedents.md`. Judge each against the system it names as its precedent, never against PHP#'s code:
+- **Bloated:** a step, box, rule or gate check that its precedent lacks and that cost turns without changing a result.
+- **Slowing:** a stage that serializes work through the orchestrator where its precedent runs it in parallel or not at all.
+- **Wrong:** a step that produced the behavior the language owner corrected.
 
 ## 4. Report
 
+Rank by turns or hours each costs the Goal. Each finding names the result, the behavior that caused it, the SOP line or check that caused the behavior, and its change: the text or check to delete, or the step to restructure as its precedent does. Deleting comes first. A new sentence in loop.md is never the change: loop.md is one part, and hook.py refuses a longer one.
+
 Template:
   ## Retro <window start>Z to <window end>Z
-  - The Goal: <capabilities shipped and missing, each missing one's stage; the runtime's time per request against its goal; what moved in 24 hours>
+  - The Goal: <shipped and missing, each missing one's stage; time per request against its goal>
   - Last retro's changes: <each one, held or not, with what shows it>
-  | lane | Goal hours | CI and loop hours | rework hours | idle hours |
-  | stage | median minutes | longest, its issue |
-  1. **<the part of the process that fails>.** Costs: <hours a day to the Goal>. Why the process lets it: <the cause>. Change: <the step to delete, the work to move, or the program to write>.
+  | orchestrator turns | Goal decisions | briefs and dispatches | gate refusals and retries | record boxes | replies | repeated status |
+  1. **<the SOP part that fails>.** Result: <what the Goal lost>. Behavior: <what the orchestrator did, with counts>. Cause: <the SOP line or check, and how its precedent differs>. Change: <what to delete or restructure>.
