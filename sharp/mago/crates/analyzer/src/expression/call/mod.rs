@@ -78,7 +78,7 @@ use crate::reconciler::assertion_reconciler;
 use crate::resolver::extension::CollectionKind;
 use crate::resolver::extension::collection_member_kind;
 use crate::resolver::extension::is_collection_member;
-use crate::utils::is_compile_time_string;
+use crate::utils::fixed_through_calls;
 use crate::utils::names::collection_type_parameters;
 use crate::utils::names::display_function_like_identifier;
 use crate::utils::quoted_source;
@@ -658,9 +658,9 @@ pub(crate) fn analyze_extension_call<'ctx, 'ast, 'arena>(
         // string fixed at compile time is refused there too, spec section 12.
         if parameter.get_name().0.as_bytes() == b"$key"
             && collection_member_kind(class, metadata) == Some(CollectionKind::Map)
-            && is_compile_time_string(context, artifacts, value)
+            && let Some(callees) = fixed_through_calls(context, artifacts, value)
         {
-            report_fixed_map_key(context, value);
+            report_fixed_map_key(context, artifacts, value, &callees, None);
         }
         let method = metadata.original_name.as_str_lossy();
         if metadata.has_attribute(context.codebase, word(SEARCHES_ELEMENTS))
@@ -728,46 +728,83 @@ pub(crate) fn analyze_extension_call<'ctx, 'ast, 'arena>(
 /// where `receiver` is a literal of such strings, as `["paid", "due"].contains(order.status)`.
 fn report_collection_selection(
     context: &mut Context<'_, '_>,
-    artifacts: &AnalysisArtifacts,
+    artifacts: &mut AnalysisArtifacts,
     method: &str,
     receiver: &Expression<'_>,
     value: &Expression<'_>,
     span: Span,
 ) {
     let selection = format!("`{method}`");
-    if is_compile_time_string(context, artifacts, value) {
-        report_selection(context, artifacts, &selection, receiver, value, None, span);
-    } else if artifacts.get_expression_type(value).is_some_and(TUnion::has_string)
-        && let Expression::Array(literal) = receiver.unparenthesized()
-        && !literal.elements.is_empty()
-        && literal.elements.iter().all(|element| {
-            matches!(element, ArrayElement::Value(element) if is_compile_time_string(context, artifacts, element.value))
-        })
-    {
-        report_selection(context, artifacts, &selection, value, receiver, None, span);
+    let fixed_value = fixed_through_calls(context, artifacts, value);
+    let fixed_receiver = artifacts
+        .get_expression_type(value)
+        .is_some_and(TUnion::has_string)
+        .then(|| fixed_elements(context, artifacts, receiver))
+        .flatten();
+    let (compared, fixed, callees) = match (fixed_value, fixed_receiver) {
+        (Some(callees), _) if callees.is_empty() => (receiver, value, callees),
+        (_, Some(callees)) if callees.is_empty() => (value, receiver, callees),
+        (Some(callees), _) => (receiver, value, callees),
+        (None, Some(callees)) => (value, receiver, callees),
+        (None, None) => return,
+    };
+
+    report_selection(context, artifacts, &callees, &selection, compared, fixed, None, span);
+}
+
+/// The methods through which each element of `receiver`, a literal that holds elements, is a string fixed at compile
+/// time, as [`fixed_through_calls`] gives them, or `None` when it is no such literal.
+fn fixed_elements(
+    context: &Context<'_, '_>,
+    artifacts: &AnalysisArtifacts,
+    receiver: &Expression<'_>,
+) -> Option<Vec<FunctionLikeIdentifier>> {
+    let Expression::Array(literal) = receiver.unparenthesized() else {
+        return None;
+    };
+    if literal.elements.is_empty() {
+        return None;
     }
+    let mut callees = Vec::new();
+    for element in literal.elements.iter() {
+        let ArrayElement::Value(element) = element else {
+            return None;
+        };
+        for callee in fixed_through_calls(context, artifacts, element.value)? {
+            if !callees.contains(&callee) {
+                callees.push(callee);
+            }
+        }
+    }
+
+    Some(callees)
 }
 
 /// Spec section 24: `method`, a member that tests equality as `equals` does, of two strings, one fixed at compile time,
 /// selects one of a closed set of values as `==` does, whichever of `receiver` and `other` is fixed.
 fn report_text_selection(
     context: &mut Context<'_, '_>,
-    artifacts: &AnalysisArtifacts,
+    artifacts: &mut AnalysisArtifacts,
     method: &str,
     receiver: &Expression<'_>,
     other: &Expression<'_>,
     span: Span,
 ) {
-    let (compared, fixed) =
-        match (is_compile_time_string(context, artifacts, receiver), is_compile_time_string(context, artifacts, other))
-        {
-            (_, true) => (receiver, other),
-            (true, false) => (other, receiver),
-            (false, false) => return,
-        };
+    let fixed_receiver = fixed_through_calls(context, artifacts, receiver);
+    let fixed_other = fixed_through_calls(context, artifacts, other);
+    let by_itself = |fixed: &Option<Vec<FunctionLikeIdentifier>>| fixed.as_ref().is_some_and(Vec::is_empty);
+    let (compared, fixed, callees) = match (by_itself(&fixed_receiver), by_itself(&fixed_other)) {
+        (_, true) => (receiver, other, Vec::new()),
+        (true, false) => (other, receiver, Vec::new()),
+        (false, false) => match (fixed_receiver, fixed_other) {
+            (_, Some(callees)) => (receiver, other, callees),
+            (Some(callees), None) => (other, receiver, callees),
+            (None, None) => return,
+        },
+    };
     let empty_test = artifacts.get_expression_type(fixed).is_some_and(is_empty_text).then_some("isEmpty");
 
-    report_selection(context, artifacts, &format!("`{method}`"), compared, fixed, empty_test, span);
+    report_selection(context, artifacts, &callees, &format!("`{method}`"), compared, fixed, empty_test, span);
 }
 
 /// `receiver_type` as the collection member `metadata` reads its receiver, spec section 12: a member whose receiver is
