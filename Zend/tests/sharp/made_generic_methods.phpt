@@ -5,7 +5,7 @@ Method.typeParameters() lists a generic method's own type parameters with their 
 require __DIR__ . '/type_arguments_calls.inc';
 require_once __DIR__ . '/harness/Reach.inc';
 
-var_dump(MadeMethods\Report::approved());
+var_dump(\MadeMethods\Reach::stat(\MadeMethods\Report::class, 'approved'));
 $order = new App\Order(1);
 echo shown(\MadeMethods\Reach::stat(\MadeMethods\Report::class, 'forwarded', $order)), "\n";
 echo shown(\MadeMethods\Reach::stat(\MadeMethods\Report::class, 'delegated', $order)), "\n";

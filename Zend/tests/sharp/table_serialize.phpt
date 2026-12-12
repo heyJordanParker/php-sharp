@@ -10,7 +10,7 @@ use Queued\Payloads;
 /**
  * `$value` on one line: each entry of a Map or of a keyed array, each element of a Set or a list, and an object's class
  * and fields. Plain PHP reads a PHP# field that holds a Map or a Set as its PHP array, spec section 12, so
- * Payloads::kinds() says which class PHP# holds there.
+ * \Queued\Reach::stat(\Queued\Payloads::class, 'kinds') says which class PHP# holds there.
  */
 function shown(mixed $value): string
 {
@@ -51,10 +51,10 @@ function read_payload(string $payload): string
 
     return implode("\n", [
         count($values) . ' values',
-        shown($counts) . ' ' . var_export(Payloads::holdsCounts($counts), true),
+        shown($counts) . ' ' . var_export(\Queued\Reach::stat(\Queued\Payloads::class, 'holdsCounts', $counts), true),
         shown($bySpeed) . ' ' . Payloads::express($bySpeed) . ' ' . var_export($bySpeed->keys()[0] === Queued\Speed::Express, true),
-        shown($shipment) . ' ' . Payloads::kinds($shipment) . ' ' . var_export(Payloads::sameShipment($shipment), true),
-        shown($ledger) . ' ' . Payloads::kinds($ledger),
+        shown($shipment) . ' ' . \Queued\Reach::stat(\Queued\Payloads::class, 'kinds', $shipment) . ' ' . var_export(Payloads::sameShipment($shipment), true),
+        shown($ledger) . ' ' . \Queued\Reach::stat(\Queued\Payloads::class, 'kinds', $ledger),
         shown($tags) . ' ' . var_export(Payloads::tagged($tags, 'vip'), true),
         shown($byParcel) . ' ' . Payloads::parcel($byParcel),
         shown($byCourier) . ' ' . Payloads::courier($byCourier),
@@ -69,7 +69,7 @@ function rows(): array
     return [
         'a Map<string, int>' => function () {
             $back = read_back(new Sharp\Map(['tea', 2, 'jam', 5]));
-            return shown($back) . ' ' . var_export(Payloads::holdsCounts($back), true);
+            return shown($back) . ' ' . var_export(\Queued\Reach::stat(\Queued\Payloads::class, 'holdsCounts', $back), true);
         },
         'a Map keyed by an enum' => function () {
             $back = read_back(Payloads::bySpeed());
@@ -77,25 +77,25 @@ function rows(): array
         },
         'a Map nested in a List' => function () {
             $back = read_back([new Sharp\Map(['tea', 1]), new Sharp\Map(['jam', 2, 'bun', 3])]);
-            return shown($back) . ' ' . var_export(Payloads::holdsBatches($back), true);
+            return shown($back) . ' ' . var_export(\Queued\Reach::stat(\Queued\Payloads::class, 'holdsBatches', $back), true);
         },
         'a struct field' => function () {
             $back = read_back(Payloads::shipment());
-            return shown($back) . ' ' . Payloads::kinds($back) . ' ' . var_export(Payloads::sameShipment($back), true);
+            return shown($back) . ' ' . \Queued\Reach::stat(\Queued\Payloads::class, 'kinds', $back) . ' ' . var_export(Payloads::sameShipment($back), true);
         },
         'a class field' => function () {
             $ledger = Payloads::ledger();
             $back = read_back($ledger);
             $back->record('shipped', 1);
-            return shown($back) . ' ' . Payloads::kinds($back) . ' ' . shown($ledger);
+            return shown($back) . ' ' . \Queued\Reach::stat(\Queued\Payloads::class, 'kinds', $back) . ' ' . shown($ledger);
         },
         'a Set' => function () {
             $back = read_back(new Sharp\Set(['vip', 'new']));
-            return shown($back) . ' ' . var_export(Payloads::holdsTags($back), true) . ' ' . var_export(Payloads::tagged($back, 'vip'), true);
+            return shown($back) . ' ' . var_export(\Queued\Reach::stat(\Queued\Payloads::class, 'holdsTags', $back), true) . ' ' . var_export(Payloads::tagged($back, 'vip'), true);
         },
         'an empty Map' => function () {
             $back = read_back(new Sharp\Map());
-            return shown($back) . ' ' . count($back) . ' ' . var_export(Payloads::holdsCounts($back), true);
+            return shown($back) . ' ' . count($back) . ' ' . var_export(\Queued\Reach::stat(\Queued\Payloads::class, 'holdsCounts', $back), true);
         },
         'a Map keyed by a struct' => function () {
             $back = read_back(Payloads::byParcel());
@@ -128,10 +128,10 @@ function rows(): array
         'a generic class field' => fn () => shown(tampered(Payloads::box(), 'i:1;i:1;}', 'i:1;s:1:"x";}')),
         'Sharp.Encoding.Serialized, which allows no class by default' => function () {
             $counts = new Sharp\Map(['tea', 2, 'jam', 5]);
-            return shown(\Queued\Reach::stat(\Queued\Payloads::class, 'throughSerialized', $counts)) . ' ' . Payloads::serializedKinds($counts, []);
+            return shown(\Queued\Reach::stat(\Queued\Payloads::class, 'throughSerialized', $counts)) . ' ' . \Queued\Reach::stat(\Queued\Payloads::class, 'serializedKinds', $counts, []);
         },
         'Serialized allowing a class by its PHP# name' => fn () => shown(\Queued\Reach::stat(\Queued\Payloads::class, 'throughSerializedAllowing', Payloads::crate(), ['Queued.Crate']))
-            . ' ' . Payloads::serializedKinds(Payloads::crate(), ['Queued.Crate']),
+            . ' ' . \Queued\Reach::stat(\Queued\Payloads::class, 'serializedKinds', Payloads::crate(), ['Queued.Crate']),
         'allowed_classes => false, which still checks each key\'s class' => fn () => shown(unserialize(serialize([new Sharp\Set(['vip', 'new']), Payloads::byParcel()]), ['allowed_classes' => false])),
         '__unserialize on a Map that holds entries' => function () {
             $map = new Sharp\Map(['tea', 2, 'jam', 5]);

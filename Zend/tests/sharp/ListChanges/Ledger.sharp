@@ -139,7 +139,7 @@ public class Ledger
     }
 
     // A member's value runs the member's static method, whose `Map` takes the element type it is called with.
-    public static List<bool|string> indexed(List<string> items)
+    internal static List<Any> indexed(List<string> items)
     {
         const entries = items.entries;
         Any indexed = entries();

@@ -12,11 +12,11 @@ public class Sites
 
     public int intParameter(int item) => item;
 
-    public bool isTypeParameter<T, TValue>(TValue? value) => value is T;
+    internal bool isTypeParameter<T>(Any? value) => value is T;
 
-    public bool isClass<TValue>(TValue? value) => value is Sites;
+    internal bool isClass(Any? value) => value is Sites;
 
-    public bool isClosedType<TValue>(TValue? value) => value is List<int>;
+    internal bool isClosedType(Any? value) => value is List<int>;
 
     public Class<T> typeOfParameter<T>() => typeof(T);
 

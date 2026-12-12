@@ -11,6 +11,7 @@ function attempt(callable $call): void
     }
 }
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use DataInOut\Ledger;
 use DataInOut\Letter;
@@ -32,7 +33,7 @@ echo "Families\n";
 var_dump(get_class(Ledger::method('{"type":"bank","iban":"DE89"}')));
 attempt(fn () => Ledger::method('{"type":"cash"}'));
 attempt(fn () => Ledger::method('{"iban":"DE89"}'));
-var_dump(get_class(Ledger::methodOf(['type' => 'card', 'last4' => '1111'])), Ledger::methodOf(['type' => 'cash']));
+var_dump(get_class(\DataInOut\Reach::stat(\DataInOut\Ledger::class, 'methodOf', ['type' => 'card', 'last4' => '1111'])), \DataInOut\Reach::stat(\DataInOut\Ledger::class, 'methodOf', ['type' => 'cash']));
 echo Ledger::paid(), "\n";
 var_dump(Ledger::result(Ledger::paid()));
 attempt(fn () => Ledger::result('{"status":"refunded"}'));
@@ -59,9 +60,9 @@ var_dump(get_class($prize->first), get_class($prize->rest[0]));
 
 echo "Scalars\n";
 foreach (['a', 3, 1.5, true, null] as $value) {
-    var_dump(Ledger::property(['default' => $value])->default);
+    var_dump(\DataInOut\Reach::stat(\DataInOut\Ledger::class, 'property', ['default' => $value])->default);
 }
-attempt(fn () => Ledger::property(['default' => [1]]));
+attempt(fn () => \DataInOut\Reach::stat(\DataInOut\Ledger::class, 'property', ['default' => [1]]));
 var_dump(Ledger::propertyOf('{"default":3,"size":"3"}'));
 echo Ledger::encodedProperty(Ledger::propertyOf('{"default":1.5,"size":2}')), "\n";
 var_dump(Ledger::propertyFrom('default=3&size=3'), Ledger::propertyFrom('size=big')->size);

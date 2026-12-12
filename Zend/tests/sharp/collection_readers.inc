@@ -353,15 +353,15 @@ function reader_tables_typed_from_creation(): string
 {
     $box = new Carton();
     $writes = [
-        'a literal' => fn () => $box->handLiteral('k', 'x'),
-        'groupBy()' => fn () => $box->handGrouped('k', 5),
-        'associateBy()' => fn () => $box->handAssociated('k', 'x'),
-        'entries()' => fn () => $box->handEntries('k', 5),
-        'toSet()' => fn () => $box->handSet('x'),
+        'a literal' => fn () => \Demo\Reach::call($box, 'handLiteral', 'k', 'x'),
+        'groupBy()' => fn () => \Demo\Reach::call($box, 'handGrouped', 'k', 5),
+        'associateBy()' => fn () => \Demo\Reach::call($box, 'handAssociated', 'k', 'x'),
+        'entries()' => fn () => \Demo\Reach::call($box, 'handEntries', 'k', 5),
+        'toSet()' => fn () => \Demo\Reach::call($box, 'handSet', 'x'),
         'writes that fit' => function () use ($box) {
-            $box->handLiteral('k', 2);
-            $box->handGrouped('odd', [3]);
-            $box->handSet(4);
+            \Demo\Reach::call($box, 'handLiteral', 'k', 2);
+            \Demo\Reach::call($box, 'handGrouped', 'odd', [3]);
+            \Demo\Reach::call($box, 'handSet', 4);
             return 'no TypeError';
         },
     ];
@@ -383,24 +383,24 @@ function reader_tables_typed_by_names(): string
     $box = new Carton();
     $held = Held::ofInt();
     $writes = [
-        'an initial value of a Map<string, T>' => fn () => $held->handIndex('k', 'x'),
-        'a static of a Map<string, T>' => fn () => $held->handPool('k', 'x'),
-        'a Map<Demo.Level, Demo.Carton> parameter' => fn () => $box->handGiven(['high' => new Carton()], 'high', 5),
-        'a Map<string, Demo.Carton> result' => fn () => $box->handResult(['a' => new Carton()], 'k', 5),
-        'a Map<string, Demo.Carton> local' => fn () => $box->handLocal(['a' => new Carton()], 'k', 5),
-        'entries() as a method value in a generic method' => fn () => $box->handEntriesValue('k', 'x'),
-        'a Map<string, TItem> [:] local in a generic method' => fn () => $box->handPlaced('k', 'x'),
-        'a Map<string, T> [:] a lambda in a generic method returns' => fn () => $box->handKeyed('j', 'x'),
-        'a Map<string, T> [:] a lambda in a lambda in a generic method returns' => fn () => $box->handNested('j', 'x'),
+        'an initial value of a Map<string, T>' => fn () => \Demo\Reach::call($held, 'handIndex', 'k', 'x'),
+        'a static of a Map<string, T>' => fn () => \Demo\Reach::call($held, 'handPool', 'k', 'x'),
+        'a Map<Demo.Level, Demo.Carton> parameter' => fn () => \Demo\Reach::call($box, 'handGiven', ['high' => new Carton()], 'high', 5),
+        'a Map<string, Demo.Carton> result' => fn () => \Demo\Reach::call($box, 'handResult', ['a' => new Carton()], 'k', 5),
+        'a Map<string, Demo.Carton> local' => fn () => \Demo\Reach::call($box, 'handLocal', ['a' => new Carton()], 'k', 5),
+        'entries() as a method value in a generic method' => fn () => \Demo\Reach::call($box, 'handEntriesValue', 'k', 'x'),
+        'a Map<string, TItem> [:] local in a generic method' => fn () => \Demo\Reach::call($box, 'handPlaced', 'k', 'x'),
+        'a Map<string, T> [:] a lambda in a generic method returns' => fn () => \Demo\Reach::call($box, 'handKeyed', 'j', 'x'),
+        'a Map<string, T> [:] a lambda in a lambda in a generic method returns' => fn () => \Demo\Reach::call($box, 'handNested', 'j', 'x'),
         'writes that fit' => function () use ($box, $held) {
-            $box->handPlaced('k', 4);
-            $box->handKeyed('j', 4);
-            $box->handNested('j', 4);
-            $held->handIndex('k', 2);
-            $held->handPool('k', 3);
-            $box->handGiven(['high' => new Carton()], 'low', new Carton());
-            $box->handResult(['a' => new Carton()], 'k', new Carton());
-            $box->handLocal(['a' => new Carton()], 'k', new Carton());
+            \Demo\Reach::call($box, 'handPlaced', 'k', 4);
+            \Demo\Reach::call($box, 'handKeyed', 'j', 4);
+            \Demo\Reach::call($box, 'handNested', 'j', 4);
+            \Demo\Reach::call($held, 'handIndex', 'k', 2);
+            \Demo\Reach::call($held, 'handPool', 'k', 3);
+            \Demo\Reach::call($box, 'handGiven', ['high' => new Carton()], 'low', new Carton());
+            \Demo\Reach::call($box, 'handResult', ['a' => new Carton()], 'k', new Carton());
+            \Demo\Reach::call($box, 'handLocal', ['a' => new Carton()], 'k', new Carton());
         },
     ];
     $seen = [];

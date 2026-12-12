@@ -2,9 +2,9 @@ namespace Matched;
 
 public static class Checks
 {
-    public static bool maybe<TValue>(TValue? value) => value is int?;
+    internal static bool maybe(Any? value) => value is int?;
 
-    public static bool other<TValue>(TValue? value) => value is not int or 5;
+    internal static bool other(Any? value) => value is not int or 5;
 
     public static string noted(int value)
     {

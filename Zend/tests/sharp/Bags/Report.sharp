@@ -59,7 +59,7 @@ public class Report
         return n;
     }
 
-    public bool holdsOrders<TValue>(TValue? value) => value is Iterable<Order>;
+    internal bool holdsOrders(Any? value) => value is Iterable<Order>;
 
-    public bool holdsNumbers<TValue>(TValue? value) => value is Iterable<int>;
+    internal bool holdsNumbers(Any? value) => value is Iterable<int>;
 }

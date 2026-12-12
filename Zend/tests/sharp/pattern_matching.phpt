@@ -4,6 +4,7 @@ PHP# `is`, `is not`, `as` and `match` test, narrow and dispatch on a value's typ
 <?php
 
 require __DIR__ . '/harness/Shapes.inc';
+require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\Circle;
@@ -59,17 +60,17 @@ for ($round = 0; $round < 100; $round++) {
         $patterns->circles([new Square(1.0), new Circle(1.0), new Circle(2.0)]),
         $patterns->circles([new Square(1.0), new Circle(1.0), new Square(2.0)]),
         $patterns->circles([new Square(1.0)]),
-        $patterns->listed([]),
-        $patterns->listed([7]),
-        $patterns->listed(['a', 'b', 'c']),
-        $patterns->listed(['a', 1]),
-        $patterns->listed([1 => 5]),
-        $patterns->listed('text'),
-        $patterns->listed(new Circle(1.0)),
-        $patterns->rows([[], [3]]),
-        $patterns->rows([[], ['x']]),
-        $patterns->rows([[], 3]),
-        $patterns->rows([[], [1 => 3]]),
+        \Demo\Reach::call($patterns, 'listed', []),
+        \Demo\Reach::call($patterns, 'listed', [7]),
+        \Demo\Reach::call($patterns, 'listed', ['a', 'b', 'c']),
+        \Demo\Reach::call($patterns, 'listed', ['a', 1]),
+        \Demo\Reach::call($patterns, 'listed', [1 => 5]),
+        \Demo\Reach::call($patterns, 'listed', 'text'),
+        \Demo\Reach::call($patterns, 'listed', new Circle(1.0)),
+        \Demo\Reach::call($patterns, 'rows', [[], [3]]),
+        \Demo\Reach::call($patterns, 'rows', [[], ['x']]),
+        \Demo\Reach::call($patterns, 'rows', [[], 3]),
+        \Demo\Reach::call($patterns, 'rows', [[], [1 => 3]]),
     ];
 }
 

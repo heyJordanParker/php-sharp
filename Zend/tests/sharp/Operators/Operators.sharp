@@ -115,7 +115,7 @@ public class Operators
         return size;
     }
 
-    public string limited<TValue>(TValue? value)
+    internal string limited(Any? value)
     {
         const limit = 10;
         const label = match (value) {
@@ -165,7 +165,7 @@ public class Operators
         return paid;
     }
 
-    public string design<TValue>(TValue? entity)
+    internal string design(Any? entity)
     {
         if (entity is HasDesign) {
             return entity.designKey();
@@ -181,7 +181,7 @@ public class Operators
         return 0;
     }
 
-    public float area<TValue>(TValue? shape)
+    internal float area(Any? shape)
     {
         let area = 0.0;
         if (shape is Circle circle) {
@@ -190,7 +190,7 @@ public class Operators
         return area;
     }
 
-    public Receipt checkout<TValue>(Map<string, TValue?> payload, string plan, Map<string, TValue?> prices, string keyOrderId)
+    internal Receipt checkout(Map<string, Any?> payload, string plan, Map<string, Any?> prices, string keyOrderId)
     {
         if (payload.get(keyOrderId) is not int orderId) {
             throw new BadPayload("orderId");
@@ -203,7 +203,7 @@ public class Operators
 
     private Receipt charge(int orderId, int price) => new Receipt(`${orderId}: ${price}`);
 
-    public bool undesigned<TValue>(TValue? entity)
+    internal bool undesigned(Any? entity)
     {
         if (entity is not HasDesign) {
             return true;

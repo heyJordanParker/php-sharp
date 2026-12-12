@@ -12,7 +12,7 @@ public class Pages
 
     public static string take(PaginatedList<Order> page) => "took";
 
-    public static string open<TValue>(Box<TValue?> box) => "opened";
+    internal static string open(Box<Any?> box) => "opened";
 
     public static string keep(Collection<int, Order> holder) => "kept";
 
@@ -42,7 +42,7 @@ public class Pages
 
     public static string drain(Sink<Order> sink) => "drained";
 
-    public static bool fed<TValue>(TValue value) => value is Feed<DatabaseEntity>;
+    internal static bool fed(Any value) => value is Feed<DatabaseEntity>;
 
     public static Stream<Order> orders() => new Stream<Order>();
 

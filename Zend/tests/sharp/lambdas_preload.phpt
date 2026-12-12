@@ -28,7 +28,7 @@ function lambda_shapes(): string
         $shapes->capturesLocal(),
         $shapes->usesThis(),
         PreloadedLambdas\Shapes::inStaticMethod(),
-        $shapes->passedToPlainPhp(),
+        \PreloadedLambdas\Reach::call($shapes, 'passedToPlainPhp'),
         $stored->run(),
         $shapes->label(),
         $stored->label(),

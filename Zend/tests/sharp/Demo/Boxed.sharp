@@ -3,6 +3,6 @@ namespace Demo;
 public struct Boxed<TValue>
 {
     public Boxed(
-        public TValue? value { get; },
+        internal Any? value { get; },
     ) {}
 }

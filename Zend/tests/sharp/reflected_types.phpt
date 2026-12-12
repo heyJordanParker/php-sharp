@@ -3,15 +3,16 @@ A member's type, read through properties(), methods() and parameters(), is its d
 --FILE--
 <?php
 require __DIR__ . '/harness/Attributes.inc';
+require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
-foreach (ReflectedTypes\Report::members(ReflectedTypes\Holder::class) as $line) {
+foreach (\ReflectedTypes\Reach::stat(\ReflectedTypes\Report::class, 'members', ReflectedTypes\Holder::class) as $line) {
     echo $line, "\n";
 }
-foreach (ReflectedTypes\Report::members(ReflectedTypes\Crate::class) as $line) {
+foreach (\ReflectedTypes\Reach::stat(\ReflectedTypes\Report::class, 'members', ReflectedTypes\Crate::class) as $line) {
     echo $line, "\n";
 }
-var_dump(ReflectedTypes\Report::facts());
+var_dump(\ReflectedTypes\Reach::stat(\ReflectedTypes\Report::class, 'facts'));
 ?>
 --EXPECT--
 toneClass: Class<ReflectedTypes.Tone>

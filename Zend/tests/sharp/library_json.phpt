@@ -30,7 +30,7 @@ foreach (['{"x":"four"}', '{"other":1}', '3', '{'] as $json) {
 foreach (JsonCalls::shapes() as $json) {
     echo $json, "\n";
 }
-echo JsonCalls::encode(['plain' => [1, 2]]), "\n";
+echo \Demo\Reach::stat(\Demo\JsonCalls::class, 'encode', ['plain' => [1, 2]]), "\n";
 
 try {
     JsonCalls::untagged();
@@ -40,7 +40,7 @@ try {
 
 // JSON has no number for NaN or infinity, so encode writes null, alone and inside a List and a Map.
 foreach ([NAN, INF, -INF, [1.5, NAN, INF, -INF], ['nan' => NAN, 'up' => INF, 'down' => -INF]] as $value) {
-    echo JsonCalls::encode($value), "\n";
+    echo \Demo\Reach::stat(\Demo\JsonCalls::class, 'encode', $value), "\n";
 }
 
 // JsonValue reads a nested document as json_decode reads it, and refuses a part JSON can't hold by its path.

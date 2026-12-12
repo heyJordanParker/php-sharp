@@ -42,7 +42,7 @@ public class Library
 
     public static int zones() => TimeZone.names().count();
 
-    public static string query<TValue>(Map<string, TValue?> values) => Url.buildQuery(values);
+    internal static string query(Map<string, Any?> values) => Url.buildQuery(values);
 
     public static bool isEmail(string address) => MailAddress.isValid(address);
 

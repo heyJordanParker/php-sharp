@@ -8,7 +8,7 @@ require_once __DIR__ . '/harness/Reach.inc';
 use Payloads\Report;
 use Payloads\SortColumn;
 
-echo json_encode(Report::bytes(), JSON_UNESCAPED_UNICODE), "\n";
+echo json_encode(\Payloads\Reach::stat(\Payloads\Report::class, 'bytes'), JSON_UNESCAPED_UNICODE), "\n";
 foreach ([[0, 9], [3, 2], [-1, 2]] as [$start, $end]) {
     try {
         Report::byteRange($start, $end);

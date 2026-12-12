@@ -5,7 +5,7 @@ namespace ReflectedTypes;
 public static class Report
 {
     // The type as its parts spell it, each kind through its own members.
-    public static string spell<TValue>(Class<TValue?> type, string expectedCallable)
+    internal static string spell(Class<Any?> type, string expectedCallable)
     {
         const whole = type.nonNullable();
         const text = match (whole.kind()) {
@@ -31,7 +31,7 @@ public static class Report
         element.name is string name ? `${Report.spell(element.type, "callable")} ${name}` : Report.spell(element.type, "callable");
 
     // Each property of the class, then each method's result and parameters, spelled.
-    public static List<string> members<TValue>(Class<TValue> type)
+    internal static List<string> members(Class<Any> type)
     {
         List<string> lines = [];
         for (const property of type.properties()) {
@@ -46,7 +46,7 @@ public static class Report
     }
 
     // Each fact a Story line asks of a member's type, read through `properties()`, and of `typeof(Crate)`.
-    public static List<(bool|string|List<string?>)?> facts()
+    internal static List<Any?> facts()
     {
         const holder = typeof(Holder).properties();
         const toneClass = holder.first(property => property.name == "toneClass").type;

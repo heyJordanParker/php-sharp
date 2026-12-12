@@ -5,14 +5,15 @@ SHARP_KEYS=k2:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=,k1:Hx4dHBsaGRgXFhUUEx
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\SecretCalls;
 
-[$value, $shown, $stored, $decoded, $built] = SecretCalls::secret();
+[$value, $shown, $stored, $decoded, $built] = \Demo\Reach::stat(\Demo\SecretCalls::class, 'secret');
 var_dump($value, $shown, $decoded, $built);
 var_dump(preg_match('~^\{"host":"smtp\.example\.com","password":\{"encrypted":"[A-Za-z0-9_-]+"\}\}$~', $stored));
 
-[$verified, $shown, $stored, $decoded, $built, $number] = SecretCalls::hashed();
+[$verified, $shown, $stored, $decoded, $built, $number] = \Demo\Reach::stat(\Demo\SecretCalls::class, 'hashed');
 var_dump($verified, $shown, $decoded, $built, $number);
 var_dump(preg_match('~^\{"email":"ada@example\.com","password":\{"hashed":"\$argon2id\$v=19\$m=65536[^"]+"\}\}$~', $stored));
 ?>

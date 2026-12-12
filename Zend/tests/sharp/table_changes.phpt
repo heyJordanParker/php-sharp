@@ -3,6 +3,7 @@ A Map's and a Set's isEmpty and isNotEmpty read it, a change to a copy of one le
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use TableChanges\Box;
 use TableChanges\Drawer;
@@ -26,7 +27,7 @@ for ($round = 0; $round < 3; $round++) {
     var_dump($journal->tag('vip'), $journal->tag('vip'));
     echo json_encode($journal->stock), ' ', $journal->writes, "\n";
 
-    echo json_encode(Ledger::kept(['a' => 1, 'b' => 2, '7' => 3], [1, 2, 3])), "\n";
+    echo json_encode(\TableChanges\Reach::stat(\TableChanges\Ledger::class, 'kept', ['a' => 1, 'b' => 2, '7' => 3], [1, 2, 3])), "\n";
 
     $box = new Box();
     echo implode(' ', array_map(fn ($pick) => Ledger::counted($pick, [1], ['a' => 1, 'b' => 2], [1, 2, 3], $box), [0, 1, 2, 3])), "\n";

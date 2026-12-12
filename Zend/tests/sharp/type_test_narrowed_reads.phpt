@@ -3,25 +3,26 @@ A type test that names nothing converts the tested local when it matches where i
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use TypeTests\Narrowed;
 
-echo 'keys: ', Narrowed::keys(['a' => 1]), ', ', Narrowed::keys('x'), "\n";
+echo 'keys: ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'keys', ['a' => 1]), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'keys', 'x'), "\n";
 // The Map test fails on a list of strings and leaves it as it was, so the List test reads the plain array.
-echo 'either: ', Narrowed::either(['a' => 1, 'b' => 2]), ', ', Narrowed::either(['a', 'b', 'c']), ', ', Narrowed::either('x'), "\n";
-echo 'matched: ', Narrowed::matched(['a' => 1]), ', ', Narrowed::matched('x'), "\n";
-var_dump(Narrowed::holdsTwo([1, 2]), Narrowed::holdsTwo([1]));
-var_dump(Narrowed::onlyA(['a' => 1], 'a'), Narrowed::onlyA(['b' => 1], 'a'));
+echo 'either: ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'either', ['a' => 1, 'b' => 2]), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'either', ['a', 'b', 'c']), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'either', 'x'), "\n";
+echo 'matched: ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'matched', ['a' => 1]), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'matched', 'x'), "\n";
+var_dump(\TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'holdsTwo', [1, 2]), \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'holdsTwo', [1]));
+var_dump(\TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'onlyA', ['a' => 1], 'a'), \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'onlyA', ['b' => 1], 'a'));
 // Each test in the list is a value, which narrows nothing, so the Map<int, int> test, which an empty list passes, leaves the empty array a plain array the List test passes.
-echo 'both: ', json_encode(Narrowed::both([])), "\n";
+echo 'both: ', json_encode(\TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'both', [])), "\n";
 // A test under `!` or `||` in a condition narrows the reads after a failed test, as a guard clause's return leaves them.
-echo 'counted: ', Narrowed::counted([1, 2]), ', ', Narrowed::counted([]), "\n";
-echo 'keyed: ', Narrowed::keyed(['a' => 1]), ', ', Narrowed::keyed([]), ', ', Narrowed::keyed('x'), "\n";
+echo 'counted: ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'counted', [1, 2]), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'counted', []), "\n";
+echo 'keyed: ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'keyed', ['a' => 1]), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'keyed', []), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'keyed', 'x'), "\n";
 // The left side of `||` narrows its right side wherever the `||` sits, a returned one too.
-var_dump(Narrowed::missing(['a' => 1]), Narrowed::missing('x'));
-echo 'guarded: ', Narrowed::guarded(['a' => 1]), ', ', Narrowed::guarded('x'), "\n";
+var_dump(\TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'missing', ['a' => 1]), \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'missing', 'x'));
+echo 'guarded: ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'guarded', ['a' => 1]), ', ', \TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'guarded', 'x'), "\n";
 // A change made through a narrowed read reaches the local.
-var_dump(Narrowed::grown([1]));
+var_dump(\TypeTests\Reach::stat(\TypeTests\Narrowed::class, 'grown', [1]));
 ?>
 --EXPECT--
 keys: a, none

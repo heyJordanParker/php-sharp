@@ -6,7 +6,7 @@ import Sharp.Net.Ip;
 
 public static class Report
 {
-    public static List<int|string|List<int>> bytes() =>
+    internal static List<Any?> bytes() =>
         [
             "école".length(),
             "école".toBytes().length(),

@@ -3,12 +3,13 @@ Every standard library member that reads outside input gives a Result: an Err wi
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\ParseResults;
 
-echo ParseResults::jsonValue(['items' => [1, 'two', null], 'total' => 2.5]), "\n";
-echo ParseResults::jsonValue(['items' => [1, NAN]]), "\n";
-echo ParseResults::jsonValue(new stdClass()), "\n";
+echo \Demo\Reach::stat(\Demo\ParseResults::class, 'jsonValue', ['items' => [1, 'two', null], 'total' => 2.5]), "\n";
+echo \Demo\Reach::stat(\Demo\ParseResults::class, 'jsonValue', ['items' => [1, NAN]]), "\n";
+echo \Demo\Reach::stat(\Demo\ParseResults::class, 'jsonValue', new stdClass()), "\n";
 
 echo ParseResults::csv('A-1,"Mug, large",12.50'), "\n";
 echo ParseResults::csv('a,"b'), "\n";

@@ -38,6 +38,6 @@ public class ListsAsMaps
         return [byText, byInt];
     }
 
-    public static string numericKey<TValue>(TValue? value) =>
+    internal static string numericKey(Any? value) =>
         `['42' => true] is Map<string, bool>: ${value is Map<string, bool> ? "true" : "false"}`;
 }

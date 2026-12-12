@@ -20,7 +20,7 @@ var_dump(Words::read($path), Words::read("$path.missing"));
 unlink($path);
 $memory = fopen('php://memory', 'w+');
 fwrite($memory, 'streamed');
-var_dump(Words::contents($memory, null, 0), Words::contents(fopen('php://output', 'w'), null, 1));
+var_dump(\Imports\Reach::stat(\Imports\Words::class, 'contents', $memory, null, 0), \Imports\Reach::stat(\Imports\Words::class, 'contents', fopen('php://output', 'w'), null, 1));
 foreach (['repeated', 'missing'] as $method) {
     try {
         Report::$method();

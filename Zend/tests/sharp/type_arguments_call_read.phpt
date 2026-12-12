@@ -3,6 +3,7 @@ A method reads the type arguments it runs with, its own and its class's, in is, 
 --FILE--
 <?php
 require __DIR__ . '/type_arguments_calls.inc';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use App\Box;
 use App\Order;
@@ -14,12 +15,12 @@ use Calls\Repository;
 $order = new Order(1);
 foreach ([1, 2] as $round) {
     $inspection = Repository::orderInspection();
-    var_dump($inspection->holds(new Order(1)), $inspection->holds(new SharedOrder(1)));
-    var_dump($inspection->kept(new SharedOrder(1)), $inspection->kept(new Order(4))->id);
+    var_dump(\Calls\Reach::call($inspection, 'holds', new Order(1)), \Calls\Reach::call($inspection, 'holds', new SharedOrder(1)));
+    var_dump(\Calls\Reach::call($inspection, 'kept', new SharedOrder(1)), \Calls\Reach::call($inspection, 'kept', new Order(4))->id);
     // A Box plain PHP creates holds Box's bound, so it is no Box<App.Order>.
-    echo $inspection->arm(new Order(1)), ', ', $inspection->arm(new Box()), ', ', $inspection->arm(Repository::written($order)), "\n";
+    echo \Calls\Reach::call($inspection, 'arm', new Order(1)), ', ', \Calls\Reach::call($inspection, 'arm', new Box()), ', ', \Calls\Reach::call($inspection, 'arm', Repository::written($order)), "\n";
     echo $inspection->kind(), ', ', $inspection->limit(), ', ', $inspection->made(5)::class, ' ', $inspection->made(5)->id, "\n";
-    var_dump(Repository::orderBoxed(Repository::written($order)), Repository::orderBoxed(new Box()));
+    var_dump(\Calls\Reach::stat(\Calls\Repository::class, 'orderBoxed', Repository::written($order)), \Calls\Reach::stat(\Calls\Repository::class, 'orderBoxed', new Box()));
     echo Repository::freshOrder(6)::class, ', ', Repository::orderLimit(), "\n";
 }
 ?>

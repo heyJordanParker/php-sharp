@@ -3,12 +3,13 @@ A PHP array is a Set only when it is a list or keyed by int alone, as spec secti
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\ParsedSets;
 
 echo implode("\n", ParsedSets::form()), "\n";
 echo implode("\n", ParsedSets::tags()), "\n";
-echo ParsedSets::gapped([5, 2 => 2, 5]), "\n";
+echo \Demo\Reach::stat(\Demo\ParsedSets::class, 'gapped', [5, 2 => 2, 5]), "\n";
 ?>
 --EXPECT--
 is Set<string|int>: false

@@ -4,6 +4,7 @@ PHP# yield produces an Iterable<T> lazily: yield value, yield ...other, a body t
 <?php
 
 require __DIR__ . '/harness/Probe.inc';
+require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $path = tempnam(sys_get_temp_dir(), 'sharp_yield');
@@ -36,24 +37,24 @@ try {
 
 // A PHP# generator carries the type it yields, so the test reads none of it, and a plain PHP one holds any value.
 $all = $import->all();
-var_dump(Demo\Import::holdsRows($all), Demo\Import::holdsTexts($all), Demo\Import::holdsRows(Demo\Import::rows($files, $path)));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', $all), \Demo\Reach::stat(\Demo\Import::class, 'holdsTexts', $all), \Demo\Reach::stat(\Demo\Import::class, 'holdsRows', Demo\Import::rows($files, $path)));
 echo $all->current()->number, "\n";
-var_dump(Demo\Import::holdsRows((function () { yield new Demo\Row('G1'); })()));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', (function () { yield new Demo\Row('G1'); })()));
 // A generic method's generator yields the type its call gave it, and a call from plain PHP gives none, so `T` is `Any?`.
-$repeated = Demo\Import::repeatRow(new Demo\Row('R1'));
-var_dump(Demo\Import::holdsRows($repeated), Demo\Import::holdsTexts($repeated), Demo\Import::holdsRows(Demo\Import::repeat(new Demo\Row('R2'))));
+$repeated = \Demo\Reach::stat(\Demo\Import::class, 'repeatRow', new Demo\Row('R1'));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', $repeated), \Demo\Reach::stat(\Demo\Import::class, 'holdsTexts', $repeated), \Demo\Reach::stat(\Demo\Import::class, 'holdsRows', Demo\Import::repeat(new Demo\Row('R2'))));
 foreach ($repeated as $row) {
     echo $row->number, "\n";
 }
 // A finished generator's frame is gone, so it carries no type.
-var_dump(Demo\Import::holdsRows($repeated));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', $repeated));
 // A generator whose body calls plain PHP carries the type it yields, and so does a map stage whose lambda calls plain
 // PHP, though neither has a function type, whose effects plain PHP leaves unknown. The test reads neither.
 $printed = $import->printed();
-var_dump(Demo\Import::holdsRows($printed), Demo\Import::holdsTexts($printed), Demo\Import::holdsInts($import->lengths()));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', $printed), \Demo\Reach::stat(\Demo\Import::class, 'holdsTexts', $printed), \Demo\Reach::stat(\Demo\Import::class, 'holdsInts', $import->lengths()));
 // An extension method yields as a method of its class does, and its generator carries the type it yields.
 echo implode(',', Demo\Import::spelled('ab')), "\n";
-var_dump(Demo\Import::holdsTexts(Demo\Words::letters('ab')), Demo\Import::holdsInts(Demo\Words::letters('ab')));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsTexts', Demo\Words::letters('ab')), \Demo\Reach::stat(\Demo\Import::class, 'holdsInts', Demo\Words::letters('ab')));
 
 unlink($path);
 ?>

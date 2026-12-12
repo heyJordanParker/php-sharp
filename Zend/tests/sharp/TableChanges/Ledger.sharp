@@ -39,7 +39,7 @@ public class Ledger
     }
 
     // A filter keeps the keys and the type of what it filters.
-    public static List<bool|List<string>> kept(Map<string, int> counts, Set<int> tags)
+    internal static List<Any> kept(Map<string, int> counts, Set<int> tags)
     {
         Any keptCounts = counts.filter(count => count > 1);
         Any keptTags = tags.filter(tag => tag > 1);

@@ -32,7 +32,7 @@ public class Shapes : Labeled
         return minus(9);
     }
 
-    public int passedToPlainPhp()
+    internal Any? passedToPlainPhp()
     {
         return new Container().call((int n) => n * 2, ["n": 4]) as int ?? 0;
     }

@@ -14,7 +14,7 @@ public class Report
     private static Method named(Class<Object> type, string name) => type.methods().first(method => method.name == name);
 
     // The approved program: `make`'s type parameter and its bound, and an invoker of `make` made with `InputElement`.
-    public static List<bool|string|List<string>> approved()
+    internal static List<Any?> approved()
     {
         const make = typeof(Forms).methods().first(method => method.name == "make");
         const bounded = make.typeParameters()[0].bound() == typeof(Element);

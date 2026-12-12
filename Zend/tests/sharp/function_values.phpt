@@ -21,11 +21,11 @@ function function_values(): array
     $rows = [];
     for ($run = 0; $run < 2; $run++) {
         $rows = [
-            ...$values->calls('missing', 'negate'),
+            ...\Demo\Reach::call($values, 'calls', 'missing', 'negate'),
             $values->forOfPasses(),
             $values->forCounterPasses(),
             $values->forCounterChangedByALambda(),
-            ...$values->methodValues('coffee'),
+            ...\Demo\Reach::call($values, 'methodValues', 'coffee'),
             $values->nestedCounterPasses(),
             ...\Demo\Reach::call($values, 'crossings'),
             ...array_map(described(...), \Demo\Reach::call($values, 'described')),

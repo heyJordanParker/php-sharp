@@ -4,7 +4,7 @@ import Sharp.Encoding.Json;
 
 public static class Rows
 {
-    public static Map<string, string|Map<string, string>> row() =>
+    internal static Map<string, Any?> row() =>
         [
             "title": "Home",
             "status": "published",

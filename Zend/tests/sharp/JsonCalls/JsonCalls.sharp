@@ -11,7 +11,7 @@ public class JsonCalls
 
     public static JsonOrder order(string json) => Json.parse<JsonOrder>(json).unwrap();
 
-    public static string encode<TValue>(TValue? value) => Json.encode(value);
+    internal static string encode(Any? value) => Json.encode(value);
 
     public static List<string> shapes()
     {

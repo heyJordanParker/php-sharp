@@ -132,7 +132,7 @@ function lazy_names(mixed $last): LazyCollection
 for ($round = 0; $round < 100; $round++) {
     ob_start();
     echo implode("\n", Crossings::outward(new Map(['tea', 3, '5', 1]), new Set(['a', 'b']))), "\n";
-    echo 'a Map into a parameter documented mixed: ', received(Crossings::wrapped(new Map(['tea', 3, '5', 1]))), "\n";
+    echo 'a Map into a parameter documented mixed: ', received(\Demo\Reach::stat(\Demo\Crossings::class, 'wrapped', new Map(['tea', 3, '5', 1]))), "\n";
     foreach ([
         'a Map|Set holding the Map' => fn () => Crossings::mapOrSet(true, new Map(['tea', 3]), new Set(['a', 'b'])),
         'a Map|Set holding the Set' => fn () => Crossings::mapOrSet(false, new Map(['tea', 3]), new Set(['a', 'b'])),
@@ -279,7 +279,7 @@ for ($round = 0; $round < 100; $round++) {
     Crossings::filledPlus($event, new Map(['tea', 3]));
     echo 'a Map written by +=: ', received($event->options), "\n";
     $attributes = new Fluent();
-    Crossings::attributed($attributes, new Map(['tea', 3]));
+    \Demo\Reach::stat(\Demo\Crossings::class, 'attributed', $attributes, new Map(['tea', 3]));
     echo 'a Map written through __set: ', received($attributes->get('meta')), "\n";
     echo 'a Map in an object initializer: ', received(\Demo\Reach::stat(\Demo\Crossings::class, 'initialized', new Map(['tea', 3]))->get('payload')), "\n";
 
@@ -323,7 +323,7 @@ for ($round = 0; $round < 100; $round++) {
         $yielded[] = received($value);
     }
     echo 'a PHP# generator yields: ', implode(' / ', $yielded), "\n";
-    echo 'an Any result: ', received(Holdings::anyResult()), "\n";
+    echo 'an Any result: ', received(\Demo\Reach::stat(\Demo\Holdings::class, 'anyResult')), "\n";
     echo 'an Any? property: ', received($holdings->loose, property_type(Holdings::class, 'loose')), "\n";
     echo 'an Iterable<Map> property: ', received($holdings->shelved, property_type(Holdings::class, 'shelved')), ' of ', get_debug_type($holdings->shelved[0]), "\n";
     $held = Demo\Held::ofMap();
@@ -337,11 +337,11 @@ for ($round = 0; $round < 100; $round++) {
 
     // A Map whose key type lets two keys be one PHP array key crosses as its array, and throws when two of them are.
     echo 'a Map holding a case and its backing value: ', received_or_refused(fn () => $holdings->collided()), "\n";
-    echo 'a Map holding 5 and "5" into an array parameter: ', received_or_refused(fn () => Holdings::collidedFirstKey()), "\n";
-    echo 'a Map holding 5 and "5" in an Any result: ', received_or_refused(fn () => Holdings::collidedAny()), "\n";
+    echo 'a Map holding 5 and "5" into an array parameter: ', received_or_refused(fn () => \Demo\Reach::stat(\Demo\Holdings::class, 'collidedFirstKey')), "\n";
+    echo 'a Map holding 5 and "5" in an Any result: ', received_or_refused(fn () => \Demo\Reach::stat(\Demo\Holdings::class, 'collidedAny')), "\n";
     echo 'a Map holding 5 and "5" read by arrayOf: ', received_or_refused(fn () => Sharp\Internal\arrayOf(new Map([5, 'a', '5', 'b']))), "\n";
     echo 'a Map whose keys can collide but do not: ', received($holdings->distinct(), $holdingsResult('distinct')), ' / ', received(Holdings::mixedKeys(), $holdingsResult('mixedKeys')), ' / ', received(Holdings::$mixedCounts, property_type(Holdings::class, 'mixedCounts')), "\n";
-    echo 'a PHP array from plain PHP passed back to it: ', Holdings::firstPropertyName($holdings), "\n";
+    echo 'a PHP array from plain PHP passed back to it: ', \Demo\Reach::stat(\Demo\Holdings::class, 'firstPropertyName', $holdings), "\n";
 
     // Every other reader of a property, and empty().
     echo 'empty() of a Map property: ', var_export(empty($holdings->none), true), ' ', var_export(empty($holdings->payload), true), "\n";

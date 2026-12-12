@@ -29,7 +29,7 @@ public class Archive
         return Archive.stock;
     }
 
-    public static List<bool|List<string>> tag(string expectedNew)
+    internal static List<Any> tag()
     {
         Archive.tags = [];
         const added = Archive.tags.add("new");

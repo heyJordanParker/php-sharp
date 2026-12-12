@@ -3,12 +3,13 @@ Class<T>.method(), property() and field() give the element of the member list th
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
-[$method, $listed] = App\Names\Report::method();
+[$method, $listed] = \App\Names\Reach::stat(\App\Names\Report::class, 'method');
 var_dump($method === $listed);
 echo implode(' ', App\Names\Report::named()), "\n";
-var_dump(App\Names\Report::absent());
-var_dump(App\Names\Report::noClass());
+var_dump(\App\Names\Reach::stat(\App\Names\Report::class, 'absent'));
+var_dump(\App\Names\Reach::stat(\App\Names\Report::class, 'noClass'));
 ?>
 --EXPECT--
 bool(true)

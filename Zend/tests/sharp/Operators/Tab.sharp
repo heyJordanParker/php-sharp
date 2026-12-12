@@ -3,6 +3,6 @@ namespace Billing;
 public class Tab<TValue>
 {
     public Tab(
-        public TValue? total { get; },
+        internal Any? total { get; },
     ) {}
 }

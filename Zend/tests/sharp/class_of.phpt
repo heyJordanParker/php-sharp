@@ -4,6 +4,7 @@ PHP# Class.of(value) gives the class of the object a value holds, a subclass inc
 <?php
 
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 $gold = new Classes\GoldBadge();
 var_dump(Classes\ClassValues::of($gold));
@@ -12,9 +13,9 @@ var_dump(Classes\ClassValues::tagOf($gold));
 var_dump(Classes\ClassValues::directTag($gold));
 var_dump((new Classes\ClassValues())->keptTag());
 var_dump(Classes\GoldBadge::own(), Classes\Badge::own(), Classes\GoldBadge::ownTag());
-var_dump(Classes\ClassValues::types());
-var_dump(Classes\ClassValues::unions());
-var_dump(Classes\ClassValues::either(Classes\ClassValues::unions()[1]));
+var_dump(\Classes\Reach::stat(\Classes\ClassValues::class, 'types'));
+var_dump(\Classes\Reach::stat(\Classes\ClassValues::class, 'unions'));
+var_dump(Classes\ClassValues::either(\Classes\Reach::stat(\Classes\ClassValues::class, 'unions')[1]));
 try {
     Classes\ClassValues::either([]);
 } catch (TypeError $error) {

@@ -3,6 +3,7 @@ A List's removeLast, removeFirst and removeAt give the element they remove and c
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use ListChanges\Journal;
 use ListChanges\Ledger;
@@ -30,7 +31,7 @@ for ($round = 0; $round < 3; $round++) {
 
     var_dump(Ledger::lastCount(null), Ledger::lastCount([[1, 2], [3]]));
 
-    echo json_encode(Ledger::indexed(['a', 'b'])), "\n";
+    echo json_encode(\ListChanges\Reach::stat(\ListChanges\Ledger::class, 'indexed', ['a', 'b'])), "\n";
 
     echo json_encode(Ledger::filteredAfterThrow()), ' ', json_encode(Ledger::copiedAfterThrow()), "\n";
     $grid = Ledger::added();

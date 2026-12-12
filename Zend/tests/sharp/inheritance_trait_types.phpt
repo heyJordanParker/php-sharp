@@ -4,6 +4,7 @@ A plain PHP trait is a PHP# type: is, is not, as, a match arm, a parameter from 
 <?php
 
 require __DIR__ . '/harness/Traits.inc';
+require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 trait Wraps
@@ -63,7 +64,7 @@ final class Reprint extends Book
 use Demo\Seeder;
 
 foreach ([new Demo\Draft(), Demo\Shade::Light, new LegacyCopy(), new SubCopy(), new Wrapped(), new stdClass(), 'Lib\Copies'] as $value) {
-    echo is_object($value) ? get_class($value) : var_export($value, true), ': ', var_export(Seeder::owns($value), true), "\n";
+    echo is_object($value) ? get_class($value) : var_export($value, true), ': ', var_export(\Demo\Reach::stat(\Demo\Seeder::class, 'owns', $value), true), "\n";
 }
 
 echo Seeder::seed(new SubCopy()), "\n";
@@ -80,11 +81,11 @@ foreach ([new Demo\Shelved(), new ShelvedCopy(), new Book(), new Novel(), new Me
 }
 // Reflection lists the traits a class uses, those the classes it extends use and those its traits use, each once.
 foreach ([Novel::class, Wrapped::class, Reprint::class, Demo\Shelved::class, ShelvedCopy::class, Memo::class] as $class) {
-    echo $class, ': ', json_encode(Seeder::traits($class)), "\n";
+    echo $class, ': ', json_encode(\Demo\Reach::stat(\Demo\Seeder::class, 'traits', $class)), "\n";
 }
 // A struct's and an event's headers name the trait, as a class's does.
 echo (new Demo\Seal(3))->copy(), "\n", (new Demo\Copied(4))->copy(), "\n";
-var_dump(Seeder::owns(new Demo\Seal(3)), Seeder::owns(new Demo\Copied(4)));
+var_dump(\Demo\Reach::stat(\Demo\Seeder::class, 'owns', new Demo\Seal(3)), \Demo\Reach::stat(\Demo\Seeder::class, 'owns', new Demo\Copied(4)));
 
 // A type parameter bounded by the trait, alone or beside an interface, checks a call from plain PHP against its bound.
 echo Seeder::bound(new Wrapped()), "\n", Seeder::both(new CopyingGreeting()), "\n";

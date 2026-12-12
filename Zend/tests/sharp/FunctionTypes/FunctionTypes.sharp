@@ -4,7 +4,7 @@ public class FunctionTypes
 {
     public int twice(int x) => x * 2;
 
-    public List<bool> tested<TValue>(Meter meter, TValue? plain)
+    internal List<bool> tested(Meter meter, Any? plain)
     {
         Any? doubled = (int x) => x * 2;
         Any? both = (int x, int y) => x + y;

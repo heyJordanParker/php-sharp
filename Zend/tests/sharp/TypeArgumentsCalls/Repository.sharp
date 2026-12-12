@@ -80,9 +80,9 @@ public class Repository
 
     public static Box<Order> wrappedByParent(PlainWrapper wrapper, Order order) => wrapper.wrap(order);
 
-    public static bool boxed<T, TValue>(TValue value) => value is Box<T>;
+    internal static bool boxed<T>(Any value) => value is Box<T>;
 
-    public static bool orderBoxed<TValue>(TValue value) => Repository.boxed<Order, TValue>(value);
+    internal static bool orderBoxed(Any value) => Repository.boxed<Order>(value);
 
     public static T fresh<T : DatabaseEntity>(int id) => new T(id);
 

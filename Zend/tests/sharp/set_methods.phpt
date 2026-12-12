@@ -21,23 +21,23 @@ require_once __DIR__ . '/harness/Reach.inc';
     for ($round = 0; $round < 100; $round++) {
         ob_start();
         // Plain PHP passes a list, which each Set parameter makes a Set: duplicates go, the first order stays.
-        attempt(fn () => Demo\Tagged::strings(['new', '5', 'new'], 'new', '5', 'none'));
-        attempt(fn () => Demo\Tagged::reads(['vip', '5', 'tea'], '5', 'vip'));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'strings', ['new', '5', 'new'], 'new', '5', 'none'));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'reads', ['vip', '5', 'tea'], '5', 'vip'));
         attempt(fn () => Demo\Tagged::missing(['vip'], 'none'));
-        attempt(fn () => Demo\Tagged::ints([5, 2 => 2, 5]));
-        attempt(fn () => Demo\Tagged::cases([Lib\Standing::Active]));
-        attempt(fn () => Demo\Tagged::strings([1.5], 'new', '5', 'none'));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'ints', [5, 2 => 2, 5]));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'cases', [Lib\Standing::Active]));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'strings', [1.5], 'new', '5', 'none'));
 
         $tagged = new Demo\Tagged([3, 3, 1], ['b', 'a', 'b']);
         attempt(fn () => $tagged->ids);
-        attempt(fn () => $tagged->properties(Lib\Standing::Closed, 'new'));
+        attempt(fn () => \Demo\Reach::call($tagged, 'properties', Lib\Standing::Closed, 'new'));
         attempt(fn () => $tagged->tags);
-        attempt(fn () => $tagged->once(['x'], 'x', 'copy'));
-        attempt(fn () => $tagged->once(null, 'x', 'copy'));
+        attempt(fn () => \Demo\Reach::call($tagged, 'once', ['x'], 'x', 'copy'));
+        attempt(fn () => \Demo\Reach::call($tagged, 'once', null, 'x', 'copy'));
         // A get-only promoted Set is set once, to the Set of the list.
         attempt(fn () => $tagged->labels);
         // A lambda, a variadic and a nullable variadic make each list they take a Set, so contains finds an element.
-        attempt(fn () => Demo\Tagged::lambdas(['v', 'v', 'x'], 'v'));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'lambdas', ['v', 'v', 'x'], 'v'));
         attempt(fn () => Demo\Tagged::groups('a', ['a', 'b'], ['c']));
         attempt(fn () => \Demo\Reach::stat(\Demo\Tagged::class, 'maybe', 'a', ['a'], null, ['b', 'a']));
         $output = ob_get_clean();

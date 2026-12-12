@@ -23,7 +23,7 @@ public static class ZipQueries
 
     // Writes `data` as the entry data.bin of a new archive at `path`, then reopens it and reads the entry back as
     // bytes, as text, and a missing entry as bytes.
-    public static List<(string|Bytes|List<int>)?> bytesRoundTrip(string path, Bytes data)
+    internal static List<Any?> bytesRoundTrip(string path, Bytes data)
     {
         ZipQueries.packBytes(path, data);
 

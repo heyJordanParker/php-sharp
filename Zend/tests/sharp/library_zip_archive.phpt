@@ -3,6 +3,7 @@ PHP# ZipArchive creates an archive with an entry from text and one from a file, 
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 use Demo\ZipQueries;
 
@@ -15,7 +16,7 @@ foreach (['readme.txt', 'data/report.csv', 'later.txt'] as $entry) {
     var_dump(file_get_contents("$folder/out/$entry"));
 }
 var_dump(ZipQueries::emptyCount("$folder/empty.zip"));
-echo json_encode(ZipQueries::bytesRoundTrip("$folder/bytes.zip", "a\xFF\x00"), JSON_UNESCAPED_UNICODE), "\n";
+echo json_encode(\Demo\Reach::stat(\Demo\ZipQueries::class, 'bytesRoundTrip', "$folder/bytes.zip", "a\xFF\x00"), JSON_UNESCAPED_UNICODE), "\n";
 
 foreach ([fn () => ZipQueries::openArchive("$folder/report.csv"), fn () => ZipQueries::openArchive("$folder/missing.zip"), fn () => ZipQueries::addMissing("$folder/other.zip", "$folder/missing.csv"), fn () => ZipQueries::disposeUnwritable("$folder/missing/notes.zip")] as $refused) {
     try {

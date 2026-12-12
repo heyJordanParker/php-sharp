@@ -3,9 +3,10 @@ Reflection reads every type a plain PHP signature declares: callable as a functi
 --FILE--
 <?php
 require __DIR__ . '/harness/Signatures.inc';
+require_once __DIR__ . '/harness/Reach.inc';
 require __DIR__ . '/vendor/autoload.php';
 
-foreach (ReflectedTypes\Report::members(Lib\Signatures::class) as $line) {
+foreach (\ReflectedTypes\Reach::stat(\ReflectedTypes\Report::class, 'members', Lib\Signatures::class) as $line) {
     echo $line, "\n";
 }
 ?>

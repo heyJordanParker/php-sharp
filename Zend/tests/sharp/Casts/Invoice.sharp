@@ -6,7 +6,7 @@ public class Invoice : Model
 {
     protected override Map<string, string> casts { get; set; } = ["due": "date"];
 
-    // A read reads the property, as PHP resolves it.
+    // A call runs the method, and a read reads the property, as PHP resolves them.
     internal Any? called() => this.casts();
 
     public Map<string, string> read() => this.casts;

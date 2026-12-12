@@ -51,7 +51,7 @@ public static class Facts
     }
 
     // The constructor, kept apart from the methods, with its parameters, promoted or not.
-    public static List<(bool|int|Constructor|List<bool|string>)?> constructed()
+    internal static List<Any?> constructed()
     {
         const constructor = typeof(Dictionary).constructor() ?? throw new ValueError("none");
         return [
@@ -96,7 +96,7 @@ public static class Facts
     }
 
     // A class value keys a Map by its whole type.
-    public static List<int> keys()
+    internal static List<Any?> keys()
     {
         Map<Class<Any?>, int> counts = [:];
         counts[typeof(ValueList<int>)] = 1;

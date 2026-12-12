@@ -26,7 +26,7 @@ public class Tagged
         public Set<string> labels { get; },
     ) {}
 
-    public static List<bool|int|string|List<string>> strings(Set<string> tags, string expectedNew, string expected5, string expectedNone)
+    internal static List<Any> strings(Set<string> tags)
     {
         let tagged = tags;
         const added = tagged.add("vip");
@@ -50,7 +50,7 @@ public class Tagged
         ];
     }
 
-    public static List<bool|string|List<int|string>> reads(Set<string> tags, string expected5, string expectedVip)
+    internal static List<Any> reads(Set<string> tags)
     {
         return [
             tags.filter(tag => tag != expectedVip).toList(),
@@ -64,7 +64,7 @@ public class Tagged
 
     public static string missing(Set<string> tags, string expectedNone) => tags.first(tag => tag == expectedNone);
 
-    public static List<bool|int|List<int>> ints(Set<int> ids)
+    internal static List<Any> ints(Set<int> ids)
     {
         Set<int> more = [3, 1, 3];
         let held = ids;
@@ -79,7 +79,7 @@ public class Tagged
         ];
     }
 
-    public static List<bool|List<Size|Standing>> cases(Set<Standing> states)
+    internal static List<Any> cases(Set<Standing> states)
     {
         Set<Size> sizes = [Size.Large, Size.Small, Size.Large];
         let held = states;
@@ -90,7 +90,7 @@ public class Tagged
         return [closed, active, has, removed, held.toList(), sizes.toList(), sizes.contains(Size.Small)];
     }
 
-    public List<bool|int|List<int|string>> properties(Standing state, string expectedNew)
+    internal List<Any> properties(Standing state)
     {
         const vip = this.tags.add("vip");
         const again = this.tags.add("vip");
@@ -116,7 +116,7 @@ public class Tagged
         ];
     }
 
-    public List<(bool|int|List<string>)?> once(Set<string>? maybe, string expectedX, string expectedCopy)
+    internal List<Any?> once(Set<string>? maybe)
     {
         let copy = this.copy();
         const copied = copy.add("copy");
@@ -146,7 +146,7 @@ public class Tagged
         return `n${this.calls}`;
     }
 
-    public static List<bool|int> lambdas(List<string> names, string prefix)
+    internal static List<Any> lambdas(List<string> names)
     {
         const check = (Set<string> tags) => tags.contains(prefix);
         const size =
@@ -165,7 +165,7 @@ public class Tagged
         return found;
     }
 
-    internal static List<Any?> maybe(string expectedA, Set<string>? ...groups)
+    internal static List<Any?> maybe(Set<string>? ...groups)
     {
         List<Any?> found = [];
         for (const group of groups) {

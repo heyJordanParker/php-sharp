@@ -16,6 +16,7 @@ namespace {
         }
     }
     require __DIR__ . '/harness/Probe.inc';
+require_once __DIR__ . '/harness/Reach.inc';
     require __DIR__ . '/vendor/autoload.php';
 
     // Each round runs every method, so the JIT variants compile them before the last round, whose output is printed.
@@ -33,8 +34,8 @@ namespace {
             Structs::same($stamp, Structs::stamp('post', 1)),
             Structs::same($stamp, $heavier),
             Structs::sameOrNull($stamp, null),
-            Structs::sameAsAny($stamp, 'post'),
-            Structs::sameAsAny($stamp, Structs::stamp('post', 1)),
+            \Demo\Reach::stat(\Demo\Structs::class, 'sameAsAny', $stamp, 'post'),
+            \Demo\Reach::stat(\Demo\Structs::class, 'sameAsAny', $stamp, Structs::stamp('post', 1)),
         ]);
         // contains finds an equal struct, and two Lists and two Maps of equal structs are equal, a Map in any order.
         attempt(fn () => [
@@ -51,18 +52,18 @@ namespace {
         attempt(fn () => [Structs::swapped($pair)->first, Structs::renumbered($pair, 2)->first, $pair->first]);
         attempt(fn () => [Structs::samePairs($pair, Structs::pair(1, 'a')), Structs::samePairs($pair, Structs::pair(2, 'a'))]);
         attempt(fn () => [
-            Structs::isPair($pair),
-            Structs::isPair(Structs::swapped($pair)),
-            Structs::isPair(Structs::renumbered($pair, 2)),
-            Structs::isPair(Structs::parsed(['first' => 3, 'second' => 'c'])),
+            \Demo\Reach::stat(\Demo\Structs::class, 'isPair', $pair),
+            \Demo\Reach::stat(\Demo\Structs::class, 'isPair', Structs::swapped($pair)),
+            \Demo\Reach::stat(\Demo\Structs::class, 'isPair', Structs::renumbered($pair, 2)),
+            \Demo\Reach::stat(\Demo\Structs::class, 'isPair', \Demo\Reach::stat(\Demo\Structs::class, 'parsed', ['first' => 3, 'second' => 'c'])),
         ]);
-        attempt(fn () => Structs::parsed(['first' => 'x', 'second' => 4])->first);
-        attempt(fn () => Structs::tried(['first' => 'x', 'second' => 'c']));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Structs::class, 'parsed', ['first' => 'x', 'second' => 4])->first);
+        attempt(fn () => \Demo\Reach::stat(\Demo\Structs::class, 'tried', ['first' => 'x', 'second' => 'c']));
         attempt(fn () => Structs::keys($pair, Structs::pair(1, 'a')));
         attempt(fn () => Structs::made());
         // A field of a generic struct is read with the field's type arguments.
-        attempt(fn () => Structs::isPair(Structs::wrapped(['inner' => ['first' => 5, 'second' => 'e']])->inner));
-        attempt(fn () => Structs::wrapped(['inner' => ['first' => 'x', 'second' => 'e']]));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Structs::class, 'isPair', \Demo\Reach::stat(\Demo\Structs::class, 'wrapped', ['inner' => ['first' => 5, 'second' => 'e']])->inner));
+        attempt(fn () => \Demo\Reach::stat(\Demo\Structs::class, 'wrapped', ['inner' => ['first' => 'x', 'second' => 'e']]));
         $output = ob_get_clean();
     }
 

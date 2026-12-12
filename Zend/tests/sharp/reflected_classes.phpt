@@ -9,12 +9,12 @@ require __DIR__ . '/vendor/autoload.php';
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'shape'));
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'cases'));
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'made'));
-var_dump(ReflectedClasses\Facts::constructed());
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'constructed'));
 foreach (ReflectedClasses\Facts::writers() as $line) {
     echo $line, "\n";
 }
 var_dump(ReflectedClasses\Facts::results('fail', 'touch', 'void', 'never'));
-var_dump(ReflectedClasses\Facts::keys());
+var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'keys'));
 var_dump(\ReflectedClasses\Reach::stat(\ReflectedClasses\Facts::class, 'statics'));
 ?>
 --EXPECT--

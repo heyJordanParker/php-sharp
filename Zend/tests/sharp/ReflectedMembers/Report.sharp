@@ -57,7 +57,7 @@ public static class Report
     }
 
     // The accessors of a computed property, of an observed one, and of a plain stored one, which has none.
-    public static List<(bool|int|string|Method|List<bool>)?> accessors()
+    internal static List<Any?> accessors()
     {
         const account = new Account("ada");
         const doubled = Report.property(typeof(Account), "doubled");
@@ -81,7 +81,7 @@ public static class Report
     }
 
     // Each reflection member value is one key whenever reflection read it, as C#'s MethodInfo compares.
-    public static List<bool|int|List<string>> keys()
+    internal static List<Any?> keys()
     {
         const deposit = typeof(Account).methods().first(method => method.name == "deposit");
         const again = typeof(Account).methods().first(method => method.name == "deposit");

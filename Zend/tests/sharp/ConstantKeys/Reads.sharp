@@ -4,9 +4,9 @@ import Sharp.Encoding.Json;
 
 public static class Reads
 {
-    public static string? typed<TValue>(Map<string, TValue?> input) => Typed.parse(input).ok()?.word;
+    internal static string? typed(Map<string, Any?> input) => Typed.parse(input).ok()?.word;
 
-    public static string? spaced<TValue>(Map<string, TValue?> input) => Spaced.parse(input).ok()?.word;
+    internal static string? spaced(Map<string, Any?> input) => Spaced.parse(input).ok()?.word;
 
     public static string omitted(string? note) => Json.encode(new Omitted("box", note));
 }

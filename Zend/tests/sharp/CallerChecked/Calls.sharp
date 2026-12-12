@@ -23,7 +23,7 @@ public static class Calls
 
     // Each member of the Set a plain PHP member returns as the PHP array a Set crosses into, by name, as a call plain
     // PHP runs, so each one's error stands alone. A member that changes the Set changes a local that holds the array.
-    internal static Map<string, Function<Any?()>> setMembers(Taggable owner, string expectedZ, string expectedB, string expectedC, string expectedA) =>
+    internal static Map<string, Function<Any?()>> setMembers(Taggable owner) =>
         [
             "count": () => owner.labels().count(),
             "isEmpty": () => owner.labels().isEmpty(),
@@ -55,7 +55,7 @@ public static class Calls
         ];
 
     // Each member of the Map a plain PHP member returns as the PHP array a Map crosses into, as setMembers runs them.
-    internal static Map<string, Function<Any?()>> mapMembers(Taggable owner, string keyZ, string keyA, string key10, string keyB) =>
+    internal static Map<string, Function<Any?()>> mapMembers(Taggable owner) =>
         [
             "count": () => owner.counts().count(),
             "isEmpty": () => owner.counts().isEmpty(),

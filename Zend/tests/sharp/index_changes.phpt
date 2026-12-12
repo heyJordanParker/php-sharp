@@ -12,6 +12,7 @@ function attempt(callable $call): void
     }
 }
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 for ($round = 0; $round < 100; $round++) {
     ob_start();
@@ -35,11 +36,11 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => [$grid->emptied(), $grid->writes]);
     // After ?., a change reaches the element the list stores, and a null element skips the call, on a
     // local, a property and a property's set hook, whichever path the method takes.
-    attempt(fn () => Demo\Grid::skipped([[1], null]));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'skipped', [[1], null]));
     $grid = new Demo\Grid();
-    attempt(fn () => $grid->spareSkipped());
-    attempt(fn () => [$grid->linesSkipped(), $grid->writes]);
-    attempt(fn () => Demo\Grid::otherSkips([null], [null], [null], 'a'));
+    attempt(fn () => \Demo\Reach::call($grid, 'spareSkipped'));
+    attempt(fn () => [\Demo\Reach::call($grid, 'linesSkipped'), $grid->writes]);
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'otherSkips', [null], [null], [null], 'a'));
     // The index before ?. is a bare read, so a missing index throws, whatever the method, and on a
     // property and a property's set hook, which never runs.
     attempt(fn () => Demo\Grid::pastAdd([[1]]));
@@ -47,7 +48,7 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\Grid::pastRemove([[1]]));
     attempt(fn () => Demo\Grid::pastCount([[1]]));
     attempt(fn () => Demo\Grid::pastContains([[1]]));
-    attempt(fn () => Demo\Grid::pastEntries([[1]]));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'pastEntries', [[1]]));
     $grid = new Demo\Grid();
     attempt(fn () => $grid->spareMissing());
     attempt(function () use ($grid) { $grid->linesMissing(); });
@@ -65,7 +66,7 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\Grid::replaced([1, 2], -1, 5));
     // op=, ++ and -- write what the operator gives; x[i]++ gives the element before, and x[i] = v gives v.
     attempt(fn () => Demo\Grid::stepped([1, 2, 7]));
-    attempt(fn () => Demo\Grid::joined(['a'], [1.25]));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Grid::class, 'joined', ['a'], [1.25]));
     attempt(fn () => Demo\Grid::stepPast([1]));
     // Through a property, and through a property's set hook, which runs once for each write.
     $grid = new Demo\Grid();

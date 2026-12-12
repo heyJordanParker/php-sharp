@@ -11,6 +11,7 @@ function attempt(callable $call): void
     }
 }
 require __DIR__ . '/vendor/autoload.php';
+require_once __DIR__ . '/harness/Reach.inc';
 
 // Each round runs every form, so the JIT runs compiled code before the last round, whose output is printed.
 for ($round = 0; $round < 3; $round++) {
@@ -21,7 +22,7 @@ for ($round = 0; $round < 3; $round++) {
     attempt(fn () => Demo\Log::seen());
     attempt(fn () => Demo\Archive::retitle("intro"));
     attempt(fn () => Demo\Archive::sell("tea"));
-    attempt(fn () => Demo\Archive::tag('new'));
+    attempt(fn () => \Demo\Reach::stat(\Demo\Archive::class, 'tag', 'new'));
     attempt(fn () => Demo\Branch::stack("atlas"));
     attempt(fn () => Demo\Archive::show("poems"));
     attempt(fn () => Demo\Patron::count());

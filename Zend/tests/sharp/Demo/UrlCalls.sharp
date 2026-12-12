@@ -11,7 +11,7 @@ public class UrlCalls
 
     public static string decode(string text) => Url.decode(text);
 
-    public static string buildQuery<TValue>(Map<string, TValue?> values) => Url.buildQuery(values);
+    internal static string buildQuery(Map<string, Any?> values) => Url.buildQuery(values);
 
     public static bool isValid(string url) => Url.isValid(url);
 

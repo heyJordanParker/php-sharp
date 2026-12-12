@@ -8,7 +8,7 @@ require_once __DIR__ . '/harness/Reach.inc';
 use Demo\UrlCalls;
 
 var_dump(UrlCalls::encode('a b&c/é'), UrlCalls::encodeForm('a b&c'), UrlCalls::decode('a+b%26c'));
-var_dump(UrlCalls::buildQuery(['q' => 'php sharp', 'page' => 2, 'tags' => ['a', 'b']]));
+var_dump(\Demo\Reach::stat(\Demo\UrlCalls::class, 'buildQuery', ['q' => 'php sharp', 'page' => 2, 'tags' => ['a', 'b']]));
 var_dump(UrlCalls::isValid('https://example.com/a?b=1'), UrlCalls::isValid('example.com'));
 var_dump(\Demo\Reach::stat(\Demo\UrlCalls::class, 'values', 'a=1&b[]=2&b[]=3'));
 echo implode(' | ', UrlCalls::parts('https://ada:secret@example.com:8443/a%20b/c?x=1&y=2#top')), "\n";
