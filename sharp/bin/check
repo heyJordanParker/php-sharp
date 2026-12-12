@@ -779,15 +779,18 @@ GIT
     return 1
   fi
 }
-# A tree's `packages` folder keeps the one package of the third-party crates its build reads now, as Homebrew's cleanup
-# removes a formula's older bottles after an upgrade, and the staging folder a killed run left is gone. A copy of the
-# build scripts runs with a cargo that stages one unit: its first run packs the package of its recipe, then two earlier
-# recipes' packages and a staging folder of a pid that is gone join it, and the second run installs the package again.
+# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
+# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
+# a second run of the test-run mode installs its package again.
 build_mago_keeps_one_crates_package() {
-  local fake="$TMPDIR/build-mago-keeps-one" platform packages current earlier dead mago
+  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
   cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
-  cp -R "$root/sharp/.cargo" "$fake/sharp/.cargo"
+  if [[ -d $root/sharp/.cargo ]]; then
+    cp -R "$root/sharp/.cargo" "$fake/sharp/.cargo"
+  fi
   cat > "$fake/sharp/bin/record" <<'RECORD'
 #!/usr/bin/env bash
 export SHARP_RECORDED=$1
@@ -813,8 +816,9 @@ case $1 in
   build)
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
-    mkdir -p "$2/test-run/deps"
+    mkdir -p "$2/test-run/deps" "$2/debug/deps"
     echo unit > "$2/test-run/deps/serde.rlib"
+    echo unit > "$2/debug/deps/serde.rlib"
     ;;
 esac
 CARGO
@@ -827,12 +831,19 @@ CURL
   mago="$fake/sharp/build/$platform/mago"
   packages="$mago/packages"
   local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
-    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago" --test-run)
-  "${run[@]}" > "$fake/first.log" 2>&1 || true
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago")
+  "${run[@]}" --test-run > "$fake/first.log" 2>&1 || true
   current="$(cd "$packages" 2> /dev/null && echo deps-crates-*.tar.zst)"
   if [[ ! -f $packages/$current ]]; then
     echo "build_mago_keeps_one_crates_package: the first run of sharp/bin/build-mago --test-run left no package in packages, and printed:" >&2
     cat "$fake/first.log" >&2
+    return 1
+  fi
+  "${run[@]}" > "$fake/tests.log" 2>&1 || true
+  kept="$(cd "$packages" && echo deps-crates-*.tar.zst)"
+  if [[ $kept == "$current" || ${kept%% *} == "${kept##* }" ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago, run for its tests, left '$kept' in packages, where the package of its test-run beside the package of its tests belongs, and printed:" >&2
+    cat "$fake/tests.log" >&2
     return 1
   fi
   for earlier in 000000000000 111111111111; do
@@ -843,9 +854,9 @@ CURL
   wait "$dead"
   mkdir -p "$mago/third-party-crates.$dead"
   rm -f "$mago/test-run/third-party-crates.built"
-  "${run[@]}" > "$fake/second.log" 2>&1 || true
-  if [[ "$(cd "$packages" && echo *)" != "$current" || -e $mago/third-party-crates.$dead ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only $current belongs, and printed:" >&2
+  "${run[@]}" --test-run > "$fake/second.log" 2>&1 || true
+  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates.$dead ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only '$kept' belongs, and printed:" >&2
     cat "$fake/second.log" >&2
     return 1
   fi
