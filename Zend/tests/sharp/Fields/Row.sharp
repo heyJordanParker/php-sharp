@@ -24,6 +24,12 @@ public class Row : Entry
 
     public int sum => this.total;
 
+    public static Any? readTotal(Row row) =>
+        typeof(Row)
+            .fields()
+            .first(field => field.name == "total")
+            .get(row);
+
     public static void writeTotal(Row row, int value) =>
         typeof(Row)
             .fields()

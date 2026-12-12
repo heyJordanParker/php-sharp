@@ -225,7 +225,7 @@ public class Pantry
         return sizes.toSet();
     }
 
-    public static List<int|string> keyedByCollections()
+    public static List<Any> keyedByCollections()
     {
         Map<List<int>, string> named = [[1, 2]: "a"];
         named[[1, 2]] = "b";

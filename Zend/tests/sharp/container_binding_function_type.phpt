@@ -30,7 +30,7 @@ public class Source
 
     public static string constantTypes() => Source.types(Source.CONSTANT);
 
-    public static string types<TValue>(TValue? value) =>
+    public static string types(Any? value) =>
         Source.fits(value is Function<int() uses Clock>) + " " + Source.fits(value is Function<Any?() uses Clock>) + " " + Source.fits(value is Function<int()>);
 
     private static string fits(bool matched) => matched ? "true" : "false";

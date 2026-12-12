@@ -20,9 +20,9 @@ public class ClassValues
             .first(method => method.name == "tag")
             .createInvoker<Function<string(List<Any?>)>>()([]);
 
-    public static List<Class<int>|Class<List<Badge>>|Class<Map<string, int>>|Class<Set<int>>> types() => [typeof(int), typeof(List<Badge>), typeof(Map<string, int>), typeof(Set<int>)];
+    public static List<Any> types() => [typeof(int), typeof(List<Badge>), typeof(Map<string, int>), typeof(Set<int>)];
 
-    public static List<Class<int|string>|Class<(int|Badge)?>> unions() => [typeof(int?), typeof(string|int), typeof((Badge|int)?)];
+    public static List<Any> unions() => [typeof(int?), typeof(string|int), typeof((Badge|int)?)];
 
     public static Class<int|string> either(Class<int|string> type) => type;
 

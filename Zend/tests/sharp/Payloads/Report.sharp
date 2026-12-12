@@ -6,7 +6,7 @@ import Sharp.Net.Ip;
 
 public static class Report
 {
-    public static List<int|string|List<int>> bytes() =>
+    public static List<Any?> bytes() =>
         [
             "école".length(),
             "école".toBytes().length(),
@@ -59,6 +59,8 @@ public static class Report
                 "{\"a\":{\"b\":[false]}}",
             ).unwrap(),
         ];
+
+    public static Any? value(string json) => Json.parse<JsonValue>(json).unwrap().value;
 
     public static string column(SortColumn column) => column.value;
 }

@@ -26,6 +26,8 @@ function function_values(): array
             $values->forCounterChangedByALambda(),
             ...$values->methodValues(),
             $values->nestedCounterPasses(),
+            ...$values->crossings(),
+            ...array_map(described(...), $values->described()),
             $values->storedRate(),
         ];
     }
@@ -64,4 +66,10 @@ foreach (function_values() as $index => $row) {
 23: ["A","B"]
 24: [1,2]
 25: [0,2,10,12,30,32]
-26: 20
+26: 8
+27: 13
+28: 4
+29: "string $tail"
+30: "int $value"
+31: "string $key"
+32: 20

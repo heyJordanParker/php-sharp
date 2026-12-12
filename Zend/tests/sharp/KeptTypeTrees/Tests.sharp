@@ -2,7 +2,7 @@ namespace KeptTypeTrees;
 
 public class Tests
 {
-    public int? same(int x) => x;
+    public Any? same(int x) => x;
 
     public Iterable<Dog> dogs()
     {

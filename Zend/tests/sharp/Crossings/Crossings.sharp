@@ -21,7 +21,7 @@ public class Crossings
         return [`${Arr.isAssoc(prices)}`, `${Arr.isAssoc(tags)}`, Arr.query(prices), Arr.query(tags)];
     }
 
-    public static Map<string, Map<string, int>|int> wrapped(Map<string, int> prices) => Arr.wrap(prices);
+    public static Any? wrapped(Map<string, int> prices) => Arr.wrap(prices);
 
     // A value that may be one of several collections reaches an array parameter as the PHP array of the one it holds.
     public static string mapOrSet(bool pick, Map<string, int> prices, Set<string> tags) =>
@@ -210,10 +210,13 @@ public class Crossings
     }
 
     // Fluent takes a member it declares no property for through __set.
-    public static void attributed<TValue>(Fluent<string, TValue?> attributes, Map<string, int> prices)
+    public static void attributed(Fluent<string, Any?> attributes, Map<string, int> prices)
     {
         attributes.meta = prices;
     }
+
+    public static Fluent<string, Any?> initialized(Map<string, int> prices) =>
+        new Fluent<string, Any?> { payload: prices };
 
     public static SendOptin jobInitialized(Map<string, int> prices) => new SendOptin { options: prices };
 

@@ -11,7 +11,7 @@ public static class Accounts
 
     public static AccountStatus statusOf(string json) => Json.parse<Account>(json).unwrap().status;
 
-    public static Account parsed<TValue>(Map<string, TValue?> input) => Account.parse(input).unwrap();
+    public static Account parsed(Map<string, Any?> input) => Account.parse(input).unwrap();
 
     public static Account queried(string query) => Query.parse<Account>(query).unwrap();
 

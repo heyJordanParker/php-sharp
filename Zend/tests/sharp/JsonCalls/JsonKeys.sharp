@@ -13,5 +13,5 @@ public static class JsonKeys
 
     public static List<string> options(string json) => Json.parse<JsonOptions>(json).unwrap().labels.keys();
 
-    public static List<string> decoded<TValue>(TValue? value) => typeof(JsonOptions).parse(value).unwrap().labels.keys();
+    public static List<string> decoded(Any? value) => typeof(JsonOptions).parse(value).unwrap().labels.keys();
 }

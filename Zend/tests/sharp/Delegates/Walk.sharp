@@ -39,15 +39,46 @@ public static class Walk
 
     public static Function<int()>? stock() => Walk.property("stock").getter()?.createDelegate<Function<int()>>();
 
-    public static int noFunction() => Walk.method("add").createDelegate<int>();
+    public static Any? wrongParameter() => Walk.method("add").createDelegate<Function<int(Order, string)>>();
 
-    public static bool isCounter<TValue>(TValue? value) => value is Function<int()>;
+    public static Any? wrongResult() => Walk.method("add").createDelegate<Function<string(Order, int)>>();
+
+    public static Any? effectNotAllowed() => Walk.method("notify").createDelegate<Function<int(Order) uses Database>>();
+
+    public static Any? noReceiver() => Walk.method("add").createDelegate<Function<int()>>();
+
+    public static Any? otherReceiver() => Walk.method("add").createDelegate<Function<int(string, int)>>();
+
+    public static Any? tooFew() => Walk.method("add").createDelegate<Function<int(Order)>>();
+
+    public static Any? noFunction() => Walk.method("add").createDelegate<int>();
+
+    public static Any? plainPhp() =>
+        typeof(ContainerInterface)
+            .methods()
+            .first(method => method.name == "get")
+            .createDelegate<Function<Any?(ContainerInterface, string)>>();
+
+    public static Function<int(Object) uses Database> rowsOfAnyObject() =>
+        Walk.method("rows").createDelegate<Function<int(Object) uses Database>>();
+
+    public static Function<Object(Order)> itself() => Walk.method("itself").createDelegate<Function<Object(Order)>>();
+
+    public static Any? functionResult() => Walk.method("counter").createDelegate<Function<Function<int()>(Order)>>();
+
+    public static bool isCounter(Any? value) => value is Function<int()>;
 
     public static Function<string(RuntimeException)> declaredPure() =>
         typeof(RuntimeException)
             .methods()
             .first(method => method.name == "getMessage")
             .createDelegate<Function<string(RuntimeException)>>();
+
+    public static Any? declaredEffect() =>
+        typeof(Container)
+            .methods()
+            .first(method => method.name == "has")
+            .createDelegate<Function<bool(Container, string)>>();
 
     public static Function<bool(Container, string) uses Database> declaredEffectAllowed() =>
         typeof(Container)

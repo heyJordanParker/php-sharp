@@ -106,9 +106,40 @@ public class Entry : Model
 
     // Entry's own members, and Eloquent's `attributes`, which holds each column, among Model's many.
     private static bool own(string name) =>
-        ["a", "stored", "totalCents", "note", "calls", "trace", "attributes"].map(known => known.trim()).contains(name);
+        ["a", "stored", "totalCents", "note", "calls", "trace", "attributes"].contains(name);
 
     private static Property property(string name) =>
         typeof(Entry).properties().filter(property => property.name == name)[0];
 
+    public List<Any?> reflected()
+    {
+        const stored = Entry.property("stored");
+        const totalCents = Entry.property("totalCents");
+        stored.set(this, "set by reflection");
+
+        return [
+            typeof(Entry)
+                .properties()
+                .map(property => property.name)
+                .filter(name => Entry.own(name)),
+            typeof(Entry)
+                .fields()
+                .map(field => field.name)
+                .filter(name => Entry.own(name)),
+            stored.type == typeof(string?),
+            stored.visibility == Visibility.Internal,
+            stored.setVisibility == Visibility.Internal,
+            stored.attributes<Key>().map(key => key.name),
+            totalCents.type == typeof(int),
+            totalCents.visibility == Visibility.Public,
+            totalCents.setVisibility == Visibility.Private,
+            totalCents.attributes<Key>().map(key => key.name),
+            Entry.property("note").attributes<Key>().count(),
+            stored.getter(),
+            stored.setter(),
+            stored.isInitialized(this),
+            stored.get(this),
+            this.a,
+        ];
+    }
 }

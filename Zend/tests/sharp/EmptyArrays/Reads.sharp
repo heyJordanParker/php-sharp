@@ -6,7 +6,7 @@ import Sharp.Encoding.JsonValue;
 // What `as` and `is` give a plain PHP array. An empty one is a list, as PHP's `array_is_list([])` is, so it holds no `Map` of string keys.
 public static class Reads
 {
-    public static List<(bool|int)?> of<TValue>(TValue? value)
+    public static List<Any?> of(Any? value)
     {
         const map = value as Map<string, Any?>;
         const list = value as List<int>;

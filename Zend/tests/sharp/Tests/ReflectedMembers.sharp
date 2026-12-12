@@ -17,9 +17,13 @@ public class ReflectedMembers
 
     public void main()
     {
+        this.dump(Report.statics(), "");
+        this.dump(Report.created(), "");
         this.dump(Report.initialized(), "");
         this.dump(Report.accessors(), "");
         this.dump(Report.keys(), "");
+        this.dump(Report.staticAccessors(), "");
+        this.dump(Report.defaults(), "");
     }
 
     // Prints `value` as PHP's var_dump does, each line after `indent`.

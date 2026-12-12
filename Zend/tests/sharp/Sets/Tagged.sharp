@@ -26,7 +26,7 @@ public class Tagged
         public Set<string> labels { get; },
     ) {}
 
-    public static List<bool|int|string|List<string>> strings(Set<string> tags)
+    public static List<Any> strings(Set<string> tags)
     {
         let tagged = tags;
         const added = tagged.add("vip");
@@ -50,7 +50,7 @@ public class Tagged
         ];
     }
 
-    public static List<bool|string|List<int|string>> reads(Set<string> tags)
+    public static List<Any> reads(Set<string> tags)
     {
         return [
             tags.filter(tag => tag != "vip").toList(),
@@ -64,7 +64,7 @@ public class Tagged
 
     public static string missing(Set<string> tags) => tags.first(tag => tag == "none");
 
-    public static List<bool|int|List<int>> ints(Set<int> ids)
+    public static List<Any> ints(Set<int> ids)
     {
         Set<int> more = [3, 1, 3];
         let held = ids;
@@ -79,7 +79,7 @@ public class Tagged
         ];
     }
 
-    public static List<bool|List<Size|Standing>> cases(Set<Standing> states)
+    public static List<Any> cases(Set<Standing> states)
     {
         Set<Size> sizes = [Size.Large, Size.Small, Size.Large];
         let held = states;
@@ -90,7 +90,7 @@ public class Tagged
         return [closed, active, has, removed, held.toList(), sizes.toList(), sizes.contains(Size.Small)];
     }
 
-    public List<bool|int|List<int|string>> properties(Standing state)
+    public List<Any> properties(Standing state)
     {
         const vip = this.tags.add("vip");
         const again = this.tags.add("vip");
@@ -116,7 +116,7 @@ public class Tagged
         ];
     }
 
-    public List<(bool|int|List<string>)?> once(Set<string>? maybe)
+    public List<Any?> once(Set<string>? maybe)
     {
         let copy = this.copy();
         const copied = copy.add("copy");
@@ -146,10 +146,10 @@ public class Tagged
         return `n${this.calls}`;
     }
 
-    public static List<bool|int> lambdas(List<string> names)
+    public static List<Any> lambdas(List<string> names)
     {
         const prefix = "v";
-        const check = (Set<string> tags) => tags.contains(prefix.trim());
+        const check = (Set<string> tags) => tags.contains(prefix);
         const size =
             (Set<string> tags) => {
                 return tags.count();
@@ -166,4 +166,12 @@ public class Tagged
         return found;
     }
 
+    public static List<Any?> maybe(Set<string>? ...groups)
+    {
+        List<Any?> found = [];
+        for (const group of groups) {
+            found.add(group?.contains("a"));
+        }
+        return found;
+    }
 }

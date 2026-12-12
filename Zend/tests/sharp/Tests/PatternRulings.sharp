@@ -12,7 +12,7 @@ public class PatternRulings
 
     public void main()
     {
-        for (const matched of [Checks.maybe<int>(1), Checks.maybe<int>(null), Checks.maybe<string>("1")]) {
+        for (const matched of [Checks.maybe(1), Checks.maybe(null), Checks.maybe("1")]) {
             this.console.writeLine(`bool(${matched})`);
         }
         for (const matched of [Checks.other("a"), Checks.other(5), Checks.other(6)]) {

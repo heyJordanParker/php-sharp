@@ -88,7 +88,7 @@ function reader_copy_while_held(): string
 function reader_reference_to_what_no_plan_rebuilds(): string
 {
     $seen = [];
-    foreach (['shelved' => 'shelvedType'] as $property => $type) {
+    foreach (['loose' => 'looseType', 'shelved' => 'shelvedType', 'anyValues' => 'anyValuesType'] as $property => $type) {
         $loosely = new Loosely();
         $r = &$loosely->$property;
         unset($r);

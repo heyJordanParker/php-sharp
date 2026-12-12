@@ -43,6 +43,8 @@ attempt('callable array', fn () => [$ledger, 'total']());
 attempt('call_user_func string', fn () => call_user_func('Demo\InternalReach\Ledger::doubled', 2));
 attempt('call_user_func array', fn () => call_user_func([$ledger, 'total']));
 attempt('Closure::fromCallable', fn () => Closure::fromCallable([$ledger, 'total']));
+attempt('PHP# by name', fn () => Caller::byName());
+attempt('PHP# by array', fn () => Caller::byArray($ledger));
 attempt('plain PHP of its namespace by name', fn () => Dispatch::call('Demo\InternalReach\Ledger::doubled', 2));
 attempt('plain PHP of its namespace by array', fn () => Dispatch::call([$ledger, 'total']));
 attempt('plain PHP of its namespace reads', fn () => Dispatch::read($ledger, 'balance'));
@@ -74,6 +76,8 @@ callable array: Error: Call to internal method Demo\InternalReach\Ledger::total(
 call_user_func string: TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access internal method Demo\InternalReach\Ledger::doubled() from global scope, outside namespace Demo\InternalReach
 call_user_func array: TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access internal method Demo\InternalReach\Ledger::total() from global scope, outside namespace Demo\InternalReach
 Closure::fromCallable: TypeError: Failed to create closure from callable: cannot access internal method Demo\InternalReach\Ledger::total() from global scope, outside namespace Demo\InternalReach
+PHP# by name: TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access internal method Demo\InternalReach\Ledger::doubled() from Demo\Reaching\Dispatch, outside namespace Demo\InternalReach
+PHP# by array: TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot access internal method Demo\InternalReach\Ledger::total() from Demo\Reaching\Dispatch, outside namespace Demo\InternalReach
 plain PHP of its namespace by name: 4
 plain PHP of its namespace by array: 10
 plain PHP of its namespace reads: 5

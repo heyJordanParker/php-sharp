@@ -6,11 +6,11 @@ public interface Keyed<TKey : Equatable>
 
     List<TKey> keys() => [this.key(), this.key()];
 
-    bool holds<TValue>(TValue value) => value is TKey;
+    bool holds(Any value) => value is TKey;
 
     bool same(TKey other) => other == this.key();
 
     List<TItem> pair<TItem>(TItem item) => [item, item];
 
-    bool fits<TOther : Keyed<TKey>, TValue>(TOther given, TValue other) => other is TOther;
+    bool fits<TOther : Keyed<TKey>>(TOther given, Any other) => other is TOther;
 }

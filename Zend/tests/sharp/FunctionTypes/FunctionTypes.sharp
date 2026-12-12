@@ -4,7 +4,7 @@ public class FunctionTypes
 {
     public int twice(int x) => x * 2;
 
-    public List<bool> tested<TValue>(Meter meter, TValue? plain)
+    public List<bool> tested(Meter meter, Any? plain)
     {
         Any? doubled = (int x) => x * 2;
         Any? both = (int x, int y) => x + y;
@@ -18,6 +18,8 @@ public class FunctionTypes
         Any? kennel = () => new Kennel<Dog>(new Dog());
         Any? maybe = (int? x) => 1;
         const pen = new Pen<Dog>();
+        Any? keeper = pen.keeper();
+        Any? holder = pen.holder<Dog>(new Dog());
         return [
             doubled is Function<int(int)>,
             doubled is Function<string(string)>,
@@ -46,6 +48,10 @@ public class FunctionTypes
                 Function<int(int)> f => f(4) == 8,
                 default => false,
             },
+            keeper is Function<Dog(Dog)>,
+            keeper is Function<Animal(Animal)>,
+            holder is Function<Dog()>,
+            holder is Function<Kennel<Dog>()>,
         ];
     }
 }

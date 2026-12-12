@@ -7,6 +7,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Limits::class));
 var_dump(ReflectedConstants\Reads::listed(ReflectedConstants\Sized::class));
+var_dump(ReflectedConstants\Reads::values());
 var_dump(ReflectedConstants\Reads::refused());
 ?>
 --EXPECT--
@@ -25,5 +26,21 @@ array(3) {
   string(37) "MAX: int of ReflectedConstants.Limits"
   [2]=>
   string(55) "PER_SIZE: Map<string, int> of ReflectedConstants.Limits"
+}
+array(7) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(5)
+  [2]=>
+  bool(true)
+  [3]=>
+  int(1)
+  [4]=>
+  bool(true)
+  [5]=>
+  bool(true)
+  [6]=>
+  string(3) "lim"
 }
 string(62) "Cannot access private constant ReflectedConstants\Limits::CODE"

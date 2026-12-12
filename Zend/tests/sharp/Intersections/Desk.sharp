@@ -10,9 +10,9 @@ public class Desk
 
     public int cost(Shippable & Billable item) => item.weight() * item.amount();
 
-    public Shippable & Billable keep<TValue>(TValue item) => item as Shippable & Billable ?? new Parcel();
+    public Shippable & Billable keep(Any item) => item as Shippable & Billable ?? new Parcel();
 
-    public string test<TValue>(TValue item) =>
+    public string test(Any item) =>
         item is Shippable & Billable both ? `both ${both.weight() + both.amount()}` : "not both";
 
     public int local()
@@ -26,5 +26,5 @@ public class Desk
 
     public string grouped((Shippable & Billable)|Desk item) => item is Desk ? "desk" : "both";
 
-    public bool either<TValue>(TValue item) => item is Shippable & Billable|Desk;
+    public bool either(Any item) => item is Shippable & Billable|Desk;
 }

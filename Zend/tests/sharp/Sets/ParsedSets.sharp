@@ -20,5 +20,5 @@ public class ParsedSets
         return [set, `after the test: ${Json.encode(parsed)}`];
     }
 
-    public static string gapped<TValue>(TValue? value) => `[5, 2 => 2, 5] is Set<int>: ${value is Set<int> ? "true" : "false"}`;
+    public static string gapped(Any? value) => `[5, 2 => 2, 5] is Set<int>: ${value is Set<int> ? "true" : "false"}`;
 }

@@ -16,6 +16,7 @@ echo 'Item: ', Holder::testAny(static fn (): Item => new Item()), "\n";
 echo 'no result type: ', Holder::testAny(static fn () => new Item()), "\n";
 echo 'no result type as Any?: ', Holder::testAnyResult(static fn () => new Item()), "\n";
 echo 'string: ', Holder::testAny(static fn (): string => 'item'), "\n";
+echo 'PHP# lambda: ', Holder::testAny(Holder::lambda()), "\n";
 echo 'no parameter type: ', Holder::testTakesInt(static fn ($id): ?Item => new Item()), "\n";
 echo 'int|string parameter: ', Holder::testTakesInt(static fn (int|string $id): ?Item => new Item()), "\n";
 echo 'string parameter: ', Holder::testTakesInt(static fn (string $id): ?Item => new Item()), "\n";
@@ -31,6 +32,7 @@ Item: matched
 no result type: not matched
 no result type as Any?: matched
 string: not matched
+PHP# lambda: matched
 no parameter type: matched
 int|string parameter: matched
 string parameter: not matched

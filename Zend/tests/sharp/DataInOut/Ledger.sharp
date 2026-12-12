@@ -27,7 +27,7 @@ public static class Ledger
 
     public static PaymentMethod method(string json) => Json.parse<PaymentMethod>(json).unwrap();
 
-    public static PaymentMethod? methodOf<TValue>(Map<string, TValue?> input) => PaymentMethod.parse(input).ok();
+    public static PaymentMethod? methodOf(Map<string, Any?> input) => PaymentMethod.parse(input).ok();
 
     public static string paid() => Json.encode(PaymentResult.Paid("tx_1"));
 
@@ -41,7 +41,7 @@ public static class Ledger
 
     public static Prize prize(string json) => Json.parse<Prize>(json).unwrap();
 
-    public static ComponentProperty property<TValue>(Map<string, TValue?> input) => ComponentProperty.parse(input).unwrap();
+    public static ComponentProperty property(Map<string, Any?> input) => ComponentProperty.parse(input).unwrap();
 
     public static ComponentProperty propertyOf(string json) => Json.parse<ComponentProperty>(json).unwrap();
 

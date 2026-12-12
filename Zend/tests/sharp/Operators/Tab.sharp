@@ -1,8 +1,8 @@
 namespace Billing;
 
-public class Tab<TValue>
+public class Tab
 {
     public Tab(
-        public TValue? total { get; },
+        public Any? total { get; },
     ) {}
 }

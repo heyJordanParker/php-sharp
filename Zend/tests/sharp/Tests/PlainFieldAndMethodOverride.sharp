@@ -17,9 +17,11 @@ public class PlainFieldAndMethodOverride
         const order = new Order();
         this.dump(order.getCasts());
         this.dump(order.called());
+        this.dump(order.read());
 
         const invoice = new Invoice();
         this.dump(invoice.getCasts());
+        this.dump(invoice.called());
         this.dump(invoice.read());
     }
 

@@ -2,3 +2,6 @@
 paths = ["*/*.sharp", "harness"]
 includes = ["vendor"]
 extensions = ["sharp", "php", "inc"]
+
+[analyzer]
+ignore = ["invalid-array-index", "invalid-operand", "invalid-argument", "imprecise-type"]

@@ -8,11 +8,11 @@ public class Inspection<TItem : DatabaseEntity>
 {
     public Inspection() {}
 
-    public bool holds<TValue>(TValue value) => value is TItem;
+    public bool holds(Any value) => value is TItem;
 
-    public TItem? kept<TValue>(TValue value) => value as TItem;
+    public TItem? kept(Any value) => value as TItem;
 
-    public string arm<TValue>(TValue value) => match (value) {
+    public string arm(Any value) => match (value) {
             TItem => "item",
             Box<TItem> => "box",
             default => "other",
@@ -32,7 +32,7 @@ public class Inspection<TItem : DatabaseEntity>
 
     public int limit() => TItem.LIMIT;
 
-    public Function<bool(TValue)> tester<TValue>() => (TValue value) => value is TItem;
+    public Function<bool(Any)> tester() => (Any value) => value is TItem;
 
     public Function<string()> namer() => () => typeof(TItem);
 

@@ -125,6 +125,12 @@ function rows(): array
         'a wrong element in a Set field' => fn () => shown(tampered(Payloads::crate(), 'E:20:"Queued\Speed:Express";', 'i:5;')),
         'a wrong value inside a List<Map<string, int>> field' => fn () => shown(tampered(Payloads::crate(), 's:3:"tea";i:1;i:1;}}}', 's:3:"tea";i:1;s:1:"x";}}}')),
         'a generic class field' => fn () => shown(tampered(Payloads::box(), 'i:1;i:1;}', 'i:1;s:1:"x";}')),
+        'Sharp.Encoding.Serialized, which allows no class by default' => function () {
+            $counts = new Sharp\Map(['tea', 2, 'jam', 5]);
+            return shown(Payloads::throughSerialized($counts)) . ' ' . Payloads::serializedKinds($counts, []);
+        },
+        'Serialized allowing a class by its PHP# name' => fn () => shown(Payloads::throughSerializedAllowing(Payloads::crate(), ['Queued.Crate']))
+            . ' ' . Payloads::serializedKinds(Payloads::crate(), ['Queued.Crate']),
         'allowed_classes => false, which still checks each key\'s class' => fn () => shown(unserialize(serialize([new Sharp\Set(['vip', 'new']), Payloads::byParcel()]), ['allowed_classes' => false])),
         '__unserialize on a Map that holds entries' => function () {
             $map = new Sharp\Map(['tea', 2, 'jam', 5]);
@@ -196,6 +202,8 @@ a wrong key in a struct field: ValueError: labels[9]: key expected string, got i
 a wrong element in a Set field: ValueError: speeds[0]: expected Queued.Speed, got int 5
 a wrong value inside a List<Map<string, int>> field: ValueError: batches[0]["tea"]: expected int, got string 'x'
 a generic class field: ValueError: held["tea"]: expected int, got string 'x'
+Sharp.Encoding.Serialized, which allows no class by default: ['tea' => 2, 'jam' => 5] Sharp\Map
+Serialized allowing a class by its PHP# name: Queued\Crate([3 => 'c'], [Queued\Speed.Express], [['tea' => 1]]) Sharp\Map Sharp\Set array
 allowed_classes => false, which still checks each key's class: [Set['vip', 'new'], Map[__PHP_Incomplete_Class('Queued\\Parcel', 250, Queued\Speed.Express): 'small']]
 __unserialize on a Map that holds entries: Error: A Sharp\Map that holds entries is written through its index, which copies a shared one first
 a second constructor call on a Set that holds entries: Error: A Sharp\Set that holds entries is written through its index, which copies a shared one first

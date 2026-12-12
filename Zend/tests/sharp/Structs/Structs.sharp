@@ -12,7 +12,7 @@ public class Structs
 
     public static bool sameOrNull(Stamp a, Stamp? b) => a == b;
 
-    public static bool sameAsAny<TValue : Equatable>(Stamp a, TValue? b) => a == b;
+    public static bool sameAsAny(Stamp a, Any? b) => a == b;
 
     public static bool holds(List<Stamp> stamps, Stamp stamp) => stamps.contains(stamp);
 
@@ -28,11 +28,11 @@ public class Structs
 
     public static bool samePairs(Pair<int, string> a, Pair<int, string> b) => a == b;
 
-    public static Pair<int, string> parsed<TValue>(Map<string, TValue?> input) => Pair<int, string>.parse(input).unwrap();
+    public static Pair<int, string> parsed(Map<string, Any?> input) => Pair<int, string>.parse(input).unwrap();
 
-    public static Pair<int, string>? tried<TValue>(Map<string, TValue?> input) => Pair<int, string>.parse(input).ok();
+    public static Pair<int, string>? tried(Map<string, Any?> input) => Pair<int, string>.parse(input).ok();
 
-    public static bool isPair<TValue>(TValue value) => value is Pair<int, string>;
+    public static bool isPair(Any value) => value is Pair<int, string>;
 
     public static int keys(Pair<int, string> a, Pair<int, string> b)
     {
@@ -44,5 +44,5 @@ public class Structs
 
     public static string made() => Pair<int, string>.made + " | " + Pair<string, int>.made;
 
-    public static Wrapped wrapped<TValue>(Map<string, TValue?> input) => Wrapped.parse(input).unwrap();
+    public static Wrapped wrapped(Map<string, Any?> input) => Wrapped.parse(input).unwrap();
 }

@@ -139,51 +139,51 @@ public class Carton
     }
 
     // Each Map PHP# code makes, handed to plain PHP as the object, which writes `value` under `key` into it.
-    public void handLiteral<TValue>(string key, TValue? value)
+    public void handLiteral(string key, Any? value)
     {
         Probe.put(["a": 1], key, value);
     }
 
-    public void handGrouped<TValue>(string key, TValue? value)
+    public void handGrouped(string key, Any? value)
     {
         Probe.put(this.counts.groupBy(n => n % 2 == 0 ? "even" : "odd"), key, value);
     }
 
-    public void handAssociated<TValue>(string key, TValue? value)
+    public void handAssociated(string key, Any? value)
     {
         Probe.put(this.counts.associateBy(n => `${n}`), key, value);
     }
 
-    public void handEntries<TValue>(string key, TValue? value)
+    public void handEntries(string key, Any? value)
     {
         Probe.put(this.counts.entries(), key, value);
     }
 
-    public void handSet<TValue>(TValue? value)
+    public void handSet(Any? value)
     {
         Probe.add(this.counts.toSet(), value);
     }
 
     // A Map a parameter, a result and a method value make, each typed with the classes and type parameters it names.
-    public void handGiven<TValue>(Map<Level, Carton> given, string key, TValue? value)
+    public void handGiven(Map<Level, Carton> given, string key, Any? value)
     {
         Probe.put(given, key, value);
     }
 
     public Map<string, Carton> sameOf(Map<string, Carton> given) => Probe.same(given);
 
-    public void handResult<TValue>(Map<string, Carton> given, string key, TValue? value)
+    public void handResult(Map<string, Carton> given, string key, Any? value)
     {
         Probe.put(this.sameOf(given), key, value);
     }
 
-    public void handLocal<TValue>(Map<string, Carton> given, string key, TValue? value)
+    public void handLocal(Map<string, Carton> given, string key, Any? value)
     {
         Map<string, Carton> same = Probe.same(given);
         Probe.put(same, key, value);
     }
 
-    public void handEntriesValue<TValue>(string key, TValue? value)
+    public void handEntriesValue(string key, Any? value)
     {
         this.entriesOf<string>(["a"], key, value);
     }
@@ -195,7 +195,7 @@ public class Carton
     }
 
     // An empty literal at a place that names the method's own type parameter takes the call's type argument.
-    public void handPlaced<TValue>(string key, TValue? value)
+    public void handPlaced(string key, Any? value)
     {
         this.placedOf<int>(key, value);
     }
@@ -207,7 +207,7 @@ public class Carton
     }
 
     // An empty literal in a lambda in a generic method takes the method's type arguments, as a C# closure sees them.
-    public void handKeyed<TValue>(string key, TValue? value)
+    public void handKeyed(string key, Any? value)
     {
         Probe.put(Carton.keyed<int>(), key, value);
     }
@@ -219,7 +219,7 @@ public class Carton
     }
 
     // So does one in a lambda another lambda there returns.
-    public void handNested<TValue>(string key, TValue? value)
+    public void handNested(string key, Any? value)
     {
         Probe.put(Carton.nestedKeyed<int>(), key, value);
     }

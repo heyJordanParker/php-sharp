@@ -10,7 +10,7 @@ foreach ([App\Facts\Facts::journal(), App\Facts\Facts::tag(), App\Facts\Facts::p
 }
 
 var_dump(App\Facts\Facts::hookedRefusals());
-try {
+var_dump(App\Facts\Facts::refusedDefaults());try {
     App\Facts\Facts::required()->defaultValue();
 } catch (OutOfRangeException $error) {
     echo $error->getMessage(), "\n";
@@ -54,6 +54,14 @@ array(2) {
   string(123) "Error: `get` reads the storage of Lib\PlainLedger::$code, and Lib\HookedLedger gives it an accessor, which `get` never runs"
   [1]=>
   string(124) "Error: `set` writes the storage of Lib\PlainLedger::$code, and Lib\HookedLedger gives it an accessor, which `set` never runs"
+}
+array(3) {
+  [0]=>
+  string(126) "`defaultValue` reads a default that runs no code, and `tag` of `total` has one that runs code, which `defaultValue` never runs"
+  [1]=>
+  string(126) "`defaultValue` reads a default that runs no code, and `tag` of `total` has one that runs code, which `defaultValue` never runs"
+  [2]=>
+  int(0)
 }
 `defaultValue` reads a parameter that has a default, and `depth` of `reset` has none.
 bool(true)

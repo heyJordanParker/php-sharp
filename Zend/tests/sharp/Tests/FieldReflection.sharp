@@ -15,7 +15,9 @@ public class FieldReflection
     public void main()
     {
         this.dump(Report.listed(), "");
+        this.dump(Report.facts(), "");
         this.dump(Report.own(), "");
+        this.dump(Report.autoProperty(), "");
         this.dump(Report.refused(), "");
     }
 

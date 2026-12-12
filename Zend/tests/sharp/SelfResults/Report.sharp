@@ -3,7 +3,7 @@ namespace SelfResults;
 // The result type of each method a class declares, read through reflection, but the `parse` every class gets.
 public static class Report
 {
-    public static List<string> results<TValue>(Class<TValue> type) =>
+    public static List<string> results(Class<Object> type) =>
         type.methods().filter(method => method.name != "parse").map(
             method => `${method.name}(): ${method.type.name()}`,
         );

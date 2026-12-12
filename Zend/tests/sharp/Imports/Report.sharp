@@ -21,6 +21,15 @@ public static class Report
             Words.column([["id": "a"]], "id")[0],
         ];
 
+    // Arr::wrap documents mixed, and gives back an array it takes as it is.
+    public static List<Any?> passedMaps()
+    {
+        Any? held = [["id": "a"]];
+        List<Any?> rows = [["id": "a"]];
+        List<Map<string, string>>|Map<string, string> either = [["id": "a"]];
+        return [Arr.wrap(held), Arr.wrap(rows), Arr.wrap(either), Report.send(["id": "a"])];
+    }
+
     private static Any? send<T>(T value) => Arr.wrap(value);
 
     public static void missing()

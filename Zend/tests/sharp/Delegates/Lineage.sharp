@@ -24,6 +24,14 @@ public static class Lineage
     public static Function<int(Sub) uses Http> declared() =>
         Lineage.method(typeof(Sub), "send").createDelegate<Function<int(Sub) uses Http>>();
 
+    public static Any? anyEffect() =>
+        Lineage.method(typeof(Sub), "later").createDelegate<Function<int(Sub) uses Http>>();
+
+    public static Any? undeclared() => Lineage.method(typeof(Leaf), "own").createDelegate<Function<int(Leaf)>>();
+
+    public static Any? fromTraitAsPure() =>
+        Lineage.method(typeof(Courier), "deliver").createDelegate<Function<int(Courier)>>();
+
     public static Function<int(Courier) uses Http> fromTrait() =>
         Lineage.method(typeof(Courier), "deliver").createDelegate<Function<int(Courier) uses Http>>();
 }

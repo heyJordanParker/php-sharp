@@ -1,4 +1,10 @@
 bool(true)
+array(2) {
+  ["name"]=>
+  string(7) "shipped"
+  ["sequence"]=>
+  int(7)
+}
 bool(true)
 bool(true)
 {} true

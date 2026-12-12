@@ -29,7 +29,7 @@ public class Archive
         return Archive.stock;
     }
 
-    public static List<bool|List<string>> tag()
+    public static List<Any> tag()
     {
         Archive.tags = [];
         const added = Archive.tags.add("new");

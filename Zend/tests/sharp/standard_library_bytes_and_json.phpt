@@ -20,6 +20,7 @@ foreach (Report::encodings() as $encoded) {
     echo $encoded, "\n";
 }
 var_dump(Report::comparisons());
+var_dump(Report::value('{"a":[1,2]}'));
 echo Report::column(SortColumn::CreatedAt), "\n";
 try {
     Report::column(SortColumn::from('name; drop table orders'));
@@ -55,6 +56,15 @@ array(8) {
   bool(true)
   [7]=>
   bool(false)
+}
+array(1) {
+  ["a"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
 }
 created_at
 ValueError: "name; drop table orders" is not a valid backing value for enum Payloads\SortColumn
