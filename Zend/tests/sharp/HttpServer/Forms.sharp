@@ -15,9 +15,7 @@ public class Forms
 
     public HttpResponse form(HttpContext context, HealthRoute route) =>
         HttpResponse.text(
-            `<form method="post" action="${Paths.transfer.path(new HealthRoute())}">${Antiforgery.tokens(
-                context,
-            ).field()}</form>`,
+            `<form method="post" action="${Paths.transfer.path()}">${Antiforgery.tokens(context).field()}</form>`,
         );
 
     public HttpResponse transfer(HttpContext context, HealthRoute route) => HttpResponse.text("handler ran");
