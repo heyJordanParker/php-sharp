@@ -3652,7 +3652,40 @@ public void paid(Jobs jobs, Money amount)
 }
 ```
 
-<!-- example schedule-job: members
+<!-- example schedule-job -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.IO.Console;
+import Sharp.Jobs.Jobs;
+import Sharp.Random;
+import Sharp.System.Environment;
+import Sharp.Time.Clock;
+
+module
+{
+    singleton Database(Environment environment) = new SystemSqliteDatabase(environment.require("DATABASE_PATH"));
+    singleton Jobs(Database database, Clock clock, Console console, Random random) = new Jobs(database, clock, console, random);
+}
+```
+
+<!-- example schedule-job -->
+```csharp
+// app/Reports/SendReport.sharp
+namespace App.Reports;
+
+public event SendReport();
+```
+
+<!-- example schedule-job -->
+```csharp
+// app/Console/ReportsCommands.sharp
+namespace App.Console;
+
+import App.Reports.SendReport;
 import Sharp.IO.Console;
 import Sharp.Jobs.Cron;
 import Sharp.Jobs.Jobs;
@@ -3660,9 +3693,7 @@ import Sharp.System.Commands;
 import Sharp.System.Environment;
 import Sharp.System.ExitCode;
 import Sharp.Time.TimeZone;
-public event SendReport();
--->
-```csharp
+
 public class ReportsCommands
 {
     public ReportsCommands(private Environment environment, private Console console, private Jobs jobs) { }
