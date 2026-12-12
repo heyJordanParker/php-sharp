@@ -1270,6 +1270,13 @@ third_party_crates() {
     built_for="$platform, $system"
   fi
   local package="deps-crates-$recipe-$target_name"
+  # The staging folder of a run that was killed runs no EXIT trap, so each one whose process is gone goes.
+  local staged
+  for staged in "$target"/third-party-crates.*; do
+    if [[ -d $staged && ${staged##*.} =~ ^[0-9]+$ && ${staged##*.} != "$$" ]] && ! kill -0 "${staged##*.}" 2> /dev/null; then
+      rm -rf -- "$staged"
+    fi
+  done
   if [[ -f $built && "$(< "$built")" == "$package" ]]; then
     return
   fi
@@ -1336,6 +1343,14 @@ third_party_crates() {
     publish_packages crates "$package" "$file" \
       "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
   fi
+  # The package is the tree's now, so the packages of the recipes before it, which no build reads again, go, as
+  # Homebrew's cleanup removes a formula's older bottles.
+  local earlier
+  for earlier in "$target/packages"/deps-crates-*-"$target_name".tar.zst; do
+    if [[ $earlier != "$file" ]]; then
+      rm -f -- "$earlier"
+    fi
+  done
   mkdir -p "$target"
   zstd -q -d --long=30 -c "$file" | tar -xf - -C "$target"
   printf '%s\n' "$package" > "$built"
