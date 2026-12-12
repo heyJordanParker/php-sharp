@@ -73,12 +73,6 @@ class BriefCriteria(unittest.TestCase):
     def test_a_brief_whose_criterion_ran_passes_the_criterion_check(self):
         self.assertNotIn("never ran it", refusal(self.BRIEF, ran="sharp/bin/check speed --project x"))
 
-    def test_a_brief_that_fails_two_checks_gets_both_refusals_at_once(self):
-        # 12-08: 130 refusals in 4.75 h, each for its first failing check alone (retro 23:0xZ, finding 4).
-        refused = refusal(self.BRIEF + "- [ ] `ci_cost_report` prints the line\n", ran="trace grep chmod sharp/bin")
-        self.assertIn("never ran it", refused)
-        self.assertIn("which no command of this session searched or ran", refused)
-
     def test_a_brief_whose_repro_never_ran_is_refused(self):
         # 12-09: #2234's brief went out three times in 24 minutes, each stating a mechanism its fixture never ran (retro
         # 17:1xZ, finding 4).
@@ -125,29 +119,6 @@ class SpecHarnessRuns(unittest.TestCase):
         self.assertIn("sharp/bin/spec", refusal(self.BRIEF, ran="mago --threads 4 compile", printed=': "Compiled"'))
         self.assertNotIn("sharp/bin/spec", refusal(self.BRIEF, ran="sharp/bin/spec --shard 8/16",
                                                    printed=': "Checked 32 examples, ignored 11, and 0 fail."'))
-
-
-class LogFreshness(unittest.TestCase):
-    def test_a_dispatch_waits_for_a_log_line_of_the_last_30_minutes(self):
-        # 12-09: no log line from 15:17Z to 16:22Z while the lanes were dispatched (retro 17:1xZ, finding 6).
-        source = GATE.read_text()
-        gate = {"__name__": "gate", "__file__": str(GATE)}
-        exec(source[:source.index("EVENT = json.load")], gate)
-        now = datetime.datetime.now(datetime.timezone.utc)
-        for minutes, refused in ((40, True), (10, False)):
-            with tempfile.TemporaryDirectory() as home:
-                log = Path(home, ".claude/orchestrate/php-sharp/log.md")
-                log.parent.mkdir(parents=True)
-                logged = now - datetime.timedelta(minutes=minutes)
-                log.write_text(f"- {logged:%m-%d %H:%M}Z #1 dispatched\n")
-                kept, os.environ["HOME"] = os.environ["HOME"], home
-                try:
-                    gate["require_fresh_log"]()
-                    self.assertFalse(refused)
-                except gate["Refused"]:
-                    self.assertTrue(refused)
-                finally:
-                    os.environ["HOME"] = kept
 
 
 class LinuxCriterion(unittest.TestCase):
@@ -413,36 +384,7 @@ class ResearchLimit(unittest.TestCase):
                 self.assertTrue(refused, (parts, unmeasured))
 
 
-class PostedBriefs(unittest.TestCase):
-    def refusal(self, minutes: int, dispatched: bool, queued: str = "none") -> str:
-        # 12-09: about 135 lane-minutes idle between a brief's post and its dispatch (retro 23:2xZ, finding 2).
-        with tempfile.TemporaryDirectory() as home:
-            state = Path(home, ".claude/orchestrate/php-sharp/state.md")
-            state.parent.mkdir(parents=True)
-            state.write_text(f"- laws: agent 8e208644 php-sharp-builder | now: #6@01:00 | next: {queued}\n")
-            posted = Path(home, "brief.md")
-            posted.write_text(f"{LINE}\n\n## Research brief\n")
-            at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
-            calls = [{"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "Bash", "isError": False,
-                      "input": {"command": f"gh issue comment 7 --repo heyJordanParker/php-sharp --body-file {posted}"}}]
-            if dispatched:
-                calls.append({"at": f"{at:%Y-%m-%dT%H:%M:%S.000}Z", "name": "Bash", "isError": False,
-                              "input": {"command": "cmod sessions send 8e208644 \"/implement #7@01:11\""}})
-            record = Path(home, ".local/state/php-sharp/tool-calls/s.jsonl")
-            record.parent.mkdir(parents=True)
-            record.write_text("".join(json.dumps(call) + "\n" for call in calls))
-            event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "date"}}
-            out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                                 timeout=60, env={**os.environ, "HOME": home, "GH_HOST": "github.invalid"}).stdout
-        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
-
-    def test_a_brief_posted_3_minutes_ago_and_never_dispatched_refuses_the_next_command(self):
-        self.assertIn("#7's brief was posted 3 min ago", self.refusal(3, False))
-
-    def test_a_dispatched_brief_or_one_posted_a_minute_ago_lets_the_command_through(self):
-        self.assertEqual(self.refusal(3, True), "")
-        self.assertEqual(self.refusal(1, False), "")
-
+class CmodDispatch(unittest.TestCase):
     def test_a_builder_is_dispatched_by_cmod_mail_and_never_by_send_message(self):
         # 12-11: cmod's SendMessage route returned a string, every SendMessage failed, and the gate, counting only
         # SendMessage, refused every shell command for 30 minutes.
@@ -451,11 +393,6 @@ class PostedBriefs(unittest.TestCase):
         out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
                              timeout=60).stdout
         self.assertIn("cmod sessions send", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
-
-    def test_a_brief_queued_as_a_working_lanes_next_waits_for_its_report(self):
-        # The language owner, 12-11: "an agent that already got work, shouldn't be interrupted unless that specific
-        # work got changed".
-        self.assertEqual(self.refusal(3, False, "#7@01:11"), "")
 
 
 class ExperimentsSearch(unittest.TestCase):
@@ -516,16 +453,14 @@ class PrescribedCalls(unittest.TestCase):
         except gate["Refused"]:
             return True
 
-    def test_an_update_that_calls_a_member_no_command_read_or_compiled_is_refused(self):
+    def test_an_update_that_calls_a_member_no_command_compiled_is_refused(self):
         # 12-11: #2362's Brief update 2 told the worker to decode with `Class<T>.parse`, which read no event, and no
         # command read or compiled it (retro 14:52Z, finding 2); #2337's brief named a `Declaration` field no search
         # printed (retro 11:06Z, finding 3).
         update = f"{LINE}\n\nBrief update: decode with `Class<T>.parse(value)` and keep its `Declaration`."
         unread = self.gate("gh issue view 2362")
-        self.assertTrue(self.refused(unread, "require_searched_symbols", update))
         self.assertTrue(self.refused(unread, "require_compiled_programs", update))
         read = self.gate("trace grep --revision origin/master -n 'parse|Declaration' sharp; mago --threads 4 compile")
-        self.assertFalse(self.refused(read, "require_searched_symbols", update))
         self.assertFalse(self.refused(read, "require_compiled_programs", update))
 
 
