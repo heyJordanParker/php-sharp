@@ -6038,7 +6038,7 @@ public class Layout
 - `Sharp.Time` holds `Clock`, `Instant`, `Duration`, `Date`, `DateTime`, `TimeZone`, `Weekday` and `Month`.
 - `Sharp.IO` holds `Files`, `Path`, `Console` and `ZipArchive`.
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess` and `Environment`.
-- `Sharp.Net` holds `Http`, `HttpRequest`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage` and `MailAddress`.
+- `Sharp.Net` holds `Http`, `HttpRequest`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage` and `MailAddress`. `HttpRequest.headers` holds each header name lowercase, as HTTP/2 sends them, so `headers.get("accept-language")` finds the header on either protocol.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
 - `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification` and `Cache`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.

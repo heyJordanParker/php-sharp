@@ -829,7 +829,10 @@ static bool request_of(const http_request *r, zval *request) {
     }
     zval value;
     ZVAL_STR(&value, smart_str_extract(&joined));
-    zend_symtable_str_update(Z_ARRVAL(fields), f->name.ptr, f->name.len, &value);
+    zend_string *name = zend_string_init(f->name.ptr, f->name.len, 0);
+    zend_str_tolower(ZSTR_VAL(name), ZSTR_LEN(name));
+    zend_symtable_update(Z_ARRVAL(fields), name, &value);
+    zend_string_release(name);
   }
   zend_string *types = zend_string_init(ZEND_STRL("string, string"), false);
   zend_object *headers = sharp_map_of(Z_ARRVAL(fields), types);

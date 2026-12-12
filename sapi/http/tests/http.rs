@@ -1398,6 +1398,15 @@ fn a_static_counts_on_across_a_workers_requests() {
 }
 
 #[test]
+fn a_capitalized_header_name_reads_lowercase_on_http1() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=language", &[("Accept-Language", "fr")]);
+
+    assert_eq!(reply.body, "fr");
+}
+
+#[test]
 fn a_response_that_sets_two_cookies_sends_both() {
     let server = Server::start();
 
