@@ -345,9 +345,8 @@ release() {
 # request's, as rustc-perf compares two compilers on one benchmark and one machine: two runners' counts of one source
 # differ by 0.13 to 0.14%, more than the bar's margin, and a changed benchmark has no cost of its own to charge to
 # mago's (#2329, #2386). A baseline is the baseline commit as it builds, so the commit is checked out beside them as
-# `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its mago with its own `sharp/composer` and
-# records its own benchmark/acknowledged.tsv: a pull request that adds a library member its compiler knows would
-# otherwise give master's mago a library it can't compile, and a pull request's own acknowledgment would allow nothing
+# `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its mago with its own `sharp/composer`: a
+# commit that adds a library member its compiler knows would otherwise give master's mago a library it can't compile
 # (#2403).
 speed_baseline() {
   local base found commit run
@@ -1367,7 +1366,7 @@ gate_plain_php() {
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
 # folder's mago is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
 # baseline, so both counts come from one runner, whose CPU model the gate prints first, and each side is its commit as
-# it builds, with its own library and its own acknowledged lines. The checkout is removed after the count.
+# it builds, with its own library. The checkout is removed after the count.
 speed() {
   local mago="$target/test-run/mago" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then

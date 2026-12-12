@@ -657,20 +657,22 @@ jobs:
   # in counts no load changes, as benchmark/speed.php explains: each law's Lean heartbeats, and the instructions mago's
   # own process retires for a one-file edit on one thread, under valgrind's cachegrind, since a hosted runner exposes no
   # hardware counter to perf. It counts the test-run mago MAGO_CHECKS built, which behaves as the release users run, as
-  # PLAIN_PHP runs it, so it builds nothing: building that mago again took 272 of its 408 s on run 45122643706. LAND
-  # moves master only to a staging commit whose run passed, so a commit that proves or compiles slower never reaches
-  # master. What it counted is the run's speed artifact, and a landed push run's is the baseline of every change after
-  # it. It runs in the sharp/docker image, which carries valgrind, Composer and the pinned Lean, so it downloads none of
-  # them. MAGO_CHECKS builds the binary against a glibc older than the image's, as its comment explains. A pull request
-  # run counts the merge of its head into the base tip, as MAGO_CHECKS built it, so its baseline is that tip's, while
-  # speed.json names the pull request's head.
+  # PLAIN_PHP runs it, so it builds nothing: building that mago again took 272 of its 408 s on run 45122643706. It runs
+  # only in a staging run and counts that batch's merge, as rustc-perf counts each merged commit, and it holds neither a
+  # pull request nor LAND: the counts moved between rounds of one build, so 12 of the 40 newest failed pull request runs
+  # failed on SPEED, as run 48898436843 (#2465). What it counted is the run's speed artifact, and a landed push run's is
+  # the baseline of every change after it. It runs in the sharp/docker image, which carries valgrind, Composer and the
+  # pinned Lean, so it downloads none of them. MAGO_CHECKS builds the binary against a glibc older than the image's, as
+  # its comment explains.
   SPEED:
+    if: github.event_name == 'push'
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       actions: write
       contents: read
+      issues: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -678,10 +680,8 @@ jobs:
       SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
-      # corpus's from benchmark/laws, installs sharp/composer in them, reads the lines of benchmark/acknowledged.tsv, and
-      # runs in the sharp/docker image, which sharp/docker/run names by its two Dockerfiles. A file the checkout leaves
-      # out is one speed.php finds missing, as no line, which a pull request's own acknowledgment then allows nothing
-      # for (#2403).
+      # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
+      # sharp/docker/run names by its two Dockerfiles.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -700,7 +700,6 @@ jobs:
             /sharp/composer/
             /benchmark/speed.php
             /benchmark/c2k.php
-            /benchmark/acknowledged.tsv
             /benchmark/laws/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -726,6 +725,19 @@ jobs:
           sharp/docker/run env CARGO_TARGET_DIR=/src/sharp/build/speed SPEED_BASELINE=/src/sharp/build/speed/baseline \
             SPEED_WRITE=/src/sharp/build/speed/speed.json SPEED_PROFILE=/src/sharp/build/speed/profile \
             SPEED_COMMIT="$COMMIT" sharp/bin/check speed
+      # benchmark/speed.php prints each count that rose past its bar and exits 0, and writes the lines as `rises`.
+      - name: Read each rise the count printed
+        id: rises
+        run: |
+          echo "count=$(jq '.rises | length' sharp/build/speed/speed.json)" >> "$GITHUB_OUTPUT"
+          jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json >> "$GITHUB_STEP_SUMMARY"
+      # As .github/actions/red-master-issue explains. One issue a commit, since its title names the commit.
+      - name: Open an issue for the rises
+        if: steps.rises.outputs.count != '0'
+        uses: ./.github/actions/red-master-issue
+        with:
+          title: SPEED counted ${{ steps.rises.outputs.count }} rises on staging's ${{ github.sha }}
+          range: ${{ needs.CHANGES.outputs.base && format('{0}..{1}', needs.CHANGES.outputs.base, github.sha) || '' }}
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -733,8 +745,8 @@ jobs:
           name: speed
           path: sharp/build/speed/speed.json
           if-no-files-found: ignore
-      # cachegrind's per-function counts of each counted run, so a count that fails its bar is found by diffing them
-      # with master's, as benchmark/speed.php's counted explains (#1890).
+      # cachegrind's per-function counts of each counted run, so a count that rose past its bar is found by diffing
+      # them with master's, as benchmark/speed.php's counted explains (#1890).
       - name: Upload the counted runs' per-function profiles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -742,7 +754,6 @@ jobs:
           name: speed-profile
           path: sharp/build/speed/profile
           if-no-files-found: ignore
-      - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
@@ -1256,9 +1267,10 @@ jobs:
             fi
           done < "$RUNNER_TEMP/left"
   # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
-  # IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS, PLAIN_PHP, which runs mago from Composer on
-  # plain PHP, and SPEED, which counts what proving and compiling cost (#853). It needs no release build, so LAND merges
-  # once the checks pass (#952). LAND runs only in a staging run, after the checks, so it opens the issue of a red
+  # IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS and
+  # PLAIN_PHP, which runs mago from Composer on plain PHP. SPEED, which counts what proving and compiling cost (#853),
+  # runs only in a staging run and is no check of this job (#2465). It needs no release build, so LAND merges once the
+  # checks pass (#952). LAND runs only in a staging run, after the checks, so it opens the issue of a red
   # staging run itself when it fails.
   CI_PASSED:
     if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
@@ -1270,7 +1282,6 @@ jobs:
       - BUILD_LINUX_PACKAGES
       - MAGO_CHECKS
       - PLAIN_PHP
-      - SPEED
       - LINUX
       - MAGO
       - UPSTREAM_AND_HOSTS
