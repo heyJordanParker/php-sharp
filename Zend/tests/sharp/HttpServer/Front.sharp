@@ -46,7 +46,7 @@ public class Front
             response.cookie("flavor", "mint");
             response.write("made");
         } else if (action == "language") {
-            response.write(request.headers.get("accept-language") ?? "-");
+            response.write(request.headers["accept-language"] ?? "-");
         } else if (action == "cookies") {
             response.cookie("a", "1");
             response.cookie("b", "2");

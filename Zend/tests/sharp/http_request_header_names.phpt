@@ -36,10 +36,12 @@ public class Probe
 
     public void main()
     {
-        const request = new HttpRequest(HttpMethod.Get, "/", ["Accept-Language": "fr"]);
+        const request = new HttpRequest(HttpMethod.Get, "/", ["Accept-Language": "fr", "Cookie": "visitor=ada"]);
         for (const [name, value] of request.headers) {
             this.console.writeLine(`${name}: ${value}`);
         }
+        this.console.writeLine(request.headers["Accept-Language"] ?? "none");
+        this.console.writeLine(request.cookies["visitor"] ?? "none");
         try {
             new HttpRequest(HttpMethod.Get, "/", ["Accept": "a", "accept": "b"]);
         } catch (ValueError error) {
@@ -60,6 +62,9 @@ remove_project($root);
 --EXPECT--
 php app/Console/Probe.sharp
   accept-language: fr
+  cookie: visitor=ada
+  fr
+  ada
   HttpRequest: the headers `Accept` and `accept` differ only in case
   fr
 exit 0
