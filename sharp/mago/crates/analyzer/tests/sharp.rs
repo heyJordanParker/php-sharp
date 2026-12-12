@@ -837,7 +837,7 @@ fn an_event_s_parameters_are_never_too_wide() {
         [
             "src/App/Shop/Lost.sharp 3:14 Nothing uses `Lost`, so it never runs.",
             "src/App/Shop/Cart.sharp 3:16 Nothing uses `Cart`, so it never runs.",
-            "src/App/Web/Page.sharp 5:16 Nothing uses `Page`, so it never runs.",
+            "src/App/Web/Page.sharp 5:16 Nothing uses `App.Web.Page`, so it never runs.",
         ]
     );
 }
@@ -4401,7 +4401,7 @@ fn an_extern_namespace_names_a_namespace_less_library() {
     assert_eq!(
         effect_issues(&ROOT_LIBRARIES.into_iter().chain([stubs, page]).collect::<Vec<_>>()),
         [
-            "app/Stubs/Page.sharp:9:31 impure-law: Law `located` reaches `Page.found`, which calls `WordPress.get_post` with the effect `Database`. Laws hold only over pure code."
+            "app/Stubs/Page.sharp:9:31 impure-law: Law `located` reaches `App.Stubs.Page.found`, which calls `WordPress.get_post` with the effect `Database`. Laws hold only over pure code."
         ]
     );
     assert_eq!(
@@ -17935,8 +17935,8 @@ fn a_type_argument_outside_its_bound_is_named_as_sharp_writes_it() {
     assert_eq!(
         each_file(worded, &sharp, &[]).concat(),
         [
-            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Page<…>`.",
-            "3:14 invalid-template-parameter Type argument for `Page` is not compatible with its bound. | In the definition of `LinePage` | The type `Line` provided for type parameter `TItem`... | ...does not satisfy the bound `DatabaseEntity` from `Page`. | Supply a type contained by `DatabaseEntity`.",
+            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Demo.Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Demo.Page<…>`.",
+            "3:14 invalid-template-parameter Type argument for `Demo.Page` is not compatible with its bound. | In the definition of `LinePage` | The type `Line` provided for type parameter `TItem`... | ...does not satisfy the bound `DatabaseEntity` from `Demo.Page`. | Supply a type contained by `DatabaseEntity`.",
             "7:55 template-constraint-violation `Line` does not satisfy the bound `DatabaseEntity` of type parameter `T`. | This argument has type `Line`, which is not compatible with the required bound `DatabaseEntity`. | Type parameter `T` is bounded by `DatabaseEntity`. | Ensure the argument's type satisfies the bound.",
         ]
     );
@@ -18070,7 +18070,7 @@ fn an_unused_type_parameter_is_named_as_sharp_declares_it() {
     assert_eq!(
         each_file(worded, &sharp, &[]).concat(),
         [
-            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Page<…>`.",
+            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Demo.Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Demo.Page<…>`.",
             "5:24 unused-template-parameter Type parameter `TItem` is never used in method `run`. | Type parameter `TItem` is defined on this method but never referenced | Remove `TItem` from `run<…>`.",
         ]
     );
@@ -22618,8 +22618,8 @@ fn a_dom_document_built_in_memory_is_pure_and_its_file_members_have_files() {
     assert_eq!(
         effect_issues(&[page, pages, BUILTINS]),
         [
-            "app/Shop/Page.sharp:10:42 incompatible-effects: `Page.loaded` calls `HTMLDocument.createFromFile`, which has the effect `Files`, so the pure `Pages.loaded` cannot accept it.",
-            "app/Shop/Page.sharp:12:41 incompatible-effects: `Page.parsed` calls `XMLDocument.createFromString`, which has the effect `Files`, so the pure `Pages.parsed` cannot accept it.",
+            "app/Shop/Page.sharp:10:42 incompatible-effects: `App.Shop.Page.loaded` calls `HTMLDocument.createFromFile`, which has the effect `Files`, so the pure `Pages.loaded` cannot accept it.",
+            "app/Shop/Page.sharp:12:41 incompatible-effects: `App.Shop.Page.parsed` calls `XMLDocument.createFromString`, which has the effect `Files`, so the pure `Pages.parsed` cannot accept it.",
         ]
     );
 }
@@ -23659,7 +23659,7 @@ fn a_getter_changing_what_a_function_value_returns_for_this_is_refused() {
     assert_eq!(
         effect_issues(&[page]),
         [
-            "app/Shop/Page.sharp:13:13 getter-writes-this: Getter `title` reaches `Page.add`, which changes `this.text`. A getter never writes `this`. Help: Write the change in a method, and call it before the read."
+            "app/Shop/Page.sharp:13:13 getter-writes-this: Getter `title` reaches `App.Shop.Page.add`, which changes `this.text`. A getter never writes `this`. Help: Write the change in a method, and call it before the read."
         ]
     );
 }
