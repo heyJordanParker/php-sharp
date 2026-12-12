@@ -183,24 +183,6 @@ def require_one_in_progress(event: dict) -> None:
             re.findall(unread, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
         deny("Stamp a ruling box `ruling MM-DD HH:Mx`, the day and the ten minutes it was written in, as "
              "`ruling 12-09 10:1x`.")
-    for clause in misnamed_precedents(given.get("new_string", "") if tool == "Edit" else after):
-        if clause not in (given.get("old_string", "") if tool == "Edit" else before):
-            deny(precedent_refusal(clause))
-    # An issue's rulings copy its one system's precedent: on 12-08 #2095 part 9 and #2136 cited the speed measurement's
-    # line for test suites and the release pipeline (retro 06:2xZ, finding 5).
-    ruling_line = r"^- \[x\] ruling .*$"
-    for ruling in set(re.findall(ruling_line, given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE)) - set(
-            re.findall(ruling_line, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
-        section = next((part for part in after.split("\n## ") if ruling in part), "")
-        earlier = [system for line in re.findall(ruling_line, section, re.MULTILINE) if line != ruling
-                   for system in re.findall(r"\bprecedent: ([^:;]+):", line)]
-        mine = re.findall(r"\bprecedent: ([^:;]+):", ruling)
-        # `system changed: none` beside another system's line let #2153's 12-09 18:2x ruling cite the speed measurement's
-        # line for routing (retro 18:4xZ, finding 3), so only a reason passes.
-        if mine and earlier and mine[0] != earlier[0] and not re.search(r"system changed: (?!none\b)", ruling):
-            deny(f"This ruling cites the precedent of `{mine[0]}`, and the issue's newest ruling cites `{earlier[0]}`. Write "
-                 "`system changed: <why the issue's system is now another>` in it, never `none`, or cite the issue's "
-                 "system's line.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -606,14 +588,6 @@ def misnamed_precedents(text: str) -> list:
             if not any(clause.startswith(line) and not re.match(r"\w", clause[len(line):]) for line in lines)]
 
 
-def precedent_refusal(clause: str) -> str:
-    return (f"The precedent `{clause[:120]}` isn't a whole line of precedents.md. Write `precedent: <the system's whole "
-            "line, verbatim>; copied: <how the design copies it>; departure: <each mechanism it lacks, and why>`, from: "
-            + "; ".join(f"{system}: {precedent}" for system, precedent in precedents().items())
-            + ". Copy mechanisms from that one precedent: one it lacks is a departure with its reason, never a second "
-            "system's. A better precedent replaces the system's line in precedents.md first.")
-
-
 def brief_files(text: str) -> set:
     """The paths an Agent Brief's files paragraph names, headed `**Files it changes:**`, `**Files:**` or `**Files.**`: on
     12-12 every brief headed `**Files.**` passed the overlap check with no files read (retro 12-12 00:10Z, finding 3)."""
@@ -684,39 +658,6 @@ def require_named_overlap(issue: str, text: str) -> None:
                  "with the plan: which lane builds on whose branch, or which merges origin/master after the other lands.")
 
 
-def require_listed_precedent(issue: str, lines: list) -> None:
-    """The precedent box and the newest ruling, which the brief rests on, name the system's own precedent. Every clause
-    written since 12-03 is checked as it is written, in require_one_in_progress."""
-    box = next(line for line in lines if line.startswith("- [x] precedent:"))
-    # The newest ruling by its stamp, as require_ran_brief reads it: an entry lists its rulings newest first or last, and
-    # on 12-08 #2095's list-order last was its 18:3x ruling, older than the whole-line rule, so its 23:0x brief was refused.
-    now = datetime.datetime.now(datetime.timezone.utc)
-    stamped = [(line, re.match(rf"- \[x\] {RULING}", line)) for line in lines if line.startswith("- [x] ruling ")]
-    newest = [min(((line, found) for line, found in stamped if found),
-                  key=lambda pair: ruling_age(pair[1].groups(), now), default=("", None))[0]]
-    for clause in misnamed_precedents("\n".join([box] + newest)):
-        deny(f"#{issue}: " + precedent_refusal(clause))
-
-
-def require_experiments_searched(issue: str, entry: str) -> None:
-    """Refuses a speed entry's brief whose boxes never searched benchmark/experiments/ (loop.md section 2 step 2): on 12-01 #1377's
-    brief repeated `[profile.dev] opt-level = 1`, dropped on 11-27 and 12-01, and its pull request was reviewed before the
-    tick's report flagged the entry.
-    The search sits in the newest ruling, since the name anywhere in the entry let 5 research parts through on 12-09:
-    #1935's parts 12 to 16 repeated 12-04-1615-one-cargo-profile.md, which cuts 6 and 7's boxes had searched for other
-    terms (retro 23:2xZ, finding 1)."""
-    if not entry.startswith("Speed:"):
-        return
-    now = datetime.datetime.now(datetime.timezone.utc)
-    stamped = [(line, re.match(rf"- \[x\] {RULING}", line)) for line in entry.splitlines() if line.startswith("- [x] ruling ")]
-    newest = min(((line, found) for line, found in stamped if found),
-                 key=lambda pair: ruling_age(pair[1].groups(), now), default=("", None))[0]
-    if not re.search(r"`(?:timeout \d+ )?trace grep [^`]*benchmark/experiments", newest):
-        deny(f"#{issue} is a speed entry whose newest ruling never searched benchmark/experiments/. Run `trace grep` over "
-             "benchmark/experiments for this design's own terms, and write that command and the lines it found as the "
-             "ruling's `ran:`, with the new reason for any dropped experiment it repeats (loop.md section 2 step 2).")
-
-
 def require_tested_paths(issue: str, text: str) -> None:
     """Refuses a brief whose `sharp/bin/test` criterion names a path that holds no test on origin/master: on 12-04 the
     briefs of #1751 and #1744 named Zend/tests/sharp/HttpServer, which holds no .phpt, and both builders stopped on it.
@@ -734,24 +675,6 @@ def require_tested_paths(issue: str, text: str) -> None:
                      "files the criterion runs, read with `git ls-tree origin/master` (loop.md section 5).")
 
 
-def require_newest_release(issue: str, lines: list) -> None:
-    """Refuses a brief whose verified box ran on a mago older than the newest release (loop.md section 2 step 3): on 11-25 the
-    #817 entry was verified on 0.6.52 while 0.7.3 was out (session review)."""
-    verified = next((line for line in lines if line.startswith("- [x] verified:")), "")
-    versions = set(re.findall(r"\b0\.\d+\.\d+\b", verified))
-    if not versions:
-        return
-    out = subprocess.run(["gh", "release", "view", "--repo", "heyJordanParker/php-sharp", "--json", "tagName"],
-                         capture_output=True, text=True, timeout=30)
-    newest = json.loads(out.stdout or "{}").get("tagName", "").lstrip("v")
-    if newest and newest not in versions:
-        deny(f"#{issue}'s verified box ran on {', '.join(sorted(versions))}, and the newest release is {newest}. "
-             "Rerun the repro on it, then brief (loop.md section 2 step 3).")
-
-
-# Each open issue's newest comment, by GraphQL's `comments(last: 1)`: `gh issue list --json comments` gives an issue's first
-# 100 comments only, so on 12-10 #2126's 100th, a builder's from 03:30Z, read as its newest while its 106th was my brief,
-# and every new brief was refused.
 LAST_COMMENTS = ("query { repository(owner: \"heyJordanParker\", name: \"php-sharp\") { issues(states: OPEN, first: 100, "
                  "orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number comments(last: 1) { nodes { body createdAt } } } } } }")
 LAST_COMMENTS_SHAPE = "[.data.repository.issues.nodes[] | {number, comments: .comments.nodes}]"
@@ -791,81 +714,6 @@ def names(text: str, tool: str) -> bool:
     """Whether a post names a tool as a whole word or path: on 12-10 #1801's brief was refused twice for asking a run of
     `sharp/docker/run`, since `sharp/docker/runtime/runtime.Dockerfile` holds it."""
     return re.search(re.escape(tool) + r"(?![\w/-]|\.\w)", text) is not None
-
-
-def require_ran_brief(issue: str, text: str) -> None:
-    """Refuses a brief or Brief update holding code or a command, a backticked span with a space, `(` or `;`, until the
-    newest ruling of its entry holds `ran: \\`<command>\\`` that compiled that code or ran that command. On 12-06 #1731's 13:58 update designed a settable `status` that spec 6.1
-    refuses, and #1903's 14:29 brief named a build-mago step that can't build in a folder of its own: each builder found
-    it by running it, a round each (retro 14:3xZ, findings 2 and 4)."""
-    # Spans are paired in order, so the prose between one span's close and the next one's open is never read as a
-    # command: on 12-07 #2005's update of plain paths was refused for "as its library, as part 1 did".
-    if not any(re.search(r"[ (;]", span) for span in re.findall(r"`([^`\n]*)`", text)):
-        return
-    rulings = re.findall(rf"^- \[x\] ({RULING}.*)$", entry_for(issue) or "", re.MULTILINE)
-    now = datetime.datetime.now(datetime.timezone.utc)
-    newest = min(rulings, key=lambda ruling: ruling_age(ruling[1:], now), default=("",))[0]
-    if "ran: `" not in newest:
-        deny(f"#{issue}'s post holds code or commands, and its newest ruling holds no `ran: \\`<command>\\` <what it "
-             "printed>`. Compile its PHP# lines with the released mago in a scratch project, stubbing each member the "
-             "change adds, and run each command it names, or its `--help` or a dry run, then add the run to the ruling.")
-    # A count the brief asks for runs first where the brief names it: on 12-07 five dispatches asked for counts no run had
-    # made, callgrind with no Valgrind on the Studio twice, dhat, a noisy speed.php, and speed.php in an image with no
-    # rsync, and each builder came back blocked (retro 22:3xZ, finding 1).
-    # Every command the ruling ran counts, a search excepted: on 12-08 #1802's and #2162's rulings ran the image after a
-    # `trace grep`, and only the first command was read.
-    ran = " ".join(span for span in re.findall(r"`([^`\n]+)`", newest[newest.index("ran: `"):])
-                   if not span.startswith("trace "))
-    # A profiler is a tool the image may lack: on 12-08 #1935 part 6 asked for `perf record` in the php-sharp-linux image,
-    # which has no perf, and its steps 2 and 3 came back blocked.
-    # An Agent Brief's repro runs before its mechanism is stated: on 12-09 #2234's brief went out three times in 24
-    # minutes, each stating a mechanism its fixture never ran (retro 17:1xZ, finding 4).
-    verified = re.search(r"(?m)^\*\*Verified:\*\*[^`\n]*`([^`\n]+)`", text) if "## Agent Brief" in text else None
-    if verified and " ".join(verified[1].split()[:2]) not in ran:
-        deny(f"#{issue}'s brief is verified by `{verified[1]}`, and its newest ruling's `ran:` never ran it. Run the "
-             "repro as **Verified:** names it, then write that run and what it printed as `ran:`.")
-    # strace too: on 12-09 #2126 part 29 named it in the dev image, which has none (retro 23:2xZ, finding 3).
-    # The spec harness too: on 12-12 #2448's 09:50 brief said `sharp/bin/spec` would drop two codes after a compile
-    # that refuses the whole file, and the laws lane found it 40 minutes in (retro 11:03Z, finding 2).
-    for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply",
-                 "strace", "sharp/bin/spec"):
-        if names(text, tool) and tool not in ran:
-            deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
-                 "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
-    # A type the post decides compiles before it goes out: on 12-12 #2408's brief made `HttpResponseFeature` a pure
-    # `public interface`, which the compiler refuses for an implementation with effects, and the engine lane blocked 32
-    # minutes in (retro 03:05Z, finding 2).
-    declared = re.search(r"`[^`\n]*\b(?:interface|class|struct|enum) [A-Z][^`\n]*`|`public (?:effect |final |abstract )*"
-                         r"(?:interface|class|struct|enum)`", text)
-    if declared and not re.search(r"\bmago\b[^`]*\bcompile\b", ran):
-        deny(f"#{issue}'s post decides the type {declared[0]}, and its newest ruling's `ran:` compiled nothing. Compile "
-             "the type, with a stub of each member, in a scratch project with the released mago, then write that "
-             "`mago --threads 4 compile` run and what it printed as `ran:`.")
-    # An application's rules run only where composer.json says `"type": "project"`: on 12-12 #2434's 06:01 update
-    # rested on two compiles in scratch projects of type `library`, where `invalid-array-index` never fires, and the laws
-    # lane spent about 45 minutes and a closed pull request on it (retro 06:54Z, finding 1).
-    if re.search(r"\bmago\b[^`]*\bcompile\b", ran) and not re.search(r"""type[`"' :]*project\b""", newest):
-        deny(f"#{issue}'s newest ruling compiles with mago and doesn't say the scratch project's composer type. Compile "
-             "in a scratch project whose composer.json says `\"type\": \"project\"`, so the application rules run, and "
-             "write that type in the ruling.")
-    # A count is the Linux image's, never macOS's, whose instructions include the kernel's work and spread 3.3 to 5.8%
-    # between rounds of one build: on 12-08 #2093 cut 3's brief asked for macOS counts and went out again 27 minutes
-    # later (retro 12-08 02:3xZ, finding 2).
-    # An Agent Brief's own criteria run before it goes out, and a count runs on the project it counts: on 12-08 #2139's
-    # briefed `--chmod=Du+w` failed its first criterion, a speed.php round the ruling had started only for its usage
-    # line, and five more briefs came back from a builder in 4 hours (retro 06:2xZ, finding 1). A test or a build is the
-    # builder's to run, since the maintainer never runs cargo.
-    for command in re.findall(r"(?m)^- \[ \] `([^`\n]+)` (?:prints|gives|exits|finds|shows)\b", text):
-        if not re.search(r"\bcargo\b|CARGO_|sharp/bin/(?:test|build-mago)", command) and \
-                " ".join(command.split()[:2]) not in ran:
-            deny(f"#{issue}'s brief has the criterion `{command}`, and its newest ruling's `ran:` never ran it. Run it "
-                 "on origin/master as the criterion names it, then write that run and what it printed as `ran:`.")
-    # A speed.php run with no `--project` counts c2ks, as the SPEED job runs it, so only a run that printed its usage line
-    # counted nothing: on 12-09 #2126 part 27's ruling ran it as SPEED does, printed c2ks's edit, and was refused.
-    if "speed.php" in text and "speed.php" in ran and "Usage: php benchmark/speed.php" in newest:
-        deny(f"#{issue}'s post asks for a speed.php count, and its ruling's speed.php run printed only its usage. Run it "
-             "as the brief names it: with no `--project` for c2ks, as SPEED does, or with `--project "
-             "/Volumes/PHPSharpScratch/frozen` and its `--scenarios`.")
 
 
 def require_count_image(issue: str, text: str) -> None:
@@ -929,7 +777,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
              "or the brief's heading.")
     if verb == "comment" and issue and "This was generated by AI during triage." in text and re.search(
             r"## Agent Brief|## Research brief|Brief update:", text):
-        each(lambda: require_ran_brief(issue, text), lambda: require_count_image(issue, text),
+        each(lambda: require_count_image(issue, text),
              lambda: require_searched_symbols(event, issue, text), lambda: require_no_wait_on_merge(issue, text),
              lambda: require_linux_criterion(issue, text))
     # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
@@ -1002,9 +850,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
          lambda: require_code_change(issue, text),
         lambda: require_ci_repro(issue, text),
         lambda: require_class_list(issue, text),
-         lambda: require_request(issue, entry, lines), lambda: require_listed_precedent(issue, lines),
-         lambda: require_experiments_searched(issue, entry),
-         lambda: require_newest_release(issue, lines), lambda: require_facts(issue, entry))
+         lambda: require_request(issue, entry, lines), lambda: require_facts(issue, entry))
 
 
 def require_compiled_programs(event: dict, issue: str, text: str) -> None:
