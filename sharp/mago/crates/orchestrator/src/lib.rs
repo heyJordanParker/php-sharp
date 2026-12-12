@@ -159,7 +159,7 @@ impl Autoloader {
     /// leaves out.
     #[must_use]
     pub fn serves(&self, path: &Path) -> bool {
-        path.extension().is_none_or(|extension| extension != "sharp")
+        path.extension().is_none_or(|extension| extension != "sharp" && extension != "sharphtml")
             && path.ancestors().any(|folder| self.served.contains(folder))
     }
 
@@ -278,7 +278,7 @@ impl Autoloader {
         let extensions: Vec<&str> = if extensions.is_empty() {
             vec!["php"]
         } else {
-            extensions.iter().copied().filter(|extension| *extension != "sharp").collect()
+            extensions.iter().copied().filter(|extension| *extension != "sharp" && *extension != "sharphtml").collect()
         };
         let mut excludes: Vec<Exclusion<'static>> =
             self.plain_packages.iter().map(|folder| Exclusion::Path(Cow::Owned(folder.clone()))).collect();

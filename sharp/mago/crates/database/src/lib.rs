@@ -92,6 +92,7 @@ pub mod filesystem;
 #[cfg(feature = "loader")]
 pub mod loader;
 pub mod lock;
+pub mod markup;
 pub mod matcher;
 #[cfg(feature = "loader")]
 pub mod membership;

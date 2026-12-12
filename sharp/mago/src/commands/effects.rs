@@ -64,7 +64,7 @@ impl EffectsCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false, false);
         let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
         let mut codebase = CodebaseMetadata::default();
-        for file in database.files().filter(|file| file.name.ends_with(b".sharp")) {
+        for file in database.files().filter(|file| mago_database::markup::is_sharp_name(&file.name)) {
             let arena = LocalArena::new();
             let program = parse_file_with_settings(&arena, &file, configuration.parser.to_settings());
             let resolved = NameResolver::new(&arena).resolve(program);

@@ -18,6 +18,7 @@ use mago_orchestrator::OrchestratorConfiguration;
 use mago_reporting::ColorChoice as ReportingColorChoice;
 
 use crate::config::Configuration;
+use crate::consts::MARKUP_EXTENSION;
 use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
 
@@ -134,7 +135,7 @@ pub(crate) fn create_orchestrator<'a>(
 ///
 /// A PHP# file named on the command line bypasses the extension filter, so the tool refuses it with an error.
 pub(crate) fn skip_sharp_files(orchestrator: &mut Orchestrator<'_>) {
-    orchestrator.config.extensions.retain(|extension| *extension != SHARP_EXTENSION);
+    orchestrator.config.extensions.retain(|extension| *extension != SHARP_EXTENSION && *extension != MARKUP_EXTENSION);
 }
 
 /// Processes the result of a modifying a single file.

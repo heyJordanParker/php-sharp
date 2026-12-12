@@ -386,7 +386,7 @@ enum Operands {
 /// Lowers a program the checker accepted into the tree php-src builds for the equivalent PHP.
 #[must_use]
 pub fn lower(checked: &CheckedProgram<'_>) -> Unit {
-    let lines = Lines::new(checked.file().contents());
+    let lines = Lines::new(checked.file().sharp_source());
 
     Lowering::new(&lines, checked.names(), checked.types()).program(checked)
 }

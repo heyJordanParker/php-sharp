@@ -232,7 +232,7 @@ fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &Name
     let full_name_at = |span: Span| full_names.get(&span.start.offset).map(|(_, name, _)| name.clone());
 
     let mut source = Source {
-        is_sharp: file.name.ends_with(b".sharp"),
+        is_sharp: mago_database::markup::is_sharp_name(&file.name),
         file: Arc::clone(&file),
         namespace: None,
         namespace_end: None,
