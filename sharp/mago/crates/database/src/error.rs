@@ -55,8 +55,8 @@ pub enum DatabaseError {
     Glob(String),
     /// The file being loaded into the database is too large to be processed.
     FileTooLarge(PathBuf, usize, usize),
-    /// Two names reach one file, which the loader gives one id, as a disk that ignores case does when a folder named
-    /// for one also holds the other. It holds both names, in order.
+    /// Two names reach one file, which the loader gives one id: two copies of one package, or, on a disk that ignores
+    /// case, a folder named for one that also holds the other. It holds both names, in order.
     FileReachedTwice(PathBuf, PathBuf),
     /// An attempt was made to commit or consume a `ChangeLog` while other
     /// references to it still exist, indicating that other threads may not have
@@ -95,13 +95,20 @@ impl std::fmt::Display for DatabaseError {
                     max_size
                 )
             }
-            Self::FileReachedTwice(first, second) => write!(
-                f,
-                "`{}` and `{}` are one file reached under two names. On a disk that ignores case, a folder named for \
+            Self::FileReachedTwice(first, second)
+                if first.to_string_lossy().to_lowercase() == second.to_string_lossy().to_lowercase() =>
+            {
+                write!(
+                    f,
+                    "`{}` and `{}` are one file reached under two names. On a disk that ignores case, a folder named for \
                  one also holds the other. Rename one.",
-                first.display(),
-                second.display()
-            ),
+                    first.display(),
+                    second.display()
+                )
+            }
+            Self::FileReachedTwice(first, second) => {
+                write!(f, "`{}` and `{}` are two copies of one package. Keep one.", first.display(), second.display())
+            }
             Self::ChangeLogInUse => {
                 write!(f, "cannot commit changelog because it is still in use by another thread")
             }

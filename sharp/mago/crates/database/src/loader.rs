@@ -662,6 +662,11 @@ impl<'last> FolderReader<'last> {
                 return;
             }
         };
+        if excluded_folders.holds_other_checkout(folder, || {
+            entries.iter().any(|(path, _)| path.file_name().is_some_and(|name| name == ".git"))
+        }) {
+            return;
+        }
         for (path, kind) in entries {
             let Some(is_folder) = followed_is_folder(&path, kind) else {
                 continue;
@@ -915,6 +920,9 @@ pub struct ExcludedFolders {
     paths: Vec<String>,
     /// The `excludes` patterns that name a folder's contents, each without its trailing wildcard.
     globs: GlobSet,
+    /// The folders that keep each package they hold, even one with its own `.git`, as Composer's source installs leave
+    /// it: the `includes` folders and the workspace's `vendor/`, each as the configuration names it and canonical.
+    kept: Vec<PathBuf>,
 }
 
 impl ExcludedFolders {
@@ -956,11 +964,33 @@ impl ExcludedFolders {
             }
         }
         let globs = build_glob_set(patterns, configuration.glob)?;
+        let mut kept = Vec::new();
+        let includes = configuration.includes.iter().map(|include| bytes_to_path(include.as_ref()).into_owned());
+        for include in includes.chain(std::iter::once(PathBuf::from("vendor"))) {
+            let include = if include.is_absolute() { include } else { configuration.workspace.join(include) };
+            kept.extend(include.canonicalize().ok());
+            kept.push(include);
+        }
 
-        Ok(Self { workspace, paths, globs })
+        Ok(Self { workspace, paths, globs, kept })
     }
 
-    /// Returns `true` if a walk of the workspace skips the folder `path`, which is canonical, and everything in it.
+    /// Returns `true` if the folder `path` below the workspace holds its own `.git`, so it is another checkout, whose
+    /// files are none of the project's. A folder of `vendor/` or of an `includes` folder never is, as it keeps each
+    /// package it holds.
+    #[must_use]
+    pub fn is_nested_checkout(&self, path: &Path) -> bool {
+        self.holds_other_checkout(path, || crate::exclusion::holds_own_git(path))
+    }
+
+    /// As [`Self::is_nested_checkout`], where `holds_git` tells whether the folder holds a `.git`, which a walk that has
+    /// read the folder's entries answers from them, with no read of the disk.
+    fn holds_other_checkout(&self, path: &Path, holds_git: impl FnOnce() -> bool) -> bool {
+        path != self.workspace && !self.kept.iter().any(|kept| path.starts_with(kept)) && holds_git()
+    }
+
+    /// Returns `true` if an `excludes` entry has a walk of the workspace skip the folder `path`, which is canonical,
+    /// and everything in it. A folder that holds its own checkout is skipped too, as [`Self::is_nested_checkout`] says.
     #[must_use]
     pub fn contains(&self, path: &Path) -> bool {
         if let Some(path) = path.to_str()
@@ -2051,8 +2081,43 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "`src/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` and \
-             `vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` are one file reached under two \
-             names. On a disk that ignores case, a folder named for one also holds the other. Rename one."
+             `vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` are two copies of one package. \
+             Keep one."
+        );
+    }
+
+    /// A folder below the workspace that holds its own `.git`, a folder or, in a git worktree, a file, is another
+    /// checkout: the loader never lists its files, so the project's own copy of the standard library is the only one.
+    /// The project's `vendor/` keeps every package it holds, though.
+    #[test]
+    fn a_folder_that_holds_its_own_git_is_not_the_projects() {
+        let temp_dir = TempDir::new().unwrap();
+        for package in
+            ["vendor/heyjordanparker/php-sharp-composer", "worktrees/w/vendor/heyjordanparker/php-sharp-composer"]
+        {
+            create_test_file(
+                &temp_dir,
+                &format!("{package}/composer.json"),
+                r#"{"name": "heyjordanparker/php-sharp-composer"}"#,
+            );
+            create_test_file(&temp_dir, &format!("{package}/library/Sharp/Text.sharp"), "");
+        }
+        create_test_file(&temp_dir, "worktrees/w/.git", "gitdir: ../../.git/worktrees/w\n");
+        create_test_file(&temp_dir, "worktrees/w/src/Page.sharp", "");
+        create_test_file(&temp_dir, "nested/.git/HEAD", "ref: refs/heads/main\n");
+        create_test_file(&temp_dir, "nested/src/Page.sharp", "");
+        create_test_file(&temp_dir, "vendor/acme/tool/.git/HEAD", "ref: refs/heads/main\n");
+        create_test_file(&temp_dir, "vendor/acme/tool/src/Tool.sharp", "");
+
+        let mut config = create_test_config(&temp_dir, vec!["."], vec!["vendor"]);
+        config.extensions = vec![Cow::Borrowed(b"php"), Cow::Borrowed(b"sharp")];
+        let database = DatabaseLoader::new(config).load().unwrap();
+        let mut names: Vec<String> = database.files().map(|file| name_str(&file.name).into_owned()).collect();
+        names.sort();
+
+        assert_eq!(
+            names,
+            ["vendor/acme/tool/src/Tool.sharp", "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp"]
         );
     }
 
