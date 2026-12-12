@@ -764,7 +764,12 @@ fn quantifier(call: &MethodCall<'_>) -> Option<&'static str> {
 
 /// Adds to `collections` the type of each collection under `node` that a quantifier ranges over, and to `operators`
 /// each operator `node` and what is under it apply, once.
-fn applied(checked: &CheckedProgram<'_>, node: Node<'_, '_>, collections: &mut Vec<String>, operators: &mut Vec<String>) {
+fn applied(
+    checked: &CheckedProgram<'_>,
+    node: Node<'_, '_>,
+    collections: &mut Vec<String>,
+    operators: &mut Vec<String>,
+) {
     let operator = match node {
         Node::Binary(binary) => Some(String::from_utf8_lossy(binary.operator.as_bytes()).into_owned()),
         Node::UnaryPrefix(unary) => match unary.operator {
@@ -791,7 +796,7 @@ fn applied(checked: &CheckedProgram<'_>, node: Node<'_, '_>, collections: &mut V
 
 /// `collection` as PHP# writes the type of a list, `List<int>`, and as the analysis writes any other.
 fn collection_name(collection: &TUnion) -> String {
-    match &collection.types[..] {
+    match &*collection.types {
         [TAtomic::Array(TArray::List(list))] => format!("List<{}>", list.element_type.get_id()),
         _ => collection.get_id().to_string(),
     }
