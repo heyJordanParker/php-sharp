@@ -1,6 +1,0 @@
-namespace Demo;
-
-public struct TaggedSet
-{
-    public TaggedSet(public Set<string> tags { get; }) { }
-}
