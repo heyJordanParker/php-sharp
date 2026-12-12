@@ -11975,9 +11975,7 @@ fn a_map_a_class_method_gives_becomes_the_object_where_a_plain_override_may_give
 
     assert!(crossed("        return source.status().get(keyStatus);\n"));
     assert!(crossed("        const status = source.status();\n        return status.get(keyStatus);\n"));
-    assert!(crossed(
-        "        Map<string, string> status = source.closed();\n        return status.get(keyStatus);\n"
-    ));
+    assert!(crossed("        Map<string, string> status = source.closed();\n        return status.get(keyStatus);\n"));
     assert!(!crossed("        return Source.shared().get(keyStatus);\n"));
     assert!(!crossed("        return fixed.status().get(keyStatus);\n"));
     let own = Lowered::with(
