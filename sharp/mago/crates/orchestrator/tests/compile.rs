@@ -2506,6 +2506,37 @@ fn an_edit_compile_builds_the_input_paths_of_the_edited_file_and_of_each_file_th
     );
 }
 
+/// A view joining a project that had none builds the input paths of every file again, so each file lists the file a
+/// view of each class's name would be in, which no view's absence made it list before.
+#[test]
+fn a_view_joining_a_project_with_none_builds_the_input_paths_of_every_file_again() {
+    let files = |view: bool| {
+        let mut files = vec![
+            ("app/Bag.sharp", "namespace App;\n\npublic class Bag\n{\n    public int count() => 1;\n}\n".to_string()),
+            ("app/Shelf.sharp", SHELF.to_string()),
+        ];
+        if view {
+            files.push(("app/Card.sharphtml", "<p>Card</p>\n".to_string()));
+        }
+        files
+    };
+    let base = shop_project(&files(false));
+    let mut warm = analyzed(&base);
+    let (before, last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    let joined = shop_project(&files(true));
+    warm.update_database(joined.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+    let built_before = warm.work().inputs_built.len();
+
+    compile_keeping(&mut warm, last, &before, database_stamp(&joined), |_| true);
+
+    let built = inputs_built(&warm, built_before);
+    for name in ["app/Bag.sharp", "app/Shelf.sharp"] {
+        assert!(built.contains(name), "{name}: {built:?}");
+    }
+}
+
 /// The project the input and key tests edit, with `module` as the module of `App`, the namespace of every
 /// `.sharp` file in it.
 fn shop_with_module(module: &str) -> Vec<(&'static str, String)> {
@@ -3933,17 +3964,26 @@ fn a_default_class_name_lists_the_files_its_namespace_would_declare_it_in_as_abs
     let inputs = inputs(accepted_inputs(&compiled, "app/App/Here.sharp"));
     assert_eq!(
         inputs.iter().map(|input| String::from_utf8_lossy(&input.path)).collect::<Vec<_>>(),
-        [
-            "app/App/Here.sharp",
-            "app/App/Module.sharp",
-            "app/App/Position.php",
-            "app/App/Position.sharp",
-            "app/App/Position.sharphtml"
-        ]
+        ["app/App/Here.sharp", "app/App/Module.sharp", "app/App/Position.php", "app/App/Position.sharp"]
     );
-    for input in &inputs[2..5] {
+    for input in &inputs[2..4] {
         assert_eq!((input.size, input.mtime_ns, input.hash), (0, 0, [0; 16]), "{input:?} is stamped absent");
     }
+}
+
+/// A project with a `.sharphtml` file lists the file a view of the class's name would be in beside the others, so
+/// adding the view makes the compiled file stale, and a project with none lists no such file.
+#[test]
+fn a_project_with_a_view_lists_the_view_file_a_default_class_would_be_declared_in_as_an_absent_input() {
+    let here =
+        "namespace App;\n\npublic class Here\n{\n    public string folder() => Position.current().directory;\n}\n";
+    let database = project(&[("app/App/Here.sharp", here), ("app/App/Card.sharphtml", "<p>Card</p>\n")]);
+
+    let compiled = compile(&mut analyzed(&database), database_stamp(&database));
+
+    let inputs = inputs(accepted_inputs(&compiled, "app/App/Here.sharp"));
+    let paths = inputs.iter().map(|input| String::from_utf8_lossy(&input.path).into_owned()).collect::<Vec<_>>();
+    assert!(paths.contains(&"app/App/Position.sharphtml".to_string()), "{paths:?}");
 }
 
 /// Spec section 26 applies an extension of the file's namespace with no import, so a file whose code reaches an

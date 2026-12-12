@@ -18,14 +18,18 @@ mod elements;
 #[inline]
 #[must_use]
 pub fn is_markup_name(name: &[u8]) -> bool {
-    name.ends_with(b".sharphtml")
+    name.last() == Some(&b'l') && name.ends_with(b".sharphtml")
 }
 
 /// Whether the file named `name` is PHP#, written as code in a `.sharp` file or as markup in a `.sharphtml` file.
 #[inline]
 #[must_use]
 pub fn is_sharp_name(name: &[u8]) -> bool {
-    name.ends_with(b".sharp") || is_markup_name(name)
+    match name.last() {
+        Some(b'p') => name.ends_with(b".sharp"),
+        Some(b'l') => name.ends_with(b".sharphtml"),
+        _ => false,
+    }
 }
 
 /// A run of the lowered source and where it comes from in the file.
