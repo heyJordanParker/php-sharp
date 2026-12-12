@@ -8033,6 +8033,7 @@ A route group or a handler asks what a signed-in user may do through `Authorizat
 ```text
 routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => this.authorization.requires(context, next, this.policies.admins)
 if (!this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
+```
 
 A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances.
 

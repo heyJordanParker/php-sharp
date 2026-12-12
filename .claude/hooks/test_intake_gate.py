@@ -179,6 +179,35 @@ class ToolNames(unittest.TestCase):
             self.assertEqual(gate["names"](text, tool), named, text)
 
 
+class WorkflowBriefs(unittest.TestCase):
+    def test_a_brief_that_changes_a_workflow_needs_a_scratch_pull_request_criterion(self):
+        # 12-12: #2403's PR #2406 passed locally and merged, and SPEED still failed (retro 03:05Z, finding 1).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        for criterion, refused in (("1. The pull request's checks pass.", True),
+                                   ("1. A scratch pull request with an acknowledged line passes SPEED.", False)):
+            text = f"## Agent Brief\n\n**Files:**\n- `.github/workflows/sharp.yml`\n\n**Acceptance criteria:**\n{criterion}\n"
+            try:
+                gate["require_ci_repro"]("1", text)
+                self.assertFalse(refused, text)
+            except gate["Refused"]:
+                self.assertTrue(refused, text)
+
+
+class DecidedTypes(unittest.TestCase):
+    # 12-12: #2408's brief made a type a pure `public interface` no run had compiled, and the builder blocked on it.
+    BODY = f"{LINE}\n\nBrief update: `HttpResponseFeature` is a `public effect abstract class`.\n"
+
+    def test_a_post_that_decides_a_type_needs_a_compile_in_its_ruling(self):
+        self.assertIn("compiled nothing", refusal(self.BODY, ran="trace grep -n Console sharp/composer/library"))
+
+    def test_a_compile_of_the_type_lets_it_through(self):
+        self.assertNotIn("compiled nothing",
+                         refusal(self.BODY, ran="ssh mac-studio 'cd p && mago --threads 4 compile --no-extensions'",
+                                 printed=" printed \"Compiled 3 PHP# files into .sharp/.\""))
+
+
 class StudioOutage(unittest.TestCase):
     def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):
         # 12-09: every idle lane was excused through the outage while CI could build #2154, and when none was, the Stop
