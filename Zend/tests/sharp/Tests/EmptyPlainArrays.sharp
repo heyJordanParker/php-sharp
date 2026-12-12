@@ -17,6 +17,6 @@ public class EmptyPlainArrays
         List<Any?> empty = [];
         this.console.writeLine(Json.encode(Reads.of(empty)));
         this.console.writeLine(Json.encode(Reads.of(["page": 2])));
-        this.console.writeLine(Json.encode(Reads.parsed("[]", "{}")));
+        this.console.writeLine(Json.encode(Reads.parsed("{}", "[]")));
     }
 }
