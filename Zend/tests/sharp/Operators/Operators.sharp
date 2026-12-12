@@ -173,7 +173,7 @@ public class Operators
         return "";
     }
 
-    public int total(Tab<int> order)
+    public int total(Tab order)
     {
         if (order.total is int t) {
             return t + 1;

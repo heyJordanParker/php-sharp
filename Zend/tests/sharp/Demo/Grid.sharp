@@ -164,7 +164,7 @@ public class Grid
         return [this.lines, this.lines[1]?.remove(1), this.lines[1]?.contains(1), this.lines[1]?.count()];
     }
 
-    internal static List<Any?> otherSkips(List<List<int>?> grid, List<Map<string, int>?> maps, List<Set<int>?> sets)
+    internal static List<Any?> otherSkips(List<List<int>?> grid, List<Map<string, int>?> maps, List<Set<int>?> sets, string keyA)
     {
         let rows = grid;
         let tables = maps;

@@ -26,7 +26,7 @@ public class Tagged
         public Set<string> labels { get; },
     ) {}
 
-    internal static List<Any> strings(Set<string> tags)
+    internal static List<Any> strings(Set<string> tags, string expectedNew, string expected5, string expectedNone)
     {
         let tagged = tags;
         const added = tagged.add("vip");
@@ -50,7 +50,7 @@ public class Tagged
         ];
     }
 
-    internal static List<Any> reads(Set<string> tags)
+    internal static List<Any> reads(Set<string> tags, string expected5, string expectedVip)
     {
         return [
             tags.filter(tag => tag != expectedVip).toList(),
@@ -90,7 +90,7 @@ public class Tagged
         return [closed, active, has, removed, held.toList(), sizes.toList(), sizes.contains(Size.Small)];
     }
 
-    internal List<Any> properties(Standing state)
+    internal List<Any> properties(Standing state, string expectedNew)
     {
         const vip = this.tags.add("vip");
         const again = this.tags.add("vip");
@@ -116,7 +116,7 @@ public class Tagged
         ];
     }
 
-    internal List<Any?> once(Set<string>? maybe)
+    internal List<Any?> once(Set<string>? maybe, string expectedX, string expectedCopy)
     {
         let copy = this.copy();
         const copied = copy.add("copy");
@@ -165,7 +165,7 @@ public class Tagged
         return found;
     }
 
-    internal static List<Any?> maybe(Set<string>? ...groups)
+    internal static List<Any?> maybe(string expectedA, Set<string>? ...groups)
     {
         List<Any?> found = [];
         for (const group of groups) {

@@ -2,7 +2,7 @@ namespace Billing;
 
 import Exception;
 
-public class NotPaid<TValue> : Exception
+public class NotPaid : Exception
 {
     public NotPaid(
         internal Any? result { get; },

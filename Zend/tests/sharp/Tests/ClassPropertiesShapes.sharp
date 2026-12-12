@@ -1,4 +1,4 @@
-namespace Tests;
+namespace App.Probe.Tests;
 
 import App.Probe.Printer;
 import App.Probe.Shapes;

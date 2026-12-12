@@ -1,4 +1,4 @@
-namespace Tests;
+namespace Demo.Tests;
 
 import Demo.ListsAsMaps;
 import Sharp.IO.Console;

@@ -42,7 +42,7 @@ public class Tally
 
     internal static bool scalar(Any? value) => value is int|string;
 
-    internal static Any|string taken(Any? value) => value ?? "none";
+    internal static Any taken(Any? value) => value as Any ?? "none";
 
     internal static (int|string)? narrowed(Any? value) => value as int|string;
 

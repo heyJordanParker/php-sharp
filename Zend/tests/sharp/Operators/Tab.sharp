@@ -1,6 +1,6 @@
 namespace Billing;
 
-public class Tab<TValue>
+public class Tab
 {
     public Tab(
         internal Any? total { get; },
