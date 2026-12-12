@@ -4,7 +4,9 @@ import Sharp.Data.Cache;
 import Sharp.Data.SystemCache;
 import Sharp.Net.Authentication;
 import Sharp.Net.Authorization;
+import Sharp.Net.RateLimits;
 import Sharp.Net.Sessions;
+import Sharp.Net.SystemRateLimits;
 import Sharp.Random;
 import Sharp.System.Environment;
 import Sharp.Time.Clock;
@@ -21,4 +23,5 @@ module
     singleton Sessions(Cache cache, Random random) = new Sessions(cache, random);
     singleton Authentication(Clock clock) = new Authentication(clock);
     singleton Authorization(Authentication authentication) = new Authorization(authentication);
+    singleton RateLimits = new SystemRateLimits();
 }
