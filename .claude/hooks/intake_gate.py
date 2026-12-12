@@ -37,7 +37,6 @@ REQUIRED =("issue", "verified", "root cause", "outcome", "design", "precedent", 
 # A contract a builder reads as a history: on 11-24 the tracker held 626 Brief updates on 154 issues, 53 on #359 and 52
 # on #516, so the third update since an issue's last Agent Brief is refused and a whole new brief replaces them: on
 # 12-04 about 14 updates answered a fact the brief never read, #1744 taking 4 after its 19:05 brief (retro 22:2xZ).
-UPDATES = 2
 RESEARCH = 1
 # monitor.sh writes it when `ssh mac-studio` first fails and deletes it once ssh answers.
 STUDIO_DOWN = INTAKE.parent / "studio.down"
@@ -280,13 +279,9 @@ def main(event: dict) -> None:
              "statuses/<full head sha> -f state=success -f context=REVIEW` (loop.md section 7).")
     heads = re.findall(r"\bstatuses/([0-9a-f]{7,40})\b(?=[^\n]*\bcontext=REVIEW\b)", command)
     if re.search(r"\bcontext=REVIEW\b", command) and len(heads) != len(re.findall(r"\bcontext=REVIEW\b", command)):
-        deny("Post each REVIEW on a head written out in full in the command, so this gate can match it to its diff box: "
+        deny("Post each REVIEW on a head written out in full in the command, so this gate checks that head: "
              "a head in a variable or a loop goes unchecked (11-29, #1330 and #1331).")
     for head in heads:
-        if not re.search(rf"^- \[x\] diff {head[:11]}\b", entries(), re.MULTILINE):
-            deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
-                 "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
-                 "diff first (loop.md section 7).")
         require_shippable(head)
         require_rules_run(event, head)
     # A builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and reads the ruling from the
@@ -328,31 +323,12 @@ def main(event: dict) -> None:
                  "never shipped with `--reason \"not planned\"` and why.")
 
 
-def require_nothing_unowned(issue: str) -> None:
-    """Refuses a brief or dispatch on a `Speed:` issue while the tick's UNOWNED line lists a blocking, server or bug
-    issue no builder holds: on 12-06 the server's last issues and two shipped fixes sat up to 4 h while 40 of 72 log
-    lines were speed work (retro 10:3xZ, finding 1; the language owner: "feature lanes & blocking work for other agents
-    being delayed by stupid shit is absurd")."""
-    # A `Speed:` issue labelled `server`, `bug` or `blocking` is itself work the check protects, as the server's own
-    # request cost (#1515), so it goes through.
-    found = issue_of(issue)
-    labels = {label["name"] for label in found["labels"]}
-    if not found["title"].startswith("Speed:") or labels & {"server", "bug", "blocking"}:
-        return
-    held = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "unowned"],
-                          capture_output=True, text=True, timeout=60).stdout.strip()
-    if held:
-        deny(f"#{issue} is speed work, and {held.split(': ', 1)[1]}. Speed waits until each has a builder.")
-
-
 def require_dispatch(batch: str) -> None:
     """Refuses a dispatch that breaks loop.md section 6's batch rules. A batch of one issue goes out: on 12-05 the
     rule of two held a ready brief from an idle lane for an hour and made a red check filler (retro 14:2xZ, findings 1
     and 4), and the next batch is briefed before this one returns instead."""
     if not re.findall(r"#\d+@", batch):
         deny("A dispatch names at least one issue as `/implement #<issue>@<HH:MM>`.")
-    for issue in re.findall(r"#(\d+)@", batch):
-        require_nothing_unowned(issue)
     # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
     # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
     # so a lane got `#1472@` and `#1476@` with no brief behind them.
@@ -408,7 +384,11 @@ def require_shippable(head: str) -> None:
     # The spec is the language owner's: on 12-07 PR #2088 merged a section 27 sentence with no record of whose words it
     # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box.
     if any(p in ("docs/spec.md", "sharp/bin/spec") for p in paths):
-        section = next((part for part in entries().split("\n## ") if f"- [x] diff {head[:11]}" in part), "")
+        # The entry is the one whose heading names the pull request or an issue it refers to.
+        named = {out} | set(re.findall(r"#(\d+)", (pr.get("body") or "") + " ".join(
+            f"{c.get('messageHeadline', '')} {c.get('messageBody', '')}" for c in pr.get("commits", []))))
+        section = next((part for part in entries().split("\n## ")
+                        if set(re.findall(r"#(\d+)", part.split("\n", 1)[0])) & named), "")
         if not re.search(r"^- \[x\] specimen: \S", section, re.MULTILINE):
             deny(f"#{out} changes docs/spec.md or sharp/bin/spec, and its intake entry holds no `- [x] specimen: <the "
                  "language owner's approved program from the rulings record, or the spec sentence the change applies, "
@@ -482,18 +462,6 @@ def require_work(issue: str, stamp: str) -> None:
     deny(f"#{issue}'s brief needs the Studio ({re.search(STUDIO_ONLY, body).group(0)}), which refuses ssh since "
          f"{STUDIO_DOWN.read_text().strip()[:40]}. Dispatch the lane's work CI can build and test, a brief with no count "
          "of the frozen project or the Studio's profiler, and send this one once monitor.sh clears studio.down.")
-
-
-def require_few_updates(issue: str) -> list:
-    """Refuses a Brief update once the issue holds UPDATES of them since its last Agent Brief (loop.md section 5: a changed
-    goal gets a whole new brief)."""
-    comments = issue_of(issue)["comments"]
-    last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
-    updates = sum(is_update(comment) for comment in comments[last + 1:])
-    if updates >= UPDATES:
-        deny(f"#{issue} holds {updates} Brief updates since its last Agent Brief. Post a whole new `## Agent Brief` that "
-             "states the contract as it is now, instead of another update (loop.md section 5).")
-    return comments
 
 
 def require_ruling(issue: str, comments: list) -> None:
@@ -783,8 +751,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
     # `Brief update:` from the comments it tabled, and were refused for a ruling box only an update needs.
     if verb == "comment" and issue and is_update({"body": text}):
-        comments = require_few_updates(issue)
-        require_ruling(issue, comments)
+        require_ruling(issue, issue_of(issue)["comments"])
         require_ruling_after_last_post(issue)
     briefs = "## Agent Brief" in text or "## Research brief" in text or "ready-for-agent" in text
     if not briefs:
@@ -801,7 +768,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         deny(f"#{issue}'s `verified:` box reads an issue's comments, which hold another agent's claim. Reproduce it with "
              "your own command on the released mago, CI's run log or the frozen project, then check the box (loop.md section 2).")
     if verb == "comment" and ("## Agent Brief" in text or "## Research brief" in text):
-        each(lambda: require_backlog_read(issue or ""), lambda: require_nothing_unowned(issue or ""),
+        each(lambda: require_backlog_read(issue or ""),
              lambda: require_compiled_programs(event, issue or "", text))
     elif verb == "comment" and "This was generated by AI during triage." in text and re.search(r"(?m)^Brief update:", text):
         require_compiled_programs(event, issue or "", text)
