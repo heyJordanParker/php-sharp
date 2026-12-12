@@ -1,8 +1,0 @@
-namespace App.Probe;
-
-public final class Order
-{
-    public Order(
-        public string id { get; },
-    ) {}
-}
