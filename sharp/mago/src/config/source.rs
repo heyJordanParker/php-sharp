@@ -7,6 +7,7 @@ use serde::Serialize;
 use mago_database::GlobSettings;
 
 use crate::config::CURRENT_DIR;
+use crate::consts::MARKUP_EXTENSION;
 use crate::consts::PHP_EXTENSION;
 use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
@@ -56,7 +57,7 @@ pub struct SourceConfiguration {
 
     /// File extensions to filter by.
     ///
-    /// Defaults to `["php", "sharp"]`.
+    /// Defaults to `["php", "sharp", "sharphtml"]`.
     #[serde(default = "default_extensions")]
     pub extensions: Vec<String>,
 
@@ -157,5 +158,5 @@ impl SourceConfiguration {
 }
 
 fn default_extensions() -> Vec<String> {
-    vec![PHP_EXTENSION.to_string(), SHARP_EXTENSION.to_string()]
+    vec![PHP_EXTENSION.to_string(), SHARP_EXTENSION.to_string(), MARKUP_EXTENSION.to_string()]
 }

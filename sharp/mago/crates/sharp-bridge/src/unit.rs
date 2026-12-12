@@ -25,6 +25,7 @@ use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
 use mago_database::file::nanos_since_epoch;
+use mago_database::markup::is_sharp_name;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_hash::HashSetExt;
@@ -794,7 +795,7 @@ fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
     for entry in entries {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
         let mut name = entry.file_name().into_encoded_bytes();
-        let source = name.len() > b".sharp".len() && name.ends_with(b".sharp");
+        let source = is_sharp_name(&name) && name.len() > b".sharp".len();
         // The folder's read gives each entry's type, and a link's is its target's. A link whose target is gone is neither,
         // as the loader and the engine skip it.
         let kind = match entry.file_type() {

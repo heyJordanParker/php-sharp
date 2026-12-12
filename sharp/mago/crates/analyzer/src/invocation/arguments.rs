@@ -889,6 +889,22 @@ pub fn verify_argument_type<'arena>(
             .with_help("Ensure the argument always has the expected type using checks or assertions.");
 
             (IssueCode::PossiblyInvalidArgument, issue)
+        } else if let Some(kind) = view_print(&target_name_str) {
+            let issue = match kind {
+                ViewPrint::Text => Issue::error(format!(
+                    "A view prints `string`, `int`, `float` or `Html`, and `{}` is `{input_type_str}`.",
+                    quoted_source(context, input_expression.span())
+                ))
+                .with_help("Format the value into a `string` first, then print that."),
+                ViewPrint::Url => Issue::error(format!(
+                    "An attribute that takes a link takes a `Url`, and `{}` is `{input_type_str}`.",
+                    quoted_source(context, input_expression.span())
+                ))
+                .with_help("Parse it with `Url.parse`, which refuses a scheme that runs script, and print the `Url` it returns."),
+            }
+            .with_annotation(Annotation::primary(input_expression.span()).with_message("This is printed here."));
+
+            (IssueCode::InvalidArgument, issue)
         } else {
             let issue = Issue::error(format!(
                 "Invalid argument type for {} of `{}`: expected `{}`, but found `{}`.",
@@ -1169,4 +1185,19 @@ pub fn report_non_list_spread(context: &mut Context<'_, '_>, argument_value_type
             .with_note("PHP# spreads an existing list into a call, as in `Money.sum(...prices)`.")
             .with_help("Spread a list, such as a variadic parameter or a `list<int>` from plain PHP."),
     );
+}
+
+/// What a view's `Markup` prints, as its lowered calls are named.
+enum ViewPrint {
+    Text,
+    Url,
+}
+
+/// The kind of print `target` is, when it is the `Markup` call a `.sharphtml` file's expression lowers to.
+fn view_print(target: &str) -> Option<ViewPrint> {
+    match target {
+        "Markup.text" => Some(ViewPrint::Text),
+        "Markup.url" => Some(ViewPrint::Url),
+        _ => None,
+    }
 }

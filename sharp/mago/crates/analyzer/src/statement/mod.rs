@@ -635,7 +635,7 @@ pub(crate) fn report_erased_type_test(context: &mut Context<'_, '_>, hint: &Hint
             continue;
         }
 
-        let written = String::from_utf8_lossy(&context.source_file.contents()[generic.span().to_range_usize()]);
+        let written = String::from_utf8_lossy(&context.source_file.sharp_source()[generic.span().to_range_usize()]);
         let class = String::from_utf8_lossy(generic.name.value);
         context.collector.report_with_code(
             IssueCode::InvalidTemplateParameter,
@@ -953,8 +953,9 @@ pub(crate) fn refuse_condition_that_never_finishes(
     }
 
     let span = condition.span();
-    let written =
-        String::from_utf8_lossy(&context.source_file.contents()[span.start.offset as usize..span.end.offset as usize]);
+    let written = String::from_utf8_lossy(
+        &context.source_file.sharp_source()[span.start.offset as usize..span.end.offset as usize],
+    );
     context.collector.report_with_code(
         IssueCode::UnevaluatedCode,
         Issue::error("This condition never finishes, so its block never runs.")
@@ -1016,7 +1017,8 @@ fn report_discarded_result<'arena>(
         Expression::Call(call) => call.get_argument_list().span().start.offset,
         _ => span.end.offset,
     };
-    let written = String::from_utf8_lossy(&context.source_file.contents()[span.start.offset as usize..end as usize]);
+    let written =
+        String::from_utf8_lossy(&context.source_file.sharp_source()[span.start.offset as usize..end as usize]);
     context.collector.report_with_code(
         IssueCode::DiscardedResult,
         Issue::error(format!(

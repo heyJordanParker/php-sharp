@@ -4,6 +4,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::HasFileId;
 use mago_span::HasSpan;
+use mago_span::Position;
 use mago_span::Span;
 use mago_syntax_core::input::Input;
 
@@ -116,7 +117,19 @@ impl<'input, 'arena> Parser<'input, 'arena> {
     ///
     /// A new `Parser` instance.
     pub fn for_file(arena: &'arena LocalArena, file: &'input File, settings: ParserSettings) -> Self {
-        Self::for_dialect(arena, file.file_id(), file.contents(), Dialect::of(file), settings)
+        let mut parser = Self::for_dialect(arena, file.file_id(), file.sharp_source(), Dialect::of(file), settings);
+        parser.report_lowering_errors(file);
+
+        parser
+    }
+
+    /// Reports the mistakes the lowering of a `.sharphtml` file found, which a file of any other name has none of.
+    fn report_lowering_errors(&mut self, file: &File) {
+        for error in file.lowering_errors() {
+            let message = self.arena.alloc_slice_copy(error.message.as_bytes());
+            let span = Span::new(file.file_id(), Position::new(error.start), Position::new(error.end));
+            self.errors.push(ParseError::MarkupInSharp(message, span));
+        }
     }
 
     /// Parses and returns the program CST.
@@ -350,8 +363,11 @@ pub fn parse_file_with_dialect<'arena>(
     settings: ParserSettings,
 ) -> &'arena Program<'arena> {
     let file_id = file.file_id();
-    let source_text = arena.alloc_slice_copy(file.contents());
-    Parser::for_dialect(arena, file_id, source_text, dialect, settings).parse(source_text, file_id)
+    let source_text = arena.alloc_slice_copy(file.sharp_source());
+    let mut parser = Parser::for_dialect(arena, file_id, source_text, dialect, settings);
+    parser.report_lowering_errors(file);
+
+    parser.parse(source_text, file_id)
 }
 
 /// Parses the given PHP file content and returns the program CST.

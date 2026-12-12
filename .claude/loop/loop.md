@@ -41,7 +41,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 ## 4. Propose a specimen change
 
-A proposal copies a Rust RFC, whole in the reply. `Proposal N of M`, the problem in two or three plain sentences, then the program a user writes, drawn with `/show-me`, holding every rule, name and error it adds and what it newly refuses. Then two or three alternatives, each its own program with its own third-party precedent, never a table row. It answers in its own sections: the system precedent, how it fits PHP#, how strict its types are, the capabilities it loses, every need it covers, and how today's users use it. Its cost, its recommendation, and its attack as an agent that wants a wrong program to compile. It holds no open question: research it first. A proposal is his until he rules.
+A proposal is a Rust RFC, whole in the reply, in its sections: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP#, how strict its types are, every need it covers and how today's users use it; Drawbacks, its cost and the capabilities it loses; Rationale and alternatives, two or three alternatives each as its own program, and its attack as an agent that wants a wrong program to compile; Prior art, the third-party systems each option copies and what modern apps use. It has no unresolved questions: research them first. A question from him is answered inside the revised proposal. A proposal is his until he rules.
 
 ## 5. Brief a builder
 

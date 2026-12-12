@@ -10,6 +10,10 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use crate::error::DatabaseError;
+use crate::markup::Lowered;
+use crate::markup::LoweringError;
+use crate::markup::is_markup_name;
+use crate::markup::lower;
 use crate::utils::read_file;
 
 /// A stable, unique identifier for a file.
@@ -112,6 +116,10 @@ pub struct File {
 
     /// The xxh3-128 of the contents, which [`Self::source_hash`] takes on first use, or the loader from a record.
     source_hash: OnceLock<[u8; 16]>,
+
+    /// The PHP# class a `.sharphtml` file lowers to, which [`Self::lowered`] writes on first use, or none for any other
+    /// file.
+    lowered: OnceLock<Option<Box<Lowered>>>,
 }
 
 /// Two files are equal when every field is, and their contents hash alike, so a file the loader took the hash of
@@ -257,6 +265,7 @@ impl<'de> serde::Deserialize<'de> for File {
             size: read.size,
             lines: OnceLock::from(read.lines),
             source_hash: OnceLock::new(),
+            lowered: OnceLock::new(),
         })
     }
 }
@@ -316,6 +325,7 @@ impl File {
             size,
             lines: OnceLock::new(),
             source_hash: OnceLock::new(),
+            lowered: OnceLock::new(),
         }
     }
 
@@ -345,6 +355,7 @@ impl File {
             size,
             lines: OnceLock::new(),
             source_hash: OnceLock::from(source_hash),
+            lowered: OnceLock::new(),
         }
     }
 
@@ -382,7 +393,48 @@ impl File {
         self.contents = OnceLock::from(Ok(contents));
         self.lines = OnceLock::new();
         self.source_hash = OnceLock::new();
+        self.lowered = OnceLock::new();
         self.modified_ns = None;
+    }
+
+    /// The PHP# class a `.sharphtml` file lowers to, written on first use from the file's name, its folder's namespace
+    /// and its contents, or none for any other file.
+    #[must_use]
+    pub fn lowered(&self) -> Option<&Lowered> {
+        self.lowered
+            .get_or_init(|| {
+                if !is_markup_name(&self.name) {
+                    return None;
+                }
+
+                let name = self.name.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+                let class_name = String::from_utf8_lossy(name.strip_suffix(b".sharphtml").unwrap_or(name)).into_owned();
+                let namespace = match &self.folder_namespace {
+                    Some(FolderNamespace::Namespace(namespace)) => Some(&**namespace),
+                    _ => None,
+                };
+
+                Some(Box::new(lower(self.contents(), &class_name, namespace)))
+            })
+            .as_deref()
+    }
+
+    /// The PHP# the parser reads: the class a `.sharphtml` file lowers to, or the contents of any other file.
+    #[must_use]
+    pub fn sharp_source(&self) -> &[u8] {
+        self.lowered().map_or_else(|| self.contents(), |lowered| &lowered.text)
+    }
+
+    /// The mistakes the lowering found in a `.sharphtml` file, none for any other file.
+    #[must_use]
+    pub fn lowering_errors(&self) -> &[LoweringError] {
+        self.lowered().map_or(&[], |lowered| &lowered.errors)
+    }
+
+    /// The offset in the contents of `offset`, an offset in [`Self::sharp_source`]. `end` says it ends a span.
+    #[must_use]
+    pub fn contents_offset(&self, offset: u32, end: bool) -> u32 {
+        self.lowered().map_or(offset, |lowered| lowered.source_offset(offset, end))
     }
 
     /// The starting byte offset of each line of the contents. The first line always starts at offset 0.

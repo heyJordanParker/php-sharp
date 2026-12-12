@@ -3902,9 +3902,15 @@ fn a_default_class_name_lists_the_files_its_namespace_would_declare_it_in_as_abs
     let inputs = inputs(accepted_inputs(&compiled, "app/App/Here.sharp"));
     assert_eq!(
         inputs.iter().map(|input| String::from_utf8_lossy(&input.path)).collect::<Vec<_>>(),
-        ["app/App/Here.sharp", "app/App/Module.sharp", "app/App/Position.php", "app/App/Position.sharp"]
+        [
+            "app/App/Here.sharp",
+            "app/App/Module.sharp",
+            "app/App/Position.php",
+            "app/App/Position.sharp",
+            "app/App/Position.sharphtml"
+        ]
     );
-    for input in &inputs[2..4] {
+    for input in &inputs[2..5] {
         assert_eq!((input.size, input.mtime_ns, input.hash), (0, 0, [0; 16]), "{input:?} is stamped absent");
     }
 }

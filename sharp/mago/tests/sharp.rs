@@ -714,6 +714,158 @@ fn page_errors(page: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every line `mago analyze` reports in the `.sharphtml` file `view` of a project that holds `Order.sharp`, the
+/// `OrderRow.sharphtml` view of one order, and `view` beside them in `src/App/`.
+fn view_errors(name: &str, view: &str) -> Vec<String> {
+    let directory = library_workspace("namespace App;\n\npublic class Page\n{\n}\n");
+    write(
+        directory.path(),
+        "src/App/Order.sharp",
+        "namespace App;\n\npublic final class Order\n{\n    public Order(public string number { get; }) {}\n}\n",
+    );
+    write(
+        directory.path(),
+        "src/App/OrderRow.sharphtml",
+        "@import App.Order;\n<tr><td>@this.order.number</td></tr>\n\n@code {\n    [Parameter] public Order order { get; init; }\n}\n",
+    );
+    write(directory.path(), &format!("src/App/{name}"), view);
+    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with(&format!("src/App/{name}:")))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Spec section 33: each mistake in a view is an error at the line and column of the `.sharphtml` file, naming what to
+/// write.
+#[test]
+fn a_view_refuses_a_component_written_without_a_parameter_it_requires() {
+    let errors = view_errors("Missing.sharphtml", "<table><OrderRow /></table>\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Missing.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("Too few arguments") && errors[0].contains("OrderRow"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_a_parameter_given_a_value_of_another_type() {
+    let errors = view_errors(
+        "Wrong.sharphtml",
+        "<table><OrderRow order=@this.title /></table>\n\n@code {\n    public string title => \"x\";\n}\n",
+    );
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Wrong.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("expected `Order`, but found `string`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_a_member_the_view_does_not_have() {
+    let errors = view_errors("Total.sharphtml", "<p>@this.totl</p>\n\n@code {\n    public int total => 1;\n}\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Total.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("totl"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_to_print_a_value_that_is_not_text_and_says_to_format_it() {
+    let errors = view_errors(
+        "Created.sharphtml",
+        "@import Sharp.Time.Date;\n<p>@this.createdAt</p>\n\n@code {\n    [Parameter] public Date createdAt { get; init; }\n}\n",
+    );
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Created.sharphtml:2:"), "{errors:?}");
+    assert!(errors[0].contains("A view prints `string`, `int`, `float` or `Html`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_a_link_that_is_a_string_and_names_url_parse() {
+    let errors =
+        view_errors("Link.sharphtml", "<a href=@this.link>x</a>\n\n@code {\n    public string link => \"/x\";\n}\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Link.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("takes a `Url`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_a_link_whose_scheme_runs_script() {
+    let errors = view_errors("Script.sharphtml", "<p>\n<a href=\"javascript:x()\">x</a>\n</p>\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Script.sharphtml:2:"), "{errors:?}");
+    assert!(errors[0].contains("javascript:"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_an_attribute_the_element_does_not_have() {
+    let errors = view_errors("Colour.sharphtml", "<div colour=\"red\">x</div>\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Colour.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("no attribute `colour`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_raw_html_of_a_value_that_is_not_a_literal() {
+    let errors = view_errors(
+        "Raw.sharphtml",
+        "<p>@Html.raw(this.comment)</p>\n\n@code {\n    public string comment => \"x\";\n}\n",
+    );
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Raw.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("takes a string literal"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_an_element_closed_before_the_element_inside_it() {
+    let errors = view_errors("List.sharphtml", "<ul><li>one</ul>\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/List.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("`<li>` is not closed"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_an_event_handler() {
+    let errors = view_errors("Button.sharphtml", "<button @onclick=@this.more>x</button>\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Button.sharphtml:1:"), "{errors:?}");
+    assert!(
+        errors[0].contains("an event handler runs in the browser, which PHP# does not compile for yet (#2472)"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_view_refuses_a_parameter_a_caller_can_set_after_it_built_the_view() {
+    let errors =
+        view_errors("Title.sharphtml", "<p>x</p>\n\n@code {\n    [Parameter] public string title { get; set; }\n}\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Title.sharphtml:4:"), "{errors:?}");
+    assert!(errors[0].contains("{ get; init; }"), "{errors:?}");
+}
+
+/// Spec section 33: no code builds markup from a `string` a user typed, so `Html.raw` of a parameter is refused where it
+/// is called, in a `.sharp` file as in a view.
+#[test]
+fn html_raw_of_a_string_parameter_is_refused_at_its_call() {
+    let errors = page_errors(
+        "namespace App;\n\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\n\npublic class Page\n{\n    public Html render(string comment)\n    {\n        const markup = new Markup();\n        markup.text(Html.raw(comment));\n\n        return markup.build();\n    }\n}\n",
+    );
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Page.sharp:11:"), "{errors:?}");
+    assert!(errors[0].contains("takes a string literal"), "{errors:?}");
+}
+
 /// A project file runs the vendored library's one-call method as its body, from the inline form the library's codex
 /// holds: `name.capitalized()` compiles to `mb_ucfirst($name, "UTF-8")`.
 #[test]

@@ -2,8 +2,12 @@ use mago_php_version::feature::Feature;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
 
 use crate::internal::checker::expression::check_for_new_without_parenthesis;
 use crate::internal::context::Context;
@@ -16,6 +20,15 @@ pub fn check_call(call: &Call, context: &mut Context<'_, '_, '_>) {
         }
         Call::Method(method_call) => {
             check_for_new_without_parenthesis(method_call.object, context, "method call");
+            check_html_raw(method_call.object, &method_call.method, &method_call.argument_list, context);
+        }
+        Call::StaticMethod(static_method_call) => {
+            check_html_raw(
+                static_method_call.class,
+                &static_method_call.method,
+                &static_method_call.argument_list,
+                context,
+            );
         }
         Call::NullSafeMethod(null_safe_method_call) => {
             if !context.version.is_supported(Feature::NullSafeOperator) {
@@ -56,4 +69,42 @@ fn check_for_closure_invocation_without_parentheses(function: &Expression<'_>, c
                 .with_help("Wrap the closure in parentheses before invoking it, e.g. `(function() { ... })()`.")
         });
     }
+}
+
+/// Checks that `Html.raw` takes a string literal, spec section 33: markup the code wrote prints as it is, and no text a
+/// user typed reaches a page unescaped.
+fn check_html_raw(
+    class: &Expression,
+    method: &ClassLikeMemberSelector,
+    arguments: &ArgumentList,
+    context: &mut Context<'_, '_, '_>,
+) {
+    let ClassLikeMemberSelector::Identifier(method) = method else {
+        return;
+    };
+    let name = match class {
+        Expression::Identifier(identifier) => context.names.resolve(identifier),
+        Expression::ConstantAccess(access) => context.names.resolve(&access.name),
+        _ => None,
+    };
+    if method.value != b"raw" || !name.is_some_and(|name| name.eq_ignore_ascii_case(b"Sharp\\Text\\Html")) {
+        return;
+    }
+
+    let Some(argument) = arguments.arguments.first() else {
+        return;
+    };
+    let value = match argument {
+        Argument::Positional(argument) => argument.value,
+        Argument::Named(argument) => argument.value,
+    };
+    if matches!(value, Expression::Literal(Literal::String(_))) {
+        return;
+    }
+
+    context.report(
+        Issue::error("`Html.raw` takes a string literal, so no text a user wrote prints unescaped.")
+            .with_annotation(Annotation::primary(value.span()).with_message("This is not a string literal."))
+            .with_help("Write the markup as a literal, as in `Html.raw(\"<hr>\")`, or print the text with `@`, which escapes it."),
+    );
 }

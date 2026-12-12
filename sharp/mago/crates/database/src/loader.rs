@@ -27,6 +27,7 @@ use crate::file::FolderNamespace;
 use crate::file::nanos_since_epoch;
 use crate::filesystem;
 use crate::filesystem::Filesystem;
+use crate::markup::is_sharp_name;
 use crate::matcher::build_glob_set;
 use crate::utils::bytes_to_os_str;
 use crate::utils::bytes_to_path;
@@ -1102,7 +1103,7 @@ pub fn mark_sharp_file(file: &mut File, workspace: &Path) {
 /// `composer.json` above it is a project's, and one installed in `vendor/` never is, since its project is the one that
 /// installs it.
 pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Manifests) {
-    if !file.name.ends_with(b".sharp") {
+    if !is_sharp_name(&file.name) {
         return;
     }
 

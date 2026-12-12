@@ -7,15 +7,26 @@ extern zend_module_entry sharp_module_entry;
 #define phpext_sharp_ptr &sharp_module_entry
 
 #define SHARP_FILE_EXTENSION ".sharp"
+#define SHARP_MARKUP_EXTENSION ".sharphtml"
 
-/* Whether `filename` names a PHP# source file, which ends in `.sharp`. Each fetch of a property a PHP# type covers asks
- * it of the running code, so it is inline. */
+/* Whether `name` of `length` bytes ends in `extension`, which has `extension_length` bytes, after at least one more. */
+static zend_always_inline bool sharp_name_ends_with(const char *name, size_t length, const char *extension, size_t extension_length)
+{
+	return length > extension_length && memcmp(name + length - extension_length, extension, extension_length) == 0;
+}
+
+/* Whether `name` of `length` bytes is PHP#: a `.sharp` file of code or a `.sharphtml` file of markup. */
+static zend_always_inline bool sharp_is_sharp_name(const char *name, size_t length)
+{
+	return sharp_name_ends_with(name, length, SHARP_FILE_EXTENSION, sizeof(SHARP_FILE_EXTENSION) - 1)
+		|| sharp_name_ends_with(name, length, SHARP_MARKUP_EXTENSION, sizeof(SHARP_MARKUP_EXTENSION) - 1);
+}
+
+/* Whether `filename` names a PHP# source file, which ends in `.sharp` or `.sharphtml`. Each fetch of a property a PHP#
+ * type covers asks it of the running code, so it is inline. */
 static zend_always_inline bool sharp_is_sharp_file(const zend_string *filename)
 {
-	size_t length = sizeof(SHARP_FILE_EXTENSION) - 1;
-
-	return ZSTR_LEN(filename) > length
-		&& memcmp(ZSTR_VAL(filename) + ZSTR_LEN(filename) - length, SHARP_FILE_EXTENSION, length) == 0;
+	return sharp_is_sharp_name(ZSTR_VAL(filename), ZSTR_LEN(filename));
 }
 
 /* The operators == each class the request compared objects of compares them by, keyed by the class's address, which
