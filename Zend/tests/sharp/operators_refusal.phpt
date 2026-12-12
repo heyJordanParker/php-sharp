@@ -61,13 +61,13 @@ public class Refusals
         return size;
     }
 
-    public Any? total(Tab order)
+    public int? total<TValue>(Tab<TValue> order)
     {
         if (order.total is int) { return order.total + 1; }
         return null;
     }
 
-    public float radius(Any? shape)
+    public float radius<TValue>(TValue? shape)
     {
         let area = 0.0;
         if (shape is Circle circle) {
@@ -76,7 +76,7 @@ public class Refusals
         return circle.radius;
     }
 
-    public bool undesigned(Any? entity)
+    public bool undesigned<TValue>(TValue? entity)
     {
         if (!entity is HasDesign) {
             return true;
@@ -110,7 +110,7 @@ remove_project($root);
 --EXPECT--
 CompileError: Coupon.sharp has 1 error:
 line 5: `Coupon` declares `operator ==` without `public int hash()`: declare it in `Coupon` or a parent, so equal values hash alike.
-CompileError: Refusals.sharp has 14 errors:
+CompileError: Refusals.sharp has 15 errors:
 line 5: `==` cannot compare `Cart` with `Cart`: `Cart` declares no `operator ==`.
   `==` on a class instance exists only where its class declares `operator ==`.
   help: Use `===` to test whether both sides are the same object.
@@ -126,10 +126,13 @@ line 23: This `match` misses `Status.Closed`.
 line 32: A `match` needs a `default` arm.
   A `match` may leave out `default` only when its arms handle every case of an enum or a sealed interface, every member of a union of classes, or every value of a `List`.
   help: Add `default => …` as the last arm.
-line 40: Left operand in binary operation has type `Any?`.
+line 40: Left operand in binary operation has type `TValue?`.
   An `Any` may hold any value, so arithmetic on it is unsafe until it is checked.
-  `order.total` is `Any?`: a property never narrows, because each read may give another value.
-  help: Bind the tested value, as `order.total is int total`.
+  `order.total` is `TValue?`: a property never narrows, because each read may give another value.
+  help: Bind the tested value, as `order.total is TValue total`.
+line 40: Could not infer a precise return type for method `Refusals.total`. Saw type `Any?`.
+  The analysis could not determine a specific type for the value returned here, resulting in `Any?`. This can happen with complex code paths or unannotated data.
+  help: Add specific type hints to variables, parameters, or properties involved in calculating the return value. Consider adding a specific return type declaration to the method signature to catch potential mismatches earlier.
 line 50: `circle` exists only where `shape is Circle circle` is true.
   help: A pattern variable holds a value only where its pattern matches. Test the value again here, or declare a local for `circle` before the test.
 line 55: Write `entity is not HasDesign`: `!` applies to `entity` before `is` tests it.

@@ -7,16 +7,16 @@ public class MixedKeys
     public static Map<string|Standing, int> tally()
     {
         Map<string|Standing, int> tally = [:];
-        tally["active"] = 1;
+        tally["active".trim()] = 1;
         tally[Standing.Active] = 2;
-        tally["active"] = (tally["active"] ?? 0) + 10;
+        tally["active".trim()] = (tally["active".trim()] ?? 0) + 10;
         return tally;
     }
 
     public static List<int> read()
     {
         Map<string|Standing, int> tally = MixedKeys.tally();
-        return [tally.get("active") ?? 0, tally[Standing.Active] ?? 0, tally.keys().count(), tally.count()];
+        return [tally.get("active".trim()) ?? 0, tally[Standing.Active] ?? 0, tally.keys().count(), tally.count()];
     }
 
     public static List<string> described()

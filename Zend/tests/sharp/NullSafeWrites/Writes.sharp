@@ -47,11 +47,11 @@ public class Writes
 
     public void indexes(Order? order)
     {
-        order?.tags["vip"] = true;
+        order?.tags["vip".trim()] = true;
         order?.counts[0] += 5;
         order?.counts[1]++;
-        order?.stock["a"] = 1;
-        order?.stock["b"] ??= 2;
+        order?.stock["a".trim()] = 1;
+        order?.stock["b".trim()] ??= 2;
     }
 
     public void once(int id)

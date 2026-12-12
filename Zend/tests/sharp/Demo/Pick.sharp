@@ -4,11 +4,11 @@ import Sharp.Encoding.Json;
 
 public class Pick
 {
-    public static Iterable<Any?> of(bool list) => list ? [1] : ["a": 1];
+    public static List<int>|Map<string, int> of(bool list) => list ? [1] : ["a": 1];
 
-    public static Iterable<Any?> decoded(string json) => Json.parse<Map<string, Any?>>(json).unwrap();
+    public static Map<string, int> decoded(string json) => Json.parse<Map<string, int>>(json).unwrap();
 
-    public static List<string> looped(Iterable<Any?> value)
+    public static List<string> looped<TValue>(Iterable<TValue?> value)
     {
         List<string> seen = [];
         for (const element of value) {
@@ -38,6 +38,6 @@ public class Pick
             `list loop: ${Pick.looped(Pick.of(true)).join(" ")}`,
             `map loop: ${Pick.looped(Pick.of(false)).join(" ")}`,
             `parameter: ${Pick.entries(["a": 1, "b": 2])}`,
-            `decoded is Map: ${Pick.shown(Pick.decoded("{\"a\":1}") is Map<string, Any?>)}`,
+            `decoded is Map: ${Pick.shown(Pick.decoded("{\"a\":1}") is Map<string, int>)}`,
         ];
 }

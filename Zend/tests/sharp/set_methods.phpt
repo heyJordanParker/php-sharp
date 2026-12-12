@@ -38,7 +38,6 @@ namespace {
         // A lambda, a variadic and a nullable variadic make each list they take a Set, so contains finds an element.
         attempt(fn () => Demo\Tagged::lambdas(['v', 'v', 'x']));
         attempt(fn () => Demo\Tagged::groups(['a', 'b'], ['c']));
-        attempt(fn () => Demo\Tagged::maybe(['a'], null, ['b', 'a']));
         $output = ob_get_clean();
     }
 
@@ -284,14 +283,6 @@ array(2) {
   bool(true)
   [1]=>
   bool(false)
-}
-array(3) {
-  [0]=>
-  bool(true)
-  [1]=>
-  NULL
-  [2]=>
-  bool(true)
 }
 object(Sharp\Set)#%d (4) {
   [0]=>

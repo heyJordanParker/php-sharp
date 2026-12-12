@@ -5,8 +5,8 @@ public class ShapedLists
     public static List<string> read()
     {
         const changes = Pivot.changes();
-        const attached = changes.get("attached");
-        const kept = changes.get("kept");
+        const attached = changes.get("attached".trim());
+        const kept = changes.get("kept".trim());
         const Any pair = Pivot.pair();
         const either = Pivot.either();
         const eithers = Pivot.eithers();
@@ -40,8 +40,8 @@ public class ShapedLists
             `a constant array<int, int> with gaps arrives renumbered: ${Pivot.gapped()[0]}`,
             `a constant shape keyed from 1 arrives renumbered: ${Pivot.fromOne()[0]}`,
             `a list or a map keeps its keys: ${Pivot.json(either)}`,
-            `a map of lists or maps keeps each one's keys: ${Pivot.json(eithers.get("a"))} ${Pivot.json(eithers.get(
-     "b",
+            `a map of lists or maps keeps each one's keys: ${Pivot.json(eithers.get("a".trim()))} ${Pivot.json(eithers.get(
+     "b".trim(),
  ))}`,
         ];
     }

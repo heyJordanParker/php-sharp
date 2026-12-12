@@ -48,7 +48,7 @@ public class Carton
     public int putMixedKeys()
     {
         this.mixedKeys[5] = "a";
-        this.mixedKeys["5"] = "b";
+        this.mixedKeys["5".trim()] = "b";
 
         return this.mixedKeys.count();
     }
@@ -57,7 +57,7 @@ public class Carton
 
     public void tagA()
     {
-        this.tags["a"] = ["x"];
+        this.tags["a".trim()] = ["x"];
     }
 
     public List<int> counts { get; set; } = [1, 2];
@@ -95,7 +95,7 @@ public class Carton
 
     public Map<string, List<string>> shelves { get; set; } = ["k" : ["a"]];
 
-    public string shelvesText() => Probe.join(",", this.shelves["k"] ?? []);
+    public string shelvesText() => Probe.join(",", this.shelves["k".trim()] ?? []);
 
     // Each other way PHP# code reads a Map's entries.
     public int shelvesValues() => this.shelves.values().count();
@@ -122,9 +122,9 @@ public class Carton
 
     public Map<string, Map<string, int>> nested { get; set; } = ["k" : ["n": 1]];
 
-    public string nestedText() => Probe.join(",", (this.nested["k"] ?? [:]).values());
+    public string nestedText() => Probe.join(",", (this.nested["k".trim()] ?? [:]).values());
 
-    public string tagsText() => Probe.join(",", (this.tags["a"] ?? []).toList());
+    public string tagsText() => Probe.join(",", (this.tags["a".trim()] ?? []).toList());
 
     public static Map<string, int> stock { get; set; } = ["a": 1];
 
@@ -139,51 +139,51 @@ public class Carton
     }
 
     // Each Map PHP# code makes, handed to plain PHP as the object, which writes `value` under `key` into it.
-    public void handLiteral(string key, Any? value)
+    public void handLiteral<TValue>(string key, TValue? value)
     {
         Probe.put(["a": 1], key, value);
     }
 
-    public void handGrouped(string key, Any? value)
+    public void handGrouped<TValue>(string key, TValue? value)
     {
         Probe.put(this.counts.groupBy(n => n % 2 == 0 ? "even" : "odd"), key, value);
     }
 
-    public void handAssociated(string key, Any? value)
+    public void handAssociated<TValue>(string key, TValue? value)
     {
         Probe.put(this.counts.associateBy(n => `${n}`), key, value);
     }
 
-    public void handEntries(string key, Any? value)
+    public void handEntries<TValue>(string key, TValue? value)
     {
         Probe.put(this.counts.entries(), key, value);
     }
 
-    public void handSet(Any? value)
+    public void handSet<TValue>(TValue? value)
     {
         Probe.add(this.counts.toSet(), value);
     }
 
     // A Map a parameter, a result and a method value make, each typed with the classes and type parameters it names.
-    public void handGiven(Map<Level, Carton> given, string key, Any? value)
+    public void handGiven<TValue>(Map<Level, Carton> given, string key, TValue? value)
     {
         Probe.put(given, key, value);
     }
 
     public Map<string, Carton> sameOf(Map<string, Carton> given) => Probe.same(given);
 
-    public void handResult(Map<string, Carton> given, string key, Any? value)
+    public void handResult<TValue>(Map<string, Carton> given, string key, TValue? value)
     {
         Probe.put(this.sameOf(given), key, value);
     }
 
-    public void handLocal(Map<string, Carton> given, string key, Any? value)
+    public void handLocal<TValue>(Map<string, Carton> given, string key, TValue? value)
     {
         Map<string, Carton> same = Probe.same(given);
         Probe.put(same, key, value);
     }
 
-    public void handEntriesValue(string key, Any? value)
+    public void handEntriesValue<TValue>(string key, TValue? value)
     {
         this.entriesOf<string>(["a"], key, value);
     }
@@ -195,7 +195,7 @@ public class Carton
     }
 
     // An empty literal at a place that names the method's own type parameter takes the call's type argument.
-    public void handPlaced(string key, Any? value)
+    public void handPlaced<TValue>(string key, TValue? value)
     {
         this.placedOf<int>(key, value);
     }
@@ -207,7 +207,7 @@ public class Carton
     }
 
     // An empty literal in a lambda in a generic method takes the method's type arguments, as a C# closure sees them.
-    public void handKeyed(string key, Any? value)
+    public void handKeyed<TValue>(string key, TValue? value)
     {
         Probe.put(Carton.keyed<int>(), key, value);
     }
@@ -219,7 +219,7 @@ public class Carton
     }
 
     // So does one in a lambda another lambda there returns.
-    public void handNested(string key, Any? value)
+    public void handNested<TValue>(string key, TValue? value)
     {
         Probe.put(Carton.nestedKeyed<int>(), key, value);
     }

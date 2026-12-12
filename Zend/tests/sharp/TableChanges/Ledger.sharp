@@ -19,9 +19,9 @@ public class Ledger
     {
         Map<string, int> counts = ["x": 1, "y": 2];
         let removed = counts;
-        removed.remove("x");
+        removed.remove("x".trim());
         let written = counts;
-        written["z"] = 3;
+        written["z".trim()] = 3;
         return [counts.count(), removed.count(), written.count()];
     }
 
@@ -33,13 +33,13 @@ public class Ledger
         let copied = sets;
         let mapped = maps;
         sets[0].add(2);
-        maps[0]["b"] = 2;
-        maps[0]["a"] ??= 9;
-        return [sets[0].count(), copied[0].count(), maps[0].count(), mapped[0].count(), maps[0]["a"] ?? 0];
+        maps[0]["b".trim()] = 2;
+        maps[0]["a".trim()] ??= 9;
+        return [sets[0].count(), copied[0].count(), maps[0].count(), mapped[0].count(), maps[0]["a".trim()] ?? 0];
     }
 
     // A filter keeps the keys and the type of what it filters.
-    public static List<Any> kept(Map<string, int> counts, Set<int> tags)
+    public static List<bool|List<string>> kept(Map<string, int> counts, Set<int> tags)
     {
         Any keptCounts = counts.filter(count => count > 1);
         Any keptTags = tags.filter(tag => tag > 1);

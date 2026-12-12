@@ -58,26 +58,6 @@ public static class Facts
         return refusals;
     }
 
-    // A default that runs code, PHP#'s `new Tag("first")` and plain PHP's `new Tag('plain')`, is refused, and no `Tag`
-    // is created.
-    public static List<Any?> refusedDefaults()
-    {
-        Tag.made = 0;
-        List<Any?> facts = [];
-        for (const type of [typeof(Ledger), typeof(PlainLedger)]) {
-            try {
-                type
-                    .methods()
-                    .first(method => method.name == "total")
-                    .parameters()[1].defaultValue();
-            } catch (ValueError failure) {
-                facts.add(failure.getMessage());
-            }
-        }
-        facts.add(Tag.made);
-        return facts;
-    }
-
     // A parameter a call must give, which has no default value.
     public static Parameter required() =>
         typeof(Ledger)

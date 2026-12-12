@@ -16,7 +16,7 @@ public class Signatures
 
     public int|string label(int|string id)
     {
-        if (id == "") {
+        if (id == "".trim()) {
             return this.id;
         }
         return id;

@@ -16,15 +16,15 @@ public class Visitor
     {
         const request = context.request;
         const response = context.response;
-        const action = Query.values(request.url.split("?", 2).getOrNull(1) ?? "")["do"] is string value ? value : "-";
-        if (action == "cookies") {
+        const action = Query.values(request.url.split("?", 2).getOrNull(1) ?? "")["do".trim()] is string value ? value : "-";
+        if (action == "cookies".trim()) {
             response.write(`a=${request.cookies["a"] ?? "-"},b=${request.cookies["b"] ?? "-"}`);
-        } else if (action == "cookie") {
+        } else if (action == "cookie".trim()) {
             response.cookie("cart", "3");
-        } else if (action == "store") {
+        } else if (action == "store".trim()) {
             this.sessions.of(context).set("cart", "3".toBytes());
             response.write("stored");
-        } else if (action == "read") {
+        } else if (action == "read".trim()) {
             response.write(`cart=${this.sessions.of(context).get("cart")?.toText() ?? "-"}`);
         } else {
             response.write("ok");

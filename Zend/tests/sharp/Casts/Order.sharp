@@ -8,6 +8,4 @@ public class Order : Model
 
     // A call runs the method, and a read reads the field, as PHP resolves them.
     public Map<string, string> called() => this.casts();
-
-    public Any? read() => this.casts;
 }

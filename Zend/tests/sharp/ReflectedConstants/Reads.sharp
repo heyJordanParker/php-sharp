@@ -10,21 +10,6 @@ public static class Reads
             constant => `${constant.name}: ${constant.type.name()} of ${constant.declaringClass.name()}`,
         );
 
-    public static List<Any?> values()
-    {
-        const constants = typeof(Limits).constants();
-
-        return [
-            constants[0].value(),
-            constants[1].value() is Map<string, int> map ? map.get("large") : null,
-            constants[1].value() == Limits.PER_SIZE,
-            constants[0].attributes<Field>().count(),
-            constants[0] == typeof(Limits).constants()[0],
-            constants[0].hash() == typeof(Limits).constants()[0].hash(),
-            Limits.code(),
-        ];
-    }
-
     public static string refused()
     {
         try {

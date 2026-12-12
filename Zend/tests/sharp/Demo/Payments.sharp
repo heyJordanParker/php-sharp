@@ -14,7 +14,7 @@ public class Payments
 
     public string describe(PaymentResult result) => match (result) {
             PaymentResult.Paid(string transactionId) => `Paid ${transactionId}`,
-            PaymentResult.Declined { reason: "card expired" } => "Expired",
+            PaymentResult.Declined expired when expired.reason == "card expired".trim() => "Expired",
             PaymentResult.Declined declined => `Declined: ${declined.reason}`,
             PaymentResult.RequiresAction => "Redirect",
         };

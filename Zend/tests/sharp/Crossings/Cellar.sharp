@@ -10,7 +10,7 @@ public class Cellar : Stockroom
         this.stock = prices.all();
         this.names = names.all();
 
-        return `${this.stock.count()} ${this.stock.has("5")} ${this.names.count()} ${this.names.getOrNull(0)
+        return `${this.stock.count()} ${this.stock.has("5".trim())} ${this.names.count()} ${this.names.getOrNull(0)
      ?? "none"}`;
     }
 }

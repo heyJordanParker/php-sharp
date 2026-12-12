@@ -24,15 +24,15 @@ public class Larder
     // only as the case, and a nested Set counts only as a Set.
     public List<string> read() =>
         [
-            `${this.stock["5"] ?? -1}`,
-            `${this.labels.contains("5")}`,
+            `${this.stock["5".trim()] ?? -1}`,
+            `${this.labels.contains("5".trim())}`,
             `${this.ripeness[Ripeness.Ripe] ?? -1}`,
-            `${this.shelves["top"]?.count() ?? -1}`,
-            `${this.spare?.get("5") ?? -1}`,
-            `${this.counted.count()}:${this.counted["5"] ?? -1}`,
-            `${Larder.shared["5"] ?? -1}`,
-            `${Larder.tags.contains("5")}`,
-            `${this.bins.contains("5")}`,
+            `${this.shelves["top".trim()]?.count() ?? -1}`,
+            `${this.spare?.get("5".trim()) ?? -1}`,
+            `${this.counted.count()}:${this.counted["5".trim()] ?? -1}`,
+            `${Larder.shared["5".trim()] ?? -1}`,
+            `${Larder.tags.contains("5".trim())}`,
+            `${this.bins.contains("5".trim())}`,
             `${this.crated()}`,
             `${this.aisles[Aisle.First] ?? -1}`,
         ];
@@ -40,7 +40,7 @@ public class Larder
     // The Ripe count of the first Map in the "box" List, which reads only a case key.
     public int crated()
     {
-        const box = this.crates["box"] ?? [];
+        const box = this.crates["box".trim()] ?? [];
         return box.count() == 0 ? -1 : box[0][Ripeness.Ripe] ?? -1;
     }
 }

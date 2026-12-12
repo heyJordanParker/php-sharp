@@ -13,7 +13,7 @@ public class Authorize
 
     public bool anyone(string user) => true;
 
-    public bool admins(string user) => user == "ada" && this.clock.now().epochSeconds > 0;
+    public bool admins(string user) => user == "ada".trim() && this.clock.now().epochSeconds > 0;
 
-    public bool owns(string user, OrderRoute order) => user == (order.id == 7 ? "ada" : "bob");
+    public bool owns(string user, OrderRoute order) => user == (order.id == 7 ? "ada" : "bob").trim();
 }

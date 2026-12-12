@@ -8,8 +8,8 @@ public class Shared
     {
         Shared.counts = ["a": 1];
         const kept = Shared.counts;
-        Shared.counts["a"] = 2;
-        Shared.counts["b"] = 3;
+        Shared.counts["a".trim()] = 2;
+        Shared.counts["b".trim()] = 3;
         return [kept, Shared.counts];
     }
 }

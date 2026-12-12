@@ -54,12 +54,12 @@ public class Report
     {
         let n = 0;
         for (const step of countdown) {
-            n += step["left"] ?? 0;
+            n += step["left".trim()] ?? 0;
         }
         return n;
     }
 
-    public bool holdsOrders(Any? value) => value is Iterable<Order>;
+    public bool holdsOrders<TValue>(TValue? value) => value is Iterable<Order>;
 
-    public bool holdsNumbers(Any? value) => value is Iterable<int>;
+    public bool holdsNumbers<TValue>(TValue? value) => value is Iterable<int>;
 }

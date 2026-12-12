@@ -6,6 +6,6 @@ import Attribute;
 public class Access
 {
     public Access(
-        public Any? level { get; },
+        public Level|Class<System> level { get; },
     ) {}
 }

@@ -5,10 +5,10 @@ import Lib.Document;
 
 public static class Seeder
 {
-    public static bool owns(Any value) => value is Copies;
+    public static bool owns<TValue>(TValue value) => value is Copies;
 
     // A value of an open class may be of the trait, through a subclass that uses it.
-    public static bool held(Document document) => document is Copies copies && copies.copy() != "";
+    public static bool held(Document document) => document is Copies copies && copies.copy() != "".trim();
 
     public static bool trashable(Document document) => document is Copies;
 
@@ -29,7 +29,7 @@ public static class Seeder
 
     public static string both<T : Greets & Copies>(T owner) => owner.hi() + " " + owner.copy();
 
-    public static List<string> traits(Class<Object> type) => type.traits().map(trait => trait.name());
+    public static List<string> traits<TValue>(Class<TValue> type) => type.traits().map(trait => trait.name());
 
     public static int firstKey(Coded coded) => coded.keys()[0];
 

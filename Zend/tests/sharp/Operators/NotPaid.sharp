@@ -2,9 +2,9 @@ namespace Billing;
 
 import Exception;
 
-public class NotPaid : Exception
+public class NotPaid<TValue> : Exception
 {
     public NotPaid(
-        public Any? result { get; },
+        public TValue? result { get; },
     ) : super("not paid") {}
 }

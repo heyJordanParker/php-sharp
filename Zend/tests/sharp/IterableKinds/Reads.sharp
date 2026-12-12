@@ -26,7 +26,7 @@ public static class Reads
         cursor.filter((n, position) => n > 4);
 
     // `[]` is an empty `List`, which an `Iterable` holds.
-    public static Iterable<Object> none() => [];
+    public static Iterable<string> none() => [];
 
     public static int named(Iterable<string> names = []) => names.toList().count();
 }

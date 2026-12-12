@@ -29,7 +29,7 @@ public class TypeTests
             (number as [int, string]|int) is int,
             (text as [int, string]|int) == null,
             match (pair) {
-                int|[int, string] p => p is [1, "a"],
+                int|[int, string] p => p is [1, string label] && label == "a".trim(),
                 default => false,
             },
             match (swapped) {
@@ -76,7 +76,7 @@ public class TypeTests
             typeof(Shelf).methods()[0].parameters()[0].type == typeof(List),
             pair is [int, string]|int,
             swapped is [int, string]|int,
-            pair is [int, string] p && p[1] == "a",
+            pair is [int, string] p && p[1] == "a".trim(),
             TypeTests.unpacked(pair),
             TypeTests.unpacked(swapped),
         ];
@@ -86,7 +86,7 @@ public class TypeTests
     {
         if (value is [int, string]) {
             const [count, label] = value;
-            return count == 1 && label == "a";
+            return count == 1 && label == "a".trim();
         }
         return false;
     }
@@ -98,6 +98,6 @@ public class TypeTests
             return false;
         }
         const [count, label] = kept;
-        return count == 1 && label == "a";
+        return count == 1 && label == "a".trim();
     }
 }

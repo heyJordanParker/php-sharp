@@ -32,8 +32,4 @@ public class Shapes : Labeled
         return minus(9);
     }
 
-    public Any? passedToPlainPhp()
-    {
-        return new Container().call((int n) => n * 2, ["n": 4]);
-    }
 }

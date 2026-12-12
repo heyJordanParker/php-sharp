@@ -26,15 +26,10 @@ public class Payloads
 
     public static Box<int> box() => new Box<int>(["tea": 1]);
 
-    public static Any? throughSerialized(Any? value) => Serialized.decode(Serialized.encode(value)).unwrap();
-
-    public static Any? throughSerializedAllowing(Any? value, List<string> allowedClasses) =>
-        Serialized.decode(Serialized.encode(value), allowedClasses).unwrap();
-
     // The class PHP# holds `value` as, or each field's for a Shipment, a Ledger or a Crate. Plain PHP takes a Map or a
     // Set as its PHP array wherever it takes an array, spec section 12, so a row reads each field through PHP#, and
     // names a Map or a Set through a parameter that takes only objects.
-    public static string kinds(Any? value)
+    public static string kinds<TValue>(TValue? value)
     {
         if (value is Shipment shipment) {
             return `${Payloads.kinds(shipment.labels)} ${Payloads.kinds(shipment.parcels)}`;
@@ -61,20 +56,20 @@ public class Payloads
         return Probe.typeName(value);
     }
 
-    public static string serializedKinds(Any? value, List<string> allowedClasses) =>
+    public static string serializedKinds<TValue>(TValue? value, List<string> allowedClasses) =>
         Payloads.kinds(Serialized.decode(Serialized.encode(value), allowedClasses).unwrap());
 
-    public static bool holdsCounts(Any value) => value is Map<string, int>;
+    public static bool holdsCounts<TValue>(TValue value) => value is Map<string, int>;
 
-    public static bool holdsBatches(Any value) => value is List<Map<string, int>>;
+    public static bool holdsBatches<TValue>(TValue value) => value is List<Map<string, int>>;
 
-    public static bool holdsTags(Any value) => value is Set<string>;
+    public static bool holdsTags<TValue>(TValue value) => value is Set<string>;
 
     public static int? express(Map<Speed, int> counts) => counts.get(Speed.Express);
 
     public static bool sameShipment(Shipment shipment) => shipment == Payloads.shipment();
 
-    public static bool tagged(Set<string> tags) => tags.contains("vip");
+    public static bool tagged(Set<string> tags) => tags.contains("vip".trim());
 
     public static string? parcel(Map<Parcel, string> labels) => labels.get(new Parcel(250, Speed.Express));
 

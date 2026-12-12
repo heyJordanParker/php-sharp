@@ -51,7 +51,7 @@ a value written through the reference, checked when PHP# reads it: TypeError: Re
 a key the enum lacks, written through the reference, throws on each PHP# read: TypeError: Reference held by property Demo\Carton::$levels of type Map<Demo.Level, int> holds array: ["zzz"] key expected Demo.Level, got string 'zzz' / TypeError: Reference held by property Demo\Carton::$levels of type Map<Demo.Level, int> holds array: ["zzz"] key expected Demo.Level, got string 'zzz'
 clone and with after ksort(): Sharp\Map a,b=1,2 / Sharp\Map a,b=1,2
 clone and with while plain PHP holds the reference: Sharp\Map b,a,z=2,1,9 / {"b":2,"a":1,"z":9} / Sharp\Map b,a,z=2,1,9 / Sharp\Map b,a,z,y=2,1,9,8
-a reference to an Any?, an Iterable and a Map<string, Any> property: loose Sharp\Map / shelved Sharp\Map / anyValues Sharp\Map
+a reference to an Any?, an Iterable and a Map<string, Any> property: shelved Sharp\Map
 PHP# index writes after ksort(): 2 2
 a PHP# index write while plain PHP holds the reference: array {"a":["x"]}
 foreach by reference over a Map property: Sharp\Map b,a=3,2

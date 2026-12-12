@@ -12,7 +12,7 @@ public struct Money : string
 
     public static Money zero() => new Money(Decimal.parse("0.00").unwrap());
 
-    public static Result<Money, ParseError> parse(Any? value)
+    internal static Result<Money, ParseError> parse(Any? value)
     {
         if (value is not string text) {
             return Result.Err(new ParseError(["": "expected string"]));

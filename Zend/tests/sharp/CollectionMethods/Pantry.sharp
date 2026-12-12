@@ -189,8 +189,8 @@ public class Pantry
     {
         let held = listed ? names : stock;
         let kept = listed ? names : tags;
-        const removed = held.remove("tea");
-        const found = kept.contains("pie");
+        const removed = held.remove("tea".trim());
+        const found = kept.contains("pie".trim());
         kept.clear();
         return `${removed} ${held.count()} ${found} ${kept.count()}`;
     }
@@ -225,7 +225,7 @@ public class Pantry
         return sizes.toSet();
     }
 
-    public static List<Any> keyedByCollections()
+    public static List<int|string> keyedByCollections()
     {
         Map<List<int>, string> named = [[1, 2]: "a"];
         named[[1, 2]] = "b";

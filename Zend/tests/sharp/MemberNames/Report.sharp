@@ -3,17 +3,17 @@ namespace App.Names;
 public static class Report
 {
     // The method `Class<T>.method` gives, and the one `methods()` holds at its place.
-    public static List<Any?> method() => [typeof(Billing).method("resume"), typeof(Billing).methods()[1]];
+    public static List<Method?> method() => [typeof(Billing).method("resume"), typeof(Billing).methods()[1]];
 
     // The property and the field `Class<T>.property` and `Class<T>.field` give, by name.
     public static List<string> named() =>
         [typeof(Billing).property("balance")?.name ?? "none", typeof(Billing).field("balance")?.name ?? "none"];
 
     // A name no member has.
-    public static List<Any?> absent() =>
+    public static List<(Field|Method|Property)?> absent() =>
         [typeof(Billing).method("missing"), typeof(Billing).property("missing"), typeof(Billing).field("missing")];
 
     // A type that is no class, whose lists are `[]`.
-    public static List<Any?> noClass() =>
+    public static List<(Field|Method|Property)?> noClass() =>
         [typeof(int).method("pause"), typeof(int).property("balance"), typeof(int).field("balance")];
 }

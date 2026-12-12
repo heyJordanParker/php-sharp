@@ -5,7 +5,7 @@ namespace ReflectedTypes;
 public static class Report
 {
     // The type as its parts spell it, each kind through its own members.
-    public static string spell(Class<Any?> type)
+    public static string spell<TValue>(Class<TValue?> type)
     {
         const whole = type.nonNullable();
         const text = match (whole.kind()) {
@@ -17,7 +17,7 @@ public static class Report
                 TypeKind.Union => whole.unionMembers().map(member => Report.spell(member)).join("|"),
                 TypeKind.Intersection => whole.intersectionMembers().map(member => Report.spell(member)).join(" & "),
                 TypeKind.Tuple => `[${whole.tupleElements().map(element => Report.element(element)).join(", ")}]`,
-                TypeKind.Function => whole.name() == "callable"
+                TypeKind.Function => whole.name() == "callable".trim()
                     ? "callable"
                     : `Function<${Report.spell(whole.returnType())}(${whole.parameterTypes().map(
                         parameter => Report.spell(parameter),
@@ -31,7 +31,7 @@ public static class Report
         element.name is string name ? `${Report.spell(element.type)} ${name}` : Report.spell(element.type);
 
     // Each property of the class, then each method's result and parameters, spelled.
-    public static List<string> members(Class<Object> type)
+    public static List<string> members<TValue>(Class<TValue> type)
     {
         List<string> lines = [];
         for (const property of type.properties()) {
@@ -46,7 +46,7 @@ public static class Report
     }
 
     // Each fact a Story line asks of a member's type, read through `properties()`, and of `typeof(Crate)`.
-    public static List<Any?> facts()
+    public static List<(bool|string|List<string?>)?> facts()
     {
         const holder = typeof(Holder).properties();
         const toneClass = holder.first(property => property.name == "toneClass").type;

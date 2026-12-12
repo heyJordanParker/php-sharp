@@ -21,7 +21,7 @@ public class Crossings
         return [`${Arr.isAssoc(prices)}`, `${Arr.isAssoc(tags)}`, Arr.query(prices), Arr.query(tags)];
     }
 
-    public static Any? wrapped(Map<string, int> prices) => Arr.wrap(prices);
+    public static Map<string, Map<string, int>|int> wrapped(Map<string, int> prices) => Arr.wrap(prices);
 
     // A value that may be one of several collections reaches an array parameter as the PHP array of the one it holds.
     public static string mapOrSet(bool pick, Map<string, int> prices, Set<string> tags) =>
@@ -38,7 +38,7 @@ public class Crossings
     public static Map<string, int> local(Collection<string, int> plain)
     {
         Map<string, int> prices = plain.all();
-        prices["jam"] = 5;
+        prices["jam".trim()] = 5;
         return prices;
     }
 
@@ -46,9 +46,9 @@ public class Crossings
 
     public static List<string> plainMapCalls(Collection<string, int> plain) =>
         [
-            `${plain.all().get("tea") ?? -1}`,
-            `${plain.all().get("5") ?? -1}`,
-            `${plain.all().has("5")}`,
+            `${plain.all().get("tea".trim()) ?? -1}`,
+            `${plain.all().get("5".trim()) ?? -1}`,
+            `${plain.all().has("5".trim())}`,
             Probe.join(",", plain.all().keys()),
             `${plain.all().count()}`,
         ];
@@ -71,10 +71,10 @@ public class Crossings
     public static string untypedLocal(Collection<string, int> plain)
     {
         let kept = plain.all();
-        const removed = kept.remove("5");
+        const removed = kept.remove("5".trim());
         const left = kept.count();
         kept = plain.all();
-        return `${removed} ${left} ${kept.has("5")} ${Probe.typeName(kept)}`;
+        return `${removed} ${left} ${kept.has("5".trim())} ${Probe.typeName(kept)}`;
     }
 
     public static Map<string, int> received(Map<string, int> counts) => counts;
@@ -112,7 +112,7 @@ public class Crossings
         Crossings.applied(values => `${Probe.id(values) == Probe.id(prices)}`, prices);
 
     public static List<string> named(Map<string|Level, int> counts) =>
-        [`${counts.count()}`, `${counts["5"] ?? -1}`, `${counts.has("5")}`];
+        [`${counts.count()}`, `${counts["5".trim()] ?? -1}`, `${counts.has("5".trim())}`];
 
     public static string joined(Iterable<string> names)
     {
@@ -164,7 +164,7 @@ public class Crossings
         given is Set<string> ? `${Probe.className(given)} ${Probe.join(",", given.toList())}` : `int ${given}`;
 
     public static string mapOrInt(Map<string, int>|int given) =>
-        given is Map<string, int> ? `${Probe.className(given)} ${given["a"] ?? -1}` : `int ${given}`;
+        given is Map<string, int> ? `${Probe.className(given)} ${given["a".trim()] ?? -1}` : `int ${given}`;
 
     public static Iterable<int> doubled(Iterable<int> numbers) => numbers.map(number => number * 2);
 
@@ -187,7 +187,7 @@ public class Crossings
 
     public static void filledElement(MigrationsStarted started, Map<string, int> prices)
     {
-        started.options["first"] = prices;
+        started.options["first".trim()] = prices;
     }
 
     public static void filledNested(MigrationsStarted started, Config config, Map<string, int> prices, Set<string> tags)
@@ -210,13 +210,10 @@ public class Crossings
     }
 
     // Fluent takes a member it declares no property for through __set.
-    public static void attributed(Fluent<string, Any?> attributes, Map<string, int> prices)
+    public static void attributed<TValue>(Fluent<string, TValue?> attributes, Map<string, int> prices)
     {
         attributes.meta = prices;
     }
-
-    public static Fluent<string, Any?> initialized(Map<string, int> prices) =>
-        new Fluent<string, Any?> { payload: prices };
 
     public static SendOptin jobInitialized(Map<string, int> prices) => new SendOptin { options: prices };
 

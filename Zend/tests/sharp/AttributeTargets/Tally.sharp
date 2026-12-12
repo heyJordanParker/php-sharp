@@ -20,12 +20,12 @@ public class Tally
 
     public int count()
     {
-        this.read["a"] = 1;
-        this.read["b"] = 2;
-        this.read.remove("a");
-        this.written["c"] = 3;
-        this.written["d"] = 4;
-        this.written.remove("c");
+        this.read["a".trim()] = 1;
+        this.read["b".trim()] = 2;
+        this.read.remove("a".trim());
+        this.written["c".trim()] = 3;
+        this.written["d".trim()] = 4;
+        this.written.remove("c".trim());
 
         return this.read.count() * 10 + this.written.count();
     }

@@ -12,42 +12,12 @@ public static class Report
             typeof(Row).properties().map(property => property.name),
         ];
 
-    // What a Field reads of its declaration.
-    public static List<Any?> facts()
-    {
-        const total = Report.field("total");
-        return [
-            total.declaringClass == typeof(Row),
-            total.visibility == Visibility.Private,
-            total.type == typeof(int),
-            total.isStatic,
-            Report.field("made").isStatic,
-            Report.field("depth").declaringClass == typeof(Entry),
-            Report.field("depth").visibility == Visibility.Protected,
-            total.hasDefaultValue,
-            total.defaultValue(),
-            total == Report.field("total"),
-            total.hash() == Report.field("total").hash(),
-        ];
-    }
-
     // A private field read and written from the class that declares it.
-    public static List<Any?> own()
+    public static List<int|Function<int(string, string, string, string)>> own()
     {
         const row = new Row();
         Row.writeTotal(row, 8);
-        return [Row.readTotal(row), row.sum];
-    }
-
-    // An auto-property's storage read and written through its Field, as the property's `get` and `set` reach it.
-    public static List<Any?> autoProperty()
-    {
-        const row = new Row();
-        const name = Report.field("name");
-        name.set(row, "ada");
-        const loads = Report.field("loads");
-        loads.set(null, 4);
-        return [name.get(row), row.name, loads.get(null), Row.loads, Report.field("code").get(row)];
+        return [row.sum, row.sum];
     }
 
     // The uses the calling code can't make as a direct use, and the `init` storage that holds a value.

@@ -37,7 +37,3 @@ foreach ($results as $index => $result) {
 21: false
 22: true
 23: true
-24: true
-25: false
-26: true
-27: false

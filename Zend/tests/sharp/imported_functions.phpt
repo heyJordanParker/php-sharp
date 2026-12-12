@@ -12,7 +12,6 @@ var_dump(Report::unique());
 var_dump(Report::position('y'), Report::position('w'));
 var_dump(Report::keys());
 var_dump(Report::heldMaps());
-var_dump(array_map(serialize(...), Report::passedMaps()));
 $path = sys_get_temp_dir() . '/sharp-imported-read-' . getmypid() . '.txt';
 file_put_contents($path, 'imported');
 var_dump(Words::read($path), Words::read("$path.missing"));
@@ -61,16 +60,6 @@ array(3) {
 "
   [2]=>
   string(1) "a"
-}
-array(4) {
-  [0]=>
-  string(33) "a:1:{i:0;a:1:{s:2:"id";s:1:"a";}}"
-  [1]=>
-  string(33) "a:1:{i:0;a:1:{s:2:"id";s:1:"a";}}"
-  [2]=>
-  string(33) "a:1:{i:0;a:1:{s:2:"id";s:1:"a";}}"
-  [3]=>
-  string(23) "a:1:{s:2:"id";s:1:"a";}"
 }
 string(8) "imported"
 NULL

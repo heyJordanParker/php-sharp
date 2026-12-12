@@ -9,7 +9,7 @@ import Sharp.Time.TimeZone;
 
 public class ParseResults
 {
-    public static string jsonValue(Any? value) => match (JsonValue.parse(value)) {
+    public static string jsonValue<TValue>(TValue? value) => match (JsonValue.parse(value)) {
             Result.Ok(JsonValue read) => `Ok: ${Json.encode(read)}`,
             Result.Err(ParseError error) => `Err: ${error.message}`,
         };

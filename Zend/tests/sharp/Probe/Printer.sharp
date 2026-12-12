@@ -3,7 +3,7 @@ namespace App.Probe;
 public static class Printer
 {
     // Each property of `type`, with the name and type arguments of its type.
-    public static List<string> describe(Class<Object> type)
+    public static List<string> describe<TValue>(Class<TValue> type)
     {
         List<string> lines = [];
         for (const property of type.properties()) {

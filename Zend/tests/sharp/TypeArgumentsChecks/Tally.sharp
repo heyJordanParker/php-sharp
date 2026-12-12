@@ -22,35 +22,35 @@ public class Tally
     public static int largest(Collection<int, List<int>> sizes) =>
         (sizes.first() ?? throw new RuntimeException("no sizes")).max();
 
-    public static string kind(Any? value) => match (value) {
+    public static string kind<TValue>(TValue? value) => match (value) {
             List<int> numbers => "ints",
             Map<string, float> prices => "prices",
             default => "other",
         };
 
-    public static bool floats(Any? value) => value is List<float>;
+    public static bool floats<TValue>(TValue? value) => value is List<float>;
 
-    public static List<int>? kept(Any? value) => value as List<int>;
+    public static List<int>? kept<TValue>(TValue? value) => value as List<int>;
 
-    public static string sort(Any? value) => match (value) {
+    public static string sort<TValue>(TValue? value) => match (value) {
             int|string scalar => "scalar",
             List<int>|Order entry => "entry",
             default => "other",
         };
 
-    public static bool present(Any? value) => value is Any;
+    public static bool present<TValue>(TValue? value) => value is Any;
 
-    public static bool scalar(Any? value) => value is int|string;
+    public static bool scalar<TValue>(TValue? value) => value is int|string;
 
-    public static Any taken(Any? value) => value as Any ?? "none";
+    public static TValue|string taken<TValue>(TValue? value) => value ?? "none";
 
-    public static (int|string)? narrowed(Any? value) => value as int|string;
+    public static (int|string)? narrowed<TValue>(TValue? value) => value as int|string;
 
-    public static bool orders(Any? value) => value is Iterable<Order>;
+    public static bool orders<TValue>(TValue? value) => value is Iterable<Order>;
 
-    public static bool ids(Any? value) => value is Iterable<int>;
+    public static bool ids<TValue>(TValue? value) => value is Iterable<int>;
 
-    public static bool anything(Any? value) => value is Iterable<Any?>;
+    public static bool anything<TValue>(TValue? value) => value is Iterable<Any?>;
 
     public static Iterable<Order> held(Iterable<Order> orders) => orders;
 

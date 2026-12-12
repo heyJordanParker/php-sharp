@@ -20,16 +20,15 @@ public class Holder
 
     public static string pureLoaderMatches() => Holder.testAny(Holder.pureLoader);
 
-    public static string testAny(Any? value) => value is Function<Item?() uses none> f ? "matched" : "not matched";
+    public static string testAny<TValue>(TValue? value) => value is Function<Item?() uses none> f ? "matched" : "not matched";
 
-    public static string testDatabase(Any? value) =>
+    public static string testDatabase<TValue>(TValue? value) =>
         value is Function<Item?() uses Database> ? "matched" : "not matched";
 
-    public static string testAnyResult(Any? value) => value is Function<Any?()> ? "matched" : "not matched";
+    public static string testAnyResult<TValue>(TValue? value) => value is Function<Any?()> ? "matched" : "not matched";
 
-    public static string testTakesInt(Any? value) => value is Function<Item?(int)> ? "matched" : "not matched";
+    public static string testTakesInt<TValue>(TValue? value) => value is Function<Item?(int)> ? "matched" : "not matched";
 
-    public static string testLength(Any? value) => value is Function<int(string)> ? "matched" : "not matched";
+    public static string testLength<TValue>(TValue? value) => value is Function<int(string)> ? "matched" : "not matched";
 
-    public static Any? lambda() => () => new Item();
 }

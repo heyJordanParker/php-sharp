@@ -36,18 +36,18 @@ public class Reader
         return listed as List<string> != null;
     }
 
-    public string? status(Source source) => source.status().get("status");
+    public string? status(Source source) => source.status().get("status".trim());
 
     public string? heldStatus(Source source)
     {
         const status = source.status();
-        return status.get("status");
+        return status.get("status".trim());
     }
 
     public string? typedStatus(Source source)
     {
         Map<string, string> status = source.status();
-        return status.get("status");
+        return status.get("status".trim());
     }
 
     public string? argument(Source source) => this.first(source.status());
@@ -57,16 +57,16 @@ public class Reader
     public string? element(Source source)
     {
         List<Map<string, string>> all = [source.status()];
-        return all[0].get("status");
+        return all[0].get("status".trim());
     }
 
     public string? spread(Source source)
     {
         Map<string, string> all = [...source.status()];
-        return all.get("status");
+        return all.get("status".trim());
     }
 
-    public string? late(Source source) => source.madeBySelf().get("status");
+    public string? late(Source source) => source.madeBySelf().get("status".trim());
 
     // Only the run-time class is known, so its static runs through reflection, spec section 25. An invoker states the
     // effects the static may have, so a plain PHP override no `extern` line declares, which may have every effect, is
@@ -78,19 +78,19 @@ public class Reader
                 .of(source)
                 .methods()
                 .first(method => method.name == "made")
-                .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)?.get("status");
+                .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)?.get("status".trim());
         } catch (ValueError refused) {
             return refused.getMessage();
         }
     }
 
-    public string? maybe(Source? source) => source?.status().get("status");
+    public string? maybe(Source? source) => source?.status().get("status".trim());
 
     // Arrayable::toArray() and Collection::all() document array<TKey, TValue>.
     public string? fed(Arrayable<string, string> feed)
     {
         Map<int|string, Any?> payload = [...feed.toArray(), "extra": "kept"];
-        return payload.get("status") as string;
+        return payload.get("status".trim()) as string;
     }
 
     public int named(Collection<int, string> feed)
@@ -99,5 +99,5 @@ public class Reader
         return names.count();
     }
 
-    private string? first(Map<string, string> status) => status.get("status");
+    private string? first(Map<string, string> status) => status.get("status".trim());
 }

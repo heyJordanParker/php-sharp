@@ -80,9 +80,9 @@ public class Repository
 
     public static Box<Order> wrappedByParent(PlainWrapper wrapper, Order order) => wrapper.wrap(order);
 
-    public static bool boxed<T>(Any value) => value is Box<T>;
+    public static bool boxed<T, TValue>(TValue value) => value is Box<T>;
 
-    public static bool orderBoxed(Any value) => Repository.boxed<Order>(value);
+    public static bool orderBoxed<TValue>(TValue value) => Repository.boxed<Order, TValue>(value);
 
     public static T fresh<T : DatabaseEntity>(int id) => new T(id);
 
@@ -129,10 +129,10 @@ public class Repository
         Counter<T>.track(item);
         seen.add(Counter<T>.items.count());
         seen.add(Counter<T>.count);
-        Counter<T>.byId["k"] = 3;
-        Counter<List<T>>.byId["k"] = 4;
+        Counter<T>.byId["k".trim()] = 3;
+        Counter<List<T>>.byId["k".trim()] = 4;
         Counter<List<T>>.count = 40;
-        seen.add(Counter<T>.byId["k"] ?? 0);
+        seen.add(Counter<T>.byId["k".trim()] ?? 0);
         seen.add(Counter<T>.count);
         seen.add(Counter<List<T>>.count);
         seen.add(Counter<List<T>>.items.count());

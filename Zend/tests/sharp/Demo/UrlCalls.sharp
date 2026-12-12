@@ -11,11 +11,9 @@ public class UrlCalls
 
     public static string decode(string text) => Url.decode(text);
 
-    public static string buildQuery(Map<string, Any?> values) => Url.buildQuery(values);
+    public static string buildQuery<TValue>(Map<string, TValue?> values) => Url.buildQuery(values);
 
     public static bool isValid(string url) => Url.isValid(url);
-
-    public static Map<int|string, Any?> values(string query) => Query.values(query);
 
     public static List<string> parts(string text)
     {
@@ -34,8 +32,6 @@ public class UrlCalls
     }
 
     public static string? written(string text) => Url.parse(text).ok()?.toString();
-
-    public static Map<int|string, Any?> queryValues(string text) => Url.parse(text).unwrap().queryValues();
 
     public static string built() => new Url("https", "example.com", path: "/search", query: Url.buildQuery([
             "q": "a b",

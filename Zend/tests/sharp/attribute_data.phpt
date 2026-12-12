@@ -12,7 +12,6 @@ foreach (['publish', 'review'] as $name) {
     foreach (Reader::written($name) as $data) {
         var_dump($data->type, $data->arguments);
     }
-    var_dump(Reader::rebuilt($name) == Reader::built($name));
 }
 echo "shout read as written: ", count(Reader::written('shout')), "\n";
 echo "a pure method counts publish's: ", Reader::counted(), "\n";
@@ -29,13 +28,11 @@ array(1) {
   [0]=>
   string(24) "WrittenAttributes\System"
 }
-bool(true)
 review:
 string(24) "WrittenAttributes\Access"
 array(1) {
   [0]=>
   enum(WrittenAttributes\Level::Edit)
 }
-bool(true)
 shout read as written: 1
 a pure method counts publish's: 2

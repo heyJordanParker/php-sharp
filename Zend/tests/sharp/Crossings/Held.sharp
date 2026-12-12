@@ -27,12 +27,12 @@ public class Held<T>
     public static Held<int> ofInt() => new Held<int>(1);
 
     // The Map an initial value made, handed to plain PHP as the object, which writes `value` under `key` into it.
-    public void handIndex(string key, Any? value)
+    public void handIndex<TValue>(string key, TValue? value)
     {
         Probe.put(this.index, key, value);
     }
 
-    public void handPool(string key, Any? value)
+    public void handPool<TValue>(string key, TValue? value)
     {
         Probe.put(Held<T>.pool, key, value);
     }

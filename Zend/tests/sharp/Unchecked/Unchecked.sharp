@@ -4,7 +4,7 @@ public static class Unchecked
 {
     public static Ticket ticket { get; set; } = new Ticket();
 
-    public static Map<string, bool> compare(Any? raw)
+    public static Map<string, bool> compare<TValue : Equatable>(TValue? raw)
     {
         List<int> numbers = [1, 2];
         Map<string, int> counts = ["a": 1];

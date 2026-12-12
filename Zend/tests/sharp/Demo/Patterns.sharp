@@ -62,10 +62,7 @@ public class Patterns
 
     public bool wide(Circle circle) => circle is { radius: >= 2.0 };
 
-    public string first(Patterns patterns) => match (patterns.grade(95)) {
-            "top" => "first",
-            default => "other",
-        };
+    public string first(Patterns patterns) => patterns.grade(95) == "top".trim() ? "first" : "other";
 
     public string state(Status status)
     {
@@ -121,12 +118,12 @@ public class Patterns
             default => -1,
         };
 
-    public int listed(Any value) => match (value) {
+    public int listed<TValue>(TValue value) => match (value) {
             [] => 0,
             [int one] => one,
             [string, ...List<string> rest] => 100 + rest.count(),
             default => -1,
         };
 
-    public bool rows(List<Any> rows) => rows is [[], [int]];
+    public bool rows<TValue>(List<TValue> rows) => rows is [[], [int]];
 }
