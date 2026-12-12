@@ -1043,7 +1043,7 @@ fn analyze_reports_a_bare_call_of_a_php_function_in_a_sharp_file_and_not_in_a_ph
     let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    assert_eq!(issues_in(&stdout, "src/App/Page.sharp"), ["5:27 non-existent-function"], "{stdout}");
+    assert_eq!(issues_in(&stdout, "src/App/Page.sharp"), ["5:29 non-existent-function"], "{stdout}");
     assert_eq!(issues_in(&stdout, "src/App/Clock.php"), Vec::<String>::new(), "{stdout}");
 }
 
