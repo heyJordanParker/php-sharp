@@ -8048,6 +8048,21 @@ public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContex
     => this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 ```
 
+A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `ServerResponse` under php-http and `Sharp.Testing.RecordedResponse` under `TestServer`, so a cookie is the header `set-cookie` in both.
+
+<!-- example test-server: members in Front
+import Sharp.Net.HttpContext;
+import Sharp.Testing.TestServer;
+-->
+```csharp
+public void main(HttpContext context)
+{
+    context.response.write("ok");
+}
+
+public string health() => new TestServer<Front>().get("/health").body.toText();
+```
+
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 
 | The program | Exits with |

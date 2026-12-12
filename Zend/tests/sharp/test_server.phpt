@@ -14,8 +14,8 @@ public struct HealthRoute
 }
 
 SHARP,
-    'app/Web/OrderRoute.sharp' => <<<'SHARP'
-namespace App.Web;
+    'app/Web/Routes/OrderRoute.sharp' => <<<'SHARP'
+namespace App.Web.Routes;
 
 public struct OrderRoute
 {
@@ -28,6 +28,7 @@ SHARP,
     'app/Web/Front.sharp' => <<<'SHARP'
 namespace App.Web;
 
+import App.Web.Routes.OrderRoute;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
@@ -60,7 +61,18 @@ public class Probe
         const health = server.get("/health");
         this.console.writeLine(`${health.status} ${health.body.toText()}`);
         const order = server.get("/orders/x");
-        this.console.writeLine(`${order.status} ${order.headers["content-type"][0]}`);
+        this.console.writeLine(`${order.status} ${Probe.header(order.headers, "content-type")}`);
+    }
+
+    private static string header(Map<string, List<string>> headers, string wanted)
+    {
+        for (const [name, values] of headers) {
+            if (name == wanted) {
+                return values[0];
+            }
+        }
+
+        return "";
     }
 }
 
