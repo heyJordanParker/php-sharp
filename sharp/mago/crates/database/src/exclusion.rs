@@ -19,6 +19,13 @@
 use std::borrow::Cow;
 use std::path::Path;
 
+/// Whether the folder at `folder` holds its own `.git`, a folder or, in a git worktree, a file: it is another checkout,
+/// whose files git lists as none of the checkout above it.
+#[must_use]
+pub fn holds_own_git(folder: &Path) -> bool {
+    folder.join(".git").symlink_metadata().is_ok()
+}
+
 /// A rule for excluding files or directories from filesystem scans.
 ///
 /// This enum represents two types of exclusion rules that can be used when loading
