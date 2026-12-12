@@ -198,6 +198,9 @@ function blocks(string $document, string $text): array
             $fence = $i + 1;
             $code = [];
             while (++$i < $count && $lines[$i] !== '```') {
+                if (preg_match('~^```\S+$~', $lines[$i]) === 1 || str_starts_with($lines[$i], MARKER)) {
+                    fail("$document:" . ($i + 1) . ": the ```$m[1] block opened at line $fence has no closing fence before this line.");
+                }
                 $code[] = $lines[$i];
             }
             $language = match ($m[1]) {
