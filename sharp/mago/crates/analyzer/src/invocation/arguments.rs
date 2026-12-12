@@ -337,7 +337,7 @@ fn shown_parameter_type<'parameter>(
 }
 
 /// Verifies an argument's type against the expected parameter type, and returns whether the argument fits it.
-/// Spec section 12: in an application, a `Map` literal passed where a plain PHP parameter declares an array shape, as
+/// Spec section 12: a `Map` literal passed where a plain PHP parameter declares an array shape, as
 /// `array{code: string, raw: bool}`, is checked key by key and value by value against the shape: each key it gives is
 /// one the shape declares, unless the shape is open, its value fits the key's type, and it gives every key the shape
 /// requires. Gives `false` after reporting each misfit, or `None` where the literal fits, or the argument is no such
@@ -349,7 +349,11 @@ fn check_map_literal_shape(
     argument: &Expression<'_>,
     invocation_target: &InvocationTarget<'_>,
 ) -> Option<bool> {
-    if !context.dialect.is_sharp() || !context.source_file.is_project || !parameter_type.is_single() {
+    if !context.dialect.is_sharp()
+        || context.source_file.is_standard_library
+        || context.source_file.file_type.is_vendored()
+        || !parameter_type.is_single()
+    {
         return None;
     }
     let TAtomic::Array(TArray::Keyed(shape)) = parameter_type.get_single() else {

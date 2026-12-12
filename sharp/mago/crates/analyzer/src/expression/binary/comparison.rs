@@ -1402,11 +1402,11 @@ pub(crate) fn is_empty_text(value: &TUnion) -> bool {
     value.get_single_literal_string_value() == Some(b"".as_slice())
 }
 
-/// Spec section 24: in an application, `selection`, as `==` or `contains`, compares `compared` with `fixed`, a string
+/// Spec section 24: `selection`, as `==` or `contains`, compares `compared` with `fixed`, a string
 /// fixed at compile time or a collection literal of them, so it selects one of a closed set of values, and a closed set
 /// of values is a backed enum. The error, at `span`, names both sides. Where `fixed` is `""` and `compared` is text, it
 /// tests for the empty text, and the error names `empty_test`, as `isEmpty`. Two strings from data compare as text,
-/// a member's name from the code, as `method.name`, is no data, and a library is exempt.
+/// a member's name from the code, as `method.name`, is no data, and the standard library and a package in `vendor/` are exempt.
 pub(crate) fn report_selection(
     context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
@@ -1416,7 +1416,10 @@ pub(crate) fn report_selection(
     empty_test: Option<&str>,
     span: Span,
 ) {
-    if !context.dialect.is_sharp() || !context.source_file.is_project || reads_member_name(context, artifacts, compared)
+    if !context.dialect.is_sharp()
+        || context.source_file.is_standard_library
+        || context.source_file.file_type.is_vendored()
+        || reads_member_name(context, artifacts, compared)
     {
         return;
     }

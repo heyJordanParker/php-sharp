@@ -477,8 +477,9 @@ fn analyze_package(
     let file_ids: Vec<_> = files
         .iter()
         .map(|(name, code)| {
-            let mut file = fixture_file(name, code);
-            file.is_project = !file.is_standard_library && !name.starts_with("library/");
+            let mut file = loaded_file(name, code);
+            file.is_project =
+                !file.is_standard_library && file.file_type != FileType::Vendored && !name.starts_with("library/");
 
             database.add(file)
         })
@@ -578,22 +579,21 @@ fn project_errors(
     warnings.into_iter().map(|(_, _, warning)| warning).collect()
 }
 
-/// Spec section 5: a public member of an application names its types, so its signature holds no `Any`, `Any?` or
-/// `Object` at any depth: a property's type, a parameter's, a return type, an interface's member and a constructor's
-/// parameter. A type parameter is a named type, and `Iterable<string>`, `Set<string>` and `Function<int(int)>` name
-/// every type, whatever PHP type holds them. A library's signatures, an `internal` member's and a private one's are
-/// exempt, and an override keeps its parent's types, as a plain PHP parent's `mixed` is `Any?`.
+/// Spec section 5: a public member names its types, so its signature holds no `Any`, `Any?` or `Object` at any depth:
+/// a property's type, a parameter's, a return type, an interface's member and a constructor's parameter. A type
+/// parameter is a named type, and `Iterable<string>`, `Set<string>` and `Function<int(int)>` name every type, whatever
+/// PHP type holds them. A library's signatures are checked as an application's are, and an `internal` member's and a
+/// private one's are exempt, and an override keeps its parent's types, as a plain PHP parent's `mixed` is `Any?`.
 #[test]
-fn a_public_member_of_an_application_names_its_types() {
+fn a_public_member_names_its_types() {
     let store = "namespace App.Shop;\n\nimport Lib.Base;\n\npublic class Store : Base\n{\n    public Any label { get; init; } = 1;\n\n    public Store(public Object owner { get; }) { }\n\n    public Map<string, Any> checkoutPayload() => [:];\n\n    public void take(List<Map<string, Any?>> rows) { }\n\n    public void pair(Feed & Holder<Any> both) { }\n\n    public T first<T>(List<T> items) => items[0];\n\n    public void each(Iterable<string> names, Set<string> tags, Function<int(int)> step) { }\n\n    public Iterable<Object> owners()\n    {\n        yield this.owner;\n    }\n\n    public Any? find(string key) => null;\n\n    public override Any? load(Any? key) => key;\n\n    internal Any hidden() => 1;\n\n    private Any secret() => 1;\n\n    internal bool use() => this.secret() is int;\n}\n";
     let base =
         "<?php\n\nnamespace Lib;\n\nabstract class Base\n{\n    abstract public function load(mixed $key): mixed;\n}\n";
     let feed = "namespace App.Shop;\n\npublic interface Feed\n{\n    List<Object> next();\n}\n";
     let holder = "namespace App.Shop;\n\npublic interface Holder<T>\n{\n    T held();\n}\n";
     let library = "namespace Kit;\n\npublic class Bag\n{\n    public Any get(string key) => 1;\n}\n";
-    let named = |member: &str, kind: &str| {
-        format!("`{member}` is public, and a public member of an application names its types: {kind}.")
-    };
+    let named =
+        |member: &str, kind: &str| format!("`{member}` is public, and a public member names its types: {kind}.");
 
     assert_eq!(
         package_errors(&[
@@ -612,7 +612,30 @@ fn a_public_member_of_an_application_names_its_types() {
             named("Store.owners", "`Object` in `Iterable<Object>`"),
             named("Store.find", "`Any?`"),
             named("Feed.next", "`Object` in `List<Object>`"),
+            named("Bag.get", "`Any`"),
         ]
+    );
+}
+
+/// Spec sections 5, 12 and 24: the checks that read no use of the code run in a library as they run in an
+/// application: a `Map` read by a key fixed at compile time, a selection of a closed set of strings, and a public
+/// member whose types name `Any`. The standard library and a package in `vendor/` are not the project's own code, so
+/// they get none.
+#[test]
+fn a_library_gets_the_checks_that_read_no_use_of_the_code() {
+    let kit = "namespace Kit;\n\npublic class Bag\n{\n    public Any raw() => 1;\n\n    public int total(Map<string, int> given) => given[\"plan\"] ?? 0;\n}\n";
+    let vendored = "namespace Acme;\n\npublic class Bag\n{\n    public Any raw() => 1;\n\n    public int total(Map<string, int> given) => given[\"plan\"] ?? 0;\n}\n";
+
+    assert_eq!(
+        package_errors(&[("library/Kit/Bag.sharp", kit), ("vendor/acme/kit/src/Bag.sharp", vendored)]),
+        [
+            "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
+            "`Kit.Bag.raw` is public, and a public member names its types: `Any`.",
+        ]
+    );
+    assert_eq!(
+        issues(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Bag.sharp", kit), &[]),
+        Vec::<String>::new()
     );
 }
 
@@ -1771,9 +1794,9 @@ fn a_static_method_named_through_its_class_without_a_call_is_a_closure_of_its_si
 /// and a named constructor written bare are reported where their `private` twins are, and an `internal` one is not.
 #[test]
 fn a_member_without_an_access_modifier_is_private() {
-    let bare = "namespace Demo;\n\npublic class Order\n{\n    int views { get; set; } = 0;\n    int size => 2;\n    const int MAX = 3;\n    internal int shared { get; } = 1;\n\n    public Order(int start) { }\n\n    Order.empty() : this(0) { }\n}\n";
-    let private = "namespace Demo;\n\npublic class Order\n{\n    private int views { get; set; } = 0;\n    private int size => 2;\n    private const int MAX = 3;\n    internal int shared { get; } = 1;\n\n    public Order(int start) { }\n\n    private Order.empty() : this(0) { }\n}\n";
-    let report = "namespace Demo;\n\npublic class Report\n{\n    public static void run(Order order)\n    {\n        Report.keep(new Order.empty());\n        Report.keep(order.views);\n        Report.keep(order.size);\n        Report.keep(Order.MAX);\n        Report.keep(order.shared);\n    }\n\n    public static void keep(Any? value)\n    {\n    }\n}\n";
+    let bare = "namespace Demo;\n\ninternal class Order\n{\n    int views { get; set; } = 0;\n    int size => 2;\n    const int MAX = 3;\n    internal int shared { get; } = 1;\n\n    public Order(int start) { }\n\n    Order.empty() : this(0) { }\n}\n";
+    let private = "namespace Demo;\n\ninternal class Order\n{\n    private int views { get; set; } = 0;\n    private int size => 2;\n    private const int MAX = 3;\n    internal int shared { get; } = 1;\n\n    public Order(int start) { }\n\n    private Order.empty() : this(0) { }\n}\n";
+    let report = "namespace Demo;\n\ninternal class Report\n{\n    public static void run(Order order)\n    {\n        Report.keep(new Order.empty());\n        Report.keep(order.views);\n        Report.keep(order.size);\n        Report.keep(Order.MAX);\n        Report.keep(order.shared);\n    }\n\n    public static void keep(Any? value)\n    {\n    }\n}\n";
 
     let from_bare = issues(("src/Demo/Report.sharp", report), &[("src/Demo/Order.sharp", bare)]);
 
@@ -2058,7 +2081,7 @@ fn a_null_safe_receiver_is_not_null_in_the_rest_of_its_chain() {
 #[test]
 fn a_read_through_null_safe_access_after_a_write_through_it_may_be_null() {
     let node = "namespace Demo;\n\nclass Node\n{\n    public string name { get; set; } = \"\";\n    public int total { get; set; } = 0;\n    public string? gift { get; set; } = null;\n    public Node? next { get; set; } = null;\n    public List<int> counts { get; set; } = [1, 2];\n    public Map<string, int> tags { get; set; } = [:];\n    public List<int> items { get; set; } = [];\n}\n";
-    let sharp = "namespace Demo;\n\nclass After\n{\n    public string assigned(Node? a)\n    {\n        a?.name = \"x\";\n        return a?.name;\n    }\n\n    public int compound(Node? a)\n    {\n        a?.total += 1;\n        return a?.total;\n    }\n\n    public int stepped(Node? a)\n    {\n        a?.total++;\n        return a?.total;\n    }\n\n    public string coalesced(Node? a)\n    {\n        a?.gift ??= \"g\";\n        return a?.gift;\n    }\n\n    public int indexed(Node? a)\n    {\n        a?.counts[0] = 1;\n        return a?.counts[0];\n    }\n\n    public List<int> changed(Node? a)\n    {\n        a?.items.add(1);\n        return a?.items;\n    }\n\n    public string nested(Node? a)\n    {\n        a?.next?.name = \"n\";\n        return a?.next?.name;\n    }\n\n    public string element(List<Node?> nodes)\n    {\n        nodes[0]?.name = \"e\";\n        return nodes[0]?.name;\n    }\n\n    public bool checks(Node? a)\n    {\n        a?.name = \"x\";\n        a?.gift = \"g\";\n        a?.tags[\"k\"] = 1;\n        return (a?.name ?? \"-\") == \"x\" && a?.gift == null && (a?.tags[\"k\"] ?? 0) == 1;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass After\n{\n    public string assigned(Node? a)\n    {\n        a?.name = \"x\";\n        return a?.name;\n    }\n\n    public int compound(Node? a)\n    {\n        a?.total += 1;\n        return a?.total;\n    }\n\n    public int stepped(Node? a)\n    {\n        a?.total++;\n        return a?.total;\n    }\n\n    public string coalesced(Node? a)\n    {\n        a?.gift ??= \"g\";\n        return a?.gift;\n    }\n\n    public int indexed(Node? a)\n    {\n        a?.counts[0] = 1;\n        return a?.counts[0];\n    }\n\n    public List<int> changed(Node? a)\n    {\n        a?.items.add(1);\n        return a?.items;\n    }\n\n    public string nested(Node? a)\n    {\n        a?.next?.name = \"n\";\n        return a?.next?.name;\n    }\n\n    public string element(List<Node?> nodes)\n    {\n        nodes[0]?.name = \"e\";\n        return nodes[0]?.name;\n    }\n\n    public bool checks(Node? a)\n    {\n        a?.name = \"x\";\n        a?.gift = \"g\";\n        a?.tags[\"k\".trim()] = 1;\n        return (a?.name ?? \"-\") == \"x\".trim() && a?.gift == null && (a?.tags[\"k\".trim()] ?? 0) == 1;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/After.sharp", sharp), &[("src/Demo/Node.sharp", node)]),
@@ -2089,7 +2112,7 @@ fn a_read_through_null_safe_access_after_a_write_through_it_may_be_null() {
 fn a_write_through_null_safe_access_is_checked_against_the_member_and_may_be_null() {
     let customer = "namespace Demo;\n\nclass Customer\n{\n    public string name { get; set; } = \"\";\n}\n";
     let order = "namespace Demo;\n\nclass Order\n{\n    public string note { get; set; } = \"\";\n    public string? gift { get; set; } = null;\n    public List<int> items { get; set; } = [];\n    public int total { get; set; } = 0;\n    public Map<string, bool> tags { get; set; } = [:];\n    public Map<string, int> fixed { get; private set; } = [:];\n    public List<int> counts { get; set; } = [1, 2];\n    public Customer customer { get; } = new Customer();\n}\n";
-    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public string change(Order? order, Order known, int fee)\n    {\n        order?.note = \"gift\";\n        order?.items.add(fee);\n        order?.total += fee;\n        order?.customer.name = \"Ada\";\n        order?.total++;\n        --order?.total;\n        order?.gift ??= \"card\";\n        order?.tags[\"vip\"] = true;\n        order?.counts[0] = 5;\n        order?.counts[1]++;\n        order?.fixed[\"a\"] = 1;\n        order?.note += \"!\";\n        order?.note = 1;\n        known?.note = \"x\";\n        const note = (order?.note = \"gift\");\n        return note;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public string change(Order? order, Order known, int fee)\n    {\n        order?.note = \"gift\";\n        order?.items.add(fee);\n        order?.total += fee;\n        order?.customer.name = \"Ada\";\n        order?.total++;\n        --order?.total;\n        order?.gift ??= \"card\";\n        order?.tags[\"vip\".trim()] = true;\n        order?.counts[0] = 5;\n        order?.counts[1]++;\n        order?.fixed[\"a\".trim()] = 1;\n        order?.note += \"!\";\n        order?.note = 1;\n        known?.note = \"x\";\n        const note = (order?.note = \"gift\");\n        return note;\n    }\n}\n";
 
     assert_eq!(
         issues(
@@ -2360,7 +2383,7 @@ const NEGATIVE: &str = "<?php\n\nnamespace Lib;\n\nfinal class Negative extends 
 /// the property's type, as PHP's hooks read `$this->name` and `$value`.
 #[test]
 fn accessor_bodies_read_field_and_value_with_the_property_type() {
-    let sharp = "namespace Demo;\n\nimport Lib.Negative;\nimport Lib.Words;\n\nclass Product\n{\n    public string name { get => field; set => field = Words.trim(value); } = \"\";\n    public int stock { get; private set { if (value < 0) { throw new Negative(); } field = value; } } = 0;\n    public int doubled { get => this.stock * 2; }\n    public int hits { get => field; set { field += value; field++; } } = 0;\n    public List<string> seen { get => field; set { field = []; field.add(value[0]); } } = [];\n    public Map<string, int> counts { get => field; set { field = value; field[\"all\"] = 1; } } = [:];\n    public List<string> tags { get => field; set { field = value; } } = [];\n\n    public void tag(string tag)\n    {\n        this.tags.add(tag);\n        this.stock = this.doubled + 1;\n        this.name = tag;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Negative;\nimport Lib.Words;\n\nclass Product\n{\n    public string name { get => field; set => field = Words.trim(value); } = \"\";\n    public int stock { get; private set { if (value < 0) { throw new Negative(); } field = value; } } = 0;\n    public int doubled { get => this.stock * 2; }\n    public int hits { get => field; set { field += value; field++; } } = 0;\n    public List<string> seen { get => field; set { field = []; field.add(value[0]); } } = [];\n    public Map<string, int> counts { get => field; set { field = value; field[\"all\".trim()] = 1; } } = [:];\n    public List<string> tags { get => field; set { field = value; } } = [];\n\n    public void tag(string tag)\n    {\n        this.tags.add(tag);\n        this.stock = this.doubled + 1;\n        this.name = tag;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Product.sharp", sharp), &[("src/Lib/Negative.php", NEGATIVE), WORDS]),
@@ -2920,16 +2943,16 @@ fn a_generic_interface_gives_each_class_its_default_bodies_with_its_type_argumen
     let declared = [
         (
             "src/Demo/Keyed.sharp",
-            "namespace Demo;\n\npublic interface Keyed<TKey>\n{\n    TKey key();\n\n    List<TKey> keys() => [this.key()];\n\n    TKey first() => this.keys()[0];\n}\n",
+            "namespace Demo;\n\ninternal interface Keyed<TKey>\n{\n    TKey key();\n\n    List<TKey> keys() => [this.key()];\n\n    TKey first() => this.keys()[0];\n}\n",
         ),
-        ("src/Demo/Named.sharp", "namespace Demo;\n\npublic interface Named<TName> : Keyed<TName>\n{\n}\n"),
+        ("src/Demo/Named.sharp", "namespace Demo;\n\ninternal interface Named<TName> : Keyed<TName>\n{\n}\n"),
         (
             "src/Demo/Order.sharp",
-            "namespace Demo;\n\npublic class Order : Keyed<int>\n{\n    public int key() => 7;\n}\n",
+            "namespace Demo;\n\ninternal class Order : Keyed<int>\n{\n    public int key() => 7;\n}\n",
         ),
         (
             "src/Demo/Tag.sharp",
-            "namespace Demo;\n\npublic class Tag : Named<string>\n{\n    public string key() => \"seven\";\n}\n",
+            "namespace Demo;\n\ninternal class Tag : Named<string>\n{\n    public string key() => \"seven\";\n}\n",
         ),
     ];
     let uses = "namespace Demo;\n\npublic static class Uses\n{\n    public static List<int> orderKeys() => new Order().keys();\n\n    public static string tagFirst() => new Tag().first();\n\n    public static string wrong() => new Order().first();\n}\n";
@@ -2941,11 +2964,11 @@ fn a_generic_interface_gives_each_class_its_default_bodies_with_its_type_argumen
     let reads = [
         (
             "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TValue>\n{\n    public TValue? value { get; set; } = null;\n}\n",
+            "namespace Demo;\n\ninternal class Box<TValue>\n{\n    public TValue? value { get; set; } = null;\n}\n",
         ),
         (
             "src/Demo/Held.sharp",
-            "namespace Demo;\n\npublic interface Held<TItem>\n{\n    bool holds(Any value) => value is TItem;\n\n    Box<TItem> boxed() => new Box<TItem>();\n}\n",
+            "namespace Demo;\n\ninternal interface Held<TItem>\n{\n    bool holds(Any value) => value is TItem;\n\n    Box<TItem> boxed() => new Box<TItem>();\n}\n",
         ),
     ];
     assert_eq!(each_file(issues, &reads, &[]), vec![Vec::<String>::new(); 2]);
@@ -3243,14 +3266,14 @@ fn a_sub_interface_replaces_its_parents_default_body_with_override() {
 fn sharp_code_never_names_the_trait_of_default_bodies() {
     let greets = (
         "src/Probe/Greets.sharp",
-        "namespace Probe;\n\npublic interface Greets\n{\n    string greet() => \"hello\";\n}\n",
+        "namespace Probe;\n\ninternal interface Greets\n{\n    string greet() => \"hello\";\n}\n",
     );
-    let sneaky = "namespace Probe;\n\nimport Probe.Greets.Defaults;\n\npublic class Sneaky : Defaults\n{\n    public static bool marked(Any value) => value is Defaults;\n}\n";
+    let sneaky = "namespace Probe;\n\nimport Probe.Greets.Defaults;\n\ninternal class Sneaky : Defaults\n{\n    public static bool marked(Any value) => value is Defaults;\n}\n";
 
     assert_eq!(issues(greets, &[]), Vec::<String>::new());
     assert_eq!(
         issues(("src/Probe/Sneaky.sharp", sneaky), &[greets]),
-        ["3:8 invalid-trait-use", "5:23 invalid-trait-use", "7:54 invalid-trait-use"]
+        ["3:8 invalid-trait-use", "5:25 invalid-trait-use", "7:54 invalid-trait-use"]
     );
     assert_eq!(
         messages(("src/Probe/Sneaky.sharp", sneaky), &[greets])[0],
@@ -3349,7 +3372,7 @@ fn super_of_an_interface_reuses_its_default_body_in_a_class_that_implements_it()
 /// binds each field, whose test is always true, so it reports no redundant `&&`.
 #[test]
 fn a_data_case_arm_that_binds_its_fields_reports_no_redundant_test() {
-    let code = "namespace App;\n\npublic enum ChargeError\n{\n    case Declined(string reason);\n    case Timeout;\n\n    public string message => match (this) {\n        ChargeError.Declined(string reason) => `declined: ${reason}`,\n        ChargeError.Timeout => \"timeout\",\n    };\n\n    public string explain(ChargeError failure) => match (failure) {\n        ChargeError.Declined(string reason) => reason,\n        ChargeError.Timeout => \"timeout\",\n    };\n\n    public bool declined => this is ChargeError.Declined(string reason) && reason != \"\";\n}\n";
+    let code = "namespace App;\n\npublic enum ChargeError\n{\n    case Declined(string reason);\n    case Timeout;\n\n    public string message => match (this) {\n        ChargeError.Declined(string reason) => `declined: ${reason}`,\n        ChargeError.Timeout => \"timeout\",\n    };\n\n    public string explain(ChargeError failure) => match (failure) {\n        ChargeError.Declined(string reason) => reason,\n        ChargeError.Timeout => \"timeout\",\n    };\n\n    public bool declined => this is ChargeError.Declined(string reason) && reason != \"\".trim();\n}\n";
 
     assert_eq!(issues(("src/App/ChargeError.sharp", code), &[]), Vec::<String>::new());
 }
@@ -3412,7 +3435,7 @@ fn a_backed_case_whose_value_reads_back_to_it_is_an_error_that_names_the_cycle()
 /// and a `match` arm `Ops.STEPS`, is refused for its elements.
 #[test]
 fn a_pattern_that_compares_a_function_is_an_error_as_its_equality_is() {
-    let code = "namespace App;\n\npublic class Ops\n{\n    public const Function<int(int)> DOUBLE = (int x) => x * 2;\n\n    public const List<Function<int(int)>> STEPS = [(int x) => x * 2];\n\n    public static bool named(Function<int(int)> f) => f is Ops.DOUBLE;\n\n    public static bool compared(Function<int(int)> f) => f is == Ops.DOUBLE;\n\n    public static string arm(Function<int(int)> f) => match (f) {\n        Ops.DOUBLE => \"double\",\n        default => \"other\",\n    };\n\n    public static string withParameter(Function<int(int)> f) => match (f) {\n        == ((int x) => x) => \"same\",\n        default => \"other\",\n    };\n\n    public static string unchecked(Any? f) => match (f) {\n        == (() => 1) => \"one\",\n        default => \"other\",\n    };\n\n    public static bool steps(List<Function<int(int)>> given) => given is Ops.STEPS;\n\n    public static string stepArm(List<Function<int(int)>> given) => match (given) {\n        Ops.STEPS => \"steps\",\n        default => \"other\",\n    };\n\n    public static bool none(Function<int(int)>? f) => f is null;\n}\n";
+    let code = "namespace App;\n\ninternal class Ops\n{\n    public const Function<int(int)> DOUBLE = (int x) => x * 2;\n\n    public const List<Function<int(int)>> STEPS = [(int x) => x * 2];\n\n    public static bool named(Function<int(int)> f) => f is Ops.DOUBLE;\n\n    public static bool compared(Function<int(int)> f) => f is == Ops.DOUBLE;\n\n    public static string arm(Function<int(int)> f) => match (f) {\n        Ops.DOUBLE => \"double\",\n        default => \"other\",\n    };\n\n    public static string withParameter(Function<int(int)> f) => match (f) {\n        == ((int x) => x) => \"same\",\n        default => \"other\",\n    };\n\n    public static string unchecked(Any? f) => match (f) {\n        == (() => 1) => \"one\",\n        default => \"other\",\n    };\n\n    public static bool steps(List<Function<int(int)>> given) => given is Ops.STEPS;\n\n    public static string stepArm(List<Function<int(int)>> given) => match (given) {\n        Ops.STEPS => \"steps\",\n        default => \"other\",\n    };\n\n    public static bool none(Function<int(int)>? f) => f is null;\n}\n";
     let refusal = |function: &str, other: &str| {
         format!("`==` cannot compare `{function}` with `{other}`: `{other}` declares no `operator ==`.")
     };
@@ -4158,7 +4181,7 @@ fn a_list_test_of_a_value_declared_a_map_is_an_error() {
 #[test]
 fn an_implementation_of_a_plain_php_interface_method_keeps_the_types_it_writes() {
     let library = "<?php\n\nnamespace Lib;\n\ninterface Source\n{\n    /** @return list<int> */\n    public function counts(): array;\n\n    /** @param list<string> $tags */\n    public function tag(array $tags): void;\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Source;\n\npublic class Feed : Source\n{\n    public int? last { get; set; } = null;\n\n    public Map<int, int> counts()\n    {\n        return [:];\n    }\n\n    public void tag(Map<string, int> tags)\n    {\n        this.last = tags.get(\"a\");\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Source;\n\npublic class Feed : Source\n{\n    public int? last { get; set; } = null;\n\n    public Map<int, int> counts()\n    {\n        return [:];\n    }\n\n    public void tag(Map<string, int> tags)\n    {\n        this.last = tags.get(\"a\".trim());\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Source;\n\nclass Feed implements Source\n{\n    public function counts(): array\n    {\n        return ['a' => 1];\n    }\n\n    public function tag(array $tags): void\n    {\n        /** @psalm-trace $tags */\n        $count = count($tags);\n    }\n}\n";
     let others = [("src/Lib/Source.php", library)];
 
@@ -4220,7 +4243,7 @@ fn an_override_of_a_plain_php_method_takes_no_template_from_the_parent() {
 #[test]
 fn an_override_of_a_plain_php_method_takes_no_assertion_from_the_parent() {
     let library = "<?php\n\nnamespace Lib;\n\nabstract class Check\n{\n    /** @psalm-assert-if-true int $value */\n    public function matches(mixed $value): bool\n    {\n        return is_int($value);\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Check;\n\npublic class TextCheck : Check\n{\n    public override bool matches(Any? value) => value is string;\n\n    public int size(Any? value)\n    {\n        if (this.matches(value) && value is string) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Check;\n\ninternal class TextCheck : Check\n{\n    public override bool matches(Any? value) => value is string;\n\n    public int size(Any? value)\n    {\n        if (this.matches(value) && value is string) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Check;\n\nclass TextCheck extends Check\n{\n    #[\\Override]\n    public function matches(mixed $value): bool\n    {\n        return is_string($value);\n    }\n\n    public function size(mixed $value): int\n    {\n        if ($this->matches($value) && is_string($value)) {\n            return 1;\n        }\n        return 0;\n    }\n}\n";
     let others = [("src/Lib/Check.php", library)];
 
@@ -4433,7 +4456,7 @@ fn an_extern_namespace_names_a_namespace_less_library() {
 fn global_is_an_ordinary_name_in_a_project_s_code() {
     let written = |name: &str, namespace: &str| -> &'static str {
         leak(format!(
-            "namespace {namespace};\n\npublic class Probe\n{{\n    public int distance(string a, string b) => {name}.levenshtein(a, b);\n    public int timeout() => {name}.CURLOPT_TIMEOUT;\n    public Any length() => {name}.strlen;\n}}\n"
+            "namespace {namespace};\n\ninternal class Probe\n{{\n    public int distance(string a, string b) => {name}.levenshtein(a, b);\n    public int timeout() => {name}.CURLOPT_TIMEOUT;\n    public Any length() => {name}.strlen;\n}}\n"
         ))
     };
     let declared = |name: &str| -> &'static str {
@@ -4592,7 +4615,7 @@ fn a_bare_call_of_a_plain_php_function_is_the_error_a_misspelled_name_gets() {
 /// `Map`, is one error: the call is refused once, so nothing that uses its result reports again.
 #[test]
 fn a_method_only_some_kinds_of_a_collection_value_have_is_one_error() {
-    let sharp = "namespace Demo;\n\nclass Kinds\n{\n    public bool held(bool listed, List<string> names, Map<string, int> stock)\n    {\n        let held = listed ? names : stock;\n        return held.contains(\"tea\");\n    }\n\n    public int? indexed(bool listed, List<string> names, Set<string> tags)\n    {\n        let held = listed ? names : tags;\n        return held.indexOf(\"tea\");\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Kinds\n{\n    public bool held(bool listed, List<string> names, Map<string, int> stock)\n    {\n        let held = listed ? names : stock;\n        return held.contains(\"tea\".trim());\n    }\n\n    public int? indexed(bool listed, List<string> names, Set<string> tags)\n    {\n        let held = listed ? names : tags;\n        return held.indexOf(\"tea\".trim());\n    }\n}\n";
     let codes: Vec<String> = refusals(("src/Demo/Kinds.sharp", sharp), &[])
         .into_iter()
         .map(|refusal| refusal.split(' ').take(2).collect::<Vec<_>>().join(" "))
@@ -4892,7 +4915,7 @@ const CELL: &str = "<?php\n\nnamespace Lib;\n\n/** @template T */\nfinal class C
 /// written on a call or on `new` and carried to a method. One row per place, one line each.
 #[test]
 fn an_int_where_a_float_is_expected_is_refused_in_every_place_with_its_code() {
-    let sharp = "namespace Demo;\n\nimport Lib.Cell;\n\nclass Report\n{\n    public const float RATE = 10;\n    protected static float shared = 0.5;\n    protected float rate = 5;\n    private Map<string, float> rates = [:];\n    public float computed => 9;\n\n    public float local() { float total = 0; total = 3; return total; }\n    public void field() { this.rate = 2; }\n    public void sharedField() { Report.shared = 11; }\n    public float scale(float by = 2) => by;\n    public float argument() => this.scale(3);\n    public float returned() { return 0; }\n    public List<float> list() { List<float> prices = [1, 2.5]; return prices; }\n    public Map<string, float> map() { Map<string, float> prices = [\"tea\": 4]; return prices; }\n    public float? nullable() { float? discount = 1; return discount; }\n    public float|string either() { float|string label = 7; return label; }\n    public float template() { const cell = new Cell<float>(0.5); cell.put(2); return cell.get(); }\n    public List<float> added() { List<float> prices = []; prices.add(6); return prices; }\n    public Map<string, float> keyed() { Map<string, float> prices = [:]; prices[\"tea\"] = 8; return prices; }\n    public Map<string, float> keyedField() { this.rates[\"a\"] = 2; return this.rates; }\n    public static T same<T>(T value) => value;\n    public float written() => Report.same<float>(3);\n    public float boxed() { const box = new Box<float>(1); box.put(2); return box.value; }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Cell;\n\nclass Report\n{\n    public const float RATE = 10;\n    protected static float shared = 0.5;\n    protected float rate = 5;\n    private Map<string, float> rates = [:];\n    public float computed => 9;\n\n    public float local() { float total = 0; total = 3; return total; }\n    public void field() { this.rate = 2; }\n    public void sharedField() { Report.shared = 11; }\n    public float scale(float by = 2) => by;\n    public float argument() => this.scale(3);\n    public float returned() { return 0; }\n    public List<float> list() { List<float> prices = [1, 2.5]; return prices; }\n    public Map<string, float> map() { Map<string, float> prices = [\"tea\": 4]; return prices; }\n    public float? nullable() { float? discount = 1; return discount; }\n    public float|string either() { float|string label = 7; return label; }\n    public float template() { const cell = new Cell<float>(0.5); cell.put(2); return cell.get(); }\n    public List<float> added() { List<float> prices = []; prices.add(6); return prices; }\n    public Map<string, float> keyed() { Map<string, float> prices = [:]; prices[\"tea\".trim()] = 8; return prices; }\n    public Map<string, float> keyedField() { this.rates[\"a\".trim()] = 2; return this.rates; }\n    public static T same<T>(T value) => value;\n    public float written() => Report.same<float>(3);\n    public float boxed() { const box = new Box<float>(1); box.put(2); return box.value; }\n}\n";
     let boxed = (
         "src/Demo/Box.sharp",
         "namespace Demo;\n\nclass Box<TValue>\n{\n    public Box(public TValue value { get; }) { }\n    public void put(TValue value) { }\n}\n",
@@ -4919,8 +4942,8 @@ fn an_int_where_a_float_is_expected_is_refused_in_every_place_with_its_code() {
             "22:57 invalid-local-assignment-value `int` is not `float`: write 7.0 | Declared `float|string`.",
             "23:75 invalid-argument `int` is not `float`: write 2.0 | Declared `float`.",
             "24:70 invalid-argument `int` is not `float`: write 6.0 | Declared `float`.",
-            "25:90 invalid-local-assignment-value `int` is not `float`: write 8.0 | Declared `Map<string, float>`.",
-            "26:64 invalid-property-assignment-value `int` is not `float`: write 2.0 | Declared `Map<string, float>`.",
+            "25:97 invalid-local-assignment-value `int` is not `float`: write 8.0 | Declared `Map<string, float>`.",
+            "26:71 invalid-property-assignment-value `int` is not `float`: write 2.0 | Declared `Map<string, float>`.",
             "28:50 invalid-argument `int` is not `float`: write 3.0 | Declared `float`.",
             "29:55 invalid-argument `int` is not `float`: write 1.0 | Declared `float`.",
             "29:67 invalid-argument `int` is not `float`: write 2.0 | Declared `float`.",
@@ -4949,7 +4972,7 @@ fn plus_on_a_string_and_a_value_that_may_not_be_one_is_an_invalid_operand() {
 
 #[test]
 fn a_ternary_with_a_bool_condition_has_the_type_it_has_in_php() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string? host(string host, bool secure)\n    {\n        const scheme = secure ? \"https\" : \"http\";\n        return host != \"\" ? scheme + host : (secure ? 1 : null);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string? host(string host, bool secure)\n    {\n        const scheme = secure ? \"https\" : \"http\";\n        return host != \"\".trim() ? scheme + host : (secure ? 1 : null);\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function host(string $host, bool $secure): ?string\n    {\n        $scheme = $secure ? \"https\" : \"http\";\n        return $host != \"\" ? $scheme . $host : ($secure ? 1 : null);\n    }\n}\n";
 
     let sharp_issues = issues(("src/Demo/Report.sharp", sharp), &[]);
@@ -4978,7 +5001,7 @@ fn a_ternary_whose_condition_is_not_bool_is_an_invalid_operand() {
 
 #[test]
 fn every_condition_that_is_bool_has_no_issue() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int pick(int start, string name, bool on)\n    {\n        let count = start;\n        if (count > 0) {\n            count++;\n        } else if (name != \"\") {\n            count--;\n        }\n        while (count > 10 && on) {\n            count--;\n        }\n        do {\n            count++;\n        } while (count < 3 || !on);\n        for (let i = 3; i > 0; i--) {\n            count++;\n        }\n        while (true) {\n            break;\n        }\n        return on ? count : 0;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int pick(int start, string name, bool on)\n    {\n        let count = start;\n        if (count > 0) {\n            count++;\n        } else if (name != \"\".trim()) {\n            count--;\n        }\n        while (count > 10 && on) {\n            count--;\n        }\n        do {\n            count++;\n        } while (count < 3 || !on);\n        for (let i = 3; i > 0; i--) {\n            count++;\n        }\n        while (true) {\n            break;\n        }\n        return on ? count : 0;\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), Vec::<String>::new());
 }
@@ -5033,7 +5056,7 @@ fn bitwise_not_of_an_int_is_an_int_in_both_dialects() {
 /// `mixed` operand keeps its wording.
 #[test]
 fn an_operand_read_from_a_tested_property_says_properties_are_not_narrowed() {
-    let sharp = "namespace Demo;\n\npublic class Order\n{\n    public Any? total { get; set; }\n\n    public Order(Any? total)\n    {\n        this.total = total;\n    }\n\n    public static int next(Order order)\n    {\n        if (order.total is int) {\n            return order.total + 1;\n        }\n        if (order.total is int t) {\n            return t + 1;\n        }\n        return 0;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Order\n{\n    public Any? total { get; set; }\n\n    public Order(Any? total)\n    {\n        this.total = total;\n    }\n\n    public static int next(Order order)\n    {\n        if (order.total is int) {\n            return order.total + 1;\n        }\n        if (order.total is int t) {\n            return t + 1;\n        }\n        return 0;\n    }\n}\n";
 
     assert_eq!(
         refusals(("src/Demo/Order.sharp", sharp), &[]),
@@ -6058,7 +6081,7 @@ fn a_refused_comparison_in_a_condition_is_reported_once() {
 /// `null == ""` holds.
 #[test]
 fn equality_narrows_as_identity() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string a(Any? value)\n    {\n        if (value == \"a\") {\n            return value;\n        }\n        return \"\";\n    }\n\n    public static int b(Any? value)\n    {\n        if (value != 1) {\n            return 0;\n        }\n        return value;\n    }\n\n    public static string c(string? text)\n    {\n        if (text == \"\") {\n            return \"empty\";\n        }\n        return text ?? \"none\";\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static string a(Any? value)\n    {\n        if (value == \"a\") {\n            return value;\n        }\n        return \"\";\n    }\n\n    public static int b(Any? value)\n    {\n        if (value != 1) {\n            return 0;\n        }\n        return value;\n    }\n\n    public static string c(string? text)\n    {\n        if (text == \"\".trim()) {\n            return \"empty\";\n        }\n        return text ?? \"none\";\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function a(mixed $value): string\n    {\n        if ($value == \"a\") {\n            return $value;\n        }\n        return \"\";\n    }\n\n    public static function b(mixed $value): int\n    {\n        if ($value != 1) {\n            return 0;\n        }\n        return $value;\n    }\n\n    public static function c(?string $text): string\n    {\n        if ($text == \"\") {\n            return \"empty\";\n        }\n        return $text ?? \"none\";\n    }\n}\n";
 
     assert_eq!(
@@ -6390,7 +6413,7 @@ fn a_lambda_called_with_a_wrong_argument_or_returning_a_wrong_type_is_an_error_a
 #[test]
 fn a_lambda_passed_to_php_takes_its_parameter_types_from_the_php_signature_as_in_php() {
     let numbers = "<?php\n\nnamespace Lib;\n\nfinal class Numbers\n{\n    /**\n     * @param \\Closure(int): bool $keep\n     */\n    public static function count(\\Closure $keep): int\n    {\n        return $keep(1) ? 1 : 0;\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Numbers;\n\nclass Report\n{\n    public int run(int extra)\n    {\n        return Numbers.count(n => n > extra) + Numbers.count((string s) => s == \"\");\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Numbers;\n\nclass Report\n{\n    public int run(int extra)\n    {\n        return Numbers.count(n => n > extra) + Numbers.count((string s) => s == \"\".trim());\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Numbers;\n\nclass Report\n{\n    public function run(int $extra): int\n    {\n        return Numbers::count(fn ($n) => $n > $extra) + Numbers::count(fn (string $s) => $s == \"\");\n    }\n}\n";
 
     let sharp_issues = issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Numbers.php", numbers)]);
@@ -6683,8 +6706,8 @@ fn the_attributes_of_an_extern_property_are_checked_as_any_property_s_are() {
 #[test]
 fn a_property_a_plain_php_parent_stores_is_reached_through_an_extern_property() {
     let model = "<?php\n\nnamespace Lib;\n\n/** @property-read int $id */\nabstract class Model\n{\n    /** @var array<string, mixed> */\n    private array $attributes = [];\n\n    public function __get(string $key): mixed\n    {\n        return $this->attributes[$key] ?? null;\n    }\n\n    public function __set(string $key, mixed $value): void\n    {\n        $this->attributes[$key] = $value;\n    }\n}\n";
-    let order = "namespace Demo;\n\nimport Lib.Model;\n\npublic class Order : Model\n{\n    public extern string email { get; set; }\n\n    [Key(\"total_cents\")]\n    public extern int totalCents { get; private set; }\n\n    public string name { get; set; } = \"\";\n\n    private int cached = 0;\n\n    public void fill()\n    {\n        this.email = 5;\n        this.emailAddress = \"x\";\n        this.email = \"a@b.co\";\n        this.totalCents = this.id + this.cached;\n    }\n}\n";
-    let report = "namespace Demo;\n\npublic class Report\n{\n    public static string read(Order order) => order.email;\n\n    public static Any? anything(Order order) => order.anything;\n\n    public static void price(Order order) { order.totalCents = 3; }\n}\n";
+    let order = "namespace Demo;\n\nimport Lib.Model;\n\ninternal class Order : Model\n{\n    public extern string email { get; set; }\n\n    [Key(\"total_cents\")]\n    public extern int totalCents { get; private set; }\n\n    public string name { get; set; } = \"\";\n\n    private int cached = 0;\n\n    public void fill()\n    {\n        this.email = 5;\n        this.emailAddress = \"x\";\n        this.email = \"a@b.co\";\n        this.totalCents = this.id + this.cached;\n    }\n}\n";
+    let report = "namespace Demo;\n\ninternal class Report\n{\n    public static string read(Order order) => order.email;\n\n    public static Any? anything(Order order) => order.anything;\n\n    public static void price(Order order) { order.totalCents = 3; }\n}\n";
     let library = [("src/Lib/Model.php", model), KEY];
 
     assert_eq!(
@@ -6704,7 +6727,7 @@ fn a_property_a_plain_php_parent_stores_is_reached_through_an_extern_property() 
     );
 
     let catalogue = "<?php\n\nnamespace Lib;\n\nabstract class Catalogue\n{\n    public function __get(string $key): mixed\n    {\n        return null;\n    }\n}\n";
-    let auction = "namespace Demo;\n\nimport Lib.Catalogue;\n\npublic class Auction : Catalogue\n{\n    public extern string buyer { get; set; }\n}\n";
+    let auction = "namespace Demo;\n\nimport Lib.Catalogue;\n\ninternal class Auction : Catalogue\n{\n    public extern string buyer { get; set; }\n}\n";
     assert_eq!(
         refusals(("src/Demo/Auction.sharp", auction), &[("src/Lib/Catalogue.php", catalogue)]),
         [
@@ -6747,7 +6770,7 @@ fn unpacked_arguments_into_a_plain_php_function_that_takes_none_are_too_many() {
 /// A lambda passed to a collection method is checked against the element type, as any argument is.
 #[test]
 fn a_collection_method_refuses_a_lambda_of_another_element_type() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run(List<int> numbers)\n    {\n        List<int> kept = numbers.filter((string s) => s == \"\");\n        List<string> labels = numbers.map(n => n * 2);\n        return kept.count() + labels.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public int run(List<int> numbers)\n    {\n        List<int> kept = numbers.filter((string s) => s == \"\".trim());\n        List<string> labels = numbers.map(n => n * 2);\n        return kept.count() + labels.count();\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &[]),
@@ -7095,11 +7118,11 @@ fn a_class_overrides_the_field_or_the_method_a_plain_ancestor_names_alike() {
     let sharp = [
         (
             "src/Demo/C.sharp",
-            "namespace Demo;\n\nimport Lib.P;\n\npublic class C : P\n{\n    protected override Map<string, string> x() => [:];\n\n    public Map<string, string> called() => this.x();\n\n    public Any? read() => this.x;\n}\n",
+            "namespace Demo;\n\nimport Lib.P;\n\ninternal class C : P\n{\n    protected override Map<string, string> x() => [:];\n\n    public Map<string, string> called() => this.x();\n\n    public Any? read() => this.x;\n}\n",
         ),
         (
             "src/Demo/D.sharp",
-            "namespace Demo;\n\nimport Lib.P;\n\npublic class D : P\n{\n    protected override Map<string, string> x { get; set; } = [:];\n\n    public Any? called() => this.x();\n\n    public Map<string, string> read() => this.x;\n}\n",
+            "namespace Demo;\n\nimport Lib.P;\n\ninternal class D : P\n{\n    protected override Map<string, string> x { get; set; } = [:];\n\n    public Any? called() => this.x();\n\n    public Map<string, string> read() => this.x;\n}\n",
         ),
     ];
     let others = [("src/Lib/P.php", parent)];
@@ -7145,7 +7168,7 @@ const SOURCE: &str = "<?php\n\nnamespace Demo;\n\nfinal class Source\n{\n    pub
 
 #[test]
 fn a_php_mixed_or_untyped_value_arrives_as_any_and_goes_back_to_php() {
-    let sharp = "namespace Demo;\n\nclass Inbox\n{\n    public Any? read(string key)\n    {\n        const value = Source.value(key);\n        Any? raw = Source.untyped(key);\n        Source.take(value);\n        Source.takeUntyped(raw);\n        return key == \"raw\" ? raw : value;\n    }\n\n    public Any keep(Any value)\n    {\n        const kept = value;\n        Source.take(kept);\n        return kept;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Inbox\n{\n    public Any? read(string key)\n    {\n        const value = Source.value(key);\n        Any? raw = Source.untyped(key);\n        Source.take(value);\n        Source.takeUntyped(raw);\n        return key == \"raw\".trim() ? raw : value;\n    }\n\n    public Any keep(Any value)\n    {\n        const kept = value;\n        Source.take(kept);\n        return kept;\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Inbox.sharp", sharp), &[("src/Demo/Source.php", SOURCE)]), Vec::<String>::new());
 }
@@ -7529,7 +7552,7 @@ fn a_data_case_never_changes_so_readonly_changes_nothing() {
 /// number of fields than its case has, as a plain case's none, is an error.
 #[test]
 fn a_case_pattern_unpacks_the_fields_by_position() {
-    let code = "namespace App;\n\nclass Shop\n{\n    public string describe(PaymentResult result) => match (result) {\n        PaymentResult.Paid(string transactionId) => transactionId,\n        PaymentResult.Declined declined => declined.reason,\n        PaymentResult.RequiresAction { redirect: \"\" } => \"nowhere\",\n        PaymentResult.RequiresAction action => action.redirect,\n    };\n\n    public bool open(CheckoutState state) => state is CheckoutState.Open;\n\n    public int wrong(PaymentResult result) => result is PaymentResult.Paid(int id) ? id : 0;\n\n    public bool count(PaymentResult result) => result is PaymentResult.Paid(string a, string b);\n\n    public int plain(CheckoutState state) => match (state) {\n        CheckoutState.Paying(string gateway) => 1,\n        CheckoutState.Open(string open) => 2,\n        default => 0,\n    };\n}\n";
+    let code = "namespace App;\n\nclass Shop\n{\n    public string describe(PaymentResult result) => match (result) {\n        PaymentResult.Paid(string transactionId) => transactionId,\n        PaymentResult.Declined declined => declined.reason,\n        PaymentResult.RequiresAction empty when empty.redirect.isEmpty() => \"nowhere\",\n        PaymentResult.RequiresAction action => action.redirect,\n    };\n\n    public bool open(CheckoutState state) => state is CheckoutState.Open;\n\n    public int wrong(PaymentResult result) => result is PaymentResult.Paid(int id) ? id : 0;\n\n    public bool count(PaymentResult result) => result is PaymentResult.Paid(string a, string b);\n\n    public int plain(CheckoutState state) => match (state) {\n        CheckoutState.Paying(string gateway) => 1,\n        CheckoutState.Open(string open) => 2,\n        default => 0,\n    };\n}\n";
 
     assert_eq!(
         refusals(("src/App/Shop.sharp", code), &[PAYMENT_RESULT, CHECKOUT_STATE]),
@@ -7689,7 +7712,7 @@ fn list_patterns_test_the_count_and_each_element() {
     );
 
     // A value that holds no `List` never matches.
-    let other = "namespace Demo;\n\nclass Report\n{\n    public static bool mapped(Map<string, int> entries) => entries is [int one];\n\n    public static bool text(string name) => name is [] or \"\";\n}\n";
+    let other = "namespace Demo;\n\nclass Report\n{\n    public static bool mapped(Map<string, int> entries) => entries is [int one];\n\n    public static bool text(string name) => name is [];\n}\n";
     assert_eq!(
         refusals(("src/Demo/Report.sharp", other), &[]),
         [
@@ -7909,7 +7932,7 @@ fn an_override_of_a_plain_php_mixed_property_writes_any() {
 /// as `Any` takes any value but null.
 #[test]
 fn a_let_local_that_starts_as_any_keeps_whether_it_takes_null() {
-    let sharp = "namespace Demo;\n\nclass Inbox\n{\n    public Any? keep(string key, Any value)\n    {\n        let raw = Source.untyped(key);\n        raw = 1;\n        raw = null;\n        let kept = value;\n        kept = \"one\";\n        kept = null;\n        return key == \"raw\" ? raw : kept;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Inbox\n{\n    public Any? keep(string key, Any value)\n    {\n        let raw = Source.untyped(key);\n        raw = 1;\n        raw = null;\n        let kept = value;\n        kept = \"one\";\n        kept = null;\n        return key == \"raw\".trim() ? raw : kept;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Inbox.sharp", sharp), &[("src/Demo/Source.php", SOURCE)]),
@@ -9141,11 +9164,11 @@ fn a_removed_byte_member_is_refused_with_its_replacement() {
     );
 }
 
-/// Spec section 24: in an application, `==`, `!=` and a value pattern that compare a string with a string fixed at
-/// compile time, a literal, a constant or a backed case's `.value`, are each a compile error that names both sides, and
-/// one with `""` names `isEmpty()`. A string fixed at compile time as a `Map` key, read or written, by an index or a
-/// member, is a compile error that says a struct holds the field. A backed case, two strings from data, a text member
-/// and a key from data compile, and a library is exempt.
+/// Spec section 24: `==`, `!=` and a value pattern that compare a string with a string fixed at compile time, a
+/// literal, a constant or a backed case's `.value`, are each a compile error that names both sides, and one with `""`
+/// names `isEmpty()`. A string fixed at compile time as a `Map` key, read or written, by an index or a member, is a
+/// compile error that says a struct holds the field. A backed case, two strings from data, a text member and a key
+/// from data compile, in a library as in an application, and the standard library is exempt.
 #[test]
 fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_time() {
     let status = "namespace Shop;\n\npublic enum OrderStatus : string\n{\n    case Paid = \"paid\";\n    case Open = \"open\";\n}\n";
@@ -9180,6 +9203,12 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
             "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
             "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
             "`Checks.PAID` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
+            "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
+            "`==` compares `status` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
+            "`!=` compares `status` with `Checks.PAID`, a string fixed at compile time, so it selects one of a closed set of values.",
+            "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
+            "`==` compares `(row[\"plan\"] ?? \"\")` with `\"\"`, a string fixed at compile time.",
+            "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
         ]
     );
 }
@@ -9699,7 +9728,7 @@ fn an_extension_block_infers_its_type_parameters_from_the_receiver() {
     let rush = "namespace App;\n\npublic class RushOrder : Order\n{\n}\n";
     let pair = "namespace App;\n\npublic class Pair<TLeft, TRight>\n{\n}\n";
     let lists = "namespace App.Lists;\n\nimport App.Order;\nimport App.Pair;\n\npublic static class ListExtensions\n{\n    extension<T>(List<T> items)\n    {\n        public List<T> twice() => items;\n        public List<TOut> converted<TOut>(Function<TOut(T)> convert) => [];\n        public List<TOut> blank<TOut>() => [];\n        public bool isBlank => items.count() == 0;\n    }\n\n    extension<TValue>(Map<string, List<TValue>> groups)\n    {\n        public TValue? firstOf(string key) => null;\n    }\n\n    extension<TLeft, TRight>(Pair<TLeft, TRight> pair)\n    {\n        public Pair<TRight, TLeft> swapped() => new Pair<TRight, TLeft>();\n    }\n\n    extension<T : Order>(List<T> orders)\n    {\n        public T? newest() => null;\n        public int saved => orders.count();\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport App.Lists.ListExtensions;\nimport App.Order;\nimport App.Pair;\nimport App.RushOrder;\n\npublic class Report\n{\n    public List<int> twice(List<string> names) => names.twice();\n    public List<int> converted(List<Order> orders) => orders.converted<string>(order => \"order\");\n    public bool empty(List<Order> orders) => orders.isBlank;\n    public int firstOf(Map<string, List<Order>> groups) => groups.firstOf(\"a\");\n    public int swapped(Pair<int, Order> pair) => pair.swapped();\n    public int newest(List<RushOrder> orders) => orders.newest();\n    public Any? numbers(List<int> numbers) => numbers.newest();\n    public List<int> blank(List<Order> orders) => orders.blank<string>();\n    public Any? many(List<Order> orders) => orders.blank<string, int>();\n    public Any? saved(List<string> names) => names.saved;\n    public Any? either(Pair<int, Order>|Pair<string, Order> pair) => pair.swapped();\n}\n";
+    let sharp = "namespace Demo;\n\nimport App.Lists.ListExtensions;\nimport App.Order;\nimport App.Pair;\nimport App.RushOrder;\n\ninternal class Report\n{\n    public List<int> twice(List<string> names) => names.twice();\n    public List<int> converted(List<Order> orders) => orders.converted<string>(order => \"order\");\n    public bool empty(List<Order> orders) => orders.isBlank;\n    public int firstOf(Map<string, List<Order>> groups) => groups.firstOf(\"a\");\n    public int swapped(Pair<int, Order> pair) => pair.swapped();\n    public int newest(List<RushOrder> orders) => orders.newest();\n    public Any? numbers(List<int> numbers) => numbers.newest();\n    public List<int> blank(List<Order> orders) => orders.blank<string>();\n    public Any? many(List<Order> orders) => orders.blank<string, int>();\n    public Any? saved(List<string> names) => names.saved;\n    public Any? either(Pair<int, Order>|Pair<string, Order> pair) => pair.swapped();\n}\n";
     let others = [
         ("src/App/Order.sharp", orders),
         ("src/App/RushOrder.sharp", rush),
@@ -10125,7 +10154,7 @@ fn a_named_constructor_body_runs_on_this() {
         "src/Demo/Entity.sharp",
         "namespace Demo;\n\nclass Entity\n{\n    public Entity() { }\n\n    public string describe() => \"entity\";\n}\n",
     );
-    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Artifact : Entity\n{\n    public string label { get; set; } = \"\";\n\n    public Artifact(public int size { get; }) : super() { }\n\n    public Artifact.labeled(string label) : this(Words.length(label))\n    {\n        if (label == \"\") {\n            return;\n        }\n        this.label = label;\n        this.label = this.size;\n        this.label = super.describe();\n        const read = () => this.label;\n        if (label == \"x\") {\n            return 5;\n        }\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Artifact : Entity\n{\n    public string label { get; set; } = \"\";\n\n    public Artifact(public int size { get; }) : super() { }\n\n    public Artifact.labeled(string label) : this(Words.length(label))\n    {\n        if (label == \"\".trim()) {\n            return;\n        }\n        this.label = label;\n        this.label = this.size;\n        this.label = super.describe();\n        const read = () => this.label;\n        if (label == \"x\".trim()) {\n            return 5;\n        }\n    }\n}\n";
 
     assert_messages(entity, &[], &[]);
     assert_messages(
@@ -10586,7 +10615,7 @@ fn worded_with(
 fn the_php_sharp_form_of_each_php_form_compiles() {
     const BASE: &str = "namespace Demo;\n\npublic class Base\n{\n}\n";
     const FIELD: &str = "namespace Demo;\n\nimport Attribute;\n\n[Attribute]\npublic class Field\n{\n}\n";
-    let named = "namespace Demo;\n\n[Field]\npublic class Named\n{\n    public int run(string name)\n    {\n        Function<int(int)> twice = (x) => x * 2;\n        Map<string, string> values = [\"name\": name];\n        return twice(values.get(\"name\") == name ? 1 : 0);\n    }\n}\n";
+    let named = "namespace Demo;\n\n[Field]\npublic class Named\n{\n    public int run(string name)\n    {\n        Function<int(int)> twice = (x) => x * 2;\n        Map<string, string> values = [\"name\": name];\n        return twice(values.get(\"name\".trim()) == name ? 1 : 0);\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Named.sharp", named), &[("src/Demo/Field.sharp", FIELD)]), Vec::<String>::new());
     let written = "namespace Demo;\n\npublic class Written : Base\n{\n    private static int calls = 0;\n\n    public int views { get; set; } = 0;\n\n    public Written()\n    {\n    }\n\n    public int run(int extra)\n    {\n        Written.calls++;\n        const [a, b] = this.pair();\n        return extra + a + b;\n    }\n\n    public string toString() => \"written\";\n\n    public Base base() => this;\n\n    public Written copy() => this with { views: 1 };\n\n    private [int, int] pair() => [1, 2];\n}\n";
@@ -10729,7 +10758,7 @@ fn compile_errors(analyzed: (&'static str, &'static str), others: &[(&'static st
 fn a_match_statement_takes_expression_arms_and_not_reads_beside_or_and_a_nullable_type_test_matches_null() {
     let sharp = (
         "src/Demo/Patterns.sharp",
-        "namespace Demo;\n\npublic class Patterns\n{\n    private int seen = 0;\n\n    public void note(int value)\n    {\n        match (value) {\n            0 => this.mark(),\n            default => { this.mark(); },\n        }\n    }\n\n    public void mark()\n    {\n        this.seen += 1;\n    }\n\n    public bool other(Any? value) => value is not int or 5;\n\n    public bool maybe(Any? value) => value is int?;\n}\n",
+        "namespace Demo;\n\ninternal class Patterns\n{\n    private int seen = 0;\n\n    public void note(int value)\n    {\n        match (value) {\n            0 => this.mark(),\n            default => { this.mark(); },\n        }\n    }\n\n    public void mark()\n    {\n        this.seen += 1;\n    }\n\n    public bool other(Any? value) => value is not int or 5;\n\n    public bool maybe(Any? value) => value is int?;\n}\n",
     );
 
     assert_eq!(worded(sharp, &[]), Vec::<String>::new());
@@ -10927,7 +10956,7 @@ fn a_ref_extension_receiver_changes_its_callers_collection() {
 fn changing_a_const_local_collection_is_an_error() {
     let seen = (
         "src/Demo/Seen.sharp",
-        "namespace Demo;\n\npublic class Seen\n{\n    public int count()\n    {\n        const seen = [1];\n        seen.add(2);\n        const index = [\"a\": 1];\n        index[\"b\"] = 2;\n        return seen.count() + index.count();\n    }\n}\n",
+        "namespace Demo;\n\npublic class Seen\n{\n    public int count()\n    {\n        const seen = [1];\n        seen.add(2);\n        const index = [\"a\": 1];\n        index[\"b\".trim()] = 2;\n        return seen.count() + index.count();\n    }\n}\n",
     );
 
     assert_eq!(
@@ -11119,9 +11148,9 @@ fn a_missing_class_is_one_error_that_names_it_as_php_sharp_does() {
 /// resolved, so there each one is the error a member the class lacks is.
 #[test]
 fn a_member_of_a_class_whose_base_class_is_missing_is_an_error_in_php_sharp() {
-    let sharp = "namespace Demo;\n\npublic final class Reader\n{\n    public Any? called(Lost lost) => lost.key();\n\n    public Any? safe(Lost? lost) => lost?.key();\n\n    public Any? made() => Lost.make();\n\n    public Any? read(Lost lost) => lost.key;\n\n    public void written(Lost lost)\n    {\n        lost.key = 1;\n    }\n\n    public Any? shared() => Lost.count;\n\n    public Any? limit() => Lost.LIMIT;\n\n    public const int SIZE = Lost.LIMIT;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal final class Reader\n{\n    public Any? called(Lost lost) => lost.key();\n\n    public Any? safe(Lost? lost) => lost?.key();\n\n    public Any? made() => Lost.make();\n\n    public Any? read(Lost lost) => lost.key;\n\n    public void written(Lost lost)\n    {\n        lost.key = 1;\n    }\n\n    public Any? shared() => Lost.count;\n\n    public Any? limit() => Lost.LIMIT;\n\n    public const int SIZE = Lost.LIMIT;\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nfinal class Reader\n{\n    const SIZE = Lost::LIMIT;\n\n    public function called(Lost $lost): void\n    {\n        $lost->key();\n        $lost?->key();\n        Lost::make();\n        echo $lost->key;\n        $lost->key = 1;\n        echo Lost::$count;\n        echo Lost::LIMIT;\n    }\n}\n";
-    let lost = |name| [(name, "namespace Demo;\n\npublic class Lost : Missing\n{\n}\n")];
+    let lost = |name| [(name, "namespace Demo;\n\ninternal class Lost : Missing\n{\n}\n")];
 
     assert_eq!(
         issues(("src/Demo/Reader.sharp", sharp), &lost("src/Demo/Lost.sharp")),
@@ -11360,7 +11389,7 @@ const TOTALS: &str = "<?php\n\nnamespace Lib;\n\nfinal class Totals\n{\n    /** 
 
 #[test]
 fn lists_and_maps_type_their_literals_indexes_and_loops_as_php_arrays() {
-    let sharp = "namespace Demo;\n\nimport Lib.Totals;\n\nclass Order\n{\n    public List<Line> lines { get; private set; } = [];\n    private Map<string, int> counts = [:];\n\n    public int total(List<Line> extra)\n    {\n        List<Line> all = [new Line(1), extra[0]];\n        this.lines = all;\n        this.counts[\"lines\"] = this.lines.count();\n        const named = [\"a\": 1, \"b\": 2];\n        let sum = (named[\"a\"] ?? 0) + Totals.sum(Totals.sizes()) + all[1].cents;\n        for (const line of all) {\n            sum += line.cents;\n        }\n        for (const [name, size] of this.counts) {\n            if (name == \"lines\") {\n                sum += size;\n            }\n        }\n        for (const line of this.lines) {\n            sum += line.cents;\n        }\n        if (Totals.sizes().contains(2)) {\n            sum += 1;\n        }\n        return sum + (this.counts[\"lines\"] ?? 0);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Totals;\n\nclass Order\n{\n    public List<Line> lines { get; private set; } = [];\n    private Map<string, int> counts = [:];\n\n    public int total(List<Line> extra)\n    {\n        List<Line> all = [new Line(1), extra[0]];\n        this.lines = all;\n        this.counts[\"lines\".trim()] = this.lines.count();\n        const named = [\"a\": 1, \"b\": 2];\n        let sum = (named[\"a\".trim()] ?? 0) + Totals.sum(Totals.sizes()) + all[1].cents;\n        for (const line of all) {\n            sum += line.cents;\n        }\n        for (const [name, size] of this.counts) {\n            if (name == \"lines\".trim()) {\n                sum += size;\n            }\n        }\n        for (const line of this.lines) {\n            sum += line.cents;\n        }\n        if (Totals.sizes().contains(2)) {\n            sum += 1;\n        }\n        return sum + (this.counts[\"lines\".trim()] ?? 0);\n    }\n}\n";
     let line = (
         "src/Demo/Line.sharp",
         "namespace Demo;\n\nclass Line\n{\n    public Line(public int cents { get; })\n    {\n    }\n}\n",
@@ -11389,7 +11418,7 @@ fn any_never_holds_null_and_any_question_mark_may() {
 /// cannot reach the `set` cannot change the collection, as PHP refuses the same write when it runs.
 #[test]
 fn an_index_write_to_a_property_needs_its_set() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public Map<int, int> lines { get; private set; } = [:];\n    public Map<string, int> codes { get; }\n\n    public Order()\n    {\n        this.codes = [:];\n    }\n\n    public void change(Order other)\n    {\n        this.lines[0] = 1;\n        other.lines[0] = 1;\n        this.codes[\"a\"] = 1;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Order\n{\n    public Map<int, int> lines { get; private set; } = [:];\n    public Map<string, int> codes { get; }\n\n    public Order()\n    {\n        this.codes = [:];\n    }\n\n    public void change(Order other)\n    {\n        this.lines[0] = 1;\n        other.lines[0] = 1;\n        this.codes[\"a\".trim()] = 1;\n    }\n}\n";
     let shop = "namespace Demo;\n\nclass Shop\n{\n    public void change(Order order)\n    {\n        order.lines[0] = 1;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Order\n{\n    public private(set) array $lines = [];\n    public readonly array $codes;\n\n    public function __construct()\n    {\n        $this->codes = [];\n    }\n\n    public function change(Order $other): void\n    {\n        $this->lines[0] = 1;\n        $other->lines[0] = 1;\n        $this->codes['a'] = 1;\n    }\n}\n\nclass Shop\n{\n    public function change(Order $order): void\n    {\n        $order->lines[0] = 1;\n    }\n}\n";
 
@@ -11405,7 +11434,7 @@ fn an_index_write_to_a_property_needs_its_set() {
 /// often missing, so a `Map` is read with `??`, as spec section 12 decides. A compound assignment reads first.
 #[test]
 fn a_bare_index_read_on_a_map_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Prices\n{\n    private Map<string, int> prices = [\"pro\": 5];\n\n    public int read(Map<string, int> plans, List<int> sizes, string plan)\n    {\n        let total = sizes[0] + (plans[plan] ?? 0) + (this.prices[plan] ?? 0);\n        total += plans[plan];\n        this.prices[plan] += 1;\n        const named = [\"a\": 1];\n        return total + named[\"a\"];\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Prices\n{\n    private Map<string, int> prices = [\"pro\": 5];\n\n    public int read(Map<string, int> plans, List<int> sizes, string plan)\n    {\n        let total = sizes[0] + (plans[plan] ?? 0) + (this.prices[plan] ?? 0);\n        total += plans[plan];\n        this.prices[plan] += 1;\n        const named = [\"a\": 1];\n        return total + named[plan];\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Prices.sharp", sharp), &[]),
@@ -11472,7 +11501,7 @@ fn a_null_safe_read_through_a_list_index_reads_the_index_bare() {
 /// is refused too. A `Map` read and `getOrNull` take `??`.
 #[test]
 fn a_list_index_before_coalesce_is_an_error_that_names_get_or_null() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    public int run(List<int> given, List<int?> maybe, Map<string, int> tallies, int i)\n    {\n        let sizes = given;\n        let counts = tallies;\n        let a = sizes[i] ?? 0;\n        let b = maybe[i] ?? 0;\n        sizes[i] ??= 1;\n        let c = sizes.getOrNull(i) ?? 0;\n        let d = counts[\"a\"] ?? 0;\n        counts[\"b\"] ??= 2;\n        return a + b + c + d;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tally\n{\n    public int run(List<int> given, List<int?> maybe, Map<string, int> tallies, int i)\n    {\n        let sizes = given;\n        let counts = tallies;\n        let a = sizes[i] ?? 0;\n        let b = maybe[i] ?? 0;\n        sizes[i] ??= 1;\n        let c = sizes.getOrNull(i) ?? 0;\n        let d = counts[\"a\".trim()] ?? 0;\n        counts[\"b\".trim()] ??= 2;\n        return a + b + c + d;\n    }\n}\n";
 
     assert_eq!(
         worded(("src/Demo/Tally.sharp", sharp), &[]),
@@ -11507,7 +11536,7 @@ fn a_map_read_handled_by_as_reports_nothing() {
 
 #[test]
 fn a_map_read_handled_by_match_reports_nothing() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    private Map<string, int> stock = [\"a\": 1];\n\n    public int count(Map<string, int> counts, string k)\n    {\n        Map<string, int> local = [\"a\": 1];\n        let total = match (counts[k]) {\n            int n => n,\n            default => 0,\n        };\n        total += match (local[k]) {\n            int m => m,\n            default => 0,\n        };\n        match (this.stock[k]) {\n            int s => {\n                total += s;\n            },\n            default => {},\n        }\n        total += match (k) {\n            \"a\" when counts[k] is int => 1,\n            default => 0,\n        };\n        return total;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tally\n{\n    private Map<string, int> stock = [\"a\": 1];\n\n    public int count(Map<string, int> counts, string k)\n    {\n        Map<string, int> local = [\"a\": 1];\n        let total = match (counts[k]) {\n            int n => n,\n            default => 0,\n        };\n        total += match (local[k]) {\n            int m => m,\n            default => 0,\n        };\n        match (this.stock[k]) {\n            int s => {\n                total += s;\n            },\n            default => {},\n        }\n        total += match (k) {\n            string s when counts[s] is int => 1,\n            default => 0,\n        };\n        return total;\n    }\n}\n";
 
     assert_eq!(worded(("src/Demo/Tally.sharp", sharp), &[]), Vec::<String>::new());
 }
@@ -11607,7 +11636,7 @@ fn a_template_refuses_every_type_but_int_float_string_and_bool() {
 fn a_plain_php_int_keyed_array_arrives_as_a_list() {
     let users = "<?php\n\nnamespace App;\n\nfinal class Users\n{\n    /** @var array<int, Person> */\n    public array $cached = [];\n\n    /** @return array<int, Person> */\n    public function all(): array { return []; }\n\n    /** @return non-empty-array<int, Person> */\n    public function some(): array { return [new Person()]; }\n\n    /** @return array<string, Person> */\n    public function byName(): array { return []; }\n\n    /** @return array<int|string, Person> */\n    public function mixed(): array { return []; }\n}\n";
     let person = "<?php\n\nnamespace App;\n\nfinal class Person\n{\n    public string $name = '';\n}\n";
-    let sharp = "namespace App;\n\nclass Roster\n{\n    public string run(Users users)\n    {\n        for (const person of users.all()) {\n            if (person.name == \"\") {\n                return \"\";\n            }\n        }\n        List<Person> people = users.all();\n        List<Person> cached = users.cached;\n        List<Person> some = users.some();\n        Map<int, Person> byId = users.all();\n        List<Person> named = users.byName();\n        List<Person> either = users.mixed();\n        return people[0].name;\n    }\n}\n";
+    let sharp = "namespace App;\n\nclass Roster\n{\n    public string run(Users users)\n    {\n        for (const person of users.all()) {\n            if (person.name == \"\".trim()) {\n                return \"\";\n            }\n        }\n        List<Person> people = users.all();\n        List<Person> cached = users.cached;\n        List<Person> some = users.some();\n        Map<int, Person> byId = users.all();\n        List<Person> named = users.byName();\n        List<Person> either = users.mixed();\n        return people[0].name;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/App/Roster.sharp", sharp), &[("src/App/Users.php", users), ("src/App/Person.php", person)]),
@@ -11621,7 +11650,7 @@ fn a_plain_php_int_keyed_array_arrives_as_a_list() {
 #[test]
 fn a_plain_php_int_keyed_shape_or_field_arrives_as_a_list() {
     let pivot = "<?php\n\nnamespace App;\n\nfinal class Pivot\n{\n    /** @return array{0: int, 1: int} */\n    public function pair(): array { return [5, 6]; }\n\n    /** @return array{attached: array<int, int>} */\n    public function changes(): array { return ['attached' => [5]]; }\n\n    /** @return array<string, array<int, int>> */\n    public function grouped(): array { return []; }\n\n    /** @return list{int, int} */\n    public function listed(): array { return [5, 6]; }\n}\n";
-    let sharp = "namespace App;\n\nclass Reader\n{\n    public int read(Pivot pivot, Any? changed)\n    {\n        List<int> pair = pivot.pair();\n        List<int> attached = pivot.changes().get(\"attached\") ?? [];\n        List<int> grouped = pivot.grouped()[\"a\"] ?? [];\n        const sum = match (pivot.pair()) { [int a, int b] => a + b, default => 0 };\n        const listed = match (pivot.listed()) { [int a, int b] => a + b, default => 0 };\n        return changed is List<int> ? sum + listed + pair[0] + attached.count() + grouped.count() : sum;\n    }\n}\n";
+    let sharp = "namespace App;\n\nclass Reader\n{\n    public int read(Pivot pivot, Any? changed)\n    {\n        List<int> pair = pivot.pair();\n        List<int> attached = pivot.changes().get(\"attached\".trim()) ?? [];\n        List<int> grouped = pivot.grouped()[\"a\".trim()] ?? [];\n        const sum = match (pivot.pair()) { [int a, int b] => a + b, default => 0 };\n        const listed = match (pivot.listed()) { [int a, int b] => a + b, default => 0 };\n        return changed is List<int> ? sum + listed + pair[0] + attached.count() + grouped.count() : sum;\n    }\n}\n";
 
     assert_eq!(issues(("src/App/Reader.sharp", sharp), &[("src/App/Pivot.php", pivot)]), [] as [&str; 0]);
 }
@@ -11662,7 +11691,7 @@ fn a_key_read_loop_over_a_list_or_map_from_plain_php_compiles() {
 fn an_int_keyed_plain_php_array_still_arrives_as_a_list() {
     let users = "<?php\n\nnamespace App;\n\nfinal class Users\n{\n    /** @var array<int, Person> */\n    public array $cached = [];\n\n    /** @return array<int, Person> */\n    public function all(): array { return []; }\n\n    /** @return array<string, array<int, string>> */\n    public function grouped(): array { return []; }\n}\n";
     let person = "<?php\n\nnamespace App;\n\nfinal class Person\n{\n}\n";
-    let sharp = "namespace App;\n\nclass Roster\n{\n    public List<Person> all(Users users) => users.all();\n\n    public List<Person> cached(Users users) => users.cached;\n\n    public List<string> grouped(Users users) => users.grouped()[\"a\"] ?? [];\n}\n";
+    let sharp = "namespace App;\n\nclass Roster\n{\n    public List<Person> all(Users users) => users.all();\n\n    public List<Person> cached(Users users) => users.cached;\n\n    public List<string> grouped(Users users) => users.grouped()[\"a\".trim()] ?? [];\n}\n";
 
     assert_eq!(
         issues(("src/App/Roster.sharp", sharp), &[("src/App/Users.php", users), ("src/App/Person.php", person)]),
@@ -11676,7 +11705,7 @@ fn an_int_keyed_plain_php_array_still_arrives_as_a_list() {
 fn a_string_keyed_plain_php_array_still_arrives_as_a_map() {
     let users = "<?php\n\nnamespace App;\n\nfinal class Users\n{\n    /** @return array<string, Person> */\n    public function byName(): array { return []; }\n}\n";
     let person = "<?php\n\nnamespace App;\n\nfinal class Person\n{\n}\n";
-    let sharp = "namespace App;\n\nclass Roster\n{\n    public Map<string, Person> all(Users users) => users.byName();\n\n    public Person? named(Users users) => users.byName().get(\"a\");\n}\n";
+    let sharp = "namespace App;\n\nclass Roster\n{\n    public Map<string, Person> all(Users users) => users.byName();\n\n    public Person? named(Users users) => users.byName().get(\"a\".trim());\n}\n";
 
     assert_eq!(
         issues(("src/App/Roster.sharp", sharp), &[("src/App/Users.php", users), ("src/App/Person.php", person)]),
@@ -11832,7 +11861,7 @@ fn to_string_is_an_instance_method_with_no_required_parameter_that_returns_strin
 /// shows a `bool` as `true` or `false`, which the checker reads as the template's text.
 #[test]
 fn a_template_shows_an_int_a_float_a_string_and_a_bool_and_what_narrows_to_one() {
-    let sharp = "namespace Demo;\n\nclass Receipt\n{\n    public string show(int count, float ratio, string name, bool paid, int? maybe, Any value)\n    {\n        const level = paid ? 1 : 2;\n        const shown = `${count} ${ratio} ${name} ${paid} ${level} ${1} ${2.5} ${\"x\"} ${true}`;\n        if (maybe == null) {\n            return shown;\n        }\n        if (value is string) {\n            return `${shown} ${maybe} ${value}`;\n        }\n\n        return `${shown} ${maybe}`;\n    }\n\n    public int code(bool paid) => match (`${paid}`) {\n        \"true\" => 1,\n        default => 0,\n    };\n}\n";
+    let sharp = "namespace Demo;\n\nclass Receipt\n{\n    public string show(int count, float ratio, string name, bool paid, int? maybe, Any value)\n    {\n        const level = paid ? 1 : 2;\n        const shown = `${count} ${ratio} ${name} ${paid} ${level} ${1} ${2.5} ${\"x\"} ${true}`;\n        if (maybe == null) {\n            return shown;\n        }\n        if (value is string) {\n            return `${shown} ${maybe} ${value}`;\n        }\n\n        return `${shown} ${maybe}`;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Receipt\n{\n    public function show(int $count, float $ratio, string $name, bool $paid, ?int $maybe, mixed $value): string\n    {\n        $level = $paid ? 1 : 2;\n        $shown = \"{$count} {$ratio} {$name} {$paid} {$level}\";\n        if ($maybe === null) {\n            return $shown;\n        }\n        if (is_string($value)) {\n            return \"{$shown} {$maybe} {$value}\";\n        }\n\n        return \"{$shown} {$maybe}\";\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Receipt.sharp", sharp), &[]), Vec::<String>::new());
@@ -11907,7 +11936,7 @@ fn a_null_safe_access_on_an_index_reads_a_missing_key_as_null() {
 /// so on a `Map`, a nullable `Map` and a `Set` it fails as a typo does too, once.
 #[test]
 fn an_index_write_replaces_a_list_element_and_an_append_fails_as_a_typo_does() {
-    let sharp = "namespace Demo;\n\nclass Sizes\n{\n    public List<int> held { get; private set; } = [];\n\n    public int change(List<int> sized, List<List<int>> rows, Map<string, List<int>> grouped, Set<int> tags, Map<int, string> named, Map<string, string>? given)\n    {\n        let sizes = sized;\n        let grid = rows;\n        let groups = grouped;\n        let names = named;\n        let maybe = given;\n        sizes[0] = 1;\n        sizes[0] += 1;\n        sizes[1]++;\n        --sizes[1];\n        grid[0][1] = 1;\n        this.held[0] = 2;\n        groups[\"b\"] = [1];\n        sizes[] = 3;\n        this.held[] = 4;\n        grid[0][] = 5;\n        groups[] = [1];\n        tags[] = 1;\n        names[] = \"a\";\n        maybe[] = \"b\";\n        return grid.count() + groups.count() + names.count() + maybe.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Sizes\n{\n    public List<int> held { get; private set; } = [];\n\n    public int change(List<int> sized, List<List<int>> rows, Map<string, List<int>> grouped, Set<int> tags, Map<int, string> named, Map<string, string>? given)\n    {\n        let sizes = sized;\n        let grid = rows;\n        let groups = grouped;\n        let names = named;\n        let maybe = given;\n        sizes[0] = 1;\n        sizes[0] += 1;\n        sizes[1]++;\n        --sizes[1];\n        grid[0][1] = 1;\n        this.held[0] = 2;\n        groups[\"b\".trim()] = [1];\n        sizes[] = 3;\n        this.held[] = 4;\n        grid[0][] = 5;\n        groups[] = [1];\n        tags[] = 1;\n        names[] = \"a\";\n        maybe[] = \"b\";\n        return grid.count() + groups.count() + names.count() + maybe.count();\n    }\n}\n";
     assert_eq!(
         reported(("src/Demo/Sizes.sharp", sharp), &[]),
         [
@@ -12049,12 +12078,12 @@ fn a_map_read_with_a_key_outside_its_key_type_is_an_error() {
         Some("This key may not be of type `string`.")
     );
 
-    let writes = "namespace Demo;\n\nclass Writes\n{\n    private Map<int, int> ids = [:];\n\n    public List<int> write()\n    {\n        Map<int, int> local = [:];\n        local[\"x\"] = 1;\n        this.ids[\"y\"] = 2;\n        Map<string, int> stock = [:];\n        stock[\"5\"] = 1;\n        for (const [string sku, int n] of stock) {\n        }\n        return local.keys();\n    }\n}\n";
+    let writes = "namespace Demo;\n\nclass Writes\n{\n    private Map<int, int> ids = [:];\n\n    public List<int> write(string x, string y, string five)\n    {\n        Map<int, int> local = [:];\n        local[x] = 1;\n        this.ids[y] = 2;\n        Map<string, int> stock = [:];\n        stock[five] = 1;\n        for (const [string sku, int n] of stock) {\n        }\n        return local.keys();\n    }\n}\n";
     assert_eq!(
         refusals(("src/Demo/Writes.sharp", writes), &[]),
         [
-            "10:15 mismatched-array-index `Map<int, int>` is keyed by `int`, but this key is `\"x\"`. | Check the key with `is int` first, as in `if (name is int) { … }`.",
-            "11:18 mismatched-array-index `Map<int, int>` is keyed by `int`, but this key is `\"y\"`. | Check the key with `is int` first, as in `if (name is int) { … }`.",
+            "10:15 mismatched-array-index `Map<int, int>` is keyed by `int`, but this key is `string`. | Check the key with `is int` first, as in `if (name is int) { … }`.",
+            "11:18 mismatched-array-index `Map<int, int>` is keyed by `int`, but this key is `string`. | Check the key with `is int` first, as in `if (name is int) { … }`.",
         ]
     );
 
@@ -12233,7 +12262,7 @@ fn an_emptied_static_list_property_stays_a_list() {
 /// type is refused for both.
 #[test]
 fn an_index_write_to_a_static_collection_is_typed_by_its_property() {
-    let sharp = "namespace Demo;\n\nclass Statics\n{\n    private static Map<string, int> shared = [:];\n    public static Map<string, int> open { get; set; } = [:];\n    private static List<int> sizes = [0];\n    private static Set<string> seen = [];\n    private Map<string, int> own = [:];\n\n    public static int write()\n    {\n        Statics.shared[\"a\"] = 1;\n        Statics.open[\"b\"] = 2;\n        Statics.sizes[0] = 3;\n        Statics.seen.add(\"c\");\n        Statics.shared[\"d\"] = \"wrong\";\n        return Statics.shared.count() + Statics.open.count() + Statics.sizes.count() + Statics.seen.count();\n    }\n\n    public int writeOwn()\n    {\n        this.own[\"d\"] = \"wrong\";\n        return this.own.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Statics\n{\n    private static Map<string, int> shared = [:];\n    public static Map<string, int> open { get; set; } = [:];\n    private static List<int> sizes = [0];\n    private static Set<string> seen = [];\n    private Map<string, int> own = [:];\n\n    public static int write()\n    {\n        Statics.shared[\"a\".trim()] = 1;\n        Statics.open[\"b\".trim()] = 2;\n        Statics.sizes[0] = 3;\n        Statics.seen.add(\"c\");\n        Statics.shared[\"d\".trim()] = \"wrong\";\n        return Statics.shared.count() + Statics.open.count() + Statics.sizes.count() + Statics.seen.count();\n    }\n\n    public int writeOwn()\n    {\n        this.own[\"d\".trim()] = \"wrong\";\n        return this.own.count();\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Statics.sharp", sharp), &[]),
@@ -12262,7 +12291,7 @@ fn an_emptied_list_field_stays_a_list() {
 /// reads its keys and values, and a bare `counts[k]` read is refused, as on any `Map`.
 #[test]
 fn an_emptied_map_keeps_the_map_rules() {
-    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Counts\n{\n    public int total()\n    {\n        Map<string, int> counts = [\"a\": 1];\n        counts = [:];\n        let total = 0;\n        for (const [name, count] of counts) {\n            total += Words.length(name) + count;\n        }\n        counts.remove(\"a\");\n        return total + counts[\"b\"];\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Counts\n{\n    public int total()\n    {\n        Map<string, int> counts = [\"a\": 1];\n        counts = [:];\n        let total = 0;\n        for (const [name, count] of counts) {\n            total += Words.length(name) + count;\n        }\n        counts.remove(\"a\".trim());\n        return total + counts[\"b\".trim()];\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Counts.sharp", sharp), &[WORDS]), ["16:24 possibly-undefined-array-index"]);
 }
@@ -12282,7 +12311,7 @@ fn a_list_literal_assigned_to_a_map_is_an_error_and_the_map_rules_stay() {
 /// A method that changes a `List` leaves it the `List` it is declared, so an index past the literal it held reads it.
 #[test]
 fn a_changed_list_reads_past_the_literal_it_held() {
-    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Tags\n{\n    public int count(List<string> given, Map<string, int> tallies)\n    {\n        List<string> tags = given;\n        Map<string, int> counts = tallies;\n        tags = [\"a\"];\n        tags.add(\"b\");\n        counts = [\"a\": 1];\n        counts.remove(\"a\");\n        return Words.length(tags[1]) + (counts[\"a\"] ?? 0);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\nclass Tags\n{\n    public int count(List<string> given, Map<string, int> tallies)\n    {\n        List<string> tags = given;\n        Map<string, int> counts = tallies;\n        tags = [\"a\"];\n        tags.add(\"b\");\n        counts = [\"a\": 1];\n        counts.remove(\"a\".trim());\n        return Words.length(tags[1]) + (counts[\"a\".trim()] ?? 0);\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Tags.sharp", sharp), &[WORDS]), Vec::<String>::new());
 }
@@ -12424,7 +12453,7 @@ fn a_changed_local_that_may_be_a_set_or_a_map_stays_either() {
 /// `??` is not redundant. The local stays either after it is given the `Map`.
 #[test]
 fn an_index_of_a_local_that_may_be_a_set_or_a_map_is_refused_once_by_the_set() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public int byName(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        tags[\"a\"] = 1;\n        int handled = tags[\"a\"] ?? 0;\n        return tags[\"a\"] + handled;\n    }\n\n    public int byInt(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        int handled = tags[0] ?? 0;\n        return tags[0] + handled;\n    }\n\n    public int afterTheMap(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        tags = counts;\n        tags[\"a\"] = 1;\n        int handled = tags[\"a\"] ?? 0;\n        return tags[\"a\"] + handled;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tags\n{\n    public int byName(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        tags[\"a\"] = 1;\n        int handled = tags[\"a\".trim()] ?? 0;\n        return tags[\"a\".trim()] + handled;\n    }\n\n    public int byInt(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        int handled = tags[0] ?? 0;\n        return tags[0] + handled;\n    }\n\n    public int afterTheMap(bool ready, Set<int> ids, Map<string, int> counts)\n    {\n        let tags = ready ? ids : counts;\n        tags = counts;\n        tags[\"a\".trim()] = 1;\n        int handled = tags[\"a\".trim()] ?? 0;\n        return tags[\"a\".trim()] + handled;\n    }\n}\n";
 
     let no_index = "invalid-array-access A `Set<int>` has no index. | Test an element with `set.contains(x)`, add one with `set.add(x)`, or read each one with `for (const x of set)`.";
     assert_eq!(
@@ -12891,7 +12920,7 @@ fn a_local_copied_from_a_php_array_property_takes_a_list_literal() {
 /// method on it is tested with `is` first, and a bare index read is refused.
 #[test]
 fn an_emptied_php_array_property_keeps_the_list_or_map_rules() {
-    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\npublic class Rows : Store\n{\n    public int total()\n    {\n        this.items = [];\n        this.items.remove(\"a\");\n        let total = 0;\n        for (const [key, value] of this.items) {\n            total += 1;\n        }\n        this.items = [:];\n        const first = this.items.get(\"a\");\n        return total + this.items.count() + (first == null ? 0 : 1);\n    }\n\n    public Any? read() => this.items[\"b\"];\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Store;\n\ninternal class Rows : Store\n{\n    public int total()\n    {\n        this.items = [];\n        this.items.remove(\"a\".trim());\n        let total = 0;\n        for (const [key, value] of this.items) {\n            total += 1;\n        }\n        this.items = [:];\n        const first = this.items.get(\"a\".trim());\n        return total + this.items.count() + (first == null ? 0 : 1);\n    }\n\n    public Any? read() => this.items[\"b\".trim()];\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Rows.sharp", sharp), &[STORE]),
@@ -12909,7 +12938,7 @@ fn an_emptied_php_array_property_keeps_the_list_or_map_rules() {
 /// its index write runs, as Kotlin's is.
 #[test]
 fn collection_methods_take_and_give_the_types_of_their_elements() {
-    let sharp = "namespace Demo;\n\nclass Order\n{\n    public List<Line> lines { get; private set; } = [];\n    private Map<string, int> counts = [:];\n\n    public int total(Line line, List<Line> given)\n    {\n        let extra = given;\n        this.lines.add(line);\n        extra.add(line);\n        extra[0] = line;\n        this.counts.remove(\"a\");\n        let sum = (this.counts.get(\"b\") ?? 0) + (extra.getOrNull(0)?.cents ?? 0);\n        for (const [index, item] of extra.entries()) {\n            sum += index + item.cents;\n        }\n        return sum;\n    }\n\n    public void wrong(List<Line> given, Map<string, int> counts)\n    {\n        let extra = given;\n        extra.add(1);\n        extra.set(0, new Line(1));\n        counts.add(1);\n        extra.delete(0);\n        Line? got = extra.get(0);\n    }\n\n    public int read(List<int> sizes)\n    {\n        bool held = sizes.contains(2);\n        int? at = sizes.indexOf(2);\n        int last = sizes.last();\n        int index = sizes.indexOf(2);\n        bool text = sizes.contains(\"a\");\n        int other = sizes.last(1);\n        int? maybe = sizes.getOrNull(5);\n        bool notMaybe = sizes.getOrNull(5);\n        Set<int> unique = sizes.toSet();\n        List<int> notSet = sizes.toSet();\n        return (held ? 1 : 0) + (at ?? 0) + last + index + (text ? 1 : 0) + other + (maybe ?? 0) + (notMaybe ? 1 : 0) + unique.count() + notSet.count();\n    }\n\n    public int change(List<int> given)\n    {\n        let sizes = given;\n        sizes.insert(0, 1);\n        bool gone = sizes.remove(2);\n        sizes.clear();\n        sizes.insert(\"a\", 1);\n        sizes.insert(0, \"a\");\n        int removed = sizes.remove(1);\n        return removed + (gone ? 1 : 0);\n    }\n\n    public int keyed(Map<string, int> given, Map<Status, int> tally)\n    {\n        let counts = given;\n        bool had = counts.has(\"a\");\n        List<string> names = counts.keys();\n        List<Status> statuses = tally.keys();\n        Map<string, int> kept = counts.filter(c => c > 0);\n        bool gone = counts.remove(\"a\");\n        int flag = counts.has(\"a\");\n        List<int> numbered = counts.keys();\n        List<string> backing = tally.keys();\n        List<int> renumbered = counts.filter(c => c > 0);\n        int removed = counts.remove(\"a\");\n        List<int> values = counts.values();\n        List<string> notValues = counts.values();\n        return (had || gone ? 1 : 0) + names.count() + statuses.count() + kept.count() + flag + numbered.count() + backing.count() + renumbered.count() + removed + values.count() + notValues.count();\n    }\n\n    public int flat(List<List<int>> rows, Set<string> tags, Map<string, int> counts)\n    {\n        List<int> cells = rows.flatMap(r => r);\n        List<string> listed = tags.toList();\n        List<int> values = counts.values().toList();\n        List<int> copy = cells.toList();\n        List<string> notCells = rows.flatMap(r => r);\n        List<int> notIterable = rows.flatMap(r => r.count());\n        Set<int> notList = cells.toList();\n        return cells.count() + listed.count() + values.count() + copy.count() + notCells.count() + notIterable.count() + notList.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Order\n{\n    public List<Line> lines { get; private set; } = [];\n    private Map<string, int> counts = [:];\n\n    public int total(Line line, List<Line> given)\n    {\n        let extra = given;\n        this.lines.add(line);\n        extra.add(line);\n        extra[0] = line;\n        this.counts.remove(\"a\".trim());\n        let sum = (this.counts.get(\"b\".trim()) ?? 0) + (extra.getOrNull(0)?.cents ?? 0);\n        for (const [index, item] of extra.entries()) {\n            sum += index + item.cents;\n        }\n        return sum;\n    }\n\n    public void wrong(List<Line> given, Map<string, int> counts)\n    {\n        let extra = given;\n        extra.add(1);\n        extra.set(0, new Line(1));\n        counts.add(1);\n        extra.delete(0);\n        Line? got = extra.get(0);\n    }\n\n    public int read(List<int> sizes)\n    {\n        bool held = sizes.contains(2);\n        int? at = sizes.indexOf(2);\n        int last = sizes.last();\n        int index = sizes.indexOf(2);\n        bool text = sizes.contains(\"a\".trim());\n        int other = sizes.last(1);\n        int? maybe = sizes.getOrNull(5);\n        bool notMaybe = sizes.getOrNull(5);\n        Set<int> unique = sizes.toSet();\n        List<int> notSet = sizes.toSet();\n        return (held ? 1 : 0) + (at ?? 0) + last + index + (text ? 1 : 0) + other + (maybe ?? 0) + (notMaybe ? 1 : 0) + unique.count() + notSet.count();\n    }\n\n    public int change(List<int> given)\n    {\n        let sizes = given;\n        sizes.insert(0, 1);\n        bool gone = sizes.remove(2);\n        sizes.clear();\n        sizes.insert(\"a\", 1);\n        sizes.insert(0, \"a\");\n        int removed = sizes.remove(1);\n        return removed + (gone ? 1 : 0);\n    }\n\n    public int keyed(Map<string, int> given, Map<Status, int> tally)\n    {\n        let counts = given;\n        bool had = counts.has(\"a\".trim());\n        List<string> names = counts.keys();\n        List<Status> statuses = tally.keys();\n        Map<string, int> kept = counts.filter(c => c > 0);\n        bool gone = counts.remove(\"a\".trim());\n        int flag = counts.has(\"a\".trim());\n        List<int> numbered = counts.keys();\n        List<string> backing = tally.keys();\n        List<int> renumbered = counts.filter(c => c > 0);\n        int removed = counts.remove(\"a\".trim());\n        List<int> values = counts.values();\n        List<string> notValues = counts.values();\n        return (had || gone ? 1 : 0) + names.count() + statuses.count() + kept.count() + flag + numbered.count() + backing.count() + renumbered.count() + removed + values.count() + notValues.count();\n    }\n\n    public int flat(List<List<int>> rows, Set<string> tags, Map<string, int> counts)\n    {\n        List<int> cells = rows.flatMap(r => r);\n        List<string> listed = tags.toList();\n        List<int> values = counts.values().toList();\n        List<int> copy = cells.toList();\n        List<string> notCells = rows.flatMap(r => r);\n        List<int> notIterable = rows.flatMap(r => r.count());\n        Set<int> notList = cells.toList();\n        return cells.count() + listed.count() + values.count() + copy.count() + notCells.count() + notIterable.count() + notList.count();\n    }\n}\n";
     let declared = [
         ("src/Demo/Status.sharp", "namespace Demo;\n\nenum Status : string\n{\n    case Open = \"open\";\n}\n"),
         (
@@ -12961,7 +12990,7 @@ fn collection_methods_take_and_give_the_types_of_their_elements() {
 /// `==` refuses it.
 #[test]
 fn a_search_needs_equality_on_the_element_type() {
-    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public int search(List<Line> shelf, Line line, List<List<int>> rows, List<Money> prices, Money price, List<string> tags, List<int|float> amounts, List<Coin> coins, Coin coin, List<Line> ls, Line l, List<Any?> loose, Any? value, List<Line>? held, List<Money|Line> goods, List<Money|int> tallies, List<Money|Ticket> stubs, List<Coin|Line> pocket, List<Money?> wallet, List<Order> orders, Order order, List<List<Line>> shelves, List<Spot|int> spots, List<Address|Spot> places, Spot spot)\n    {\n        let lines = shelf;\n        let tickets = stubs;\n        bool kept = lines.contains(line);\n        int? at = lines.indexOf(line);\n        bool row = rows.contains([1]);\n        bool found = prices.contains(price) && tags.contains(\"vip\") && amounts.contains(1);\n        int? priced = prices.indexOf(price);\n        bool same = lines.any(each => each === line);\n        bool minted = coins.contains(coin);\n        bool named = ls.contains(l) || ls.any(element => element === l);\n        bool any = loose.contains(value) || loose.any(x => x == value);\n        bool maybe = held?.contains(line) ?? held?.contains(value: line) ?? false;\n        bool fixed = held?.any(each => each === line) ?? false;\n        bool dropped = lines.remove(line);\n        bool vip = loose.contains(\"vip\") && loose.any(x => x == \"vip\");\n        bool equal = lines.any(x => x == line);\n        bool either = goods.contains(price) || goods.any(x => x == price);\n        bool paid = loose.contains(price);\n        int? counted = tallies.indexOf(price);\n        bool spent = tickets.remove(price);\n        bool pocketed = pocket.contains(coin);\n        bool saved = wallet.contains(price) && wallet.any(x => x == price);\n        bool ordered = orders.contains(order);\n        bool shelved = shelves.contains(lines);\n        bool spotted = spots.contains(spot) || places.contains(spot);\n        return (kept || row || found || same || minted || named || any || maybe || fixed || dropped || vip || equal || either || paid || spent || pocketed || saved || ordered || shelved || spotted ? 1 : 0) + (at ?? 0) + (priced ?? 0) + (counted ?? 0);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public int search(List<Line> shelf, Line line, List<List<int>> rows, List<Money> prices, Money price, List<string> tags, List<int|float> amounts, List<Coin> coins, Coin coin, List<Line> ls, Line l, List<Any?> loose, Any? value, List<Line>? held, List<Money|Line> goods, List<Money|int> tallies, List<Money|Ticket> stubs, List<Coin|Line> pocket, List<Money?> wallet, List<Order> orders, Order order, List<List<Line>> shelves, List<Spot|int> spots, List<Address|Spot> places, Spot spot)\n    {\n        let lines = shelf;\n        let tickets = stubs;\n        bool kept = lines.contains(line);\n        int? at = lines.indexOf(line);\n        bool row = rows.contains([1]);\n        bool found = prices.contains(price) && tags.contains(\"vip\".trim()) && amounts.contains(1);\n        int? priced = prices.indexOf(price);\n        bool same = lines.any(each => each === line);\n        bool minted = coins.contains(coin);\n        bool named = ls.contains(l) || ls.any(element => element === l);\n        bool any = loose.contains(value) || loose.any(x => x == value);\n        bool maybe = held?.contains(line) ?? held?.contains(value: line) ?? false;\n        bool fixed = held?.any(each => each === line) ?? false;\n        bool dropped = lines.remove(line);\n        bool vip = loose.contains(\"vip\".trim()) && loose.any(x => x == \"vip\");\n        bool equal = lines.any(x => x == line);\n        bool either = goods.contains(price) || goods.any(x => x == price);\n        bool paid = loose.contains(price);\n        int? counted = tallies.indexOf(price);\n        bool spent = tickets.remove(price);\n        bool pocketed = pocket.contains(coin);\n        bool saved = wallet.contains(price) && wallet.any(x => x == price);\n        bool ordered = orders.contains(order);\n        bool shelved = shelves.contains(lines);\n        bool spotted = spots.contains(spot) || places.contains(spot);\n        return (kept || row || found || same || minted || named || any || maybe || fixed || dropped || vip || equal || either || paid || spent || pocketed || saved || ordered || shelved || spotted ? 1 : 0) + (at ?? 0) + (priced ?? 0) + (counted ?? 0);\n    }\n}\n";
     let declared = [
         ("src/Demo/Line.sharp", "namespace Demo;\n\nclass Line\n{\n}\n"),
         (
@@ -13085,7 +13114,7 @@ fn a_map_and_a_set_say_whether_they_are_empty() {
 /// and `count` on a `List|Map` or a `List|Set` local check clean, as `filter` does.
 #[test]
 fn a_method_a_list_shares_with_another_collection_runs_on_a_value_that_may_be_either() {
-    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public int run(bool listed, List<string> names, Map<string, int> stock, Set<string> tags)\n    {\n        let held = listed ? names : stock;\n        let kept = listed ? names : tags;\n        const removed = held.remove(\"tea\") && kept.remove(\"tea\");\n        const found = kept.contains(\"pie\");\n        kept.clear();\n        return held.count() + kept.count() + (removed || found ? 1 : 0);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public int run(bool listed, List<string> names, Map<string, int> stock, Set<string> tags)\n    {\n        let held = listed ? names : stock;\n        let kept = listed ? names : tags;\n        const removed = held.remove(\"tea\".trim()) && kept.remove(\"tea\".trim());\n        const found = kept.contains(\"pie\".trim());\n        kept.clear();\n        return held.count() + kept.count() + (removed || found ? 1 : 0);\n    }\n}\n";
 
     assert_eq!(refusals(("src/Demo/Shelf.sharp", sharp), &[]), Vec::<String>::new());
 }
@@ -13177,7 +13206,7 @@ fn a_method_on_an_untyped_empty_literal_adds_no_issue() {
 /// even where the analyzer knows the elements are literals, as TypeScript's `let a = [5]` is a `number[]`.
 #[test]
 fn collection_methods_take_any_value_of_a_type_the_elements_are_literals_of() {
-    let sharp = "namespace Demo;\n\nclass Tray\n{\n    public List<int> items { get; private set; } = [];\n\n    public void fill()\n    {\n        let sizes = [5];\n        sizes.add(6);\n        this.items = [5];\n        this.items.add(6);\n        this.items[0] = 7;\n        let names = [\"tea\": true];\n        names.remove(\"pie\");\n        let found = names.get(\"pie\") ?? false;\n        this.items = sizes;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tray\n{\n    public List<int> items { get; private set; } = [];\n\n    public void fill()\n    {\n        let sizes = [5];\n        sizes.add(6);\n        this.items = [5];\n        this.items.add(6);\n        this.items[0] = 7;\n        let names = [\"tea\": true];\n        names.remove(\"pie\".trim());\n        let found = names.get(\"pie\".trim()) ?? false;\n        this.items = sizes;\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Tray.sharp", sharp), &[]), Vec::<String>::new());
 }
@@ -13191,7 +13220,7 @@ fn a_changing_collection_method_needs_a_place_the_caller_can_write() {
         "src/Demo/Order.sharp",
         "namespace Demo;\n\nclass Order\n{\n    public List<int> lines { get; private set; } = [];\n    public List<int> fixed { get; } = [];\n    public List<int> computed => [1];\n}\n",
     );
-    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public int change(Order order, Map<string, List<int>> groups)\n    {\n        order.lines.add(1);\n        order.fixed.add(1);\n        order.computed.add(1);\n        this.make().add(1);\n        this.make().insert(0, 1);\n        this.make().remove(1);\n        this.make().clear();\n        this.counts().remove(\"a\");\n        return order.lines.entries().count() + (order.fixed.getOrNull(0) ?? 0) + groups.count();\n    }\n\n    public List<int> make()\n    {\n        return [];\n    }\n\n    public Map<string, int> counts()\n    {\n        return [:];\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public int change(Order order, Map<string, List<int>> groups)\n    {\n        order.lines.add(1);\n        order.fixed.add(1);\n        order.computed.add(1);\n        this.make().add(1);\n        this.make().insert(0, 1);\n        this.make().remove(1);\n        this.make().clear();\n        this.counts().remove(\"a\".trim());\n        return order.lines.entries().count() + (order.fixed.getOrNull(0) ?? 0) + groups.count();\n    }\n\n    public List<int> make()\n    {\n        return [];\n    }\n\n    public Map<string, int> counts()\n    {\n        return [:];\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Shop.sharp", sharp), &[order]),
@@ -13212,7 +13241,7 @@ fn a_changing_collection_method_needs_a_place_the_caller_can_write() {
 /// may run on it where its `set` is reachable.
 #[test]
 fn a_changing_collection_method_may_run_on_a_property_with_a_set_hook() {
-    let sharp = "namespace Demo;\n\nimport Lib.Box;\n\nclass Shop\n{\n    public void fill(Box box)\n    {\n        box.items.add(1);\n        box.items.insert(0, 1);\n        box.items.remove(1);\n        box.items.clear();\n        box.counts.remove(\"a\");\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Box;\n\nclass Shop\n{\n    public void fill(Box box)\n    {\n        box.items.add(1);\n        box.items.insert(0, 1);\n        box.items.remove(1);\n        box.items.clear();\n        box.counts.remove(\"a\".trim());\n    }\n}\n";
     let box_class = "<?php\n\nnamespace Lib;\n\nfinal class Box\n{\n    /** @var list<int> */\n    public array $items = [] {\n        get => $this->items;\n        set(array $value) {\n            $this->items = $value;\n        }\n    }\n\n    /** @var array<string, int> */\n    public array $counts = [] {\n        get => $this->counts;\n        set(array $value) {\n            $this->counts = $value;\n        }\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Shop.sharp", sharp), &[("src/Lib/Box.php", box_class)]), Vec::<String>::new());
@@ -13244,7 +13273,7 @@ fn a_changing_set_method_needs_a_place_and_a_reading_one_runs_on_a_value() {
 /// it back, as the help writes it, compiles.
 #[test]
 fn a_list_index_is_a_place_and_a_change_through_a_map_index_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Stock\n{\n    public List<List<int>> rows { get; set; } = [[1]];\n\n    public int places(List<List<int>> grids, List<Set<int>> groups, List<Map<string, int>> tables, List<List<List<int>>> cubes)\n    {\n        let grid = grids;\n        let sets = groups;\n        let maps = tables;\n        let cube = cubes;\n        grid[0].add(5);\n        grid[1].insert(0, 7);\n        grid[0].remove(1);\n        grid[0].clear();\n        sets[0].add(4);\n        maps[0].remove(\"a\");\n        maps[1][\"c\"] = 3;\n        maps[1][\"d\"] ??= 4;\n        cube[1][0].add(3);\n        this.rows[0].add(9);\n        return grid.count() + sets.count() + maps.count() + cube.count();\n    }\n\n    public void copies(Map<string, List<int>> stock, Map<string, Map<string, int>> nested, Map<string, Set<int>> tags, List<Map<string, List<int>>> deep, Map<string, List<int>> groups)\n    {\n        stock[\"a\"]?.add(5);\n        stock[\"a\"]?.insert(0, 1);\n        nested[\"a\"]?.remove(\"b\");\n        nested[\"a\"][\"b\"] = 1;\n        tags[\"t\"]?.add(2);\n        deep[0][\"k\"]?.add(3);\n        groups[\"a\"][0] = 1;\n        stock[\"a\"].add(6);\n    }\n\n    public Map<string, List<int>> storedBack(Map<string, List<int>> given, string key)\n    {\n        let map = given;\n        List<int> counts = map[key] ?? [];\n        counts.add(5);\n        map[key] = counts;\n        return map;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Stock\n{\n    public List<List<int>> rows { get; set; } = [[1]];\n\n    public int places(List<List<int>> grids, List<Set<int>> groups, List<Map<string, int>> tables, List<List<List<int>>> cubes)\n    {\n        let grid = grids;\n        let sets = groups;\n        let maps = tables;\n        let cube = cubes;\n        grid[0].add(5);\n        grid[1].insert(0, 7);\n        grid[0].remove(1);\n        grid[0].clear();\n        sets[0].add(4);\n        maps[0].remove(\"a\".trim());\n        maps[1][\"c\".trim()] = 3;\n        maps[1][\"d\".trim()] ??= 4;\n        cube[1][0].add(3);\n        this.rows[0].add(9);\n        return grid.count() + sets.count() + maps.count() + cube.count();\n    }\n\n    public void copies(Map<string, List<int>> stock, Map<string, Map<string, int>> nested, Map<string, Set<int>> tags, List<Map<string, List<int>>> deep, Map<string, List<int>> groups)\n    {\n        stock[\"a\".trim()]?.add(5);\n        stock[\"a\".trim()]?.insert(0, 1);\n        nested[\"a\".trim()]?.remove(\"b\".trim());\n        nested[\"a\"][\"b\".trim()] = 1;\n        tags[\"t\".trim()]?.add(2);\n        deep[0][\"k\".trim()]?.add(3);\n        groups[\"a\"][0] = 1;\n        stock[\"a\".trim()].add(6);\n    }\n\n    public Map<string, List<int>> storedBack(Map<string, List<int>> given, string key)\n    {\n        let map = given;\n        List<int> counts = map[key] ?? [];\n        counts.add(5);\n        map[key] = counts;\n        return map;\n    }\n}\n";
 
     let copy = "A `Map` read is a copy: read it, change it, and store it back. | Change a local and store it back, as in `List<int> counts = map[key] ?? []; counts.add(5); map[key] = counts;`.";
     assert_eq!(
@@ -13270,7 +13299,7 @@ fn a_changing_collection_method_writes_back_through_a_null_safe_property() {
         "src/Demo/Order.sharp",
         "namespace Demo;\n\nclass Order\n{\n    public List<int>? lines { get; set; } = null;\n    public Map<string, int>? counts { get; set; } = null;\n    public Set<int>? ids { get; set; } = null;\n    public Set<int>? fixed { get; } = null;\n}\n",
     );
-    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public void change(Order? order)\n    {\n        order?.lines?.add(1);\n        order?.counts?.remove(\"a\");\n        order?.ids?.add(1);\n        order?.fixed?.add(1);\n    }\n\n    public void known(Order order)\n    {\n        order?.ids?.add(1);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public void change(Order? order)\n    {\n        order?.lines?.add(1);\n        order?.counts?.remove(\"a\".trim());\n        order?.ids?.add(1);\n        order?.fixed?.add(1);\n    }\n\n    public void known(Order order)\n    {\n        order?.ids?.add(1);\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Shop.sharp", sharp), &[order]),
@@ -13300,7 +13329,7 @@ fn a_changing_method_of_a_union_of_collections_is_refused_once() {
         "src/Demo/Box.sharp",
         "namespace Demo;\n\nclass Box\n{\n    public bool add(int value) => true;\n    public bool remove(string key) => true;\n}\n",
     );
-    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public int run(bool ready, List<int> lines, Set<int> ids, Map<string, int> counts, Box box)\n    {\n        (ready ? lines : ids).add(1);\n        (ready ? counts : ids).add(1);\n        (ready ? ids : box).add(1);\n        let tags = ready ? lines : ids;\n        tags.add(3);\n        (ready ? lines : counts).filter(n => n > 0);\n        (ready ? counts : box).remove(\"a\");\n        return tags.filter(tag => tag > 0).count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Shop\n{\n    public int run(bool ready, List<int> lines, Set<int> ids, Map<string, int> counts, Box box)\n    {\n        (ready ? lines : ids).add(1);\n        (ready ? counts : ids).add(1);\n        (ready ? ids : box).add(1);\n        let tags = ready ? lines : ids;\n        tags.add(3);\n        (ready ? lines : counts).filter(n => n > 0);\n        (ready ? counts : box).remove(\"a\".trim());\n        return tags.filter(tag => tag > 0).count();\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Shop.sharp", sharp), &[boxed]),
@@ -13318,7 +13347,7 @@ fn a_changing_method_of_a_union_of_collections_is_refused_once() {
 /// class, as an instance property does.
 #[test]
 fn a_changing_collection_method_writes_back_through_a_static_property() {
-    let sharp = "namespace Demo;\n\nclass Registry\n{\n    public static Set<int> ids { get; set; } = [];\n    public static List<int> lines { get; set; } = [];\n    public static Map<string, int> counts { get; set; } = [:];\n\n    public static int run()\n    {\n        Registry.ids.add(1);\n        Registry.lines.add(2);\n        Registry.counts.remove(\"a\");\n        return Registry.ids.count() + Registry.lines.count() + Registry.counts.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Registry\n{\n    public static Set<int> ids { get; set; } = [];\n    public static List<int> lines { get; set; } = [];\n    public static Map<string, int> counts { get; set; } = [:];\n\n    public static int run()\n    {\n        Registry.ids.add(1);\n        Registry.lines.add(2);\n        Registry.counts.remove(\"a\".trim());\n        return Registry.ids.count() + Registry.lines.count() + Registry.counts.count();\n    }\n}\n";
     let hidden = (
         "src/Demo/Hidden.sharp",
         "namespace Demo;\n\nclass Hidden\n{\n    public static Set<int> tags { get; private set; } = [];\n}\n",
@@ -13367,7 +13396,7 @@ fn a_map_keyed_by_a_backed_enum_takes_the_case_in_every_key_position() {
 /// meets a key the typed loop cannot read back as `Status`.
 #[test]
 fn a_map_keyed_by_a_backed_enum_takes_exactly_the_enum_as_a_key() {
-    let sharp = "namespace Demo;\n\nimport Lib.Size;\nimport Lib.Status;\n\nclass Tally\n{\n    public int wrong(Map<Status, int> tallies, Map<string, int> named, Size size)\n    {\n        let counts = tallies;\n        counts[\"active\"] = 1;\n        counts[size] = 2;\n        Map<Status, int> built = [\"active\": 1];\n        Map<Status, int> narrowed = named;\n        Map<string, int> widened = counts;\n        return (built.get(Status.Active) ?? 0) + (narrowed.get(Status.Active) ?? 0) + (counts.get(\"active\") ?? 0) + widened.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Size;\nimport Lib.Status;\n\nclass Tally\n{\n    public int wrong(Map<Status, int> tallies, Map<string, int> named, Size size)\n    {\n        let counts = tallies;\n        counts[\"active\".trim()] = 1;\n        counts[size] = 2;\n        Map<Status, int> built = [\"active\": 1];\n        Map<Status, int> narrowed = named;\n        Map<string, int> widened = counts;\n        return (built.get(Status.Active) ?? 0) + (narrowed.get(Status.Active) ?? 0) + (counts.get(\"active\".trim()) ?? 0) + widened.count();\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Tally.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
@@ -13758,7 +13787,7 @@ fn a_struct_never_changes() {
         ),
         (
             "src/Demo/Basket.sharp",
-            "namespace Demo;\n\nstruct Basket\n{\n    public Basket(public Map<string, int> counts { get; }) { }\n\n    public Basket emptied() => this with { counts: [:] };\n\n    public void drop()\n    {\n        this.counts.remove(\"x\");\n    }\n}\n",
+            "namespace Demo;\n\nstruct Basket\n{\n    public Basket(public Map<string, int> counts { get; }) { }\n\n    public Basket emptied() => this with { counts: [:] };\n\n    public void drop()\n    {\n        this.counts.remove(\"x\".trim());\n    }\n}\n",
         ),
     ];
     let fixed = [
@@ -13858,32 +13887,32 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
     let sharp = [
         (
             "src/Demo/Email.sharp",
-            "namespace Demo;\n\npublic struct Email : string\n{\n    public Email(string value)\n    {\n        if (value == \"\") {\n            throw new ValueError(\"no email address\");\n        }\n    }\n}\n",
+            "namespace Demo;\n\ninternal struct Email : string\n{\n    public Email(string value)\n    {\n        if (value == \"\".trim()) {\n            throw new ValueError(\"no email address\");\n        }\n    }\n}\n",
         ),
         (
             "src/Demo/Address.sharp",
-            "namespace Demo;\n\npublic struct Address\n{\n    public Address(public string street { get; }) { }\n}\n",
+            "namespace Demo;\n\ninternal struct Address\n{\n    public Address(public string street { get; }) { }\n}\n",
         ),
-        ("src/Demo/Home.sharp", "namespace Demo;\n\npublic struct Home : Address\n{\n    public Home() { }\n}\n"),
+        ("src/Demo/Home.sharp", "namespace Demo;\n\ninternal struct Home : Address\n{\n    public Home() { }\n}\n"),
         (
             "src/Demo/Point.sharp",
-            "namespace Demo;\n\npublic struct Point : string\n{\n    public Point(public int x { get; }, public int y { get; }) { }\n\n    public string value => `${this.x},${this.y}`;\n}\n",
+            "namespace Demo;\n\ninternal struct Point : string\n{\n    public Point(public int x { get; }, public int y { get; }) { }\n\n    public string value => `${this.x},${this.y}`;\n}\n",
         ),
         (
             "src/Demo/Spot.sharp",
-            "namespace Demo;\n\npublic struct Spot : int\n{\n    public Spot(public int x { get; }) { }\n\n    public static Result<Spot, ParseError> parse(Any? value) => value is int x ? Result.Ok(new Spot(x)) : Result.Err(new ParseError([\"\": \"expected int\"]));\n}\n",
+            "namespace Demo;\n\ninternal struct Spot : int\n{\n    public Spot(public int x { get; }) { }\n\n    public static Result<Spot, ParseError> parse(Any? value) => value is int x ? Result.Ok(new Spot(x)) : Result.Err(new ParseError([\"\".trim(): \"expected int\"]));\n}\n",
         ),
         (
             "src/Demo/Money.sharp",
-            "namespace Demo;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static Money parse(string text) => new Money(Int.parse(text).unwrap());\n\n    public string toString() => `${this.cents}`;\n}\n",
+            "namespace Demo;\n\ninternal class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static Money parse(string text) => new Money(Int.parse(text).unwrap());\n\n    public string toString() => `${this.cents}`;\n}\n",
         ),
         (
             "src/Demo/Price.sharp",
-            "namespace Demo;\n\npublic struct Price\n{\n    public Price(public Money amount { get; }) { }\n}\n",
+            "namespace Demo;\n\ninternal struct Price\n{\n    public Price(public Money amount { get; }) { }\n}\n",
         ),
-        ("src/Demo/Rows.sharp", "namespace Demo;\n\npublic struct Rows : array\n{\n}\n"),
-        ("src/Demo/Pin.sharp", "namespace Demo;\n\npublic struct Pin : int\n{\n    public Pin(int code) { }\n}\n"),
-        ("src/Demo/UserId.sharp", "namespace Demo;\n\npublic struct UserId : int\n{\n}\n"),
+        ("src/Demo/Rows.sharp", "namespace Demo;\n\ninternal struct Rows : array\n{\n}\n"),
+        ("src/Demo/Pin.sharp", "namespace Demo;\n\ninternal struct Pin : int\n{\n    public Pin(int code) { }\n}\n"),
+        ("src/Demo/UserId.sharp", "namespace Demo;\n\ninternal struct UserId : int\n{\n}\n"),
         (
             "src/Demo/Users.sharp",
             "namespace Demo;\n\npublic static class Users\n{\n    public static int first() => new UserId(7).value;\n\n    public static UserId read() => UserId.parse(3).unwrap();\n}\n",
@@ -13896,13 +13925,13 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
             vec![],
             vec![],
             vec![
-                "3:22 invalid-struct `Address` is a struct, and a struct is stored as `string`, `int`, `float` or `bool`."
+                "3:24 invalid-struct `Address` is a struct, and a struct is stored as `string`, `int`, `float` or `bool`."
             ],
             vec![
-                "3:15 invalid-struct `Point` has fields, so it declares `public static Result<Point, ParseError> parse(Any? value)`, which builds it back from the `string` it is stored as."
+                "3:17 invalid-struct `Point` has fields, so it declares `public static Result<Point, ParseError> parse(Any? value)`, which builds it back from the `string` it is stored as."
             ],
             vec![
-                "3:15 invalid-struct `Spot` has fields, so it declares `public int value`, the `int` it is stored as."
+                "3:17 invalid-struct `Spot` has fields, so it declares `public int value`, the `int` it is stored as."
             ],
             vec![
                 "7:25 invalid-parse `Money.parse` is `static Result<Money, ParseError> parse(Any? value)`: the engine reads each `Money` through it."
@@ -13910,7 +13939,7 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
             vec![
                 "5:25 invalid-struct `Money` has `parse(string)` and `toString()`, which store nothing: declare `: string` on it, with the `value` it is stored as and the `parse` that reads it back."
             ],
-            vec!["3:22 invalid-struct `Rows` is stored as `string`, `int`, `float` or `bool`, and no other type."],
+            vec!["3:24 invalid-struct `Rows` is stored as `string`, `int`, `float` or `bool`, and no other type."],
             vec![
                 "5:5 invalid-struct `Pin` holds the `int` it is stored as, so its constructor takes `int value` alone."
             ],
@@ -13924,18 +13953,18 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
 /// struct and of an enum as through a property, so `==`, `!=`, a search, a `Map` key and an `Any?` compare it.
 #[test]
 fn a_struct_whose_fields_all_have_equality_compares_by_value() {
-    let compare = "namespace Demo;\n\npublic class Compare\n{\n    public bool same(Seat a, Seat b) => a == b;\n\n    public bool moved(Seat a, Seat b) => a != b;\n\n    public bool held(List<Seat> seats, Seat seat) => seats.contains(seat);\n\n    public int keyed(Map<Seat, int> counts) => counts.count();\n\n    public bool loose(Any? a, Seat b) => a == b;\n}\n";
+    let compare = "namespace Demo;\n\ninternal class Compare\n{\n    public bool same(Seat a, Seat b) => a == b;\n\n    public bool moved(Seat a, Seat b) => a != b;\n\n    public bool held(List<Seat> seats, Seat seat) => seats.contains(seat);\n\n    public int keyed(Map<Seat, int> counts) => counts.count();\n\n    public bool loose(Any? a, Seat b) => a == b;\n}\n";
     let seat = (
         "src/Demo/Seat.sharp",
-        "namespace Demo;\n\npublic struct Seat\n{\n    private int row;\n\n    private Spot spot;\n\n    private Size size;\n\n    public Seat(public string label { get; }, int row, Spot spot, Size size)\n    {\n        this.row = row;\n        this.spot = spot;\n        this.size = size;\n    }\n}\n",
+        "namespace Demo;\n\ninternal struct Seat\n{\n    private int row;\n\n    private Spot spot;\n\n    private Size size;\n\n    public Seat(public string label { get; }, int row, Spot spot, Size size)\n    {\n        this.row = row;\n        this.spot = spot;\n        this.size = size;\n    }\n}\n",
     );
     let spot = (
         "src/Demo/Spot.sharp",
-        "namespace Demo;\n\npublic struct Spot\n{\n    private int x;\n\n    public Spot(int x)\n    {\n        this.x = x;\n    }\n}\n",
+        "namespace Demo;\n\ninternal struct Spot\n{\n    private int x;\n\n    public Spot(int x)\n    {\n        this.x = x;\n    }\n}\n",
     );
     let size = (
         "src/Demo/Size.sharp",
-        "namespace Demo;\n\npublic enum Size : string\n{\n    case Big = \"big\";\n\n    case Small = \"small\";\n}\n",
+        "namespace Demo;\n\ninternal enum Size : string\n{\n    case Big = \"big\";\n\n    case Small = \"small\";\n}\n",
     );
 
     assert_eq!(issues(("src/Demo/Compare.sharp", compare), &[seat, spot, size]), Vec::<String>::new());
@@ -14073,15 +14102,15 @@ fn a_property_the_parents_constructor_sets_through_super_is_read_by_the_paramete
     let sharp = [
         (
             "src/Demo/BaseText.sharp",
-            "namespace Demo;\n\npublic abstract class BaseText\n{\n    public BaseText(public string value { get; }) { }\n}\n",
+            "namespace Demo;\n\ninternal abstract class BaseText\n{\n    public BaseText(public string value { get; }) { }\n}\n",
         ),
         (
             "src/Demo/Url.sharp",
-            "namespace Demo;\n\npublic final class Url : BaseText\n{\n    public Url(string value) : super(value) { }\n}\n",
+            "namespace Demo;\n\ninternal final class Url : BaseText\n{\n    public Url(string value) : super(value) { }\n}\n",
         ),
         (
             "src/Demo/UploadTarget.sharp",
-            "namespace Demo;\n\npublic struct UploadTarget\n{\n    public UploadTarget(public Url url { get; }) { }\n\n    public static UploadTarget read(Map<string, Any?> input) => UploadTarget.parse(input).unwrap();\n}\n",
+            "namespace Demo;\n\ninternal struct UploadTarget\n{\n    public UploadTarget(public Url url { get; }) { }\n\n    public static UploadTarget read(Map<string, Any?> input) => UploadTarget.parse(input).unwrap();\n}\n",
         ),
     ];
 
@@ -14195,7 +14224,7 @@ fn a_class_parses_as_a_struct_does() {
 /// `int`, `float` and `bool`, nullable, and `int` with `string`.
 #[test]
 fn a_struct_parse_reads_a_field_of_a_union_of_scalars() {
-    let property = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\npublic struct ComponentProperty\n{\n    public ComponentProperty(public (string|int|float|bool)? default { get; }, public int|string size { get; } = 0) { }\n\n    public static ComponentProperty read(Map<string, Any?> input) => ComponentProperty.parse(input).unwrap();\n\n    public static ComponentProperty decoded(string json) => Json.parse<ComponentProperty>(json).unwrap();\n}\n";
+    let property = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\ninternal struct ComponentProperty\n{\n    public ComponentProperty(public (string|int|float|bool)? default { get; }, public int|string size { get; } = 0) { }\n\n    public static ComponentProperty read(Map<string, Any?> input) => ComponentProperty.parse(input).unwrap();\n\n    public static ComponentProperty decoded(string json) => Json.parse<ComponentProperty>(json).unwrap();\n}\n";
 
     assert_eq!(
         reported(
@@ -14362,7 +14391,7 @@ fn a_loop_over_a_map_keyed_by_a_backed_enum_reads_each_key_as_its_case() {
 /// `associateBy` function whose keys mix.
 #[test]
 fn a_map_key_type_that_mixes_a_backed_enum_or_a_struct_with_other_types_takes_every_key() {
-    let sharp = "namespace Demo;\n\nimport Lib.Size;\nimport Lib.Status;\n\nclass Tally\n{\n    public int named(Map<string|Status, int> given)\n    {\n        let tally = given;\n        tally[\"active\"] = 1;\n        tally[Status.Active] = 2;\n        return (tally[\"active\"] ?? 0) + (tally.get(Status.Active) ?? 0) + tally.keys().count();\n    }\n\n    public void read(Map<Status|Size, int> counts, Map<int|Status, int> sums, Map<Status, int> statuses, Map<Size, int> sizes, bool first, Status|int key, Map<Spot|string, int> spots, Map<Spot, int> placed, Spot spot)\n    {\n        let totals = sums;\n        for (const [k, n] of spots) {\n        }\n        for (const [k, n] of placed) {\n        }\n        const stops = placed.keys();\n        const here = placed.has(spot);\n        const mixed = spots.keys();\n        const found = spots.has(spot);\n        const at = spots[spot] ?? 0;\n        const listed = [spot: 1, \"a\": 2];\n        const grouped = [spot].groupBy(s => s.x > 0 ? s : \"none\");\n        for (const [k, n] of counts) {\n        }\n        for (const [k, n] of totals) {\n        }\n        for (const [k, n] of statuses) {\n        }\n        const both = (first ? statuses : sizes).keys();\n        const keys = totals.keys();\n        const held = totals.has(key);\n        const value = totals.get(key);\n        const removed = totals.remove(key);\n        const active = totals.has(Status.Active) && totals.remove(Status.Active);\n        const cases = statuses.keys();\n    }\n\n    public void write(Map<int|Size, int> ranked, Map<Size, int> sized, Map<int, int> ids, List<int> amounts)\n    {\n        let ranks = ranked;\n        let sizes = sized;\n        const literal = [1: 5, Size.Small: 6];\n        const read = ranks[Size.Small] ?? 0;\n        ranks[Size.Small] = 1;\n        ranks[Size.Small] ??= 1;\n        const spread = [...sizes, ...ids];\n        const grouped = amounts.groupBy(n => n > 5 ? Size.Small : n);\n        const associated = amounts.associateBy(n => n > 5 ? Size.Small : n);\n        const kept = [Size.Small: 1];\n        sizes[Size.Small] = 2;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Size;\nimport Lib.Status;\n\nclass Tally\n{\n    public int named(Map<string|Status, int> given)\n    {\n        let tally = given;\n        tally[\"active\".trim()] = 1;\n        tally[Status.Active] = 2;\n        return (tally[\"active\".trim()] ?? 0) + (tally.get(Status.Active) ?? 0) + tally.keys().count();\n    }\n\n    public void read(Map<Status|Size, int> counts, Map<int|Status, int> sums, Map<Status, int> statuses, Map<Size, int> sizes, bool first, Status|int key, Map<Spot|string, int> spots, Map<Spot, int> placed, Spot spot)\n    {\n        let totals = sums;\n        for (const [k, n] of spots) {\n        }\n        for (const [k, n] of placed) {\n        }\n        const stops = placed.keys();\n        const here = placed.has(spot);\n        const mixed = spots.keys();\n        const found = spots.has(spot);\n        const at = spots[spot] ?? 0;\n        const listed = [spot: 1, \"a\": 2];\n        const grouped = [spot].groupBy(s => s.x > 0 ? s : \"none\");\n        for (const [k, n] of counts) {\n        }\n        for (const [k, n] of totals) {\n        }\n        for (const [k, n] of statuses) {\n        }\n        const both = (first ? statuses : sizes).keys();\n        const keys = totals.keys();\n        const held = totals.has(key);\n        const value = totals.get(key);\n        const removed = totals.remove(key);\n        const active = totals.has(Status.Active) && totals.remove(Status.Active);\n        const cases = statuses.keys();\n    }\n\n    public void write(Map<int|Size, int> ranked, Map<Size, int> sized, Map<int, int> ids, List<int> amounts)\n    {\n        let ranks = ranked;\n        let sizes = sized;\n        const literal = [1: 5, Size.Small: 6];\n        const read = ranks[Size.Small] ?? 0;\n        ranks[Size.Small] = 1;\n        ranks[Size.Small] ??= 1;\n        const spread = [...sizes, ...ids];\n        const grouped = amounts.groupBy(n => n > 5 ? Size.Small : n);\n        const associated = amounts.associateBy(n => n > 5 ? Size.Small : n);\n        const kept = [Size.Small: 1];\n        sizes[Size.Small] = 2;\n    }\n}\n";
     let spot =
         ("src/Demo/Spot.sharp", "namespace Demo;\n\nstruct Spot\n{\n    public Spot(public int x { get; }) { }\n}\n");
 
@@ -14403,7 +14432,7 @@ fn a_written_loop_variable_type_checks_as_a_typed_local_does() {
 /// `clear` change it, `filter` gives a `Set`, and `map` and `sortedBy` give a `List`.
 #[test]
 fn set_methods_take_and_give_the_types_of_their_elements() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\nimport Lib.Words;\n\nclass Tags\n{\n    public int run(Set<string> named, Set<Status> kinds)\n    {\n        let tags = named;\n        let statuses = kinds;\n        bool added = tags.add(\"vip\");\n        bool removed = tags.remove(\"new\");\n        bool held = tags.contains(\"vip\") && statuses.contains(Status.Active);\n        List<string> listed = tags.toList();\n        Set<string> kept = tags.filter(tag => tag != \"x\");\n        List<int> sizes = tags.map(tag => Words.length(tag));\n        bool lengthy = tags.any(tag => Words.length(tag) > 3);\n        string first = tags.first(tag => tag != \"\");\n        List<Status> sorted = statuses.sortedBy(status => status.value);\n        statuses.add(Status.Closed);\n        statuses.remove(Status.Active);\n        tags.clear();\n        return tags.count() + tags.sumOf(tag => Words.length(tag)) + listed.count() + kept.count() + sizes.count() + sorted.count() + (added && removed && held && lengthy ? 1 : 0) + Words.length(first);\n    }\n\n    public int wrong(Set<string> named, Set<Status> kinds)\n    {\n        let tags = named;\n        let statuses = kinds;\n        tags.add(1);\n        statuses.add(\"active\");\n        List<int> kept = tags.filter(tag => tag != \"x\");\n        Set<int> sizes = tags.map(tag => Words.length(tag));\n        tags.get(0);\n        return statuses.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Status;\nimport Lib.Words;\n\nclass Tags\n{\n    public int run(Set<string> named, Set<Status> kinds)\n    {\n        let tags = named;\n        let statuses = kinds;\n        bool added = tags.add(\"vip\");\n        bool removed = tags.remove(\"new\".trim());\n        bool held = tags.contains(\"vip\".trim()) && statuses.contains(Status.Active);\n        List<string> listed = tags.toList();\n        Set<string> kept = tags.filter(tag => tag != \"x\".trim());\n        List<int> sizes = tags.map(tag => Words.length(tag));\n        bool lengthy = tags.any(tag => Words.length(tag) > 3);\n        string first = tags.first(tag => tag != \"\".trim());\n        List<Status> sorted = statuses.sortedBy(status => status.value);\n        statuses.add(Status.Closed);\n        statuses.remove(Status.Active);\n        tags.clear();\n        return tags.count() + tags.sumOf(tag => Words.length(tag)) + listed.count() + kept.count() + sizes.count() + sorted.count() + (added && removed && held && lengthy ? 1 : 0) + Words.length(first);\n    }\n\n    public int wrong(Set<string> named, Set<Status> kinds)\n    {\n        let tags = named;\n        let statuses = kinds;\n        tags.add(1);\n        statuses.add(\"active\");\n        List<int> kept = tags.filter(tag => tag != \"x\".trim());\n        Set<int> sizes = tags.map(tag => Words.length(tag));\n        tags.get(0);\n        return statuses.count();\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Tags.sharp", sharp), &[("src/Lib/Status.php", STATUS), WORDS]),
@@ -14572,7 +14601,7 @@ fn a_list_literal_is_passed_where_a_set_is_expected_and_a_list_or_a_map_is_not()
 /// A plain PHP caller still passes a list to a PHP# method, which makes it a `Set` before its body runs.
 #[test]
 fn a_list_literal_argument_is_the_set_its_parameter_declares_and_a_list_variable_is_refused() {
-    let sharp = "namespace Demo;\n\nclass Tags\n{\n    private List<Set<string>> all = [];\n\n    public void take(Set<string> tags)\n    {\n    }\n\n    public void many(Set<string> ...tags)\n    {\n    }\n\n    public void run(List<string> names, Function<bool(Set<string>)> check)\n    {\n        this.take(names);\n        this.many(names, [\"vip\"]);\n        this.all.add([\"vip\"]);\n        this.all.add(names);\n        check([\"vip\"]);\n        const typed = (Set<string> tags) => tags.contains(\"vip\");\n        typed([\"vip\"]);\n        Function<bool(Set<string>)> inferred = tags => tags.contains(\"vip\");\n        inferred(names);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tags\n{\n    private List<Set<string>> all = [];\n\n    public void take(Set<string> tags)\n    {\n    }\n\n    public void many(Set<string> ...tags)\n    {\n    }\n\n    public void run(List<string> names, Function<bool(Set<string>)> check)\n    {\n        this.take(names);\n        this.many(names, [\"vip\"]);\n        this.all.add([\"vip\"]);\n        this.all.add(names);\n        check([\"vip\"]);\n        const typed = (Set<string> tags) => tags.contains(\"vip\".trim());\n        typed([\"vip\"]);\n        Function<bool(Set<string>)> inferred = tags => tags.contains(\"vip\".trim());\n        inferred(names);\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nfinal class Caller\n{\n    public function run(Tags $tags): void\n    {\n        $tags->take(['vip']);\n        $tags->many(['vip'], ['new']);\n    }\n}\n";
 
     assert_eq!(
@@ -14953,12 +14982,12 @@ fn a_conditional_of_two_any_values_or_two_lists_of_any_goes_into_a_declared_any(
 /// array, and its array of arrays takes `[]`.
 #[test]
 fn an_empty_list_literal_written_as_a_value_of_a_map_of_maps_is_an_error() {
-    let sharp = "namespace Demo;\n\nclass Tally\n{\n    private Map<string, Map<string, int>> named = [:];\n\n    public int put(Map<string, Map<string, int>> given)\n    {\n        Map<string, Map<string, int>> counts = given;\n        counts[\"a\"] = [];\n        counts[\"a\"] = [:];\n        counts[\"a\"] = [\"x\": 1];\n        this.named[\"a\"] = [];\n        Map<string, Map<string, int>> local = [:];\n        local[\"a\"] = [];\n        return counts.count() + local.count();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tally\n{\n    private Map<string, Map<string, int>> named = [:];\n\n    public int put(Map<string, Map<string, int>> given)\n    {\n        Map<string, Map<string, int>> counts = given;\n        counts[\"a\".trim()] = [];\n        counts[\"a\".trim()] = [:];\n        counts[\"a\".trim()] = [\"x\": 1];\n        this.named[\"a\".trim()] = [];\n        Map<string, Map<string, int>> local = [:];\n        local[\"a\".trim()] = [];\n        return counts.count() + local.count();\n    }\n}\n";
 
     let message = "invalid-array-element `[]` is an empty List. An empty Map is written `[:]`.";
     assert_eq!(
         reported(("src/Demo/Tally.sharp", sharp), &[]),
-        [format!("10:23 {message}"), format!("13:27 {message}"), format!("15:22 {message}")]
+        [format!("10:30 {message}"), format!("13:34 {message}"), format!("15:29 {message}")]
     );
 }
 
@@ -14966,7 +14995,7 @@ fn an_empty_list_literal_written_as_a_value_of_a_map_of_maps_is_an_error() {
 /// an `array`, of a method or of a function.
 #[test]
 fn a_set_passes_where_plain_php_takes_an_array() {
-    let sharp = "namespace Demo;\n\nimport Lib;\nimport Lib.Sink;\nimport Lib.Status;\n\nclass Tally\n{\n    public int total(Set<string> tags, Set<Status> statuses)\n    {\n        return Sink.plain(tags) + Sink.plain(statuses) + (Lib.joined(tags) == \"vip\" ? 1 : 0);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib;\nimport Lib.Sink;\nimport Lib.Status;\n\nclass Tally\n{\n    public int total(Set<string> tags, Set<Status> statuses)\n    {\n        return Sink.plain(tags) + Sink.plain(statuses) + (Lib.joined(tags) == \"vip\".trim() ? 1 : 0);\n    }\n}\n";
     let sink = "<?php\n\nnamespace Lib;\n\nfinal class Sink\n{\n    public static function plain(array $values): int\n    {\n        return count($values);\n    }\n}\n\nfunction joined(array $values): string\n{\n    return implode(',', $values);\n}\n";
 
     assert_eq!(
@@ -14982,7 +15011,7 @@ fn a_set_passes_where_plain_php_takes_an_array() {
 /// So is one written into a `Map` entry declared a `Set`.
 #[test]
 fn a_list_literal_where_a_set_is_declared_is_a_set() {
-    let sharp = "namespace Demo;\n\nimport Lib.Status;\n\nclass Tags\n{\n    public Set<string> all { get; set; } = [];\n    public Set<Status> open { get; set; } = [Status.Active];\n    public Map<string, Set<string>> groups { get; set; } = [\"d\": [\"w\"]];\n\n    public Set<string> run(Set<string> extra = [\"new\"])\n    {\n        Set<string> tags = [\"vip\", \"new\"];\n        tags = [\"old\"];\n        this.all = tags;\n        this.all = [\"a\", \"b\"];\n        Set<string> wrong = [\"vip\", 1];\n        return [\"x\"];\n    }\n\n    public List<Set<int>> nested(Map<string, Set<string>> incoming, List<Set<int>> fallback = [[0]])\n    {\n        let given = incoming;\n        List<Set<int>> sets = [[1, 1], [2]];\n        Map<string, Set<string>> named = [\"a\": [\"x\"]];\n        named[\"b\"] = [\"y\"];\n        given[\"c\"] = [\"z\"];\n        this.groups[\"e\"] = [\"v\"];\n        List<List<Set<int>>> deep = [[[3]]];\n        List<Set<int>> wrong = [[\"a\"]];\n        List<Set<int>> spread = [...sets, [5]];\n        Map<string, Set<string>> merged = [...named, ...given, \"f\": [\"u\"]];\n        List<Set<int>> skipped = [, [6]];\n        return [[4]];\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Status;\n\nclass Tags\n{\n    public Set<string> all { get; set; } = [];\n    public Set<Status> open { get; set; } = [Status.Active];\n    public Map<string, Set<string>> groups { get; set; } = [\"d\": [\"w\"]];\n\n    public Set<string> run(Set<string> extra = [\"new\"])\n    {\n        Set<string> tags = [\"vip\", \"new\"];\n        tags = [\"old\"];\n        this.all = tags;\n        this.all = [\"a\", \"b\"];\n        Set<string> wrong = [\"vip\", 1];\n        return [\"x\"];\n    }\n\n    public List<Set<int>> nested(Map<string, Set<string>> incoming, List<Set<int>> fallback = [[0]])\n    {\n        let given = incoming;\n        List<Set<int>> sets = [[1, 1], [2]];\n        Map<string, Set<string>> named = [\"a\": [\"x\"]];\n        named[\"b\".trim()] = [\"y\"];\n        given[\"c\".trim()] = [\"z\"];\n        this.groups[\"e\".trim()] = [\"v\"];\n        List<List<Set<int>>> deep = [[[3]]];\n        List<Set<int>> wrong = [[\"a\"]];\n        List<Set<int>> spread = [...sets, [5]];\n        Map<string, Set<string>> merged = [...named, ...given, \"f\": [\"u\"]];\n        List<Set<int>> skipped = [, [6]];\n        return [[4]];\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Tags.sharp", sharp), &[("src/Lib/Status.php", STATUS)]),
@@ -15133,9 +15162,9 @@ fn a_generic_method_infers_its_type_parameter_from_its_arguments() {
 /// so `Either<Report>` reports nothing more.
 #[test]
 fn a_written_or_inferred_type_argument_outside_its_bound_is_reported() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any lines(Repository repository, Query<Line> query) => repository.list(query);\n\n    public static Any shared(Shelf<SharedOrder> shelf) => shelf;\n\n    public static Any plain(Shelf<Order> shelf) => shelf;\n\n    public static Any either(Either<Report> either) => either;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any lines(Repository repository, Query<Line> query) => repository.list(query);\n\n    public static Any shared(Shelf<SharedOrder> shelf) => shelf;\n\n    public static Any plain(Shelf<Order> shelf) => shelf;\n\n    public static Any either(Either<Report> either) => either;\n}\n";
     let either =
-        "namespace Demo;\n\npublic class Either<TItem : Line|SharedOrder>\n{\n    public TItem? item() => null;\n}\n";
+        "namespace Demo;\n\ninternal class Either<TItem : Line|SharedOrder>\n{\n    public TItem? item() => null;\n}\n";
 
     assert_eq!(
         issues(
@@ -15158,7 +15187,7 @@ fn each_refused_bound_gives_one_error() {
     // writes: once with the type argument written, and once inferred.
     let errors = |parameters: &str, argument: &str, value: &str| {
         let code = format!(
-            "namespace Demo;\n\npublic static class Bounded\n{{\n    public static T held<{parameters}>(T value, TOther other) => value;\n\n    public static bool same<{parameters}>(T value, T other, TOther third) => value === other;\n\n    public static Any? written() => Bounded.held<{argument}, Line>({value}, new Line());\n\n    public static Any? inferred() => Bounded.held({value}, new Line());\n}}\n"
+            "namespace Demo;\n\npublic static class Bounded\n{{\n    public static T held<{parameters}>(T value, TOther other) => value;\n\n    public static bool same<{parameters}>(T value, T other, TOther third) => value === other;\n\n    internal static Any? written() => Bounded.held<{argument}, Line>({value}, new Line());\n\n    internal static Any? inferred() => Bounded.held({value}, new Line());\n}}\n"
         );
 
         compile_errors(("src/Demo/Bounded.sharp", Box::leak(code.into_boxed_str())), &PAGING)
@@ -15198,7 +15227,7 @@ fn each_refused_bound_gives_one_error() {
     // without an error that reads the bound.
     let through_bound = |parameters: &str| {
         let code = format!(
-            "namespace Demo;\n\npublic static class Bounded\n{{\n    public static T held<{parameters}>(T value) => value;\n\n    public static Any? called() => Bounded.held(1);\n\n    public static Any? written() => Bounded.held<int, int>(1);\n\n    public static Function<int(int)> valued() => Bounded.held;\n}}\n"
+            "namespace Demo;\n\npublic static class Bounded\n{{\n    public static T held<{parameters}>(T value) => value;\n\n    internal static Any? called() => Bounded.held(1);\n\n    internal static Any? written() => Bounded.held<int, int>(1);\n\n    public static Function<int(int)> valued() => Bounded.held;\n}}\n"
         );
 
         compile_errors(("src/Demo/Bounded.sharp", Box::leak(code.into_boxed_str())), &PAGING)
@@ -15217,16 +15246,16 @@ fn each_refused_bound_gives_one_error() {
 
     // `TUnused`, which no bound names, is still unfixed and unused, and a type parameter its own refused bound names is
     // still unfixed, as `<T>` is.
-    let unused = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T held<\n        TUnused,\n        T : TOther & Shareable,\n        TOther\n    >(T value) => value;\n\n    public static Any? called() => Bounded.held(1);\n\n    public static Any? written() => Bounded.held<int, int, int>(1);\n}\n";
+    let unused = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T held<\n        TUnused,\n        T : TOther & Shareable,\n        TOther\n    >(T value) => value;\n\n    internal static Any? called() => Bounded.held(1);\n\n    internal static Any? written() => Bounded.held<int, int, int>(1);\n}\n";
     assert_eq!(
         compile_errors(("src/Demo/Bounded.sharp", unused), &PAGING),
         [joined, "Nothing fixes the type argument `TUnused` of the call to `Bounded.held`."]
     );
     assert_eq!(
         issues(("src/Demo/Bounded.sharp", unused), &PAGING),
-        ["7:13 semantics", "5:21 unused-template-parameter", "11:36 missing-template-parameter"]
+        ["7:13 semantics", "5:21 unused-template-parameter", "11:38 missing-template-parameter"]
     );
-    let own = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T looped<T : T>(T value) => value;\n\n    public static void free<T : T>()\n    {\n    }\n\n    public static void listed<T : List<T>>()\n    {\n    }\n\n    public static Any called() => Bounded.looped(1);\n\n    public static void unfixed()\n    {\n        Bounded.free();\n        Bounded.listed();\n    }\n\n    public static void written()\n    {\n        Bounded.listed<int>();\n    }\n}\n";
+    let own = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T looped<T : T>(T value) => value;\n\n    public static void free<T : T>()\n    {\n    }\n\n    public static void listed<T : List<T>>()\n    {\n    }\n\n    internal static Any called() => Bounded.looped(1);\n\n    public static void unfixed()\n    {\n        Bounded.free();\n        Bounded.listed();\n    }\n\n    public static void written()\n    {\n        Bounded.listed<int>();\n    }\n}\n";
     assert_eq!(
         compile_errors(("src/Demo/Bounded.sharp", own), &PAGING),
         [
@@ -15253,7 +15282,7 @@ fn each_refused_bound_gives_one_error() {
     assert_eq!(caught("Line"), ["`T` is caught, so its bound must be a `Throwable`."]);
 
     // An error the refused bound has no part in, in the generic method's own body, still appears.
-    let body = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T held<T : int>(T value)\n    {\n        int count = \"x\";\n        return value;\n    }\n\n    public static Any? written() => Bounded.held<string>(\"x\");\n}\n";
+    let body = "namespace Demo;\n\npublic static class Bounded\n{\n    public static T held<T : int>(T value)\n    {\n        int count = \"x\";\n        return value;\n    }\n\n    internal static Any? written() => Bounded.held<string>(\"x\");\n}\n";
     assert_eq!(
         compile_errors(("src/Demo/Bounded.sharp", body), &PAGING),
         [other, "Invalid assignment to `count`: it is declared as `int`."]
@@ -15349,24 +15378,24 @@ fn a_bound_names_a_type_parameter_of_its_own_list() {
     let sharp = [
         (
             "src/Demo/Comparable.sharp",
-            "namespace Demo;\n\npublic interface Comparable<TOther>\n{\n    int compareTo(TOther other);\n}\n",
+            "namespace Demo;\n\ninternal interface Comparable<TOther>\n{\n    int compareTo(TOther other);\n}\n",
         ),
         (
             "src/Demo/Version.sharp",
-            "namespace Demo;\n\npublic class Version : Comparable<Version>\n{\n    public int compareTo(Any? other) => 0;\n}\n",
+            "namespace Demo;\n\ninternal class Version : Comparable<Version>\n{\n    public int compareTo(Any? other) => 0;\n}\n",
         ),
         (
             "src/Demo/Sorted.sharp",
-            "namespace Demo;\n\npublic class Sorted<TItem : Comparable<TItem>>\n{\n    public bool before(TItem left, TItem right) => left.compareTo(right) < 0;\n}\n",
+            "namespace Demo;\n\ninternal class Sorted<TItem : Comparable<TItem>>\n{\n    public bool before(TItem left, TItem right) => left.compareTo(right) < 0;\n}\n",
         ),
         (
             "src/Demo/Ranks.sharp",
-            "namespace Demo;\n\npublic class Ranks\n{\n    public static int compare<TA : Comparable<TB>, TB>(TA left, TB right) => left.compareTo(right);\n\n    public static Sorted<Version> sorted(Sorted<Version> versions) => versions;\n\n    public static int versions(Version left, Version right) => Ranks.compare(left, right);\n}\n",
+            "namespace Demo;\n\ninternal class Ranks\n{\n    public static int compare<TA : Comparable<TB>, TB>(TA left, TB right) => left.compareTo(right);\n\n    public static Sorted<Version> sorted(Sorted<Version> versions) => versions;\n\n    public static int versions(Version left, Version right) => Ranks.compare(left, right);\n}\n",
         ),
     ];
-    let line = ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line\n{\n}\n");
+    let line = ("src/Demo/Line.sharp", "namespace Demo;\n\ninternal class Line\n{\n}\n");
     let report =
-        "namespace Demo;\n\npublic class Report\n{\n    public static Any lines(Sorted<Line> lines) => lines;\n}\n";
+        "namespace Demo;\n\ninternal class Report\n{\n    public static Any lines(Sorted<Line> lines) => lines;\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Line\n{\n}\n\nclass Report\n{\n    /** @param Sorted<Line> $lines */\n    public static function lines(Sorted $lines): mixed\n    {\n        return $lines;\n    }\n}\n";
     let php_sorted = "<?php\n\nnamespace Demo;\n\n/** @template TOther */\ninterface Comparable\n{\n}\n\n/** @template TItem of Comparable<TItem> */\nclass Sorted\n{\n}\n";
 
@@ -15387,7 +15416,7 @@ fn a_bound_names_a_type_parameter_of_its_own_list() {
 /// `Feed<DatabaseEntity>` never passes as a `Feed<Order>`, and that keeps its own issue, since `out` is there.
 #[test]
 fn variance_decides_which_type_arguments_substitute() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any feed(Feed<DatabaseEntity> feed) => feed;\n\n    public static Any page(PaginatedList<DatabaseEntity> page) => page;\n\n    public static Any check(Validator<Order> validator) => validator;\n\n    public static Any covariant(Feed<Order> feed) => Report.feed(feed);\n\n    public static Any invariant(PaginatedList<Order> page) => Report.page(page);\n\n    public static Any contravariant(Validator<DatabaseEntity> validator) => Report.check(validator);\n\n    public static Any ordered(Feed<Order> feed) => feed;\n\n    public static Any narrowed(Feed<DatabaseEntity> feed) => Report.ordered(feed);\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any feed(Feed<DatabaseEntity> feed) => feed;\n\n    public static Any page(PaginatedList<DatabaseEntity> page) => page;\n\n    public static Any check(Validator<Order> validator) => validator;\n\n    public static Any covariant(Feed<Order> feed) => Report.feed(feed);\n\n    public static Any invariant(PaginatedList<Order> page) => Report.page(page);\n\n    public static Any contravariant(Validator<DatabaseEntity> validator) => Report.check(validator);\n\n    public static Any ordered(Feed<Order> feed) => feed;\n\n    public static Any narrowed(Feed<DatabaseEntity> feed) => Report.ordered(feed);\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &PAGING),
@@ -15400,7 +15429,7 @@ fn variance_decides_which_type_arguments_substitute() {
 /// `OrderValidator : Validator<Order>` is a `Validator<Order>` and not a `Validator<Line>`.
 #[test]
 fn a_header_passes_its_type_arguments_to_the_generic_base() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Order keepOrder(Order order) => order;\n\n    public static int keepInt(int number) => number;\n\n    public static Any validated(Validator<Order> validator) => validator;\n\n    public static Any lined(Validator<Line> validator) => validator;\n\n    public static Order pageOrder(OrderPage page) => Report.keepOrder(page.first());\n\n    public static int pageNumber(OrderPage page) => Report.keepInt(page.first());\n\n    public static Order listOrder(OrderList<Order> orders) => Report.keepOrder(orders.first());\n\n    public static int listNumber(OrderList<Order> orders) => Report.keepInt(orders.first());\n\n    public static Any orderValidated(OrderValidator validator) => Report.validated(validator);\n\n    public static Any lineValidated(OrderValidator validator) => Report.lined(validator);\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Order keepOrder(Order order) => order;\n\n    public static int keepInt(int number) => number;\n\n    public static Any validated(Validator<Order> validator) => validator;\n\n    public static Any lined(Validator<Line> validator) => validator;\n\n    public static Order pageOrder(OrderPage page) => Report.keepOrder(page.first());\n\n    public static int pageNumber(OrderPage page) => Report.keepInt(page.first());\n\n    public static Order listOrder(OrderList<Order> orders) => Report.keepOrder(orders.first());\n\n    public static int listNumber(OrderList<Order> orders) => Report.keepInt(orders.first());\n\n    public static Any orderValidated(OrderValidator validator) => Report.validated(validator);\n\n    public static Any lineValidated(OrderValidator validator) => Report.lined(validator);\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &PAGING),
@@ -15904,7 +15933,7 @@ fn an_intersection_or_union_reaches_each_parts_method_by_its_own_name() {
             "namespace Probe;\n\npublic interface Priced\n{\n    int priceInCents();\n\n    int itemCount();\n}\n",
         ),
     ];
-    let sharp = "namespace Probe.Shop;\n\nimport Probe.Named;\nimport Probe.Priced;\n\npublic class Label\n{\n    public static string first(Named & Priced item) => `${item.name()} ${item.priceInCents()} ${item.itemCount()}`;\n\n    public static string second(Priced & Named item) => `${item.name()} ${item.priceInCents()} ${item.itemCount()}`;\n\n    public static int firstValue(Named & Priced item)\n    {\n        Function<int()> price = item.priceInCents;\n        Function<string()> name = item.name;\n        return name() == \"\" ? 0 : price();\n    }\n\n    public static int secondValue(Priced & Named item)\n    {\n        Function<int()> price = item.priceInCents;\n        Function<string()> name = item.name;\n        return name() == \"\" ? 0 : price();\n    }\n\n    public static int firstUnion(Named | Priced item) => item.itemCount();\n\n    public static int secondUnion(Priced | Named item) => item.itemCount();\n}\n";
+    let sharp = "namespace Probe.Shop;\n\nimport Probe.Named;\nimport Probe.Priced;\n\npublic class Label\n{\n    public static string first(Named & Priced item) => `${item.name()} ${item.priceInCents()} ${item.itemCount()}`;\n\n    public static string second(Priced & Named item) => `${item.name()} ${item.priceInCents()} ${item.itemCount()}`;\n\n    public static int firstValue(Named & Priced item)\n    {\n        Function<int()> price = item.priceInCents;\n        Function<string()> name = item.name;\n        return name() == \"\".trim() ? 0 : price();\n    }\n\n    public static int secondValue(Priced & Named item)\n    {\n        Function<int()> price = item.priceInCents;\n        Function<string()> name = item.name;\n        return name() == \"\".trim() ? 0 : price();\n    }\n\n    public static int firstUnion(Named | Priced item) => item.itemCount();\n\n    public static int secondUnion(Priced | Named item) => item.itemCount();\n}\n";
     let php = "<?php\n\nnamespace Probe\\Shop;\n\nuse Probe\\Named;\nuse Probe\\Priced;\n\nfinal class Tag\n{\n    public static function first(Named&Priced $item): int\n    {\n        $price = $item->priceInCents(...);\n        return $item->priceInCents() + $price();\n    }\n\n    public static function second(Priced&Named $item): int\n    {\n        $price = $item->priceInCents(...);\n        return $item->priceInCents() + $price();\n    }\n}\n";
 
     assert_eq!(issues(("src/Probe/Shop/Label.sharp", sharp), &declared), Vec::<String>::new());
@@ -15995,11 +16024,11 @@ fn a_class_initializer_initializes_the_properties_of_a_class_with_exact_names() 
 #[test]
 fn an_intersection_joins_at_most_one_class() {
     let declared = [
-        ("src/Demo/Shareable.sharp", "namespace Demo;\n\npublic interface Shareable\n{\n}\n"),
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Invoice.sharp", "namespace Demo;\n\npublic class Invoice\n{\n}\n"),
+        ("src/Demo/Shareable.sharp", "namespace Demo;\n\ninternal interface Shareable\n{\n}\n"),
+        ("src/Demo/Order.sharp", "namespace Demo;\n\ninternal class Order\n{\n}\n"),
+        ("src/Demo/Invoice.sharp", "namespace Demo;\n\ninternal class Invoice\n{\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\npublic class Desk\n{\n    public (Order & Invoice)? held { get; set; } = null;\n\n    public void take(Order & Shareable & Invoice item) { }\n\n    public Order & Shareable keep(Order & Shareable item) => item;\n\n    public bool test(Any value) => value is Invoice & Order;\n\n    public void run()\n    {\n        List<Order & Invoice> both = [];\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Desk\n{\n    public (Order & Invoice)? held { get; set; } = null;\n\n    public void take(Order & Shareable & Invoice item) { }\n\n    public Order & Shareable keep(Order & Shareable item) => item;\n\n    public bool test(Any value) => value is Invoice & Order;\n\n    public void run()\n    {\n        List<Order & Invoice> both = [];\n    }\n}\n";
 
     assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 3]);
     assert_eq!(
@@ -16035,10 +16064,13 @@ fn an_intersection_of_types_that_never_join_shows_its_refusals_alone() {
 #[test]
 fn a_pattern_or_as_of_a_type_parameter_is_checked_with_the_other_arms() {
     let declared = [
-        ("src/Demo/Maker.sharp", "namespace Demo;\n\npublic abstract class Maker\n{\n}\n"),
-        ("src/Demo/Box.sharp", "namespace Demo;\n\npublic class Box<T : Maker>\n{\n    public T? item() => null;\n}\n"),
+        ("src/Demo/Maker.sharp", "namespace Demo;\n\ninternal abstract class Maker\n{\n}\n"),
+        (
+            "src/Demo/Box.sharp",
+            "namespace Demo;\n\ninternal class Box<T : Maker>\n{\n    public T? item() => null;\n}\n",
+        ),
     ];
-    let sharp = "namespace Demo;\n\npublic abstract class Builder<TItem : Maker>\n{\n    public bool holds(Any? value) => value is TItem;\n\n    public bool lacks(Any? value) => value is not TItem;\n\n    public Any? kept(Any? value) => value as TItem;\n\n    public int ranked(Any? value) => match (value) { TItem item => 1, default => 0 };\n\n    public void sort(Any? value)\n    {\n        match (value) {\n            TItem item => this.made(),\n            Box<int> box => this.made(),\n            default => this.made(),\n        }\n    }\n\n    public abstract TItem made();\n}\n";
+    let sharp = "namespace Demo;\n\ninternal abstract class Builder<TItem : Maker>\n{\n    public bool holds(Any? value) => value is TItem;\n\n    public bool lacks(Any? value) => value is not TItem;\n\n    public Any? kept(Any? value) => value as TItem;\n\n    public int ranked(Any? value) => match (value) { TItem item => 1, default => 0 };\n\n    public void sort(Any? value)\n    {\n        match (value) {\n            TItem item => this.made(),\n            Box<int> box => this.made(),\n            default => this.made(),\n        }\n    }\n\n    public abstract TItem made();\n}\n";
 
     assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 2]);
     assert_eq!(issues(("src/Demo/Builder.sharp", sharp), &declared), ["17:13 template-constraint-violation"]);
@@ -16522,9 +16554,9 @@ fn explained(analyzed: (&'static str, &'static str), others: &[(&'static str, &'
 fn the_type_arguments_of_new_fix_the_type_parameters_of_the_class() {
     let r#box = (
         "src/Demo/Box.sharp",
-        "namespace Demo;\n\npublic class Box<TItem>\n{\n    public TItem? item { get; set; } = null;\n}\n",
+        "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public TItem? item { get; set; } = null;\n}\n",
     );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static PaginatedList<Order> keepPage(PaginatedList<Order> page) => page;\n\n    public static Box<Order> keepBox(Box<Order> box) => box;\n\n    public static Box<Line> keepLineBox(Box<Line> box) => box;\n\n    public static Any lined(List<Line> lines) => new PaginatedList<Order>(lines);\n\n    public static PaginatedList<Order> ordered(List<Order> orders) => Report.keepPage(new PaginatedList<Order>(orders));\n\n    public static Any numbered(List<int> numbers) => new PaginatedList<int>(numbers);\n\n    public static Any paired(List<Order> orders) => new PaginatedList<Order, Order>(orders);\n\n    public static Box<Order> boxed() => Report.keepBox(new Box<Order>());\n\n    public static Box<Line> misboxed() => Report.keepLineBox(new Box<Order>());\n\n    public static PaginatedList<TItem> wrapped<TItem : DatabaseEntity>(List<TItem> items) => new PaginatedList<TItem>(items);\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static PaginatedList<Order> keepPage(PaginatedList<Order> page) => page;\n\n    public static Box<Order> keepBox(Box<Order> box) => box;\n\n    public static Box<Line> keepLineBox(Box<Line> box) => box;\n\n    public static Any lined(List<Line> lines) => new PaginatedList<Order>(lines);\n\n    public static PaginatedList<Order> ordered(List<Order> orders) => Report.keepPage(new PaginatedList<Order>(orders));\n\n    public static Any numbered(List<int> numbers) => new PaginatedList<int>(numbers);\n\n    public static Any paired(List<Order> orders) => new PaginatedList<Order, Order>(orders);\n\n    public static Box<Order> boxed() => Report.keepBox(new Box<Order>());\n\n    public static Box<Line> misboxed() => Report.keepLineBox(new Box<Order>());\n\n    public static PaginatedList<TItem> wrapped<TItem : DatabaseEntity>(List<TItem> items) => new PaginatedList<TItem>(items);\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &PAGING.iter().copied().chain([r#box]).collect::<Vec<_>>()),
@@ -16708,7 +16740,7 @@ const GENERIC_STORE: [(&str, &str); 3] = [
 /// object or null-safe, and they may be the caller's own type parameter. A method without type parameters takes none.
 #[test]
 fn the_type_arguments_of_a_method_call_fix_its_type_parameters() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static WebhookPayload keepPayload(WebhookPayload payload) => payload;\n\n    public static int keepInt(int number) => number;\n\n    public static WebhookPayload payload(string body) => Report.keepPayload(Json.decode<WebhookPayload>(body));\n\n    public static int number(string body) => Report.keepInt(Json.decode<WebhookPayload>(body));\n\n    public static Any lined(Store store, List<Line> lines) => store.first<Order>(lines);\n\n    public static Order ordered(Store store, List<Order> orders) => store.first<Order>(orders);\n\n    public static Order? maybe(Store? store, List<Order> orders) => store?.first<Order>(orders);\n\n    public static int counted(Store store) => store.count<int>();\n\n    public static TItem forwarded<TItem : DatabaseEntity>(Store store, List<TItem> items) => store.first<TItem>(items);\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static WebhookPayload keepPayload(WebhookPayload payload) => payload;\n\n    public static int keepInt(int number) => number;\n\n    public static WebhookPayload payload(string body) => Report.keepPayload(Json.decode<WebhookPayload>(body));\n\n    public static int number(string body) => Report.keepInt(Json.decode<WebhookPayload>(body));\n\n    public static Any lined(Store store, List<Line> lines) => store.first<Order>(lines);\n\n    public static Order ordered(Store store, List<Order> orders) => store.first<Order>(orders);\n\n    public static Order? maybe(Store? store, List<Order> orders) => store?.first<Order>(orders);\n\n    public static int counted(Store store) => store.count<int>();\n\n    public static TItem forwarded<TItem : DatabaseEntity>(Store store, List<TItem> items) => store.first<TItem>(items);\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &PAGING.iter().chain(&GENERIC_STORE).copied().collect::<Vec<_>>()),
@@ -16721,7 +16753,7 @@ fn the_type_arguments_of_a_method_call_fix_its_type_parameters() {
 #[test]
 fn the_type_arguments_written_from_sharp_fix_a_php_template() {
     let holder = "<?php\n\nnamespace Lib;\n\n/**\n * @template T\n */\nfinal class Holder\n{\n    /** @param T $value */\n    public function __construct(public mixed $value)\n    {\n    }\n\n    /**\n     * @template U\n     * @param list<U> $items\n     * @return U\n     */\n    public static function first(array $items): mixed\n    {\n        return $items[0];\n    }\n}\n";
-    let sharp = "namespace Demo;\n\nimport Lib.Holder;\n\npublic class Report\n{\n    public static Any held(Line line) => new Holder<Order>(line);\n\n    public static Any inferred(Line line) => new Holder(line);\n\n    public static Any first(List<Line> lines) => Holder.first<Order>(lines);\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Holder;\n\ninternal class Report\n{\n    public static Any held(Line line) => new Holder<Order>(line);\n\n    public static Any inferred(Line line) => new Holder(line);\n\n    public static Any first(List<Line> lines) => Holder.first<Order>(lines);\n}\n";
 
     assert_eq!(
         issues(
@@ -16774,22 +16806,22 @@ fn out_and_in_are_checked_on_the_type_arguments_of_the_header() {
 #[test]
 fn a_variance_breaking_private_member_is_reachable_only_through_this() {
     let sharp = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
+        ("src/Demo/Order.sharp", "namespace Demo;\n\ninternal class Order\n{\n}\n"),
         (
             "src/Demo/Cell.sharp",
-            "namespace Demo;\n\npublic class Cell<out TItem>\n{\n    private TItem? value = null;\n\n    public TItem? get() => this.value;\n\n    public void poison(Cell<Any?> target)\n    {\n        target.value = 1;\n    }\n\n    public Any? peek(Cell<Any?> other) => other.value;\n}\n",
+            "namespace Demo;\n\ninternal class Cell<out TItem>\n{\n    private TItem? value = null;\n\n    public TItem? get() => this.value;\n\n    public void poison(Cell<Any?> target)\n    {\n        target.value = 1;\n    }\n\n    public Any? peek(Cell<Any?> other) => other.value;\n}\n",
         ),
         (
             "src/Demo/Stack.sharp",
-            "namespace Demo;\n\npublic class Stack<out TItem>\n{\n    private void push(TItem item)\n    {\n    }\n\n    public void fill(Stack<Any?> other)\n    {\n        other.push(1);\n    }\n\n    public Any? grab(Stack<Any?> other) => other.push;\n}\n",
+            "namespace Demo;\n\ninternal class Stack<out TItem>\n{\n    private void push(TItem item)\n    {\n    }\n\n    public void fill(Stack<Any?> other)\n    {\n        other.push(1);\n    }\n\n    public Any? grab(Stack<Any?> other) => other.push;\n}\n",
         ),
         (
             "src/Demo/Sink.sharp",
-            "namespace Demo;\n\npublic class Sink<in TItem>\n{\n    private TItem? last = null;\n\n    public void take(TItem item)\n    {\n        this.last = item;\n    }\n\n    public Any? leak(Sink<Order> other) => other.last;\n}\n",
+            "namespace Demo;\n\ninternal class Sink<in TItem>\n{\n    private TItem? last = null;\n\n    public void take(TItem item)\n    {\n        this.last = item;\n    }\n\n    public Any? leak(Sink<Order> other) => other.last;\n}\n",
         ),
         (
             "src/Demo/Slot.sharp",
-            "namespace Demo;\n\npublic class Slot<out TItem>\n{\n    public TItem? held { get; private set; } = null;\n\n    public void swap(Slot<Any?> other)\n    {\n        other.held = 1;\n    }\n\n    public Any? read(Slot<Any?> other) => other.held;\n}\n",
+            "namespace Demo;\n\ninternal class Slot<out TItem>\n{\n    public TItem? held { get; private set; } = null;\n\n    public void swap(Slot<Any?> other)\n    {\n        other.held = 1;\n    }\n\n    public Any? read(Slot<Any?> other) => other.held;\n}\n",
         ),
     ];
     let notes = |analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]| -> Vec<String> {
@@ -16823,7 +16855,7 @@ fn a_variance_breaking_private_member_is_reachable_only_through_this() {
 /// and reading it through another instance reports only the parser's refusal.
 #[test]
 fn a_field_without_a_type_breaks_no_marker() {
-    let sharp = "namespace Demo;\n\npublic class Tally<out TItem>\n{\n    private count = 0;\n\n    public total = 0;\n\n    public TItem? first() => null;\n\n    public Any? counted(Tally<Any?> other) => other.count;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Tally<out TItem>\n{\n    private count = 0;\n\n    public total = 0;\n\n    public TItem? first() => null;\n\n    public Any? counted(Tally<Any?> other) => other.count;\n}\n";
 
     assert_eq!(
         explained(("src/Demo/Tally.sharp", sharp), &[]),
@@ -16850,13 +16882,13 @@ fn a_bare_function_type_breaks_no_marker() {
 #[test]
 fn a_missing_class_with_type_arguments_is_reported() {
     let declared = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
+        ("src/Demo/Order.sharp", "namespace Demo;\n\ninternal class Order\n{\n}\n"),
         (
             "src/Demo/Counter.sharp",
-            "namespace Demo;\n\npublic class Counter<TItem>\n{\n    public static int count { get; set; } = 0;\n\n    public static List<TItem> items { get; set; } = [];\n}\n",
+            "namespace Demo;\n\ninternal class Counter<TItem>\n{\n    public static int count { get; set; } = 0;\n\n    public static List<TItem> items { get; set; } = [];\n}\n",
         ),
     ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any read() => Missing<Order>.count;\n\n    public static Any call() => Missing<Order>.make();\n\n    public static Any argument() => Counter<Missing>.count;\n\n    public static Any made() => new Counter<Missing>();\n\n    public static Any type() => typeof(Counter<Missing>);\n\n    public static void write()\n    {\n        Counter<List<Missing>>.items.add([]);\n        Report.take<Missing>();\n    }\n\n    public static T? take<T>() => null;\n\n    public static Any parameter<TItem>() => TItem<Order>.count;\n\n    public static Any local()\n    {\n        const counter = 5;\n        return counter<Order>.count;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any read() => Missing<Order>.count;\n\n    public static Any call() => Missing<Order>.make();\n\n    public static Any argument() => Counter<Missing>.count;\n\n    public static Any made() => new Counter<Missing>();\n\n    public static Any type() => typeof(Counter<Missing>);\n\n    public static void write()\n    {\n        Counter<List<Missing>>.items.add([]);\n        Report.take<Missing>();\n    }\n\n    public static T? take<T>() => null;\n\n    public static Any parameter<TItem>() => TItem<Order>.count;\n\n    public static Any local()\n    {\n        const counter = 5;\n        return counter<Order>.count;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &declared),
@@ -16881,9 +16913,9 @@ fn a_missing_class_with_type_arguments_is_reported() {
 fn a_refused_type_test_shows_its_refusal_alone() {
     let r#box = (
         "src/Demo/Box.sharp",
-        "namespace Demo;\n\npublic class Box<TItem>\n{\n    public TItem? first() => null;\n}\n",
+        "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public TItem? first() => null;\n}\n",
     );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any? kind(Any value)\n    {\n        if (value is Class<Box<int>>|null type) {\n            return type;\n        }\n        return null;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any? kind(Any value)\n    {\n        if (value is Class<Box<int>>|null type) {\n            return type;\n        }\n        return null;\n    }\n}\n";
 
     assert_eq!(explained(r#box, &[]), Vec::<String>::new());
     assert_eq!(
@@ -16896,7 +16928,7 @@ fn a_refused_type_test_shows_its_refusal_alone() {
 /// refusal.
 #[test]
 fn new_of_a_refused_value_reports_nothing_more() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any make(Any value)\n    {\n        const type = value as Class<Report>|null;\n        return new (type)();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any make(Any value)\n    {\n        const type = value as Class<Report>|null;\n        return new (type)();\n    }\n}\n";
 
     assert_eq!(
         explained(("src/Demo/Report.sharp", sharp), &[]),
@@ -16922,7 +16954,7 @@ fn plain_php_reads_no_static_field_of_a_generic_class() {
 /// `string` is refused.
 #[test]
 fn a_type_test_of_a_collection_narrows_to_its_element_types() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int first(Any? item) => item is List<int> numbers ? numbers[0] : 0;\n\n    public static List<int>? kept(Any? item) => item as List<int>;\n\n    public static int counted(Any? item) => match (item) { Map<string, int> counts => counts.count(), Set<string> tags => tags.count(), default => 0 };\n\n    public static string wrong(Any? item) => item is List<int> numbers ? numbers[0] : \"\";\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static int first(Any? item) => item is List<int> numbers ? numbers[0] : 0;\n\n    public static List<int>? kept(Any? item) => item as List<int>;\n\n    public static int counted(Any? item) => match (item) { Map<string, int> counts => counts.count(), Set<string> tags => tags.count(), default => 0 };\n\n    public static string wrong(Any? item) => item is List<int> numbers ? numbers[0] : \"\";\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), ["11:46 invalid-return-statement"]);
 }
@@ -16946,8 +16978,8 @@ fn a_type_test_in_a_while_condition_narrows_the_variable_in_the_body() {
 /// loop that repeats the lambda, or in a lambda ends it. A local of the same name inside a lambda is another local.
 #[test]
 fn a_local_a_lambda_assigns_is_never_narrowed_and_a_lambda_keeps_a_narrowing_no_later_write_ends() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int afterTheLambda()\n    {\n        Report? s = new Report();\n        if (s != null) {\n            Function<int()> f = () => s.size();\n            s = null;\n            return f();\n        }\n        return 0;\n    }\n\n    public static int cleared()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        if (s != null) { clear(); return s.size(); }\n        return 0;\n    }\n\n    public static int viaGetter()\n    {\n        Report? s = new Report();\n        Holder h = new Holder(() => { s = null; });\n        if (s != null) {\n            const n = h.ran;\n            return s.size() + n;\n        }\n        return 0;\n    }\n\n    public static int viaOperator()\n    {\n        Report? s = new Report();\n        Holder h = new Holder(() => { s = null; });\n        if (s != null) {\n            const g = h + h;\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int nestedParameter(Report? given)\n    {\n        Report? s = given;\n        Function<int()> outer = () => {\n            if (s != null) {\n                Function<int()> inner = () => s.size();\n                s = null;\n                return inner();\n            }\n            return 0;\n        };\n        return outer();\n    }\n\n    public static int nestedWriter()\n    {\n        Report? s = new Report();\n        Function<void()> outer = () => {\n            Function<void()> inner = () => { s = null; };\n            inner();\n        };\n        if (s != null) {\n            outer();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int loop()\n    {\n        Report? s = new Report();\n        Function<void()> f = () => { };\n        int total = 0;\n        if (s != null) {\n            for (int i = 0; i < 2; i++) {\n                f();\n                total += s.size();\n                f = () => { s = null; };\n            }\n        }\n        return total;\n    }\n\n    public static int arrow()\n    {\n        Report? s = new Report();\n        Function<Report?()> clear = () => s = null;\n        if (s != null) {\n            clear();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int loopVariable(List<Report?> reports)\n    {\n        int total = 0;\n        for (let r of reports) {\n            Function<void()> clear = () => { r = null; };\n            if (r != null) {\n                clear();\n                total += r.size();\n            }\n        }\n        return total;\n    }\n\n    public static int neverCalled()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        if (s != null) {\n            return s.size();\n        }\n        clear();\n        return 0;\n    }\n\n    public static int writtenBefore(bool flag)\n    {\n        Report? s = null;\n        if (flag) {\n            s = new Report();\n        }\n        if (s != null) {\n            Function<int()> f = () => s.size();\n            return f();\n        }\n        return 0;\n    }\n\n    public static int writtenInTheLoop(List<Report?> reports)\n    {\n        Report? s = null;\n        List<Function<int()>> later = [];\n        for (const r of reports) {\n            s = r;\n            if (s != null) {\n                later.add(() => s.size());\n            }\n        }\n        return later.count();\n    }\n\n    public static int kept(Report? s)\n    {\n        if (s != null) {\n            Function<int()> f = () => s.size();\n            return f();\n        }\n        return 0;\n    }\n\n    public static int pattern(Any? given)\n    {\n        Any? value = given;\n        if (value is Report r) {\n            Function<void()> other = () => { value = null; };\n            other();\n            return r.size();\n        }\n        return 0;\n    }\n\n    public static int sameName()\n    {\n        Function<void()> make = () => {\n            Report? t = new Report();\n            Function<void()> clear = () => { t = null; };\n            clear();\n        };\n        Report? t = new Report();\n        if (t != null) {\n            make();\n            return t.size();\n        }\n        return 0;\n    }\n\n    public static int stored()\n    {\n        Report? s = new Report();\n        Holder h = new Holder(() => { s = null; });\n        if (s != null) {\n            h.action();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int whileCondition()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        int total = 0;\n        while (s != null) {\n            clear();\n            total += s.size();\n        }\n        return total;\n    }\n\n    public static int earlyReturn()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        if (s == null) {\n            return 0;\n        }\n        clear();\n        return s.size();\n    }\n\n    public int size() => 1;\n}\n";
-    let holder = "namespace Demo;\n\npublic class Holder\n{\n    public Holder(public Function<void()> action { get; }) { }\n\n    public int ran => this.fire();\n\n    public static Holder operator +(Holder a, Holder b)\n    {\n        a.action();\n        return new Holder(b.action);\n    }\n\n    private int fire()\n    {\n        this.action();\n        return 1;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static int afterTheLambda()\n    {\n        Report? s = new Report();\n        if (s != null) {\n            Function<int()> f = () => s.size();\n            s = null;\n            return f();\n        }\n        return 0;\n    }\n\n    public static int cleared()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        if (s != null) { clear(); return s.size(); }\n        return 0;\n    }\n\n    public static int viaGetter()\n    {\n        Report? s = new Report();\n        Holder h = new Holder(() => { s = null; });\n        if (s != null) {\n            const n = h.ran;\n            return s.size() + n;\n        }\n        return 0;\n    }\n\n    public static int viaOperator()\n    {\n        Report? s = new Report();\n        Holder h = new Holder(() => { s = null; });\n        if (s != null) {\n            const g = h + h;\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int nestedParameter(Report? given)\n    {\n        Report? s = given;\n        Function<int()> outer = () => {\n            if (s != null) {\n                Function<int()> inner = () => s.size();\n                s = null;\n                return inner();\n            }\n            return 0;\n        };\n        return outer();\n    }\n\n    public static int nestedWriter()\n    {\n        Report? s = new Report();\n        Function<void()> outer = () => {\n            Function<void()> inner = () => { s = null; };\n            inner();\n        };\n        if (s != null) {\n            outer();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int loop()\n    {\n        Report? s = new Report();\n        Function<void()> f = () => { };\n        int total = 0;\n        if (s != null) {\n            for (int i = 0; i < 2; i++) {\n                f();\n                total += s.size();\n                f = () => { s = null; };\n            }\n        }\n        return total;\n    }\n\n    public static int arrow()\n    {\n        Report? s = new Report();\n        Function<Report?()> clear = () => s = null;\n        if (s != null) {\n            clear();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int loopVariable(List<Report?> reports)\n    {\n        int total = 0;\n        for (let r of reports) {\n            Function<void()> clear = () => { r = null; };\n            if (r != null) {\n                clear();\n                total += r.size();\n            }\n        }\n        return total;\n    }\n\n    public static int neverCalled()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        if (s != null) {\n            return s.size();\n        }\n        clear();\n        return 0;\n    }\n\n    public static int writtenBefore(bool flag)\n    {\n        Report? s = null;\n        if (flag) {\n            s = new Report();\n        }\n        if (s != null) {\n            Function<int()> f = () => s.size();\n            return f();\n        }\n        return 0;\n    }\n\n    public static int writtenInTheLoop(List<Report?> reports)\n    {\n        Report? s = null;\n        List<Function<int()>> later = [];\n        for (const r of reports) {\n            s = r;\n            if (s != null) {\n                later.add(() => s.size());\n            }\n        }\n        return later.count();\n    }\n\n    public static int kept(Report? s)\n    {\n        if (s != null) {\n            Function<int()> f = () => s.size();\n            return f();\n        }\n        return 0;\n    }\n\n    public static int pattern(Any? given)\n    {\n        Any? value = given;\n        if (value is Report r) {\n            Function<void()> other = () => { value = null; };\n            other();\n            return r.size();\n        }\n        return 0;\n    }\n\n    public static int sameName()\n    {\n        Function<void()> make = () => {\n            Report? t = new Report();\n            Function<void()> clear = () => { t = null; };\n            clear();\n        };\n        Report? t = new Report();\n        if (t != null) {\n            make();\n            return t.size();\n        }\n        return 0;\n    }\n\n    public static int stored()\n    {\n        Report? s = new Report();\n        Holder h = new Holder(() => { s = null; });\n        if (s != null) {\n            h.action();\n            return s.size();\n        }\n        return 0;\n    }\n\n    public static int whileCondition()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        int total = 0;\n        while (s != null) {\n            clear();\n            total += s.size();\n        }\n        return total;\n    }\n\n    public static int earlyReturn()\n    {\n        Report? s = new Report();\n        Function<void()> clear = () => { s = null; };\n        if (s == null) {\n            return 0;\n        }\n        clear();\n        return s.size();\n    }\n\n    public int size() => 1;\n}\n";
+    let holder = "namespace Demo;\n\ninternal class Holder\n{\n    public Holder(public Function<void()> action { get; }) { }\n\n    public int ran => this.fire();\n\n    public static Holder operator +(Holder a, Holder b)\n    {\n        a.action();\n        return new Holder(b.action);\n    }\n\n    private int fire()\n    {\n        this.action();\n        return 1;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &[("src/Demo/Holder.sharp", holder)]),
@@ -17014,7 +17046,7 @@ fn a_catch_variable_a_lambda_captures_follows_the_rules_of_any_local() {
 /// narrow has that type: a value tested `is int|string` is no `int`.
 #[test]
 fn a_type_test_of_any_or_a_union_narrows_to_the_type_written() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int scalar(Any? item) => item is int|string value ? 1 : 0;\n\n    public static (int|string)? kept(Any? item) => item as int|string;\n\n    public static Any present(Any? item) => item as Any ?? 0;\n\n    public static int sorted(Any? item) => match (item) { int|string value => 1, Any other => 2, default => 0 };\n\n    public static int wrong(Any? item) => item is int|string value ? value : 0;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static int scalar(Any? item) => item is int|string value ? 1 : 0;\n\n    public static (int|string)? kept(Any? item) => item as int|string;\n\n    public static Any present(Any? item) => item as Any ?? 0;\n\n    public static int sorted(Any? item) => match (item) { int|string value => 1, Any other => 2, default => 0 };\n\n    public static int wrong(Any? item) => item is int|string value ? value : 0;\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), ["13:43 invalid-return-statement"]);
 }
@@ -17024,8 +17056,8 @@ fn a_type_test_of_any_or_a_union_narrows_to_the_type_written() {
 /// is no `Class<Report>`.
 #[test]
 fn a_type_test_of_a_tuple_a_class_value_or_object_narrows_to_the_type_written() {
-    let order = ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n");
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static [int, string]? pair(Any? item) => item as [int, string];\n\n    public static Class<Order>? type(Any? item) => item as Class<Order>;\n\n    public static Object? object(Any? item) => item as Object;\n\n    public static int sorted(Any? item) => match (item) { int|[int, string] value => 1, Class<Order> type => 2, default => 0 };\n\n    public static int wrong(Any? item) => item is int|[int, string] value ? value : 0;\n\n    public static Class<Report>? other(Any? item) => item as Class<Order>;\n}\n";
+    let order = ("src/Demo/Order.sharp", "namespace Demo;\n\ninternal class Order\n{\n}\n");
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static [int, string]? pair(Any? item) => item as [int, string];\n\n    public static Class<Order>? type(Any? item) => item as Class<Order>;\n\n    public static Object? object(Any? item) => item as Object;\n\n    public static int sorted(Any? item) => match (item) { int|[int, string] value => 1, Class<Order> type => 2, default => 0 };\n\n    public static int wrong(Any? item) => item is int|[int, string] value ? value : 0;\n\n    public static Class<Report>? other(Any? item) => item as Class<Order>;\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &[order]),
@@ -17070,7 +17102,7 @@ fn a_class_value_that_passes_a_test_of_an_interface_is_a_class_value_of_both() {
 /// type may start with a tuple.
 #[test]
 fn a_list_pattern_of_types_alone_narrows_to_the_tuple() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static string unpacked(Any? pair)\n    {\n        if (pair is [int, string]) {\n            const [count, label] = pair;\n            return label;\n        }\n        return \"\";\n    }\n\n    public static [int, string]? kept(Any? pair) => pair is [int, string] ? pair : null;\n\n    public static [int, string]? named(Any? pair) => pair is [int count, string] ? pair : null;\n\n    public static bool held([int, string]|int|string held) => held is [int, string]|int;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static string unpacked(Any? pair)\n    {\n        if (pair is [int, string]) {\n            const [count, label] = pair;\n            return label;\n        }\n        return \"\";\n    }\n\n    public static [int, string]? kept(Any? pair) => pair is [int, string] ? pair : null;\n\n    public static [int, string]? named(Any? pair) => pair is [int count, string] ? pair : null;\n\n    public static bool held([int, string]|int|string held) => held is [int, string]|int;\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), ["16:54 invalid-return-statement"]);
 }
@@ -17370,7 +17402,7 @@ fn interop_matrix_plain_php_reaches_each_php_sharp_method_only_by_its_exact_name
 /// `Class<int>` are each refused once.
 #[test]
 fn typeof_of_a_nullable_or_union_type_is_its_class_and_class_holds_any_type() {
-    let kinds = "namespace Demo;\n\npublic class Kinds\n{\n    private Class<int?> maybe = typeof(int?);\n\n    public Class<int?> kept() => this.maybe;\n\n    public static int nullable() => typeof(int?);\n    public static int either() => typeof(int|string);\n    public static Class<int|string> widened() => typeof(int);\n    public static Class<int> narrowed() => typeof(int|string);\n    public static Class<string> other() => typeof(int);\n\n    public static Class<int|string> local(Class<int|string> given)\n    {\n        Class<int> t = typeof(int);\n        Class<int|string> u = t;\n        return given;\n    }\n\n    public static Any made()\n    {\n        Class<int> t = typeof(int);\n        return new (t)();\n    }\n\n    public static Any built(Class<int|string> either) => new (either)();\n\n    public static List<T> none<T>(Class<T> type) => [];\n\n    public static int inferred() => Kinds.none(typeof(int|string));\n\n    public static Any read(Class<int> t) => t.MAX;\n\n    public static Any direct() => typeof(int).MAX;\n\n    public static Any called(Class<int|string> either) => either.make(1);\n\n    public static void written(Class<int?> maybe)\n    {\n        maybe.count = 1;\n    }\n}\n";
+    let kinds = "namespace Demo;\n\ninternal class Kinds\n{\n    private Class<int?> maybe = typeof(int?);\n\n    public Class<int?> kept() => this.maybe;\n\n    public static int nullable() => typeof(int?);\n    public static int either() => typeof(int|string);\n    public static Class<int|string> widened() => typeof(int);\n    public static Class<int> narrowed() => typeof(int|string);\n    public static Class<string> other() => typeof(int);\n\n    public static Class<int|string> local(Class<int|string> given)\n    {\n        Class<int> t = typeof(int);\n        Class<int|string> u = t;\n        return given;\n    }\n\n    public static Any made()\n    {\n        Class<int> t = typeof(int);\n        return new (t)();\n    }\n\n    public static Any built(Class<int|string> either) => new (either)();\n\n    public static List<T> none<T>(Class<T> type) => [];\n\n    public static int inferred() => Kinds.none(typeof(int|string));\n\n    public static Any read(Class<int> t) => t.MAX;\n\n    public static Any direct() => typeof(int).MAX;\n\n    public static Any called(Class<int|string> either) => either.make(1);\n\n    public static void written(Class<int?> maybe)\n    {\n        maybe.count = 1;\n    }\n}\n";
 
     assert_eq!(
         messages(("src/Demo/Kinds.sharp", kinds), &[]),
@@ -17405,32 +17437,32 @@ fn typeof_of_a_nullable_or_union_type_is_its_class_and_class_holds_any_type() {
 fn a_type_new_a_type_test_and_a_static_member_name_the_type_arguments_of_a_generic_class() {
     let pair = (
         "src/Demo/Pair.sharp",
-        "namespace Demo;\n\npublic class Pair<TFirst, TSecond>\n{\n    public Self same(TFirst first, TSecond second) => this;\n}\n",
+        "namespace Demo;\n\ninternal class Pair<TFirst, TSecond>\n{\n    public Self same(TFirst first, TSecond second) => this;\n}\n",
     );
-    let types = "namespace Demo;\n\npublic class Report\n{\n    public PaginatedList? shelf { get; set; } = null;\n\n    public static void f(PaginatedList page)\n    {\n    }\n\n    public static Pair paired(Order order) => new Pair<Order, Order>();\n\n    public static Any local(PaginatedList<Order> given)\n    {\n        PaginatedList page = given;\n        return page;\n    }\n\n    public static Any listed(List<Order> orders) => new PaginatedList(orders);\n\n    public static Any pair() => new Pair();\n}\n";
+    let types = "namespace Demo;\n\ninternal class Report\n{\n    public PaginatedList? shelf { get; set; } = null;\n\n    public static void f(PaginatedList page)\n    {\n    }\n\n    public static Pair paired(Order order) => new Pair<Order, Order>();\n\n    public static Any local(PaginatedList<Order> given)\n    {\n        PaginatedList page = given;\n        return page;\n    }\n\n    public static Any listed(List<Order> orders) => new PaginatedList(orders);\n\n    public static Any pair() => new Pair();\n}\n";
     let php_types = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass PaginatedList\n{\n    /** @return TItem|null */\n    public function first(): mixed\n    {\n        return null;\n    }\n}\n\nclass Report\n{\n    public ?PaginatedList $shelf = null;\n\n    public static function f(PaginatedList $page): void\n    {\n    }\n}\n";
     let classes = [
         (
             "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public TItem? first() => null;\n}\n",
+            "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public TItem? first() => null;\n}\n",
         ),
-        ("src/Demo/Plain.sharp", "namespace Demo;\n\npublic class Plain\n{\n}\n"),
+        ("src/Demo/Plain.sharp", "namespace Demo;\n\ninternal class Plain\n{\n}\n"),
         (
             "src/Demo/Failure.sharp",
-            "namespace Demo;\n\nimport RuntimeException;\n\npublic class Failure<TItem> : RuntimeException\n{\n    public TItem? first() => null;\n}\n",
+            "namespace Demo;\n\nimport RuntimeException;\n\ninternal class Failure<TItem> : RuntimeException\n{\n    public TItem? first() => null;\n}\n",
         ),
     ];
-    let tests = "namespace Demo;\n\npublic class Report\n{\n    public static bool held(Any? value) => value is Box;\n\n    public static Any? kept(Any? value) => value as Box;\n\n    public static int matched(Any? value) => match (value) { Box => 1, default => 0 };\n\n    public static bool plain(Any? value) => value is Plain;\n\n    public static int run()\n    {\n        try {\n            return 1;\n        } catch (Failure failure) {\n            return 0;\n        }\n    }\n\n    public Report(public Box<int> box { get; }) { }\n\n    public Report.empty() : this(new Box()) { }\n\n    public static Box<int>? narrowed(Any? value) => value as Box;\n\n    public static Box<int> made() => new Box();\n}\n";
+    let tests = "namespace Demo;\n\ninternal class Report\n{\n    public static bool held(Any? value) => value is Box;\n\n    public static Any? kept(Any? value) => value as Box;\n\n    public static int matched(Any? value) => match (value) { Box => 1, default => 0 };\n\n    public static bool plain(Any? value) => value is Plain;\n\n    public static int run()\n    {\n        try {\n            return 1;\n        } catch (Failure failure) {\n            return 0;\n        }\n    }\n\n    public Report(public Box<int> box { get; }) { }\n\n    public Report.empty() : this(new Box()) { }\n\n    public static Box<int>? narrowed(Any? value) => value as Box;\n\n    public static Box<int> made() => new Box();\n}\n";
     let php_tests = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function held(mixed $value): bool\n    {\n        return $value instanceof Box;\n    }\n\n    public static function run(): int\n    {\n        try {\n            return 1;\n        } catch (Failure $failure) {\n            return 0;\n        }\n    }\n}\n";
     let counter = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
+        ("src/Demo/Order.sharp", "namespace Demo;\n\ninternal class Order\n{\n}\n"),
         (
             "src/Demo/Counter.sharp",
-            "namespace Demo;\n\npublic class Counter<TItem>\n{\n    public const int LIMIT = 3;\n\n    public static int count { get; set; } = 0;\n\n    public static List<TItem> items { get; set; } = [];\n\n    public static void reset()\n    {\n        Counter<TItem>.count = 0;\n    }\n}\n",
+            "namespace Demo;\n\ninternal class Counter<TItem>\n{\n    public const int LIMIT = 3;\n\n    public static int count { get; set; } = 0;\n\n    public static List<TItem> items { get; set; } = [];\n\n    public static void reset()\n    {\n        Counter<TItem>.count = 0;\n    }\n}\n",
         ),
-        ("src/Demo/Orders.sharp", "namespace Demo;\n\npublic class Orders : Counter<Order>\n{\n}\n"),
+        ("src/Demo/Orders.sharp", "namespace Demo;\n\ninternal class Orders : Counter<Order>\n{\n}\n"),
     ];
-    let statics = "namespace Demo;\n\npublic class Report\n{\n    public static int read() => Counter.count;\n\n    public static void write()\n    {\n        Counter.count = 4;\n        Counter.count += 2;\n        Counter.count++;\n        Counter.items.add(new Order());\n        Counter.reset();\n    }\n\n    public static int named() => Counter<Order>.count + Counter.LIMIT + Orders.count;\n}\n";
+    let statics = "namespace Demo;\n\ninternal class Report\n{\n    public static int read() => Counter.count;\n\n    public static void write()\n    {\n        Counter.count = 4;\n        Counter.count += 2;\n        Counter.count++;\n        Counter.items.add(new Order());\n        Counter.reset();\n    }\n\n    public static int named() => Counter<Order>.count + Counter.LIMIT + Orders.count;\n}\n";
     let php_statics = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function write(): void\n    {\n        Counter::reset();\n    }\n}\n";
     let note = "A type and a static member name the type arguments of a generic class.";
     let one = |class: &str| {
@@ -17534,7 +17566,7 @@ const CHECKS: [(&str, &str); 2] = [
 /// 11.1's note.
 #[test]
 fn a_substitution_a_missing_marker_blocks_names_the_marker() {
-    let sharp = "namespace App;\n\nimport Checks.Slot;\nimport Checks.Validator;\nimport Demo.DatabaseEntity;\nimport Demo.Order;\nimport Demo.PaginatedList;\n\npublic class Report\n{\n    public PaginatedList<DatabaseEntity>? shelf { get; set; } = null;\n\n    public static Any wide(PaginatedList<DatabaseEntity> page) => page;\n\n    public static Any narrow(Validator<Order> validator) => validator;\n\n    public static Any slot(Slot<DatabaseEntity> slot) => slot;\n\n    public static Any passed(PaginatedList<Order> page) => Report.wide(page);\n\n    public static Any checked(Validator<DatabaseEntity> validator) => Report.narrow(validator);\n\n    public static Any slotted(Slot<Order> slot) => Report.slot(slot);\n\n    public static PaginatedList<DatabaseEntity> returned(PaginatedList<Order> page) => page;\n\n    public static PaginatedList<DatabaseEntity> assigned(PaginatedList<Order> page)\n    {\n        PaginatedList<DatabaseEntity> wide = page;\n        return wide;\n    }\n\n    public void kept(PaginatedList<Order> page)\n    {\n        this.shelf = page;\n    }\n}\n";
+    let sharp = "namespace App;\n\nimport Checks.Slot;\nimport Checks.Validator;\nimport Demo.DatabaseEntity;\nimport Demo.Order;\nimport Demo.PaginatedList;\n\ninternal class Report\n{\n    public PaginatedList<DatabaseEntity>? shelf { get; set; } = null;\n\n    public static Any wide(PaginatedList<DatabaseEntity> page) => page;\n\n    public static Any narrow(Validator<Order> validator) => validator;\n\n    public static Any slot(Slot<DatabaseEntity> slot) => slot;\n\n    public static Any passed(PaginatedList<Order> page) => Report.wide(page);\n\n    public static Any checked(Validator<DatabaseEntity> validator) => Report.narrow(validator);\n\n    public static Any slotted(Slot<Order> slot) => Report.slot(slot);\n\n    public static PaginatedList<DatabaseEntity> returned(PaginatedList<Order> page) => page;\n\n    public static PaginatedList<DatabaseEntity> assigned(PaginatedList<Order> page)\n    {\n        PaginatedList<DatabaseEntity> wide = page;\n        return wide;\n    }\n\n    public void kept(PaginatedList<Order> page)\n    {\n        this.shelf = page;\n    }\n}\n";
     let others: Vec<_> = PAGING.iter().chain(&CHECKS).copied().collect();
     let wide = "PaginatedList<Order> cannot be used as PaginatedList<DatabaseEntity>.";
 
@@ -17592,7 +17624,7 @@ fn a_substitution_a_missing_marker_blocks_names_the_marker() {
 /// A typed local's generic type is checked where it is written, as a parameter's is.
 #[test]
 fn a_typed_local_of_a_generic_type_outside_its_bound_is_reported() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any numbers(PaginatedList<int> given)\n    {\n        PaginatedList<int> page = given;\n        return page;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any numbers(PaginatedList<int> given)\n    {\n        PaginatedList<int> page = given;\n        return page;\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &PAGING),
@@ -17912,13 +17944,13 @@ fn recording_type_arguments_leaves_the_issues_of_a_php_generic_call_unchanged() 
 #[test]
 fn a_type_argument_outside_its_bound_is_named_as_sharp_writes_it() {
     let sharp = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
-        ("src/Demo/Line.sharp", "namespace Demo;\n\npublic class Line\n{\n}\n"),
-        ("src/Demo/Page.sharp", "namespace Demo;\n\npublic class Page<TItem : DatabaseEntity>\n{\n}\n"),
-        ("src/Demo/LinePage.sharp", "namespace Demo;\n\npublic class LinePage : Page<Line>\n{\n}\n"),
+        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\ninternal abstract class DatabaseEntity\n{\n}\n"),
+        ("src/Demo/Line.sharp", "namespace Demo;\n\ninternal class Line\n{\n}\n"),
+        ("src/Demo/Page.sharp", "namespace Demo;\n\ninternal class Page<TItem : DatabaseEntity>\n{\n}\n"),
+        ("src/Demo/LinePage.sharp", "namespace Demo;\n\ninternal class LinePage : Page<Line>\n{\n}\n"),
         (
             "src/Demo/Report.sharp",
-            "namespace Demo;\n\npublic class Report\n{\n    public static T keep<T : DatabaseEntity>(T item) => item;\n\n    public static Any? kept(Line line) => Report.keep(line);\n}\n",
+            "namespace Demo;\n\ninternal class Report\n{\n    public static T keep<T : DatabaseEntity>(T item) => item;\n\n    public static Any? kept(Line line) => Report.keep(line);\n}\n",
         ),
     ];
     let php = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\nclass Line\n{\n}\n\n/** @template TItem of DatabaseEntity */\nclass Page\n{\n}\n\n/** @extends Page<Line> */\nclass LinePage extends Page\n{\n}\n\nclass Report\n{\n    /**\n     * @template T of DatabaseEntity\n     * @param T $item\n     * @return T\n     */\n    public static function keep(DatabaseEntity $item): DatabaseEntity\n    {\n        return $item;\n    }\n\n    public static function kept(Line $line): mixed\n    {\n        return Report::keep($line);\n    }\n}\n";
@@ -17935,8 +17967,8 @@ fn a_type_argument_outside_its_bound_is_named_as_sharp_writes_it() {
     assert_eq!(
         each_file(worded, &sharp, &[]).concat(),
         [
-            "3:14 unused-template-parameter Type parameter `TItem` is never used in class `Demo.Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Demo.Page<…>`.",
-            "3:14 invalid-template-parameter Type argument for `Demo.Page` is not compatible with its bound. | In the definition of `LinePage` | The type `Line` provided for type parameter `TItem`... | ...does not satisfy the bound `DatabaseEntity` from `Demo.Page`. | Supply a type contained by `DatabaseEntity`.",
+            "3:16 unused-template-parameter Type parameter `TItem` is never used in class `Demo.Page`. | Type parameter `TItem` is defined on this class but never referenced | Remove `TItem` from `Demo.Page<…>`.",
+            "3:16 invalid-template-parameter Type argument for `Demo.Page` is not compatible with its bound. | In the definition of `LinePage` | The type `Line` provided for type parameter `TItem`... | ...does not satisfy the bound `DatabaseEntity` from `Demo.Page`. | Supply a type contained by `DatabaseEntity`.",
             "7:55 template-constraint-violation `Line` does not satisfy the bound `DatabaseEntity` of type parameter `T`. | This argument has type `Line`, which is not compatible with the required bound `DatabaseEntity`. | Type parameter `T` is bounded by `DatabaseEntity`. | Ensure the argument's type satisfies the bound.",
         ]
     );
@@ -17988,7 +18020,7 @@ fn an_override_names_its_types_as_sharp_writes_them_and_the_erased_types_as_php_
 /// text.
 #[test]
 fn a_member_access_on_a_type_parameter_names_it() {
-    let sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public void touch(TItem item)\n    {\n        item.save();\n    }\n\n    public Any? read(TItem item) => item.size;\n\n    public void lost()\n    {\n        unknown().save();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public void touch(TItem item)\n    {\n        item.save();\n    }\n\n    public Any? read(TItem item) => item.size;\n\n    public void lost()\n    {\n        unknown().save();\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    /** @param TItem $item */\n    public function touch(mixed $item): void\n    {\n        $item->save();\n    }\n\n    /** @param TItem $item */\n    public function read(mixed $item): mixed\n    {\n        return $item->size;\n    }\n\n    public function lost(): void\n    {\n        unknown()->save();\n    }\n}\n";
 
     assert_eq!(
@@ -18017,18 +18049,18 @@ fn a_member_access_on_a_type_parameter_names_it() {
 #[test]
 fn a_type_parameter_without_a_bound_passes_as_any_nullable_and_never_as_any() {
     let sharp = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
+        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\ninternal abstract class DatabaseEntity\n{\n}\n"),
         (
             "src/Demo/Sink.sharp",
-            "namespace Demo;\n\npublic class Sink\n{\n    public static void take(Any value)\n    {\n    }\n\n    public static void keep(Any? value)\n    {\n    }\n}\n",
+            "namespace Demo;\n\ninternal class Sink\n{\n    public static void take(Any value)\n    {\n    }\n\n    public static void keep(Any? value)\n    {\n    }\n}\n",
         ),
         (
             "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Any give(TItem item) => item;\n\n    public Any? offer(TItem item) => item;\n\n    public void pass(TItem item)\n    {\n        Sink.take(item);\n        Sink.keep(item);\n        Any held = item;\n        Any? kept = item;\n        Sink.take(held);\n        Sink.keep(kept);\n    }\n\n    public static Any send<TValue>(TValue value) => value;\n}\n",
+            "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public Any give(TItem item) => item;\n\n    public Any? offer(TItem item) => item;\n\n    public void pass(TItem item)\n    {\n        Sink.take(item);\n        Sink.keep(item);\n        Any held = item;\n        Any? kept = item;\n        Sink.take(held);\n        Sink.keep(kept);\n    }\n\n    public static Any send<TValue>(TValue value) => value;\n}\n",
         ),
         (
             "src/Demo/Shelf.sharp",
-            "namespace Demo;\n\npublic class Shelf<TEntity : DatabaseEntity>\n{\n    public Any give(TEntity entity) => entity;\n\n    public void pass(TEntity entity)\n    {\n        Sink.take(entity);\n        Any held = entity;\n        Sink.take(held);\n    }\n}\n",
+            "namespace Demo;\n\ninternal class Shelf<TEntity : DatabaseEntity>\n{\n    public Any give(TEntity entity) => entity;\n\n    public void pass(TEntity entity)\n    {\n        Sink.take(entity);\n        Any held = entity;\n        Sink.take(held);\n    }\n}\n",
         ),
     ];
     let php = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\nclass Sink\n{\n    /** @param non-empty-mixed $value */\n    public static function take(mixed $value): void\n    {\n    }\n\n    public static function keep(mixed $value): void\n    {\n    }\n}\n\n/** @template TItem */\nclass Box\n{\n    /**\n     * @param TItem $item\n     * @return non-empty-mixed\n     */\n    public function give(mixed $item): mixed\n    {\n        return $item;\n    }\n\n    /** @param TItem $item */\n    public function offer(mixed $item): mixed\n    {\n        return $item;\n    }\n\n    /** @param TItem $item */\n    public function pass(mixed $item): void\n    {\n        Sink::take($item);\n        Sink::keep($item);\n        /** @var non-empty-mixed $held */\n        $held = $item;\n        $kept = $item;\n        Sink::take($held);\n        Sink::keep($kept);\n    }\n\n    /**\n     * @template TValue\n     * @param TValue $value\n     * @return non-empty-mixed\n     */\n    public static function send(mixed $value): mixed\n    {\n        return $value;\n    }\n}\n\n/** @template TEntity of DatabaseEntity */\nclass Shelf\n{\n    /**\n     * @param TEntity $entity\n     * @return non-empty-mixed\n     */\n    public function give(DatabaseEntity $entity): mixed\n    {\n        return $entity;\n    }\n\n    /** @param TEntity $entity */\n    public function pass(DatabaseEntity $entity): void\n    {\n        Sink::take($entity);\n        /** @var non-empty-mixed $held */\n        $held = $entity;\n        Sink::take($held);\n    }\n}\n";
@@ -18081,11 +18113,11 @@ fn an_unused_type_parameter_is_named_as_sharp_declares_it() {
 #[test]
 fn an_interface_type_parameter_is_used_by_its_implementers() {
     let sharp = [
-        ("src/Demo/Keyed.sharp", "namespace Demo;\n\npublic interface Keyed<T>\n{\n}\n"),
-        ("src/Demo/Account.sharp", "namespace Demo;\n\npublic class Account : Keyed<int>\n{\n}\n"),
+        ("src/Demo/Keyed.sharp", "namespace Demo;\n\ninternal interface Keyed<T>\n{\n}\n"),
+        ("src/Demo/Account.sharp", "namespace Demo;\n\ninternal class Account : Keyed<int>\n{\n}\n"),
         (
             "src/Demo/Report.sharp",
-            "namespace Demo;\n\npublic class Report\n{\n    public static Class<Any?> key() => Class.of(new Account()).interfaces()[0].typeArguments()[0];\n}\n",
+            "namespace Demo;\n\ninternal class Report\n{\n    public static Class<Any?> key() => Class.of(new Account()).interfaces()[0].typeArguments()[0];\n}\n",
         ),
     ];
 
@@ -18166,10 +18198,10 @@ fn a_property_of_a_generic_receiver_has_the_receivers_type_arguments() {
 /// refuses it, and a lambda that returns nothing is no `Function<TItem()>`. The PHP twin keeps Mago's issues.
 #[test]
 fn a_function_type_checks_its_any_parameters_and_its_any_return() {
-    let sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public Function<void(Any?) uses Http> widen(Function<void(TItem) uses Http> visit) => visit;\n\n    public Function<Any() uses Http> sure(Function<TItem() uses Http> make) => make;\n\n    public Function<TItem()> empty() => () => { };\n\n    public Function<Any?() uses Http> loose(Function<TItem() uses Http> make) => make;\n\n    public Function<void(TItem) uses Http> kept(Function<void(TItem) uses Http> visit) => visit;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public Function<void(Any?) uses Http> widen(Function<void(TItem) uses Http> visit) => visit;\n\n    public Function<Any() uses Http> sure(Function<TItem() uses Http> make) => make;\n\n    public Function<TItem()> empty() => () => { };\n\n    public Function<Any?() uses Http> loose(Function<TItem() uses Http> make) => make;\n\n    public Function<void(TItem) uses Http> kept(Function<void(TItem) uses Http> visit) => visit;\n}\n";
     let plain = (
         "src/Demo/Plain.sharp",
-        "namespace Demo;\n\npublic class Plain\n{\n    public Function<void(Any) uses Http> any(Function<void(int) uses Http> visit) => visit;\n\n    public Function<void(int) uses Http> narrow(Function<void(Any?) uses Http> visit) => visit;\n}\n",
+        "namespace Demo;\n\ninternal class Plain\n{\n    public Function<void(Any) uses Http> any(Function<void(int) uses Http> visit) => visit;\n\n    public Function<void(int) uses Http> narrow(Function<void(Any?) uses Http> visit) => visit;\n}\n",
     );
     let php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    /**\n     * @param \\Closure(TItem): void $visit\n     * @return \\Closure(mixed): void\n     */\n    public function widen(\\Closure $visit): \\Closure\n    {\n        return $visit;\n    }\n\n    /**\n     * @param \\Closure(): TItem $make\n     * @return \\Closure(): non-empty-mixed\n     */\n    public function sure(\\Closure $make): \\Closure\n    {\n        return $make;\n    }\n\n    /** @return \\Closure(): TItem */\n    public function empty(): \\Closure\n    {\n        return function (): void {\n        };\n    }\n\n    /**\n     * @param \\Closure(): TItem $make\n     * @return \\Closure(): mixed\n     */\n    public function loose(\\Closure $make): \\Closure\n    {\n        return $make;\n    }\n\n    /**\n     * @param \\Closure(TItem): void $visit\n     * @return \\Closure(TItem): void\n     */\n    public function kept(\\Closure $visit): \\Closure\n    {\n        return $visit;\n    }\n}\n\nclass Plain\n{\n    /**\n     * @param \\Closure(int): void $visit\n     * @return \\Closure(non-empty-mixed): void\n     */\n    public function any(\\Closure $visit): \\Closure\n    {\n        return $visit;\n    }\n\n    /**\n     * @param \\Closure(mixed): void $visit\n     * @return \\Closure(int): void\n     */\n    public function narrow(\\Closure $visit): \\Closure\n    {\n        return $visit;\n    }\n}\n";
 
@@ -18213,13 +18245,13 @@ fn a_class_type_of_a_type_parameter_takes_only_that_type_parameter() {
 #[test]
 fn a_written_any_type_argument_is_checked_against_the_bound() {
     let declared = [
-        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\npublic abstract class DatabaseEntity\n{\n}\n"),
+        ("src/Demo/DatabaseEntity.sharp", "namespace Demo;\n\ninternal abstract class DatabaseEntity\n{\n}\n"),
         (
             "src/Demo/Page.sharp",
-            "namespace Demo;\n\npublic class Page<TItem : DatabaseEntity>\n{\n    public Page(List<TItem> rows)\n    {\n    }\n}\n",
+            "namespace Demo;\n\ninternal class Page<TItem : DatabaseEntity>\n{\n    public Page(List<TItem> rows)\n    {\n    }\n}\n",
         ),
     ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static Any wide(List<Any?> values) => new Page<Any?>(values);\n\n    public static Any sure(Page<Any> page) => page;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static Any wide(List<Any?> values) => new Page<Any?>(values);\n\n    public static Any sure(Page<Any> page) => page;\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nabstract class DatabaseEntity\n{\n}\n\n/** @template TItem of DatabaseEntity */\nclass Page\n{\n    /** @param list<TItem> $rows */\n    public function __construct(array $rows)\n    {\n    }\n}\n\nclass Report\n{\n    /** @param Page<mixed> $page */\n    public static function sure(Page $page): mixed\n    {\n        return $page;\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Page.php", php), &[]), Vec::<String>::new());
@@ -18312,10 +18344,10 @@ fn a_spread_of_a_type_parameter_names_it_and_the_list_to_spread() {
 /// method, and a call that infers its type parameter from `null` takes it. The PHP twin keeps Mago's issues.
 #[test]
 fn null_passes_only_where_the_parameter_type_writes_it() {
-    let sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public void add(TItem item)\n    {\n    }\n\n    public void maybe(TItem? item)\n    {\n    }\n\n    public void any(Any? item)\n    {\n    }\n\n    public void poison(TItem? item)\n    {\n        this.add(null);\n        this.add(item);\n        this.maybe(null);\n        this.any(null);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public void add(TItem item)\n    {\n    }\n\n    public void maybe(TItem? item)\n    {\n    }\n\n    public void any(Any? item)\n    {\n    }\n\n    public void poison(TItem? item)\n    {\n        this.add(null);\n        this.add(item);\n        this.maybe(null);\n        this.any(null);\n    }\n}\n";
     let lists = (
         "src/Demo/Lists.sharp",
-        "namespace Demo;\n\npublic class Lists\n{\n    public static List<T> padded<T>(List<T> given)\n    {\n        let items = given;\n        items.add(null);\n        return items;\n    }\n\n    public static T kept<T>(T item) => item;\n\n    public static Any? keptNull() => Lists.kept(null);\n}\n",
+        "namespace Demo;\n\ninternal class Lists\n{\n    public static List<T> padded<T>(List<T> given)\n    {\n        let items = given;\n        items.add(null);\n        return items;\n    }\n\n    public static T kept<T>(T item) => item;\n\n    public static Any? keptNull() => Lists.kept(null);\n}\n",
     );
     let php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    /** @param TItem $item */\n    public function add(mixed $item): void\n    {\n    }\n\n    /** @param TItem|null $item */\n    public function maybe(mixed $item): void\n    {\n    }\n\n    public function any(mixed $item): void\n    {\n    }\n\n    /** @param TItem|null $item */\n    public function poison(mixed $item): void\n    {\n        $this->add(null);\n        $this->add($item);\n        $this->maybe(null);\n        $this->any(null);\n    }\n}\n\nclass Lists\n{\n    /**\n     * @template T\n     * @param list<T> $items\n     * @return list<T>\n     */\n    public static function padded(array $items): array\n    {\n        $items[] = null;\n        return $items;\n    }\n}\n";
 
@@ -18502,9 +18534,11 @@ fn an_override_of_a_method_returning_self_returns_self() {
 /// `Class.of(service).interfaces()` gives, a `Class<Any?>`, reads its attributes as it does on a `Class<Object>`.
 #[test]
 fn a_class_value_of_any_type_reads_its_attributes() {
-    let provides =
-        ("src/App/Provides.sharp", "namespace App;\n\nimport Attribute;\n\n[Attribute]\npublic class Provides\n{\n}\n");
-    let registry = "namespace App;\n\npublic class Registry\n{\n    public int provided(Object service)\n    {\n        let count = 0;\n        for (const contract of Class.of(service).interfaces()) {\n            count = count + contract.attributes<Provides>().count();\n        }\n        return count;\n    }\n\n    public int declared(Class<Object> contract) => contract.attributes<Provides>().count();\n}\n";
+    let provides = (
+        "src/App/Provides.sharp",
+        "namespace App;\n\nimport Attribute;\n\n[Attribute]\ninternal class Provides\n{\n}\n",
+    );
+    let registry = "namespace App;\n\ninternal class Registry\n{\n    public int provided(Object service)\n    {\n        let count = 0;\n        for (const contract of Class.of(service).interfaces()) {\n            count = count + contract.attributes<Provides>().count();\n        }\n        return count;\n    }\n\n    public int declared(Class<Object> contract) => contract.attributes<Provides>().count();\n}\n";
 
     assert_eq!(issues(("src/App/Registry.sharp", registry), &[provides]), Vec::<String>::new());
 }
@@ -18667,32 +18701,32 @@ fn every_equality_on_a_type_parameter_needs_its_bound() {
 fn a_type_argument_of_equatable_has_equality_wherever_it_is_given() {
     let keyed = (
         "src/Demo/Keyed.sharp",
-        "namespace Demo;\n\npublic interface Keyed<TKey : Equatable>\n{\n    TKey key();\n}\n",
+        "namespace Demo;\n\ninternal interface Keyed<TKey : Equatable>\n{\n    TKey key();\n}\n",
     );
     let shapes = [
-        ("src/Demo/Plain.sharp", "namespace Demo;\n\npublic class Plain : Shareable\n{\n}\n"),
+        ("src/Demo/Plain.sharp", "namespace Demo;\n\ninternal class Plain : Shareable\n{\n}\n"),
         (
             "src/Demo/Counted.sharp",
-            "namespace Demo;\n\npublic enum Counted\n{\n    case Kept(int count);\n    case Lost;\n}\n",
+            "namespace Demo;\n\ninternal enum Counted\n{\n    case Kept(int count);\n    case Lost;\n}\n",
         ),
         (
             "src/Demo/Carted.sharp",
-            "namespace Demo;\n\npublic enum Carted\n{\n    case Held(Cart cart);\n    case Empty;\n}\n",
+            "namespace Demo;\n\ninternal enum Carted\n{\n    case Held(Cart cart);\n    case Empty;\n}\n",
         ),
         (
             "src/Demo/Shapes.sharp",
-            "namespace Demo;\n\npublic class Shapes\n{\n    public static bool joined<T : Shareable & Equatable>(T a, T b) => a == b;\n}\n",
+            "namespace Demo;\n\ninternal class Shapes\n{\n    public static bool joined<T : Shareable & Equatable>(T a, T b) => a == b;\n}\n",
         ),
     ];
     let coded = [
         (
             "src/Demo/Coded.sharp",
-            "namespace Demo;\n\npublic class Coded : Keyed<Cart>\n{\n    public Cart key() => new Cart();\n}\n",
+            "namespace Demo;\n\ninternal class Coded : Keyed<Cart>\n{\n    public Cart key() => new Cart();\n}\n",
         ),
-        ("src/Demo/Held.sharp", "namespace Demo;\n\npublic class Held : Holder<Cart>\n{\n}\n"),
-        ("src/Demo/Kept.sharp", "namespace Demo;\n\npublic class Kept : Holder<int>\n{\n}\n"),
+        ("src/Demo/Held.sharp", "namespace Demo;\n\ninternal class Held : Holder<Cart>\n{\n}\n"),
+        ("src/Demo/Kept.sharp", "namespace Demo;\n\ninternal class Kept : Holder<int>\n{\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\nimport Demo.CartLists;\n\npublic class Checks\n{\n    public static Any made() => new Holder<Cart>();\n\n    public static Any kept() => new Holder<int>();\n\n    public static bool held(List<Cart> carts, Cart cart) => carts.holds(cart);\n\n    public static bool mixed(DatabaseEntity|Point a, DatabaseEntity|Point b) => Generic.same(a, b);\n\n    public static bool plain(Plain a, Plain b) => Shapes.joined(a, b);\n\n    public static bool unchecked(Any a, Any b) => Generic.same(a, b);\n\n    public static bool maybe(int? a, int? b) => Generic.same(a, b);\n\n    public static bool counted(Counted a, Counted b) => Generic.same(a, b);\n\n    public static bool carted(Carted a, Carted b) => Generic.same(a, b);\n}\n";
+    let sharp = "namespace Demo;\n\nimport Demo.CartLists;\n\ninternal class Checks\n{\n    public static Any made() => new Holder<Cart>();\n\n    public static Any kept() => new Holder<int>();\n\n    public static bool held(List<Cart> carts, Cart cart) => carts.holds(cart);\n\n    public static bool mixed(DatabaseEntity|Point a, DatabaseEntity|Point b) => Generic.same(a, b);\n\n    public static bool plain(Plain a, Plain b) => Shapes.joined(a, b);\n\n    public static bool unchecked(Any a, Any b) => Generic.same(a, b);\n\n    public static bool maybe(int? a, int? b) => Generic.same(a, b);\n\n    public static bool counted(Counted a, Counted b) => Generic.same(a, b);\n\n    public static bool carted(Carted a, Carted b) => Generic.same(a, b);\n}\n";
     let others = [EQUATABLE_HOLDERS.as_slice(), &[keyed], &shapes].concat();
 
     assert_eq!(
@@ -18713,8 +18747,8 @@ fn a_type_argument_of_equatable_has_equality_wherever_it_is_given() {
     assert_eq!(
         each_file(reported, &coded, &[EQUATABLE_CLASSES.as_slice(), &EQUATABLE_HOLDERS, &[keyed]].concat()).concat(),
         [
-            "3:22 template-constraint-violation Type argument `Cart` does not satisfy `Keyed`'s `TKey`: `Cart` declares no `operator ==`.",
-            "3:21 template-constraint-violation Type argument `Cart` does not satisfy `Holder`'s `T`: `Cart` declares no `operator ==`.",
+            "3:24 template-constraint-violation Type argument `Cart` does not satisfy `Keyed`'s `TKey`: `Cart` declares no `operator ==`.",
+            "3:23 template-constraint-violation Type argument `Cart` does not satisfy `Holder`'s `T`: `Cart` declares no `operator ==`.",
         ]
     );
 }
@@ -18808,18 +18842,18 @@ fn object_joins_other_bounds() {
 #[test]
 fn new_through_a_class_value_gives_the_object_the_type_arguments_it_names_or_the_value_carries() {
     let classes = [
-        ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
+        ("src/Demo/Order.sharp", "namespace Demo;\n\ninternal class Order\n{\n}\n"),
         (
             "src/Demo/Box.sharp",
-            "namespace Demo;\n\npublic class Box<TItem>\n{\n    public required Box()\n    {\n    }\n\n    public Self copy() => new Self();\n\n    public TItem? first() => null;\n}\n",
+            "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public required Box()\n    {\n    }\n\n    public Self copy() => new Self();\n\n    public TItem? first() => null;\n}\n",
         ),
         (
             "src/Demo/Plain.sharp",
-            "namespace Demo;\n\npublic class Plain\n{\n    public required Plain()\n    {\n    }\n}\n",
+            "namespace Demo;\n\ninternal class Plain\n{\n    public required Plain()\n    {\n    }\n}\n",
         ),
-        ("src/Demo/Loose.sharp", "namespace Demo;\n\npublic class Loose\n{\n}\n"),
+        ("src/Demo/Loose.sharp", "namespace Demo;\n\ninternal class Loose\n{\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    private Class<Box> kind = typeof(Box);\n\n    private Class<Plain> plain = typeof(Plain);\n\n    private Class<Box<Order>> orders = typeof(Box<Order>);\n\n    public Any? make() => new (this.kind)();\n\n    public Box<int> typed() => new (this.kind)<string>();\n\n    public Plain made() => new (this.plain)();\n\n    public Box<int> carried() => new (this.orders)();\n\n    public Any? text(string kind) => new (kind)();\n\n    public Loose loose(Class<Loose> type) => new (type)();\n\n    public TItem blank<TItem>()\n    {\n        const type = typeof(TItem);\n        return new (type)();\n    }\n\n    public Loose exact() => new (typeof(Loose))();\n\n    public Loose kept()\n    {\n        const type = typeof(Loose);\n        return new (type)();\n    }\n\n    public Box<Order> declared() => new (this.kind)();\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    private Class<Box> kind = typeof(Box);\n\n    private Class<Plain> plain = typeof(Plain);\n\n    private Class<Box<Order>> orders = typeof(Box<Order>);\n\n    public Any? make() => new (this.kind)();\n\n    public Box<int> typed() => new (this.kind)<string>();\n\n    public Plain made() => new (this.plain)();\n\n    public Box<int> carried() => new (this.orders)();\n\n    public Any? text(string kind) => new (kind)();\n\n    public Loose loose(Class<Loose> type) => new (type)();\n\n    public TItem blank<TItem>()\n    {\n        const type = typeof(TItem);\n        return new (type)();\n    }\n\n    public Loose exact() => new (typeof(Loose))();\n\n    public Loose kept()\n    {\n        const type = typeof(Loose);\n        return new (type)();\n    }\n\n    public Box<Order> declared() => new (this.kind)();\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    /** @param class-string<Box> $type */\n    public static function make(string $type): mixed\n    {\n        return new $type();\n    }\n\n    /** @param class-string<Plain> $type */\n    public static function plain(string $type): Plain\n    {\n        return new $type();\n    }\n}\n";
 
     assert_eq!(explained(("src/Demo/Report.php", php), &classes), Vec::<String>::new());
@@ -18880,11 +18914,11 @@ fn a_class_value_keys_a_map_written_as_a_type_a_literal_or_inferred() {
     let classes = [
         (
             "src/Demo/Order.sharp",
-            "namespace Demo;\n\npublic class Order\n{\n    public Order(public int id { get; }) { }\n\n    public Class<Order> kind() => typeof(Order);\n}\n",
+            "namespace Demo;\n\ninternal class Order\n{\n    public Order(public int id { get; }) { }\n\n    public Class<Order> kind() => typeof(Order);\n}\n",
         ),
-        ("src/Demo/Box.sharp", "namespace Demo;\n\npublic class Box<TItem>\n{\n}\n"),
+        ("src/Demo/Box.sharp", "namespace Demo;\n\ninternal class Box<TItem>\n{\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\npublic class Keys\n{\n    public Map<Class<Order>, int> typed() => [:];\n\n    public Map<Class<Box<Order>>, int> typedGeneric() => [:];\n\n    public Any literal() => [typeof(Order): 1];\n\n    public Any literalGeneric() => [typeof(Box<Order>): 1];\n\n    public Any grouped(List<Order> orders) => orders.groupBy((Order order) => order.kind());\n\n    public Any associated(List<Order> orders) => orders.associateBy((Order order) => order.kind());\n\n    public Any made() => new Box<Map<Class<Order>, int>>();\n\n    public Map<string, Class<Order>> values() => [\"order\": typeof(Order)];\n\n    public Map<int, List<Order>> byId(List<Order> orders) => orders.groupBy((Order order) => order.id);\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Keys\n{\n    public Map<Class<Order>, int> typed() => [:];\n\n    public Map<Class<Box<Order>>, int> typedGeneric() => [:];\n\n    public Any literal() => [typeof(Order): 1];\n\n    public Any literalGeneric() => [typeof(Box<Order>): 1];\n\n    public Any grouped(List<Order> orders) => orders.groupBy((Order order) => order.kind());\n\n    public Any associated(List<Order> orders) => orders.associateBy((Order order) => order.kind());\n\n    public Any made() => new Box<Map<Class<Order>, int>>();\n\n    public Map<string, Class<Order>> values() => [\"order\": typeof(Order)];\n\n    public Map<int, List<Order>> byId(List<Order> orders) => orders.groupBy((Order order) => order.id);\n}\n";
     assert_eq!(worded(("src/Demo/Keys.sharp", sharp), &classes), Vec::<String>::new());
 }
 
@@ -18930,7 +18964,7 @@ fn a_generic_method_over_a_map_keyed_by_a_backed_enum_infers_the_enum() {
 /// arguments, so `is`, `as` and a `match` arm test it as any class. The PHP twin's `instanceof` keeps Mago's issues.
 #[test]
 fn a_type_test_of_a_php_class_with_docblock_templates_passes() {
-    let sharp = "namespace Demo;\n\nimport Lib.Cursor;\nimport Lib.Rows;\n\npublic class Report\n{\n    public static bool each(Any? value) => value is Rows;\n\n    public static Any? kept(Any? value) => value as Rows;\n\n    public static int matched(Any? value) => match (value) { Cursor => 1, default => 0 };\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Cursor;\nimport Lib.Rows;\n\ninternal class Report\n{\n    public static bool each(Any? value) => value is Rows;\n\n    public static Any? kept(Any? value) => value as Rows;\n\n    public static int matched(Any? value) => match (value) { Cursor => 1, default => 0 };\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse Lib\\Rows;\n\nclass Report\n{\n    public static function each(mixed $value): bool\n    {\n        return $value instanceof Rows;\n    }\n}\n";
     let library = [
         (
@@ -19009,11 +19043,11 @@ fn a_type_test_that_gives_a_plain_php_class_type_arguments_is_refused() {
     let collection = "<?php\n\nnamespace Legacy;\n\n/** @template T */\nfinal class Collection\n{\n    /** @param list<T> $items */\n    public function __construct(private array $items)\n    {\n    }\n}\n";
     let failures =
         "<?php\n\nnamespace Legacy;\n\n/** @template T */\nfinal class Failures extends \\RuntimeException\n{\n}\n";
-    let sharp = "namespace Refuse;\n\nimport Legacy.Collection;\nimport Legacy.Failures;\n\npublic class Erased\n{\n    public static bool tested(Any value) => value is Collection<Order>;\n\n    public static Any? kept(Any value) => value as Collection<Order>;\n\n    public static int matched(Any value) => match (value) { Collection<Order> => 1, default => 0 };\n\n    public static bool nested(Any value) => value is List<Collection<Order>>;\n\n    public static bool bare(Any value) => value is Collection;\n\n    public static int caught()\n    {\n        try {\n            return 1;\n        } catch (Failures<Order> failure) {\n            return 0;\n        }\n    }\n}\n";
+    let sharp = "namespace Refuse;\n\nimport Legacy.Collection;\nimport Legacy.Failures;\n\ninternal class Erased\n{\n    public static bool tested(Any value) => value is Collection<Order>;\n\n    public static Any? kept(Any value) => value as Collection<Order>;\n\n    public static int matched(Any value) => match (value) { Collection<Order> => 1, default => 0 };\n\n    public static bool nested(Any value) => value is List<Collection<Order>>;\n\n    public static bool bare(Any value) => value is Collection;\n\n    public static int caught()\n    {\n        try {\n            return 1;\n        } catch (Failures<Order> failure) {\n            return 0;\n        }\n    }\n}\n";
     let files = [
         ("src/Legacy/Collection.php", collection),
         ("src/Legacy/Failures.php", failures),
-        ("src/Refuse/Order.sharp", "namespace Refuse;\n\npublic class Order\n{\n}\n"),
+        ("src/Refuse/Order.sharp", "namespace Refuse;\n\ninternal class Order\n{\n}\n"),
     ];
     let refused = |line: usize, column: usize, class: &str, written: &str| {
         format!(
@@ -19324,7 +19358,7 @@ fn the_help_on_named_constructor_type_parameters_quotes_a_method_that_compiles_i
         let name = class.split('<').next().unwrap_or(class);
         let path = leak(format!("src/Demo/{name}.sharp"));
         let refused = format!(
-            "namespace Demo;\n\npublic class {class}\n{{\n    {constructor}\n\n    public {name}.of<TOther>(TOther other) {{ }}\n}}\n"
+            "namespace Demo;\n\ninternal class {class}\n{{\n    {constructor}\n\n    public {name}.of<TOther>(TOther other) {{ }}\n}}\n"
         );
         let issues = analyze(&PLUGIN_REGISTRY, settings(), (path, leak(refused)), &[]);
         let [issue] = issues.as_slice() else {
@@ -19334,7 +19368,7 @@ fn the_help_on_named_constructor_type_parameters_quotes_a_method_that_compiles_i
         let quoted = help.split('`').nth(1).unwrap_or_default();
 
         let fixed = format!(
-            "namespace Demo;\n\npublic class {class}\n{{\n    {constructor}\n\n    {quoted} => {created};\n}}\n"
+            "namespace Demo;\n\ninternal class {class}\n{{\n    {constructor}\n\n    {quoted} => {created};\n}}\n"
         );
         assert_eq!(explained((path, leak(fixed)), &[]), Vec::<String>::new(), "{class}: {help}");
     }
@@ -19636,7 +19670,7 @@ fn only_the_module_of_module_sharp_is_analyzed_and_a_class_holding_its_name_make
 fn an_effect_name_a_file_imports_or_declares_is_that_class() {
     for (name, _) in sharp_effects() {
         let store = leak(format!(
-            "namespace App.Shop;\n\nimport Lib.{name};\n\npublic class Store\n{{\n    public {name} make() => new {name}();\n\n    public bool holds(Any value) => value is {name};\n\n    public int size() => {name}.size();\n}}\n"
+            "namespace App.Shop;\n\nimport Lib.{name};\n\npublic class Store\n{{\n    public {name} make() => new {name}();\n\n    internal bool holds(Any value) => value is {name};\n\n    public int size() => {name}.size();\n}}\n"
         ));
         let plain = (
             leak(format!("src/Lib/{name}.php")),
@@ -19700,19 +19734,19 @@ fn a_uses_takes_the_effect_class_of_the_files_namespace_over_the_standard_effect
 fn a_class_of_the_files_namespace_wins_over_a_default_class() {
     for name in ["Math", "Random", "Events", "Scope", "Result"] {
         let shape = leak(format!(
-            "namespace App;\n\npublic class Shape\n{{\n    public {name}? keep({name}? kept) => kept;\n\n    public {name} make() => new {name}();\n\n    public bool holds(Any value) => value is {name};\n\n    public int size() => {name}.size();\n}}\n"
+            "namespace App;\n\ninternal class Shape\n{{\n    public {name}? keep({name}? kept) => kept;\n\n    public {name} make() => new {name}();\n\n    public bool holds(Any value) => value is {name};\n\n    public int size() => {name}.size();\n}}\n"
         ));
         let declared = (
             leak(format!("app/App/{name}.sharp")),
-            leak(format!("namespace App;\n\npublic class {name}\n{{\n    public static int size() => 1;\n}}\n")),
+            leak(format!("namespace App;\n\ninternal class {name}\n{{\n    public static int size() => 1;\n}}\n")),
         );
 
         assert_eq!(issues(("app/App/Shape.sharp", shape), &[declared]), Vec::<String>::new(), "{name}");
     }
 
     let here =
-        "namespace App;\n\npublic class Here\n{\n    public string folder() => Position.current().directory;\n}\n";
-    let random = ("app/App/Random.sharp", "namespace App;\n\npublic class Random\n{\n}\n");
+        "namespace App;\n\ninternal class Here\n{\n    public string folder() => Position.current().directory;\n}\n";
+    let random = ("app/App/Random.sharp", "namespace App;\n\ninternal class Random\n{\n}\n");
     assert_eq!(issues(("app/App/Here.sharp", here), &[random]), Vec::<String>::new());
 }
 
@@ -19787,10 +19821,10 @@ fn an_extern_method_in_a_project_file_is_an_error_in_any_namespace() {
 #[test]
 fn a_refused_argument_names_its_types_as_sharp_writes_them() {
     let declared = [
-        ("src/Demo/Animal.sharp", "namespace Demo;\n\npublic class Animal\n{\n}\n"),
-        ("src/Demo/Dog.sharp", "namespace Demo;\n\npublic class Dog : Animal\n{\n}\n"),
+        ("src/Demo/Animal.sharp", "namespace Demo;\n\ninternal class Animal\n{\n}\n"),
+        ("src/Demo/Dog.sharp", "namespace Demo;\n\ninternal class Dog : Animal\n{\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int keep(int number) => number;\n\n    public static Dog pet(Dog dog) => dog;\n\n    public static List<int> counts(List<int> numbers) => numbers;\n\n    public static void run<TItem>(TItem item, Any? anything, Animal animal, List<Any?> values, int|string key, int? maybe)\n    {\n        Report.keep(item);\n        Report.keep(anything);\n        Report.pet(animal);\n        Report.counts(values);\n        Report.keep(key);\n        Report.keep(null);\n        Report.keep(maybe);\n        Report.keep(false);\n        Report.keep(\"text\");\n        Report.keep(typeof(Dog));\n    }\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Report\n{\n    public static int keep(int number) => number;\n\n    public static Dog pet(Dog dog) => dog;\n\n    public static List<int> counts(List<int> numbers) => numbers;\n\n    public static void run<TItem>(TItem item, Any? anything, Animal animal, List<Any?> values, int|string key, int? maybe)\n    {\n        Report.keep(item);\n        Report.keep(anything);\n        Report.pet(animal);\n        Report.counts(values);\n        Report.keep(key);\n        Report.keep(null);\n        Report.keep(maybe);\n        Report.keep(false);\n        Report.keep(\"text\");\n        Report.keep(typeof(Dog));\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Animal\n{\n}\n\nclass Dog extends Animal\n{\n}\n\nclass Report\n{\n    public static function keep(int $number): int\n    {\n        return $number;\n    }\n\n    public static function pet(Dog $dog): Dog\n    {\n        return $dog;\n    }\n\n    /**\n     * @param list<int> $numbers\n     * @return list<int>\n     */\n    public static function counts(array $numbers): array\n    {\n        return $numbers;\n    }\n\n    /**\n     * @template TItem\n     * @param TItem $item\n     * @param list<mixed> $values\n     */\n    public static function run(mixed $item, mixed $anything, Animal $animal, array $values, int|string $key, ?int $maybe): void\n    {\n        Report::keep($item);\n        Report::keep($anything);\n        Report::pet($animal);\n        Report::counts($values);\n        Report::keep($key);\n        Report::keep(null);\n        Report::keep($maybe);\n        Report::keep(false);\n        Report::keep('text');\n        Report::keep(Dog::class);\n    }\n}\n";
 
     assert_eq!(
@@ -19830,7 +19864,7 @@ fn a_refused_argument_names_its_types_as_sharp_writes_them() {
 /// value of a type parameter is named `TItem`, and a generic class `Box<TItem>`. The PHP twin keeps Mago's text.
 #[test]
 fn a_refused_value_names_its_types_as_sharp_writes_them() {
-    let sharp = "namespace Demo;\n\npublic class Box\n{\n    public int count { get; set; } = 0;\n\n    public int untyped(Any? value) => value;\n\n    public int nullable(int? value) => value;\n\n    public int empty()\n    {\n        return;\n    }\n\n    public int first(bool found)\n    {\n        if (found) {\n            return 1;\n        }\n    }\n\n    public int total => \"text\";\n\n    public int written(string text)\n    {\n        this.count = text;\n        int local = text;\n        return local;\n    }\n\n    public List<int> counts(List<Any?> values) => values;\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Box\n{\n    public int count { get; set; } = 0;\n\n    public int untyped(Any? value) => value;\n\n    public int nullable(int? value) => value;\n\n    public int empty()\n    {\n        return;\n    }\n\n    public int first(bool found)\n    {\n        if (found) {\n            return 1;\n        }\n    }\n\n    public int total => \"text\";\n\n    public int written(string text)\n    {\n        this.count = text;\n        int local = text;\n        return local;\n    }\n\n    public List<int> counts(List<Any?> values) => values;\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Box\n{\n    public int $count = 0;\n\n    public function untyped(mixed $value): int\n    {\n        return $value;\n    }\n\n    public function nullable(?int $value): int\n    {\n        return $value;\n    }\n\n    public function empty(): int\n    {\n        return;\n    }\n\n    public function first(bool $found): int\n    {\n        if ($found) {\n            return 1;\n        }\n    }\n\n    public int $total {\n        get => 'text';\n    }\n\n    public function written(string $text): int\n    {\n        $this->count = $text;\n        return 1;\n    }\n\n    /**\n     * @param list<mixed> $values\n     * @return list<int>\n     */\n    public function counts(array $values): array\n    {\n        return $values;\n    }\n}\n";
 
     assert_eq!(
@@ -19862,7 +19896,7 @@ fn a_refused_value_names_its_types_as_sharp_writes_them() {
         ]
     );
 
-    let generic_sharp = "namespace Demo;\n\npublic class Box<TItem>\n{\n    public int count { get; set; } = 0;\n\n    public int returned(TItem item) => item;\n\n    public TItem first(bool found, TItem item)\n    {\n        if (found) {\n            return item;\n        }\n    }\n\n    public int written(TItem item)\n    {\n        this.count = item;\n        int local = item;\n        return local;\n    }\n\n    public Box<int> boxed(Box<TItem> box) => box;\n}\n";
+    let generic_sharp = "namespace Demo;\n\ninternal class Box<TItem>\n{\n    public int count { get; set; } = 0;\n\n    public int returned(TItem item) => item;\n\n    public TItem first(bool found, TItem item)\n    {\n        if (found) {\n            return item;\n        }\n    }\n\n    public int written(TItem item)\n    {\n        this.count = item;\n        int local = item;\n        return local;\n    }\n\n    public Box<int> boxed(Box<TItem> box) => box;\n}\n";
     let generic_php = "<?php\n\nnamespace Demo;\n\n/** @template TItem */\nclass Box\n{\n    public int $count = 0;\n\n    /** @param TItem $item */\n    public function returned(mixed $item): int\n    {\n        return $item;\n    }\n\n    /**\n     * @param TItem $item\n     * @return TItem\n     */\n    public function first(bool $found, mixed $item): mixed\n    {\n        if ($found) {\n            return $item;\n        }\n    }\n\n    /** @param TItem $item */\n    public function written(mixed $item): int\n    {\n        $this->count = $item;\n        /** @var int $local */\n        $local = $item;\n        return $local;\n    }\n\n    /**\n     * @param Box<TItem> $box\n     * @return Box<int>\n     */\n    public function boxed(Box $box): Box\n    {\n        return $box;\n    }\n}\n";
 
     assert_eq!(
@@ -19890,7 +19924,7 @@ fn a_refused_value_names_its_types_as_sharp_writes_them() {
 /// can end without returning. The PHP twin keeps Mago's `Demo\Box::$total::get`.
 #[test]
 fn a_message_names_an_accessor_as_sharp_writes_it() {
-    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\npublic class Box\n{\n    public int total => \"text\";\n\n    public int open { get { if (this.ready()) { return 1; } } }\n\n    public int amount => this.raw();\n\n    public int size => this.maybe();\n\n    public int position => Words.find(\"ab\", \"b\");\n\n    public bool ready() => true;\n\n    public Any? raw() => null;\n\n    public int? maybe() => null;\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Words;\n\ninternal class Box\n{\n    public int total => \"text\";\n\n    public int open { get { if (this.ready()) { return 1; } } }\n\n    public int amount => this.raw();\n\n    public int size => this.maybe();\n\n    public int position => Words.find(\"ab\", \"b\");\n\n    public bool ready() => true;\n\n    public Any? raw() => null;\n\n    public int? maybe() => null;\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Box\n{\n    public int $total {\n        get => 'text';\n    }\n\n    public int $open {\n        get {\n            if ($this->ready()) {\n                return 1;\n            }\n        }\n    }\n\n    public int $amount {\n        get => $this->raw();\n    }\n\n    public int $size {\n        get => $this->maybe();\n    }\n\n    public int $position {\n        get => strpos('ab', 'b');\n    }\n\n    public function ready(): bool\n    {\n        return true;\n    }\n\n    public function raw(): mixed\n    {\n        return null;\n    }\n\n    public function maybe(): ?int\n    {\n        return null;\n    }\n}\n";
 
     assert_eq!(
@@ -20842,7 +20876,7 @@ fn an_extern_namespace_line_refuses_a_name_the_standard_library_uses() {
     let stubs = ("app/Stubs/Distance.sharp", "namespace App.Stubs;\n\nextern namespace Std for levenshtein;\n");
     let distance = (
         "app/Text/Distance.sharp",
-        "namespace App.Text;\n\nimport Std;\n\npublic class Distance\n{\n    public static int between(string a, string b) => Std.levenshtein(a, b);\n\n    public static Any? length(string a) => Std.strlen(a);\n}\n",
+        "namespace App.Text;\n\nimport Std;\n\ninternal class Distance\n{\n    public static int between(string a, string b) => Std.levenshtein(a, b);\n\n    public static Any? length(string a) => Std.strlen(a);\n}\n",
     );
     let missing = |at: &str, name: &str| {
         format!(
@@ -21130,7 +21164,7 @@ fn a_function_parameter_whose_type_states_no_effects_never_escapes() {
     );
     let keeper = (
         "app/Shop/Keeper.sharp",
-        "namespace App.Shop;\n\nimport Lib.Runner;\n\npublic class Keeper\n{\n    private Function<int()> kept = () => 0;\n\n    private Function<int() uses Http>? spare = null;\n\n    private Function<int(Function<int()>)> handler = (Function<int()> g) => g();\n\n    private static Function<int()>? cached = null;\n\n    public void store(Function<int()> f) { this.kept = f; }\n\n    public void spared(Function<int()> f) => this.spare = f;\n\n    public void cache(Function<int()> f) { Keeper.cached = f; }\n\n    public int local(Function<int()> f)\n    {\n        const g = f;\n        Function<int()> h = () => 0;\n        h = () => g();\n        this.kept = h;\n        return g();\n    }\n\n    public List<Function<int()>> listed(Function<int()> f) => [f];\n\n    public int indexed(Function<int()> f) { Map<string, Function<int()>> all = [:]; all[\"a\"] = f; return all.count(); }\n\n    public int added(Function<int()> f) { List<Function<int()>> all = []; all.add(f); return all.count(); }\n\n    public Holder held(Function<int()> f) => new Holder(f);\n\n    public Function<int()> returned(Function<int()> f) => f;\n\n    public Function<int()> either(Function<int()>? f) => f ?? (() => 0);\n\n    public Function<int()> wrapped(Function<int()> f) => () => f() + 1;\n\n    public Function<int()> wrappedBlock(Function<int()> f) => () => { return f() + 2; };\n\n    public int capped(Function<int()> f) => Keeper.capping(f);\n\n    public static int capping(Function<int() uses Http> g) => g();\n\n    public int handled(Function<int()> f) => this.handler(f);\n\n    public int valued(Function<int(Function<int()>)> run, Function<int()> f) => run(f);\n\n    public int called(Function<int()> f) => f() + Keeper.passing(f) + Keeper.passing(() => f()) + Runner.call(f) + Runner.run(f);\n\n    public static int passing(Function<int()> g) => g();\n\n    public Keeper chained(Function<int()> f) => this;\n\n    public int lambda(Function<int()> f)\n    {\n        const r = (Function<int()> g) => g();\n        return r(f);\n    }\n\n    public int run() => this.kept() + (this.spare?.() ?? 0) + (Keeper.cached?.() ?? 0);\n}\n",
+        "namespace App.Shop;\n\nimport Lib.Runner;\n\npublic class Keeper\n{\n    private Function<int()> kept = () => 0;\n\n    private Function<int() uses Http>? spare = null;\n\n    private Function<int(Function<int()>)> handler = (Function<int()> g) => g();\n\n    private static Function<int()>? cached = null;\n\n    public void store(Function<int()> f) { this.kept = f; }\n\n    public void spared(Function<int()> f) => this.spare = f;\n\n    public void cache(Function<int()> f) { Keeper.cached = f; }\n\n    public int local(Function<int()> f)\n    {\n        const g = f;\n        Function<int()> h = () => 0;\n        h = () => g();\n        this.kept = h;\n        return g();\n    }\n\n    public List<Function<int()>> listed(Function<int()> f) => [f];\n\n    public int indexed(Function<int()> f) { Map<string, Function<int()>> all = [:]; all[\"a\".trim()] = f; return all.count(); }\n\n    public int added(Function<int()> f) { List<Function<int()>> all = []; all.add(f); return all.count(); }\n\n    public Holder held(Function<int()> f) => new Holder(f);\n\n    public Function<int()> returned(Function<int()> f) => f;\n\n    public Function<int()> either(Function<int()>? f) => f ?? (() => 0);\n\n    public Function<int()> wrapped(Function<int()> f) => () => f() + 1;\n\n    public Function<int()> wrappedBlock(Function<int()> f) => () => { return f() + 2; };\n\n    public int capped(Function<int()> f) => Keeper.capping(f);\n\n    public static int capping(Function<int() uses Http> g) => g();\n\n    public int handled(Function<int()> f) => this.handler(f);\n\n    public int valued(Function<int(Function<int()>)> run, Function<int()> f) => run(f);\n\n    public int called(Function<int()> f) => f() + Keeper.passing(f) + Keeper.passing(() => f()) + Runner.call(f) + Runner.run(f);\n\n    public static int passing(Function<int()> g) => g();\n\n    public Keeper chained(Function<int()> f) => this;\n\n    public int lambda(Function<int()> f)\n    {\n        const r = (Function<int()> g) => g();\n        return r(f);\n    }\n\n    public int run() => this.kept() + (this.spare?.() ?? 0) + (Keeper.cached?.() ?? 0);\n}\n",
     );
     let lib = (
         "src/Lib/Lib.php",
@@ -21158,7 +21192,7 @@ fn a_function_parameter_whose_type_states_no_effects_never_escapes() {
                 pure.to_owned(),
             ),
             ("30:64 invalid-array-element", "`f` can't be stored in a collection", "Stored", either.to_owned()),
-            ("32:96 invalid-array-element", "`f` can't be stored in a collection", "Stored", either.to_owned()),
+            ("32:103 invalid-array-element", "`f` can't be stored in a collection", "Stored", either.to_owned()),
             ("34:83 invalid-argument", "`f` can't be passed to `List.add`, which may keep it", "Passed", either.to_owned()),
             (
                 "36:57 invalid-argument",
@@ -21304,19 +21338,19 @@ fn a_function_parameter_typed_uses_none_takes_only_a_pure_function_and_may_escap
 fn an_override_takes_on_effects_wherever_the_method_it_overrides_does() {
     let rater = (
         "app/Holes/Rater.sharp",
-        "namespace App.Holes;\n\npublic interface Rater\n{\n    void setRate(Function<int(int)> rate);\n}\n",
+        "namespace App.Holes;\n\ninternal interface Rater\n{\n    void setRate(Function<int(int)> rate);\n}\n",
     );
     let base = (
         "app/Holes/BaseRater.sharp",
-        "namespace App.Holes;\n\npublic class BaseRater\n{\n    public virtual void setRate(Function<int(int)> rate) { }\n}\n",
+        "namespace App.Holes;\n\ninternal class BaseRater\n{\n    public virtual void setRate(Function<int(int)> rate) { }\n}\n",
     );
     let abstract_rater = (
         "app/Holes/AbstractRater.sharp",
-        "namespace App.Holes;\n\npublic abstract class AbstractRater\n{\n    public abstract void setRate(Function<int(int)> rate);\n}\n",
+        "namespace App.Holes;\n\ninternal abstract class AbstractRater\n{\n    public abstract void setRate(Function<int(int)> rate);\n}\n",
     );
     let sink = (
         "app/Holes/Sink.sharp",
-        "namespace App.Holes;\n\npublic interface Sink<T>\n{\n    void set(Function<T(T)> f);\n}\n",
+        "namespace App.Holes;\n\ninternal interface Sink<T>\n{\n    void set(Function<T(T)> f);\n}\n",
     );
     let php_rater = (
         "src/Lib/PhpRater.php",
@@ -21325,39 +21359,39 @@ fn an_override_takes_on_effects_wherever_the_method_it_overrides_does() {
 
     let pure_rater = (
         "app/Holes/PureRater.sharp",
-        "namespace App.Holes;\n\npublic class PureRater : Rater\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    public void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
+        "namespace App.Holes;\n\ninternal class PureRater : Rater\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    public void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
     );
     let http_rater = (
         "app/Holes/HttpRater.sharp",
-        "namespace App.Holes;\n\npublic class HttpRater : Rater\n{\n    private Function<int(int) uses Http> rate = (int n) => n;\n\n    public void setRate(Function<int(int) uses Http> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
+        "namespace App.Holes;\n\ninternal class HttpRater : Rater\n{\n    private Function<int(int) uses Http> rate = (int n) => n;\n\n    public void setRate(Function<int(int) uses Http> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
     );
     let over_rater = (
         "app/Holes/OverRater.sharp",
-        "namespace App.Holes;\n\npublic class OverRater : BaseRater\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    public override void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
+        "namespace App.Holes;\n\ninternal class OverRater : BaseRater\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    public override void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
     );
     let concrete_rater = (
         "app/Holes/ConcreteRater.sharp",
-        "namespace App.Holes;\n\npublic class ConcreteRater : AbstractRater\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    public override void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
+        "namespace App.Holes;\n\ninternal class ConcreteRater : AbstractRater\n{\n    private Function<int(int)> rate = (int n) => n;\n\n    public override void setRate(Function<int(int) uses none> rate) => this.rate = rate;\n\n    public int price() => this.rate(1);\n}\n",
     );
     let int_sink = (
         "app/Holes/IntSink.sharp",
-        "namespace App.Holes;\n\npublic class IntSink : Sink<int>\n{\n    private Function<int(int)> f = (int n) => n;\n\n    public void set(Function<int(int) uses none> f) => this.f = f;\n\n    public int price() => this.f(1);\n}\n",
+        "namespace App.Holes;\n\ninternal class IntSink : Sink<int>\n{\n    private Function<int(int)> f = (int n) => n;\n\n    public void set(Function<int(int) uses none> f) => this.f = f;\n\n    public int price() => this.f(1);\n}\n",
     );
     let php_pure_rater = (
         "app/Holes/PhpPureRater.sharp",
-        "namespace App.Holes;\n\nimport Lib.PhpRater;\n\npublic class PhpPureRater : PhpRater\n{\n    private Function<Any?(Any?)> rate = (Any? n) => n;\n\n    public void setRate(Function<Any?(Any?) uses none> rate) => this.rate = rate;\n\n    public Any? price() => this.rate(1);\n}\n",
+        "namespace App.Holes;\n\nimport Lib.PhpRater;\n\ninternal class PhpPureRater : PhpRater\n{\n    private Function<Any?(Any?)> rate = (Any? n) => n;\n\n    public void setRate(Function<Any?(Any?) uses none> rate) => this.rate = rate;\n\n    public Any? price() => this.rate(1);\n}\n",
     );
     let pure_setter = (
         "app/Holes/PureSetter.sharp",
-        "namespace App.Holes;\n\npublic interface PureSetter : Rater\n{\n    void setRate(Function<int(int) uses none> rate);\n}\n",
+        "namespace App.Holes;\n\ninternal interface PureSetter : Rater\n{\n    void setRate(Function<int(int) uses none> rate);\n}\n",
     );
     let hook = (
         "app/Holes/Hook.sharp",
-        "namespace App.Holes;\n\npublic interface Hook\n{\n    void setHook(Function<int(int)>? hook);\n}\n",
+        "namespace App.Holes;\n\ninternal interface Hook\n{\n    void setHook(Function<int(int)>? hook);\n}\n",
     );
     let pure_hook = (
         "app/Holes/PureHook.sharp",
-        "namespace App.Holes;\n\npublic class PureHook : Hook\n{\n    private Function<int(int)>? hook = null;\n\n    public void setHook(Function<int(int) uses none>? hook) => this.hook = hook;\n\n    public bool hooked() => this.hook != null;\n}\n",
+        "namespace App.Holes;\n\ninternal class PureHook : Hook\n{\n    private Function<int(int)>? hook = null;\n\n    public void setHook(Function<int(int) uses none>? hook) => this.hook = hook;\n\n    public bool hooked() => this.hook != null;\n}\n",
     );
     let php_either = (
         "src/Lib/PhpEither.php",
@@ -21365,11 +21399,11 @@ fn an_override_takes_on_effects_wherever_the_method_it_overrides_does() {
     );
     let either_rater = (
         "app/Holes/EitherRater.sharp",
-        "namespace App.Holes;\n\nimport Lib.PhpEither;\n\npublic class EitherRater : PhpEither\n{\n    private Function<int(int)>|int rate = 0;\n\n    public void setRate(Function<int(int) uses none>|int rate) => this.rate = rate;\n\n    public Function<int(int)>|int current() => this.rate;\n}\n",
+        "namespace App.Holes;\n\nimport Lib.PhpEither;\n\ninternal class EitherRater : PhpEither\n{\n    private Function<int(int)>|int rate = 0;\n\n    public void setRate(Function<int(int) uses none>|int rate) => this.rate = rate;\n\n    public Function<int(int)>|int current() => this.rate;\n}\n",
     );
     let calling_rater = (
         "app/Holes/CallingRater.sharp",
-        "namespace App.Holes;\n\npublic class CallingRater : Rater\n{\n    public void setRate(Function<int(int)> rate)\n    {\n        rate(1);\n    }\n}\n",
+        "namespace App.Holes;\n\ninternal class CallingRater : Rater\n{\n    public void setRate(Function<int(int)> rate)\n    {\n        rate(1);\n    }\n}\n",
     );
     let take_on = |class: &str, member: &str, parameter: &str| {
         format!(
@@ -21448,7 +21482,7 @@ fn an_override_takes_on_effects_wherever_the_method_it_overrides_does() {
 fn a_function_in_a_collection_is_held_to_the_collection_s_element_type() {
     let lists = (
         "app/Shop/Lists.sharp",
-        "namespace App.Shop;\n\nimport Acme.Remote;\n\npublic class Lists\n{\n    private List<Function<int(int) uses none>> rates = [(int n) => Remote.fetch(n)];\n\n    private Map<string, Function<int(int) uses none>> named = [:];\n\n    public void setRates(List<Function<int(int) uses none>> rates) => this.rates = rates;\n\n    public void fill()\n    {\n        this.setRates([(int n) => Remote.fetch(n)]);\n        this.named[\"a\"] = (int n) => Remote.fetch(n);\n        this.rates.add((int n) => Remote.fetch(n));\n    }\n\n    public int run() => this.rates[0](1) + (this.named.get(\"a\")?.(1) ?? 0);\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Remote;\n\npublic class Lists\n{\n    private List<Function<int(int) uses none>> rates = [(int n) => Remote.fetch(n)];\n\n    private Map<string, Function<int(int) uses none>> named = [:];\n\n    public void setRates(List<Function<int(int) uses none>> rates) => this.rates = rates;\n\n    public void fill()\n    {\n        this.setRates([(int n) => Remote.fetch(n)]);\n        this.named[\"a\".trim()] = (int n) => Remote.fetch(n);\n        this.rates.add((int n) => Remote.fetch(n));\n    }\n\n    public int run() => this.rates[0](1) + (this.named.get(\"a\".trim())?.(1) ?? 0);\n}\n",
     );
 
     let held =
@@ -21461,7 +21495,7 @@ fn a_function_in_a_collection_is_held_to_the_collection_s_element_type() {
             vec![
                 format!("app/Shop/Lists.sharp:7:56 invalid-property-default-value: {held}"),
                 format!("app/Shop/Lists.sharp:15:23 invalid-argument: {held}"),
-                format!("app/Shop/Lists.sharp:16:27 invalid-property-assignment-value: {held}"),
+                format!("app/Shop/Lists.sharp:16:34 invalid-property-assignment-value: {held}"),
                 format!("app/Shop/Lists.sharp:17:24 invalid-argument: {held}"),
             ],
         )
@@ -21474,7 +21508,7 @@ fn a_function_in_a_collection_is_held_to_the_collection_s_element_type() {
 fn a_readonly_that_cannot_matter_warns() {
     let sharp = (
         "src/Demo/Counts.sharp",
-        "namespace Demo;\n\npublic class Counts\n{\n    public static int first(readonly int number) => number;\n\n    public static int count(readonly List<int> numbers) => numbers.count();\n\n    public static int none() readonly => 0;\n\n    public static bool listed(Any? value) => value is readonly List<int>;\n\n    public static List<int>? held(Any? value) => value as readonly List<int>;\n}\n",
+        "namespace Demo;\n\ninternal class Counts\n{\n    public static int first(readonly int number) => number;\n\n    public static int count(readonly List<int> numbers) => numbers.count();\n\n    public static int none() readonly => 0;\n\n    public static bool listed(Any? value) => value is readonly List<int>;\n\n    public static List<int>? held(Any? value) => value as readonly List<int>;\n}\n",
     );
 
     assert_eq!(compile_errors(sharp, &[]), Vec::<String>::new());
@@ -21636,7 +21670,7 @@ fn a_function_or_extension_method_value_has_its_effects_where_it_runs() {
     );
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Letters;\nimport Acme.Relay;\n\npublic class Pricing\n{\n    public static string carried(Function<string(string)> body) => body(\"a\");\n\n    public static string mailed(Function<string(string) uses Mail> body) => body(\"a\");\n\n    public string viaParameter() => Pricing.carried(Letters.shout);\n\n    public string viaPlain() => Relay.run(Letters.shout, \"a\");\n\n    public int viaCollection() => [\"a\"].map(\"b\".stamped).count();\n\n    public string held() => Pricing.mailed(Letters.whisper);\n\n    law parameter(Pricing pricing) => pricing.viaParameter() != \"\";\n\n    law plain(Pricing pricing) => pricing.viaPlain() != \"\";\n\n    law collection(Pricing pricing) => pricing.viaCollection() > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Letters;\nimport Acme.Relay;\n\npublic class Pricing\n{\n    public static string carried(Function<string(string)> body) => body(\"a\");\n\n    public static string mailed(Function<string(string) uses Mail> body) => body(\"a\");\n\n    public string viaParameter() => Pricing.carried(Letters.shout);\n\n    public string viaPlain() => Relay.run(Letters.shout, \"a\");\n\n    public int viaCollection() => [\"a\"].map(\"b\".stamped).count();\n\n    public string held() => Pricing.mailed(Letters.whisper);\n\n    law parameter(Pricing pricing) => pricing.viaParameter() != \"\".trim();\n\n    law plain(Pricing pricing) => pricing.viaPlain() != \"\".trim();\n\n    law collection(Pricing pricing) => pricing.viaCollection() > 0;\n}\n",
     );
     let others = [stamps, stub, LETTERS, RELAY_STUB, RELAY, CLOCK_STUB, NOW];
 
@@ -22341,11 +22375,11 @@ const BUILTINS: (&str, &str) = (
 fn creating_a_built_in_exception_is_pure() {
     let gauge = (
         "app/Shop/Gauge.sharp",
-        "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"empty\");\n\n    public int parsed(string text) => text != \"\" ? 1 : throw new JsonException(\"blank\");\n\n    law firstOfOne(Gauge gauge) => gauge.first([1]) == 1;\n\n    law parsedOfOne(Gauge gauge) => gauge.parsed(\"1\") == 1;\n}\n",
+        "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"empty\");\n\n    public int parsed(string text) => text != \"\".trim() ? 1 : throw new JsonException(\"blank\");\n\n    law firstOfOne(Gauge gauge) => gauge.first([1]) == 1;\n\n    law parsedOfOne(Gauge gauge) => gauge.parsed(\"1\") == 1;\n}\n",
     );
     let seeds = (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Seeds.sharp",
-        "namespace Sharp.System;\n\nimport Random.RandomException;\n\npublic class Seeds\n{\n    public int seeded(int seed) => seed > 0 ? seed : throw new RandomException(\"no seed\");\n\n    law seededOfOne(Seeds seeds) => seeds.seeded(1) == 1;\n}\n",
+        "namespace Sharp.System;\n\nimport Random.RandomException;\n\npublic class Seeds\n{\n    public int seeded(int seed) => seed > 0 ? seed : throw new RandomException(\"no seed\".trim());\n\n    law seededOfOne(Seeds seeds) => seeds.seeded(1) == 1;\n}\n",
     );
 
     assert_eq!(issues(gauge, &[]), Vec::<String>::new());
@@ -22357,7 +22391,7 @@ fn creating_a_built_in_exception_is_pure() {
         effect_issues_beside(&package_library(&undeclared), &[gauge, seeds]),
         [
             "app/Shop/Gauge.sharp:5:82 missing-extern: `ValueError` has no `extern` line. Help: Declare it in a .sharp file, such as `extern ValueError uses any;`, and name its effects in place of `any` when you know them.",
-            "app/Shop/Gauge.sharp:7:62 missing-extern: `JsonException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern JsonException uses any;`, and name its effects in place of `any` when you know them.",
+            "app/Shop/Gauge.sharp:7:69 missing-extern: `JsonException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern JsonException uses any;`, and name its effects in place of `any` when you know them.",
             "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Seeds.sharp:7:60 missing-extern: `RandomException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern RandomException uses any;`, and name its effects in place of `any` when you know them.",
         ]
     );
@@ -22519,10 +22553,10 @@ fn a_php_built_in_class_is_the_name_a_misspelled_class_is() {
 /// `Countable`, `JsonSerializable`, `Throwable` and `Attribute` name PHP's with no import.
 #[test]
 fn the_standard_library_names_the_interfaces_a_plain_php_library_needs_with_no_import() {
-    let tagged = ("app/Shop/Tagged.sharp", "namespace App.Shop;\n\n[Attribute]\npublic class Tagged\n{\n}\n");
+    let tagged = ("app/Shop/Tagged.sharp", "namespace App.Shop;\n\n[Attribute]\ninternal class Tagged\n{\n}\n");
     let basket = (
         "app/Shop/Basket.sharp",
-        "namespace App.Shop;\n\n[Tagged]\npublic class Basket : Countable, JsonSerializable\n{\n    public int count() => 0;\n\n    public Any? jsonSerialize() => null;\n\n    public static bool failed(Any? value) => value is Throwable;\n}\n",
+        "namespace App.Shop;\n\n[Tagged]\ninternal class Basket : Countable, JsonSerializable\n{\n    public int count() => 0;\n\n    public Any? jsonSerialize() => null;\n\n    public static bool failed(Any? value) => value is Throwable;\n}\n",
     );
 
     assert_eq!(issues(tagged, &[]), Vec::<String>::new());
@@ -22866,7 +22900,7 @@ fn a_method_value_of_a_method_without_a_body_is_held_to_its_uses() {
 fn a_method_value_of_a_prelude_method_is_pure() {
     let shelf = (
         "app/Shop/Shelf.sharp",
-        "namespace App.Shop;\n\npublic class Shelf\n{\n    public static List<Any?> make(Function<List<Any?>(Any?)> wrap) => wrap(1);\n\n    public List<Any?> run() => Shelf.make(List.wrap);\n}\n",
+        "namespace App.Shop;\n\ninternal class Shelf\n{\n    public static List<Any?> make(Function<List<Any?>(Any?)> wrap) => wrap(1);\n\n    public List<Any?> run() => Shelf.make(List.wrap);\n}\n",
     );
 
     assert_eq!(issues(shelf, &[]), Vec::<String>::new());
@@ -22879,7 +22913,7 @@ fn a_method_value_of_a_prelude_method_is_pure() {
 fn a_method_value_of_an_effect_class_has_its_effect_where_it_runs() {
     let shelf = (
         "app/Shop/Shelf.sharp",
-        "namespace App.Shop;\n\nimport Sharp.System.Environment;\n\npublic class Shelf\n{\n    public Shelf(private Environment environment) { }\n\n    public static string carried(Function<string(string)> body) => body(\"HOME\");\n\n    public string home() => Shelf.carried(this.environment.require);\n\n    law reads(Shelf shelf) => shelf.home() != \"\";\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.System.Environment;\n\npublic class Shelf\n{\n    public Shelf(private Environment environment) { }\n\n    public static string carried(Function<string(string)> body) => body(\"HOME\");\n\n    public string home() => Shelf.carried(this.environment.require);\n\n    law reads(Shelf shelf) => shelf.home() != \"\".trim();\n}\n",
     );
 
     assert_eq!(issues(shelf, &[]), Vec::<String>::new());
@@ -24052,8 +24086,8 @@ fn reflection_gives_each_member_fact_its_type() {
 /// which names the type that falls outside it, as C#'s CS0311 does.
 #[test]
 fn class_of_any_object_has_every_member_of_a_class_value() {
-    let event = ("src/Demo/Event.sharp", "namespace Demo;\n\npublic interface Event\n{\n}\n");
-    let sharp = "namespace Demo;\n\npublic class Names<TValue, TObject : Object>\n{\n    public string nameOf(Object other) => Class.of(other).name();\n\n    public List<Method> methods(Object other) => Class.of(other).methods();\n\n    public string eventName(Event happened) => Class.of(happened).name();\n\n    public string bounded(TObject value) => Class.of(value).name();\n\n    public string anyName(Any value) => Class.of(value).name();\n\n    public string maybe(Object? other) => Class.of(other).name();\n\n    public string typed(TValue value) => Class.of(value).name();\n}\n";
+    let event = ("src/Demo/Event.sharp", "namespace Demo;\n\ninternal interface Event\n{\n}\n");
+    let sharp = "namespace Demo;\n\ninternal class Names<TValue, TObject : Object>\n{\n    public string nameOf(Object other) => Class.of(other).name();\n\n    public List<Method> methods(Object other) => Class.of(other).methods();\n\n    public string eventName(Event happened) => Class.of(happened).name();\n\n    public string bounded(TObject value) => Class.of(value).name();\n\n    public string anyName(Any value) => Class.of(value).name();\n\n    public string maybe(Object? other) => Class.of(other).name();\n\n    public string typed(TValue value) => Class.of(value).name();\n}\n";
     let mut files = REFLECTION.to_vec();
     files.push(event);
 
@@ -25786,7 +25820,7 @@ fn a_getter_applying_a_pure_operator_passes() {
 /// `T? maybe<T>(T? value)` takes an `Any?` and gives an `Any?`.
 #[test]
 fn an_any_nullable_argument_fixes_the_type_argument_it_meets() {
-    let sharp = "namespace Demo;\n\npublic class Tools\n{\n    public static T? maybe<T>(T? value) => value;\n\n    public static Any? passed(Any? value) => Tools.maybe(value);\n}\n";
+    let sharp = "namespace Demo;\n\ninternal class Tools\n{\n    public static T? maybe<T>(T? value) => value;\n\n    public static Any? passed(Any? value) => Tools.maybe(value);\n}\n";
 
     assert_eq!(issues(("src/Demo/Tools.sharp", sharp), &[]), Vec::<String>::new());
 }
@@ -26740,7 +26774,7 @@ const SCOPE: (&str, &str) = (
 fn scope_run_returns_what_its_body_returns_and_has_its_effects() {
     let worker = (
         "app/Jobs/Worker.sharp",
-        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker\n{\n    public Worker(private Environment environment) { }\n\n    public int counted => Scope.run(() => 1);\n\n    public string home() => Scope.run(() => this.environment.require(\"HOME\"));\n\n    law pure(Worker worker) => worker.counted > 0;\n\n    law reads(Worker worker) => worker.home() != \"\";\n}\n",
+        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker\n{\n    public Worker(private Environment environment) { }\n\n    public int counted => Scope.run(() => 1);\n\n    public string home() => Scope.run(() => this.environment.require(\"HOME\"));\n\n    law pure(Worker worker) => worker.counted > 0;\n\n    law reads(Worker worker) => worker.home() != \"\".trim();\n}\n",
     );
 
     assert_eq!(worded(SCOPE, &[]), Vec::<String>::new());
@@ -27733,7 +27767,7 @@ const READONLY_CLASSES: [(&str, &str); 4] = [
 /// objects in it stay readonly.
 #[test]
 fn a_write_through_a_readonly_value_is_an_error() {
-    let view = "namespace App;\n\npublic class View\n{\n    public int render(readonly Order order, Line line)\n    {\n        order.number = \"A-1\";\n        order.owner.id = 5;\n        order.lines.add(line);\n        order.counts[\"a\"] = 1;\n        order.paid += 1;\n        let copy = order.lines;\n        copy.add(line);\n        copy[0].amount = 1;\n        for (const l of order.lines) {\n            l.amount = 2;\n        }\n        return order.paid + copy.count();\n    }\n}\n";
+    let view = "namespace App;\n\npublic class View\n{\n    public int render(readonly Order order, Line line)\n    {\n        order.number = \"A-1\";\n        order.owner.id = 5;\n        order.lines.add(line);\n        order.counts[\"a\".trim()] = 1;\n        order.paid += 1;\n        let copy = order.lines;\n        copy.add(line);\n        copy[0].amount = 1;\n        for (const l of order.lines) {\n            l.amount = 2;\n        }\n        return order.paid + copy.count();\n    }\n}\n";
 
     assert_eq!(
         messages(("src/View.sharp", view), &READONLY_CLASSES),
@@ -28277,7 +28311,7 @@ fn a_struct_reads_a_value_as_text_and_a_json_value_through_their_own_parse() {
     );
     let wallet = (
         "app/Shop/Wallet.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Decimal;\nimport Sharp.Encoding.JsonValue;\n\npublic struct Wallet\n{\n    public Wallet(public Decimal amount { get; }, public JsonValue extra { get; }) { }\n\n    public static Wallet read(Map<string, Any?> input) => Wallet.parse(input).unwrap();\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Decimal;\nimport Sharp.Encoding.JsonValue;\n\ninternal struct Wallet\n{\n    public Wallet(public Decimal amount { get; }, public JsonValue extra { get; }) { }\n\n    public static Wallet read(Map<string, Any?> input) => Wallet.parse(input).unwrap();\n}\n",
     );
 
     assert_eq!(
@@ -28294,23 +28328,23 @@ fn a_struct_reads_a_value_as_text_and_a_json_value_through_their_own_parse() {
 fn a_family_enum_reads_its_cases_by_name_and_tag_and_key_go_only_on_a_family() {
     let result = (
         "app/Shop/Outcome.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Key;\nimport Sharp.Tag;\n\n[Tag(\"status\")]\npublic enum Outcome\n{\n    [Key(\"paid\")] case Paid(string transaction);\n    [Key(\"hooked\")] case Hooked(Function<int()> run);\n    [Key(\"open\")] case Open;\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Key;\nimport Sharp.Tag;\n\n[Tag(\"status\")]\ninternal enum Outcome\n{\n    [Key(\"paid\")] case Paid(string transaction);\n    [Key(\"hooked\")] case Hooked(Function<int()> run);\n    [Key(\"open\")] case Open;\n}\n",
     );
     let code = (
         "app/Shop/Code.sharp",
-        "namespace App.Shop;\n\npublic struct Code\n{\n    private Code(private string text { get; }) { }\n\n    public static Result<Code, ParseError> parse(Any? value) => value is string text ? Result.Ok(new Code(text)) : Result.Err(new ParseError([\"\": \"expected string\"]));\n\n    public string toString() => this.text;\n}\n",
+        "namespace App.Shop;\n\ninternal struct Code\n{\n    private Code(private string text { get; }) { }\n\n    public static Result<Code, ParseError> parse(Any? value) => value is string text ? Result.Ok(new Code(text)) : Result.Err(new ParseError([\"\": \"expected string\"]));\n\n    public string toString() => this.text;\n}\n",
     );
     let plain = (
         "app/Shop/Plain.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Tag;\n\n[Tag(\"kind\")]\npublic class Plain\n{\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Tag;\n\n[Tag(\"kind\")]\ninternal class Plain\n{\n}\n",
     );
     let lone = (
         "app/Shop/Lone.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"lone\")]\npublic class Lone\n{\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Key;\n\n[Key(\"lone\")]\ninternal class Lone\n{\n}\n",
     );
     let report = (
         "app/Shop/Report.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Report\n{\n    public static Outcome read(Map<string, Any?> input) => Outcome.parse(input).unwrap();\n\n    public static string code(Code code) => Json.encode(code);\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\ninternal class Report\n{\n    public static Outcome read(Map<string, Any?> input) => Outcome.parse(input).unwrap();\n\n    public static string code(Code code) => Json.encode(code);\n}\n",
     );
 
     assert_eq!(
