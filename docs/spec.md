@@ -8541,6 +8541,38 @@ error[law-unproven]: law timesIsZero is not proven
   help: the law for a smaller n is the call Money.timesIsZero(m, n - 1)
 ```
 
+**A law that names two or more cases of one enum names every case of it,** so an enum that gains a case leaves no law stated for the cases it had. A law that names one case is stated for that case alone. A law that names some of an enum's cases and not all of them is the error `law-missing-case` at the law's name, which names each missing case:
+
+<!-- example law-missing-case -->
+```csharp
+// app/Shared/Size.sharp
+namespace App.Shared;
+
+public enum Size
+{
+    case Small;
+    case Medium;
+    case Large;
+
+    public Size other() => match (this) {
+        Size.Small => Size.Large,
+        Size.Medium => Size.Medium,
+        Size.Large => Size.Small,
+    };
+
+    public bool isFirst() => this == Size.Small;
+
+    law otherSwapsEachCase() => Size.Small.other() == Size.Large && Size.Large.other() == Size.Small;   // compile error: Law otherSwapsEachCase names Size.Small and Size.Large, and not Size.Medium.
+    law otherSwapsEveryCase() => Size.Small.other() == Size.Large && Size.Medium.other() == Size.Medium && Size.Large.other() == Size.Small;   // compiles: it names every case of Size
+    law smallIsFirst() => Size.Small.isFirst();   // compiles: it names one case
+}
+```
+
+```text
+error[law-missing-case]: Law otherSwapsEachCase names Size.Small and Size.Large, and not Size.Medium.
+  help: State it for Size.Medium too, or over every Size: `law otherSwapsEachCase(Size size) => …`
+```
+
 **A module states laws that span its classes** in `Module.sharp` (section 32), with bodies as a class's laws have.
 
 <!-- example module-law -->
