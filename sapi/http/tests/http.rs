@@ -2738,3 +2738,14 @@ fn an_upload_that_arrives_cut_short_answers_400() {
 
     assert_eq!((reply.status, reply.body.as_str()), (400, ""));
 }
+
+#[test]
+fn a_body_is_a_form_only_when_its_content_type_says_so() {
+    let server = uploads();
+
+    let form = server.post("/?do=fields", "Application/X-WWW-Form-URLencoded; charset=utf-8", b"title=Hello");
+    let text = server.post("/?do=fields", "text/plain", b"title=Hello");
+
+    assert_eq!((form.status, form.body.as_str()), (200, "fields=1;title=Hello"));
+    assert_eq!((text.status, text.body.as_str()), (200, "fields=0;title=-"));
+}

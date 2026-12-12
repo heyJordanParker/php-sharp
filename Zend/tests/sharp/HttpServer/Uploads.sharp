@@ -28,6 +28,9 @@ public class Uploads
         } else if (action == "tags".trim()) {
             const form = Form.parse<Tagged>(request).unwrap();
             response.write(`title=${form.title};tags=${form.tags.join(",")};files=${request.files.count()}`);
+        } else if (action == "fields".trim()) {
+            const title = request.form.get("title") is string text ? text : "-";
+            response.write(`fields=${request.form.count()};title=${title}`);
         } else if (action == "size".trim()) {
             response.write(`size=${request.files[0].size}`);
         } else {

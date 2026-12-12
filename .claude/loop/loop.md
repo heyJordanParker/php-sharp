@@ -16,7 +16,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 5. Under 60 GB free on either machine (`df -H`), delete every tree, target and scratch folder whose pull request merged or whose run ended.
 6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` at `origin/master`.
-8. One `log.md` line per changed issue, timed by `date -u`, and `state.md` updated.
+8. `state.md` updated, and a `target <name>:` line in `log.md` for each `ROSE` target's change.
 
 A `Loop retro` starts one `Agent` (`model: "opus"`) on `/process-retro`.
 
@@ -47,15 +47,15 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A design with no profile goes out as a `## Research brief` asking for measured facts only, each run under 3 minutes, three parts at most before an Agent Brief. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines.
+A speed change goes out as an Agent Brief whose first criterion is the profile and whose keep rule names the counts, as rustc-perf's triage hands a regression to whoever fixes it. Any other design missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines.
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`, whoever hit it. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. A lane holds one batch, and gets its next only when it reports the last finished or blocked. A message to a working lane names only an issue of its batch whose brief changed. Dispatch only `/implement #<issue>@<newest comment HH:MM> …` by cmod mail, `cmod sessions send <builder id> "/implement …"`. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`, whoever hit it. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
-Read the diff against each criterion, from a run after the last edit. The correct way is the only way. A bug fix's test failed first. A speed change logs before and after counts in `benchmark/experiments/`, and goes back if any target gets worse. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
+Read the diff against each criterion, from a run after the last edit. The correct way is the only way. A bug fix's test failed first. A speed change is counted after it merges, as rustc-perf counts each merged commit: the release's count goes in `benchmark/experiments/`, and a rise is an issue that reverts or cuts it. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
 
 ## 8. Ship
 
@@ -63,7 +63,7 @@ Changes reach `master` through `queue.yml` once auto-merge, the pull request's L
 
 ## 9. Report
 
-A reply opens with `Waiting on you:` only for a specimen decision. Then the tick report. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file that turn, as a program check where one can catch it, on a `sop/` pull request with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
+A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself: the language owner reads no inbox. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file that turn, as a program check where one can catch it, on a `sop/` pull request with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
 
 ## 10. Stay safe
 
