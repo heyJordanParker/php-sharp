@@ -195,6 +195,24 @@ class WorkflowBriefs(unittest.TestCase):
                 self.assertTrue(refused, text)
 
 
+class ClassListBriefs(unittest.TestCase):
+    def test_a_brief_that_adds_a_library_file_names_the_class_list(self):
+        # 12-12: #2408's and #2422's briefs added a library class each, and each pull request failed CI on the class list.
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        added = "- `sharp/composer/library/Sharp/Data/Page.sharp` (new)\n"
+        for files, refused in ((added, True),
+                               (added + "- `sharp/mago/crates/names/src/sharp_classes.rs`\n", False),
+                               ("- `sharp/composer/library/Sharp/Data/Database.sharp`\n", False)):
+            text = f"## Agent Brief\n\n**Files:**\n{files}\n**Acceptance criteria:**\n1. The checks pass.\n"
+            try:
+                gate["require_class_list"]("1", text)
+                self.assertFalse(refused, text)
+            except gate["Refused"]:
+                self.assertTrue(refused, text)
+
+
 class DecidedTypes(unittest.TestCase):
     # 12-12: #2408's brief made a type a pure `public interface` no run had compiled, and the builder blocked on it.
     BODY = f"{LINE}\n\nBrief update: `HttpResponseFeature` is a `public effect abstract class`.\n"

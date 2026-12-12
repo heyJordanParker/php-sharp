@@ -887,6 +887,22 @@ def require_ci_repro(issue: str, text: str) -> None:
              "request that hits the failure, its job failing on master's workflow and passing on the branch's.")
 
 
+def require_class_list(issue: str, text: str) -> None:
+    """Refuses an Agent Brief that adds a file to the standard library unless its files name
+    `sharp/mago/crates/names/src/sharp_classes.rs`, which `just regen-sharp-classes` writes from the library and a test
+    checks: on 12-12 #2408's and #2422's briefs added a library class each without it, and each pull request failed CI
+    once on the class list and the analyzer messages it qualifies (#2427 part 1, 7 runs on a check the brief's files
+    didn't reach)."""
+    if "## Agent Brief" not in text:
+        return
+    added = re.findall(r"`(sharp/composer/library/Sharp/[^`]+\.sharp)` \(new\)", text)
+    if added and "sharp/mago/crates/names/src/sharp_classes.rs" not in brief_files(text):
+        deny(f"#{issue}'s brief adds {added[0]} to the standard library, and its files leave out "
+             "sharp/mago/crates/names/src/sharp_classes.rs. List it with `just regen-sharp-classes ../composer/library` in "
+             "the design, and sharp/mago/crates/analyzer/tests/sharp.rs for any message that names a fixture's class of "
+             "the same short name.")
+
+
 def require_named_overlap(issue: str, text: str) -> None:
     """Refuses an Agent Brief whose `**Files it changes:**` share a file with an open pull request of another issue,
     unless its `**Overlap:**` paragraph names that pull request with the plan for it: which lane builds on whose branch,
@@ -1214,6 +1230,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
          lambda: require_tested_paths(issue, text), lambda: require_named_overlap(issue, text),
          lambda: require_code_change(issue, text),
         lambda: require_ci_repro(issue, text),
+        lambda: require_class_list(issue, text),
          lambda: require_request(issue, entry, lines), lambda: require_listed_precedent(issue, lines),
          lambda: require_experiments_searched(issue, entry), lambda: require_speed_criterion(issue, text, entry),
          lambda: require_newest_release(issue, lines), lambda: require_facts(issue, entry))
