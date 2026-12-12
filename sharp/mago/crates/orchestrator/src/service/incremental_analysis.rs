@@ -2517,6 +2517,12 @@ impl IncrementalAnalysisService {
         self.node_analysis_files = files;
     }
 
+    /// The files the last pass analyzed.
+    #[must_use]
+    pub fn analyzed_files(&self) -> &HashSet<FileId> {
+        &self.analyzed_files
+    }
+
     /// Returns whether the service has been initialized (initial full analysis completed).
     #[must_use]
     pub fn is_initialized(&self) -> bool {

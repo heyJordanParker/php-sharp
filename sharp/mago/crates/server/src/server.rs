@@ -163,6 +163,12 @@ impl Server {
         self.service.codebase()
     }
 
+    /// The files the last pass analyzed.
+    #[must_use]
+    pub fn analyzed_files(&self) -> &HashSet<FileId> {
+        self.service.analyzed_files()
+    }
+
     /// The references between the symbols of the last analysis, as each property write with the member or the file
     /// that writes it, which `mago convert` reads to find who sets a property.
     #[must_use]
