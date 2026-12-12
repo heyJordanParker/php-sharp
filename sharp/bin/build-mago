@@ -1372,7 +1372,7 @@ third_party_crates() {
       "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
   fi
   mkdir -p "$target"
-  "$record" "install the third-party crates package" -- sh -c 'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' sh "$file" "$target"
+  "$record" "install the third-party crates package" -- bash -o pipefail -c 'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target"
   printf '%s\n' "$package" > "$built"
 }
 # Every git a test starts reads no system or global git config, as sharp/bin/test runs the tests (#1067).
