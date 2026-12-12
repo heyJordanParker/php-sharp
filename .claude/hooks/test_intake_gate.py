@@ -116,6 +116,17 @@ class SpeedCounts(unittest.TestCase):
             self.assertEqual(any("names neither" in reason for reason in gate["REFUSALS"]), refused)
 
 
+class SpecHarnessRuns(unittest.TestCase):
+    BRIEF = f"{LINE}\n\n## Research brief\n\n1. Whether `sharp/bin/spec --shard 8/16` drops `unused-class` from an example's compile.\n"
+
+    def test_a_brief_on_the_spec_harness_ran_it(self):
+        # 12-12 09:50: #2448's brief said the harness drops two codes after a compile, which refuses the whole file, and
+        # the laws lane found it 40 minutes in (retro 11:03Z, finding 2).
+        self.assertIn("sharp/bin/spec", refusal(self.BRIEF, ran="mago --threads 4 compile", printed=': "Compiled"'))
+        self.assertNotIn("sharp/bin/spec", refusal(self.BRIEF, ran="sharp/bin/spec --shard 8/16",
+                                                   printed=': "Checked 32 examples, ignored 11, and 0 fail."'))
+
+
 class LogFreshness(unittest.TestCase):
     def test_a_dispatch_waits_for_a_log_line_of_the_last_30_minutes(self):
         # 12-09: no log line from 15:17Z to 16:22Z while the lanes were dispatched (retro 17:1xZ, finding 6).
