@@ -862,7 +862,7 @@ impl Emitter<'_> {
         let pending = std::mem::take(&mut self.pending);
         let text = escape(&pending);
         let anchor = self.pending_anchor;
-        self.scaffold(anchor, &format!("        {builder}.literal(\"{text}\");\n"));
+        self.scaffold(anchor, &format!("        {builder}.text(Html.raw(\"{text}\"));\n"));
     }
 
     fn literal(&mut self, anchor: usize, text: &[u8]) {
@@ -1015,7 +1015,7 @@ impl Emitter<'_> {
                     Attribute::Url => "url",
                     Attribute::Text => "attribute",
                 };
-                self.scaffold(at, &format!("        {builder}.{method}(\"{name}\", "));
+                self.scaffold(at, &format!("        {builder}.{method}(Html.raw(\"{name}\"), "));
                 self.copy(*start, *end);
                 self.scaffold(*end, ");\n");
             }

@@ -853,6 +853,19 @@ fn a_view_refuses_a_parameter_a_caller_can_set_after_it_built_the_view() {
     assert!(errors[0].contains("{ get; init; }"), "{errors:?}");
 }
 
+/// Spec section 33: no code builds markup from a `string` a user typed, so `Html.raw` of a parameter is refused where it
+/// is called, in a `.sharp` file as in a view.
+#[test]
+fn html_raw_of_a_string_parameter_is_refused_at_its_call() {
+    let errors = page_errors(
+        "namespace App;\n\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\n\npublic class Page\n{\n    public Html render(string comment)\n    {\n        const markup = new Markup();\n        markup.text(Html.raw(comment));\n\n        return markup.build();\n    }\n}\n",
+    );
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Page.sharp:11:"), "{errors:?}");
+    assert!(errors[0].contains("takes a string literal"), "{errors:?}");
+}
+
 /// A project file runs the vendored library's one-call method as its body, from the inline form the library's codex
 /// holds: `name.capitalized()` compiles to `mb_ucfirst($name, "UTF-8")`.
 #[test]
