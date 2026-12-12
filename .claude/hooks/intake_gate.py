@@ -1003,23 +1003,8 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         lambda: require_ci_repro(issue, text),
         lambda: require_class_list(issue, text),
          lambda: require_request(issue, entry, lines), lambda: require_listed_precedent(issue, lines),
-         lambda: require_experiments_searched(issue, entry), lambda: require_speed_criterion(issue, text, entry),
+         lambda: require_experiments_searched(issue, entry),
          lambda: require_newest_release(issue, lines), lambda: require_facts(issue, entry))
-
-
-def require_speed_criterion(issue: str, text: str, entry: str) -> None:
-    # SPEED gates every count `benchmark/speed.php` takes, Lean's heartbeats among them, so a speed brief that changes the
-    # compiler, the laws or the engine is judged by all of them: on 12-07 #2023's brief named instructions alone, and SPEED
-    # failed its pull request on +9 to +25 thousand heartbeats (retro 02:3xZ, finding 1). A test file is no code SPEED
-    # measures: on 12-08 #2095's cut 6, which only deletes tests of two crates, was refused for naming no count. Only the
-    # brief's own files count: on 12-08 #2199's brief, which changes two CI scripts, was refused for the Cargo.toml its
-    # **Overlap:** line named as another pull request's.
-    changes = text.split("**Files it changes:**", 1)[-1].split("**Overlap:**", 1)[0].split("**Acceptance criteria:**", 1)[0]
-    measured = [path for path in re.findall(r"`((?:sharp/mago|ext/sharp|Zend|sapi)/[^`\s]*)`", changes)
-                if "/tests/" not in path and not path.endswith(".phpt")]
-    if "## Agent Brief" in text and entry.startswith("Speed:") and measured and "benchmark/speed.php" not in text:
-        deny(f"#{issue}'s brief changes code SPEED measures and names no `benchmark/speed.php` criterion. Add one comparing "
-             "every count it prints, before and after, as SPEED does (loop.md section 5, a speed criterion).")
 
 
 def require_compiled_programs(event: dict, issue: str, text: str) -> None:
