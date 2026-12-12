@@ -3623,7 +3623,7 @@ public class ImportScreen
 
 **Timing:** the default dispatcher runs listeners immediately, before `emit` returns. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. An `emit` inside a `Database.transaction` reaches the dispatcher once the transaction commits, and never when it rolls back (section 29).
 
-**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database, which the first statement `Jobs` runs makes, and inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported.
+**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database, which the first statement `Jobs` runs makes, and inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ValueError`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
 
 <!-- example enqueue-event: members
 import Sharp.Jobs.Jobs;
@@ -3649,6 +3649,32 @@ public event OrderPaid(int orderId, Money amount);
 public void paid(Jobs jobs, Money amount)
 {
     jobs.enqueue(amount);                                   // compile error: enqueue takes an event, and Money is not one
+}
+```
+
+<!-- example schedule-job: members
+import Sharp.IO.Console;
+import Sharp.Jobs.Cron;
+import Sharp.Jobs.Jobs;
+import Sharp.System.Commands;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+import Sharp.Time.TimeZone;
+public event SendReport();
+-->
+```csharp
+public class ReportsCommands
+{
+    public ReportsCommands(private Environment environment, private Console console, private Jobs jobs) { }
+
+    public ExitCode main()
+    {
+        this.jobs.schedule("reports:nightly", new SendReport(), Cron.parse("30 2 * * *").unwrap(), TimeZone.parse("Europe/Berlin").unwrap());
+
+        return new Commands(this.environment, this.console)
+            .add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)
+            .run();
+    }
 }
 ```
 
