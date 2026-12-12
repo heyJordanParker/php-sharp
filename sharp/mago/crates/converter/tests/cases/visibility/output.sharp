@@ -3,7 +3,7 @@ namespace App;
 // PHP reaches every class and every member written without a visibility, so PHP# writes `public` (spec section 5).
 public class Legacy
 {
-    public virtual Any? note { get; set; } = null;
+    public virtual int note { get; set; } = 0;
 
     public virtual string describe()
     {
