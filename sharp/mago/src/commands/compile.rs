@@ -1785,7 +1785,10 @@ fn write_hosts_reach(
     let mut server = Server::new(alone, decode_prelude, server_settings(&orchestrator))
         .with_library(codex)
         .keeping_lowering_inputs();
-    server.analyze()?;
+    if let Some(restored) = restored {
+        server.start_from(restored.server)?;
+    }
+    server.analyze_changed()?;
     let held = server.database().read_only();
     let folder = &hosts.folder;
     make_hosts_folder(folder, root);
@@ -5353,6 +5356,36 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(cold.contains("app/Order.sharp") && cold.contains("app/Paced.sharp"), "{cold:?}");
         assert_eq!(edit, Some(BTreeSet::from(["app/Order.sharp".to_owned()])), "the edit lowers the edited file alone");
+    }
+
+    /// A compile after an edit of one file reads no other file the hosts reach, whose record the last compile left: here
+    /// `app/Paced.sharp`, which the host names and which can no longer be read, is not read, as the compile's own
+    /// analysis reads none either. Root reads a file of mode 000, so the test has nothing to show there.
+    #[cfg(unix)]
+    #[test]
+    fn after_an_edit_the_hosts_read_only_the_changed_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(
+            &root,
+            "tools/host.php",
+            &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\\App\\Paced::class;\n\n(new Worker"),
+        );
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let unchanged = root.join("app/Paced.sharp");
+        append_newline(&root, "app/Order.sharp");
+        std::fs::set_permissions(&unchanged, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&unchanged).is_ok() {
+            return;
+        }
+
+        let result = compile(&configuration, ColorChoice::Never);
+        std::fs::set_permissions(&unchanged, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        result.expect("the compile after the edit reads no unchanged file");
     }
 
     /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to

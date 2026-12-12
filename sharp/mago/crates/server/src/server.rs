@@ -223,6 +223,18 @@ impl Server {
         Ok(self.service.restore(objects, root, key, hosts, folders)?)
     }
 
+    /// Take the analysis `restored` holds as the server's last, in memory, as [`IncrementalAnalysisService::start_from`]
+    /// does, so [`Server::analyze_changed`] rechecks only the files whose contents differ in this server's database.
+    /// Returns whether it took it: it takes none when `restored` holds no analysis, and the next pass analyzes the whole
+    /// workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] when the extensions' codebase scan plan can't be made.
+    pub fn start_from(&mut self, restored: &Server) -> Result<bool, ServerError> {
+        Ok(self.service.start_from(&restored.service)?)
+    }
+
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
     /// the last pass left, as [`IncrementalAnalysisService::analyze_with_hosts`] does, which keeps the last pass's
     /// analysis for [`Server::persist`] to store beside the hosts'. Each vendor file is classified with `folders`, the
