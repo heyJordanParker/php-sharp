@@ -7,6 +7,10 @@
 
 use mago_analyzer::smaller::Path;
 use mago_analyzer::smaller::Step;
+use mago_codex::ttype::TType;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::array::TArray;
+use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
 use mago_names::binding::Binding;
 use mago_sharp_bridge::CheckedProgram;
@@ -23,6 +27,8 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Law as LawNode;
 use mago_syntax::cst::LawProof;
+use mago_syntax::cst::MethodCall;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Pattern;
 use mago_syntax::cst::PatternMatch;
 use mago_syntax::cst::PatternMatchArm;
@@ -61,6 +67,9 @@ pub(crate) struct Proof {
     pub(crate) split: String,
     /// The law's claim as PHP# writes it, which a case's goal prints as when it holds a part PHP# writes no other way.
     pub(crate) claim: String,
+    /// What the law's claim is made of, for the law checker's log: its outermost connective, each collection it
+    /// quantifies over with its type, and the operators it applies, as [`claim_shape`] writes them.
+    pub(crate) shape: String,
     /// Each case the proof closes, in the order of its index, from 1.
     pub(crate) cases: Vec<Case>,
     /// Each call of a law in the body, in the order of its index, from 1.
@@ -255,6 +264,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         }
 
         self.proof.claim = self.source(self.law.claim.span());
+        self.proof.shape = claim_shape(self.checked, self.law.claim);
         self.proof.split = self.enum_split();
         let applied = std::iter::once(self.statement.clone()).chain(parameters.iter().cloned()).collect::<Vec<_>>();
         let theorem = |lines: &[String]| {
@@ -698,6 +708,97 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let text = contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default();
 
         String::from_utf8_lossy(text).into_owned()
+    }
+}
+
+/// What `claim` is made of, as the law checker's log names it: its outermost connective, `forall` for a claim that is a
+/// call of `all` on a list and `exists` for `any`, `and`, `or` and `not` for the logical operators, and the operator's
+/// own text for the others; then ` over ` each collection a `forall` or an `exists` ranges over, as its type, and ` with
+/// ` each operator the claim applies, once, in the order the claim writes them. `forall over List<int> with >` is
+/// `xs.all(x => f(x) > 0)` of a `List<int>`.
+pub(crate) fn claim_shape(checked: &CheckedProgram<'_>, claim: &Expression<'_>) -> String {
+    let mut collections = Vec::new();
+    let mut operators: Vec<String> = Vec::new();
+    applied(checked, Node::Expression(claim), &mut collections, &mut operators);
+    let mut shape = connective(claim);
+    if !collections.is_empty() {
+        shape.push_str(" over ");
+        shape.push_str(&collections.join(", "));
+    }
+    if !operators.is_empty() {
+        shape.push_str(" with ");
+        shape.push_str(&operators.join(", "));
+    }
+
+    shape
+}
+
+/// The connective that joins the parts of `claim`, outermost first.
+fn connective(claim: &Expression<'_>) -> String {
+    match claim.unparenthesized() {
+        Expression::Binary(binary) => match binary.operator {
+            BinaryOperator::And(_) | BinaryOperator::LowAnd(_) => "and".to_owned(),
+            BinaryOperator::Or(_) | BinaryOperator::LowOr(_) => "or".to_owned(),
+            operator => String::from_utf8_lossy(operator.as_bytes()).into_owned(),
+        },
+        Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Not(_)) => "not".to_owned(),
+        Expression::Call(Call::Method(call)) => quantifier(call).unwrap_or("call").to_owned(),
+        Expression::Conditional(_) => "if".to_owned(),
+        Expression::Match(_) => "match".to_owned(),
+        _ => "value".to_owned(),
+    }
+}
+
+/// The quantifier a call of `all` or `any` is: `forall` or `exists`.
+fn quantifier(call: &MethodCall<'_>) -> Option<&'static str> {
+    let ClassLikeMemberSelector::Identifier(method) = &call.method else {
+        return None;
+    };
+
+    match method.value {
+        b"all" => Some("forall"),
+        b"any" => Some("exists"),
+        _ => None,
+    }
+}
+
+/// Adds to `collections` the type of each collection under `node` that a quantifier ranges over, and to `operators`
+/// each operator `node` and what is under it apply, once.
+fn applied(
+    checked: &CheckedProgram<'_>,
+    node: Node<'_, '_>,
+    collections: &mut Vec<String>,
+    operators: &mut Vec<String>,
+) {
+    let operator = match node {
+        Node::Binary(binary) => Some(String::from_utf8_lossy(binary.operator.as_bytes()).into_owned()),
+        Node::UnaryPrefix(unary) => match unary.operator {
+            UnaryPrefixOperator::Not(_) => Some("!".to_owned()),
+            UnaryPrefixOperator::Negation(_) => Some("-".to_owned()),
+            _ => None,
+        },
+        Node::MethodCall(call) if quantifier(call).is_some() => {
+            collections.push(collection_name(checked.types().expression_type(call.object)));
+
+            None
+        }
+        _ => None,
+    };
+    if let Some(operator) = operator
+        && !operators.contains(&operator)
+    {
+        operators.push(operator);
+    }
+    for child in node.children() {
+        applied(checked, child, collections, operators);
+    }
+}
+
+/// `collection` as PHP# writes the type of a list, `List<int>`, and as the analysis writes any other.
+fn collection_name(collection: &TUnion) -> String {
+    match &*collection.types {
+        [TAtomic::Array(TArray::List(list))] => format!("List<{}>", list.element_type.get_id()),
+        _ => collection.get_id().to_string(),
     }
 }
 

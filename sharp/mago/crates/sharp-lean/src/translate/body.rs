@@ -3212,15 +3212,15 @@ mod tests {
     use super::*;
     use crate::translate::proof::Prover;
 
-    /// Each construct `translate` refuses in `code`, a file in `dialect` that the checks would refuse and that nothing
-    /// checks here, as what it is and why. The analysis typed only each expression of `typed`: the text it writes
-    /// where it first follows the text before it, as `values` in `("of ", "values")`, with its type.
-    fn refusals(
+    /// What `then` makes of `code`, a file in `dialect` that the checks would refuse and that nothing checks here, and of
+    /// its checked program. The analysis typed only each expression of `typed`: the text it writes where it first
+    /// follows the text before it, as `values` in `("of ", "values")`, with its type.
+    fn checked_with<R>(
         code: &'static str,
         dialect: Dialect,
         typed: &[(&str, &str, TUnion)],
-        translate: impl FnOnce(&Program<'_>, &CheckedProgram<'_>) -> Vec<Unmodeled>,
-    ) -> Vec<(String, String)> {
+        then: impl FnOnce(&Program<'_>, &CheckedProgram<'_>) -> R,
+    ) -> R {
         let file = File::ephemeral(Cow::Borrowed(b"src/Sign.sharp"), Cow::Borrowed(code.as_bytes()));
         let arena = LocalArena::new();
         let program = parse_file_with_dialect(&arena, &file, dialect, ParserSettings::default());
@@ -3241,7 +3241,17 @@ mod tests {
             panic!("a program that parses with no issue is accepted");
         };
 
-        translate(program, &checked)
+        then(program, &checked)
+    }
+
+    /// Each construct `translate` refuses in `code`, as what it is and why, over [`checked_with`]'s checked program.
+    fn refusals(
+        code: &'static str,
+        dialect: Dialect,
+        typed: &[(&str, &str, TUnion)],
+        translate: impl FnOnce(&Program<'_>, &CheckedProgram<'_>) -> Vec<Unmodeled>,
+    ) -> Vec<(String, String)> {
+        checked_with(code, dialect, typed, translate)
             .into_iter()
             .map(|construct| (construct.what, construct.reason.into_owned()))
             .collect()
@@ -3278,6 +3288,27 @@ mod tests {
         });
 
         assert_eq!(refused, [("an else-if clause".to_owned(), issues::ELSE_IF.to_owned())]);
+    }
+
+    /// The shape of a law's claim names its outermost connective, each collection it quantifies over with its type, and
+    /// each operator it applies: `xs.all(x => Sign.f(x) > 0)` over a `List<int>` is a `forall` over `List<int>` with `>`.
+    #[test]
+    fn a_law_over_a_list_s_elements_has_the_shape_of_a_forall_over_its_type_with_its_operators() {
+        let code = "class Sign\n{\n    law holds(List<int> xs) => xs.all(x => Sign.f(x) > 0);\n}\n";
+        let typed = [("=> ", "xs", get_list(get_int()))];
+
+        let shape = checked_with(code, Dialect::Sharp, &typed, |program, checked| {
+            let ClassLikeMember::Law(law) = first_member(program) else {
+                panic!("the class declares its law first");
+            };
+            let reach = Reach::default();
+
+            Prover::new(checked, &reach, word(b"Sign"), "Sign.holds".to_owned(), law, "Sign.holds".to_owned())
+                .prove(&[], &[], false)
+                .shape
+        });
+
+        assert_eq!(shape, "forall over List<int> with >");
     }
 
     /// A law's body proves each branch of an `if`, so an `if` with an else-if clause, whose branch the proof would
