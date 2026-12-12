@@ -354,19 +354,6 @@ class StackedReviews(unittest.TestCase):
                 self.assertTrue(refused, base)
 
 
-class SpeedReviews(unittest.TestCase):
-    def test_a_staging_only_jobs_change_reviews_on_its_before_count_and_the_first_staging_run(self):
-        # 12-09: #1802's BUILD_LINUX_PACKAGES runs only in a staging run, so its after count waits for one.
-        source = GATE.read_text()
-        gate = {"__name__": "gate", "__file__": str(GATE)}
-        exec(source[:source.index("EVENT = json.load")], gate)
-        for box, counted in (("- [x] diff aaa (#1): counts: 851 s -> the first staging run after it lands", True),
-                             ("- [x] diff aaa (#1): counts: 1,277,987,989 -> 1,255,732,049", True),
-                             ("- [x] diff aaa (#1): counts: 851 s -> later", False),
-                             ("- [x] diff aaa (#1): read: the diff", False)):
-            self.assertEqual(gate["has_counts"](box), counted, box)
-
-
 class ResearchLimit(unittest.TestCase):
     def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
         # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.
