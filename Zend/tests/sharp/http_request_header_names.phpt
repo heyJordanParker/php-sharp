@@ -37,10 +37,9 @@ public class Probe
     public void main()
     {
         const request = new HttpRequest(HttpMethod.Get, "/", ["Accept-Language": "fr"]);
-        string lowercase = "accept-language";
-        string written = "Accept-Language";
-        this.console.writeLine(request.headers.get(lowercase) ?? "none");
-        this.console.writeLine(request.headers.has(written) ? "kept" : "lowercased");
+        for (const [name, value] of request.headers) {
+            this.console.writeLine(`${name}: ${value}`);
+        }
         try {
             new HttpRequest(HttpMethod.Get, "/", ["Accept": "a", "accept": "b"]);
         } catch (ValueError error) {
@@ -60,8 +59,7 @@ remove_project($root);
 ?>
 --EXPECT--
 php app/Console/Probe.sharp
-  fr
-  lowercased
+  accept-language: fr
   HttpRequest: the headers `Accept` and `accept` differ only in case
   fr
 exit 0
