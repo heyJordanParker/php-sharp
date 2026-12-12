@@ -1295,6 +1295,16 @@ third_party_crates() {
       rm -rf -- "$staged"
     fi
   done
+  # The packages of the recipes before the current ones, which no build reads again, go on every run, whether it installs
+  # a package or reuses the installed one, as Homebrew's cleanup removes a formula's older bottles and keeps the current
+  # version of each formula: here each mode's current recipe stays.
+  local earlier current
+  for earlier in "$target/packages"/deps-crates-*-"$target_name".tar.zst; do
+    for current in "${recipes[@]}"; do
+      [[ $earlier == "$target/packages/deps-crates-$current-$target_name.tar.zst" ]] && continue 2
+    done
+    rm -f -- "$earlier"
+  done
   if [[ -f $built && "$(< "$built")" == "$package" ]]; then
     return
   fi
@@ -1361,16 +1371,6 @@ third_party_crates() {
     publish_packages crates "$package" "$file" \
       "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
   fi
-  # The package is the tree's now, so the packages of the recipes before it, which no build reads again, go, as
-  # Homebrew's cleanup removes a formula's older bottles and keeps the current version of each formula: here each mode's
-  # current recipe stays.
-  local earlier current
-  for earlier in "$target/packages"/deps-crates-*-"$target_name".tar.zst; do
-    for current in "${recipes[@]}"; do
-      [[ $earlier == "$target/packages/deps-crates-$current-$target_name.tar.zst" ]] && continue 2
-    done
-    rm -f -- "$earlier"
-  done
   mkdir -p "$target"
   zstd -q -d --long=30 -c "$file" | tar -xf - -C "$target"
   printf '%s\n' "$package" > "$built"
