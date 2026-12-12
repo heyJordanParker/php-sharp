@@ -5864,3 +5864,23 @@ fn a_corrected_codex_clears_the_refusal_incrementally() {
     assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
     compile_succeeds(root);
 }
+
+/// A project's `[analyzer] ignore` names an issue code, and the compile neither prints that issue nor refuses its file,
+/// as `mago analyze` hides it.
+#[test]
+fn an_issue_the_projects_ignore_names_refuses_no_file() {
+    let order = "namespace App;\n\npublic class Order\n{\n    public Any? raw() => null;\n}\n";
+    let directory = library_project(&[("app/Order.sharp", order)]);
+    let root = directory.path();
+
+    let refused = compile(root);
+
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    assert!(printed(&refused).contains("imprecise-type"), "{}", printed(&refused));
+    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\nignore = [\"imprecise-type\"]\n");
+
+    let ignored = compile(root);
+
+    assert!(ignored.status.success(), "{}", printed(&ignored));
+    assert!(!printed(&ignored).contains("imprecise-type"), "{}", printed(&ignored));
+}
