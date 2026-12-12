@@ -9201,6 +9201,7 @@ The standard library's `Routes` maps a web app's routes this way, in its front's
 <!-- example routes-in-main: members in Front
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 module
 {
@@ -9231,15 +9232,28 @@ public void main(HttpContext context)
 {
     new Routes(context)
         .group("/orders", this.authorize.check, (Routes orders) => orders
-            .get("/{id}", this.orders.show))
-        .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
+            .get(Paths.order, this.orders.show))
+        .get(Paths.health, (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
 }
 
 public struct OrderRoute
 {
     public OrderRoute(public int id { get; }) { }
 }
+
+public static class Paths
+{
+    public static RoutePath<OrderRoute> order => new RoutePath<OrderRoute>("/orders/{id}");
+
+    public static RoutePath<HealthRoute> health => new RoutePath<HealthRoute>("/health");
+}
 ```
+
+**A route's path is declared once, as a `RoutePath<TRoute>`.** Its constructor takes the route's pattern, a whole path from `/` whose `{name}` segments each name a field of `TRoute`. `Routes.get`, `post`, `put`, `patch` and `delete` take it in place of a pattern string, so the value that registers a route also builds a link to it, and a redirect or a form never writes the route's path by hand. A group no longer joins its prefix to a route's pattern: a route inside `group("/orders", …)` is declared as `/orders/{id}`.
+
+`path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`.
+
+Two mistakes throw `ValueError`. A `{name}` segment that names no field of `TRoute` throws from the constructor, naming the struct by its full name: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``. A route registered inside a group whose pattern doesn't start with the group's prefix throws from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
 
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 

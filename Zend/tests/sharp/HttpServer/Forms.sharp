@@ -10,11 +10,15 @@ public class Forms
 {
     public void main(HttpContext context)
     {
-        new Routes(context).get("/form", this.form).post("/transfer", this.transfer);
+        new Routes(context).get(Paths.form, this.form).post(Paths.transfer, this.transfer);
     }
 
     public HttpResponse form(HttpContext context, HealthRoute route) =>
-        HttpResponse.text(`<form method="post" action="/transfer">${Antiforgery.tokens(context).field()}</form>`);
+        HttpResponse.text(
+            `<form method="post" action="${Paths.transfer.path(new HealthRoute())}">${Antiforgery.tokens(
+                context,
+            ).field()}</form>`,
+        );
 
     public HttpResponse transfer(HttpContext context, HealthRoute route) => HttpResponse.text("handler ran");
 }

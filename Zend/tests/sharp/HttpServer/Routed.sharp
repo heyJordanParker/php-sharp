@@ -24,22 +24,27 @@ public class Routed
     public void main(HttpContext context)
     {
         new Routes(context)
-            .group("/orders", this.signedIn, (Routes orders) => orders.get("/{id}", this.orders.show))
-            .group("/admin", this.adminsOnly, (Routes admin) => admin.get("/{id}", this.account))
-            .group("/cross", this.cors, (Routes cross) => cross.post("/orders", (
+            .group("/orders", this.signedIn, (Routes orders) => orders.get(Paths.order, this.orders.show))
+            .group("/admin", this.adminsOnly, (Routes admin) => admin.get(Paths.admin, this.account))
+            .group("/cross", this.cors, (Routes cross) => cross.post(Paths.crossOrders, (
                 HttpContext c,
                 HealthRoute route,
             ) => HttpResponse.text("made", 201)))
-            .group("/limited", this.limit, (Routes limited) => limited.get("/ping", (
+            .group("/limited", this.limit, (Routes limited) => limited.get(Paths.limitedPing, (
                 HttpContext c,
                 HealthRoute route,
             ) => HttpResponse.text("pong")))
-            .get("/invoices/{id}", this.invoice)
-            .get("/signin", this.signIn)
-            .get("/signin/guest", this.signInGuest)
-            .get("/signout", this.signOut)
-            .group("/account", this.authentication.required, (Routes account) => account.get("/{id}", this.account))
-            .get("/health", (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
+            .get(Paths.invoice, this.invoice)
+            .get(Paths.signIn, this.signIn)
+            .get(Paths.signInGuest, this.signInGuest)
+            .get(Paths.signOut, this.signOut)
+            .group("/account", this.authentication.required, (Routes account) => account.get(
+                Paths.account,
+                this.account,
+            ))
+            .get(Paths.go, this.go)
+            .get(Paths.link, this.link)
+            .get(Paths.health, (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
 
     public HttpResponse signedIn(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
@@ -71,6 +76,12 @@ public class Routed
 
         return HttpResponse.text("signed out");
     }
+
+    public HttpResponse go(HttpContext context, OrderRoute route) =>
+        HttpResponse.redirect(Paths.order.path(new OrderRoute(route.id)));
+
+    public HttpResponse link(HttpContext context, HealthRoute route) =>
+        HttpResponse.text(Paths.user.path(new CreateUser("a b@c", 7)));
 
     public HttpResponse account(HttpContext context, OrderRoute route) =>
         HttpResponse.text(this.authentication.user(context) ?? "");
