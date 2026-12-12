@@ -452,7 +452,7 @@ function reader_table_entry_reads_checked(): string
     foreach ($reads as $read) {
         $box = new Carton();
         $box->shelves['k'][] = 5;
-        $seen[] = "$read " . reader_attempt(fn () => (string) $box->$read());
+        $seen[] = "$read " . reader_attempt(fn () => (string) ($read === 'shelvesText' ? $box->$read('k') : $box->$read()));
     }
 
     return implode(' / ', $seen);
