@@ -28,6 +28,7 @@ use crate::context::block::ReferenceConstraintSource;
 use crate::context::scope::case_scope::CaseScope;
 use crate::context::scope::loop_scope::LoopScope;
 use crate::effects::EffectSummary;
+use crate::effects::FixedCall;
 use crate::effects::FunctionValue;
 use crate::effects::ReadonlyCall;
 use crate::external::Listing;
@@ -193,6 +194,9 @@ pub struct AnalysisArtifacts {
     /// The calls of PHP# methods without `readonly` through readonly values, until the body that makes them records
     /// its summary.
     pub(crate) readonly_calls: Vec<ReadonlyCall>,
+    /// The errors about a string fixed at compile time through calls that wait for the effects the solve finds, until
+    /// the body that makes them records its summary.
+    pub(crate) fixed_calls: Vec<FixedCall>,
     pub(crate) variable_definedness: HashMap<(u32, u32), WordMap<VariableDefinedness>>,
     variable_definedness_targets: Option<Arc<[bool; NodeKind::COUNT]>>,
     pub(crate) pending_readonly_property_writes: Vec<PendingReadonlyPropertyWrite>,
@@ -258,6 +262,7 @@ impl AnalysisArtifacts {
             widened_parameters: HashSet::default(),
             function_values: Vec::new(),
             readonly_calls: Vec::new(),
+            fixed_calls: Vec::new(),
             variable_definedness: HashMap::default(),
             variable_definedness_targets: None,
             pending_readonly_property_writes: Vec::new(),

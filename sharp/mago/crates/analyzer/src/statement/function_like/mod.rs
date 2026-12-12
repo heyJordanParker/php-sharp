@@ -733,6 +733,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
     parent_artifacts.resolved_return_types.extend(std::mem::take(&mut artifacts.resolved_return_types));
     parent_artifacts.function_values.append(&mut artifacts.function_values);
     parent_artifacts.readonly_calls.append(&mut artifacts.readonly_calls);
+    parent_artifacts.fixed_calls.append(&mut artifacts.fixed_calls);
     parent_artifacts.effect_summaries.append(&mut artifacts.effect_summaries);
     parent_artifacts.symbol_references.extend(std::mem::take(&mut artifacts.symbol_references));
     parent_artifacts.listings.extend(std::mem::take(&mut artifacts.listings));

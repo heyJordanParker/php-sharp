@@ -1,6 +1,7 @@
 use mago_word::word;
 use std::rc::Rc;
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::get_arraykey;
@@ -30,8 +31,9 @@ use crate::utils::expression::array::get_array_target_type_given_index;
 use crate::utils::expression::expression_is_nullsafe;
 use crate::utils::expression::get_array_access_id;
 use crate::utils::expression::get_block_expression_id;
-use crate::utils::is_compile_time_string;
+use crate::utils::fixed_through_calls;
 use crate::utils::quoted_source;
+use crate::utils::report_fixed;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ArrayAccess<'arena> {
     fn analyze<'ctx>(
@@ -251,27 +253,43 @@ pub(crate) fn check_sharp_map_read<'arena>(
     if !kinds.map {
         return;
     }
-    let fixed_key =
-        is_compile_time_string(context, artifacts, access.index) && report_fixed_map_key(context, access.index);
+    let undefined = (!block_context.flags.inside_isset() && !kinds.set).then(|| {
+        Issue::error("A `Map` is not read by a bare index, because its key may be missing.")
+            .with_annotation(Annotation::primary(access.span()).with_message("This read throws when the key is missing."))
+            .with_help("Read it with `??`, as in `map[key] ?? fallback`, or with `map.get(key)`, which gives null for a missing key. `+=`, `++` and `--` read first, so write `m[k] = (m[k] ?? 0) + 1`.")
+    });
+    let fixed_key = match fixed_through_calls(context, artifacts, access.index) {
+        Some(callees) => {
+            let otherwise = undefined.as_ref().map(|issue| (IssueCode::PossiblyUndefinedArrayIndex, issue));
+
+            report_fixed_map_key(context, artifacts, access.index, &callees, otherwise)
+        }
+        None => false,
+    };
 
     if block_context.flags.inside_isset() {
         if let Some(read) = artifacts.get_expression_type(access).cloned() {
             artifacts.set_expression_type(access, read.as_nullable());
         }
-    } else if !kinds.set && !fixed_key {
-        context.collector.report_with_code(
-            IssueCode::PossiblyUndefinedArrayIndex,
-            Issue::error("A `Map` is not read by a bare index, because its key may be missing.")
-                .with_annotation(Annotation::primary(access.span()).with_message("This read throws when the key is missing."))
-                .with_help("Read it with `??`, as in `map[key] ?? fallback`, or with `map.get(key)`, which gives null for a missing key. `+=`, `++` and `--` read first, so write `m[k] = (m[k] ?? 0) + 1`."),
-        );
+    } else if let Some(undefined) = undefined
+        && !fixed_key
+    {
+        context.collector.report_with_code(IssueCode::PossiblyUndefinedArrayIndex, undefined);
     }
 }
 
 /// Spec section 12: a `Map` key that is a string fixed at compile time, read or written, names a field of a fixed
-/// shape, and a fixed shape is a struct. Keys from data, as `counts[tag]`, are a `Map`'s own. Gives whether it reported
-/// `key`, which the standard library's code and a package's in `vendor/` never are.
-pub(crate) fn report_fixed_map_key(context: &mut Context<'_, '_>, key: &Expression<'_>) -> bool {
+/// shape, and a fixed shape is a struct. Keys from data, as `counts[tag]`, are a `Map`'s own. A key a call computes from
+/// fixed values, which `callees` name, is reported once the effects are solved, as [`report_fixed`] says, with
+/// `otherwise` for a callee with an effect. Gives whether it reported `key`, which the standard library's code and a
+/// package's in `vendor/` never are.
+pub(crate) fn report_fixed_map_key(
+    context: &mut Context<'_, '_>,
+    artifacts: &mut AnalysisArtifacts,
+    key: &Expression<'_>,
+    callees: &[FunctionLikeIdentifier],
+    otherwise: Option<(IssueCode, &Issue)>,
+) -> bool {
     if !context.dialect.is_sharp()
         || context.source_file.is_standard_library
         || context.source_file.file_type.is_vendored()
@@ -279,13 +297,14 @@ pub(crate) fn report_fixed_map_key(context: &mut Context<'_, '_>, key: &Expressi
         return false;
     }
     let written = quoted_source(context, key.span());
-
-    context.collector.report_with_code(
-        IssueCode::InvalidArrayIndex,
-        Issue::error(format!("`{written}` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`."))
-            .with_annotation(Annotation::primary(key.span()).with_message("This key is fixed at compile time."))
-            .with_help("Parse the `Map` into a struct whose properties are its fields where the data enters, and read the property."),
+    let issue = Issue::error(format!(
+        "`{written}` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`."
+    ))
+    .with_annotation(Annotation::primary(key.span()).with_message("This key is fixed at compile time."))
+    .with_help(
+        "Parse the `Map` into a struct whose properties are its fields where the data enters, and read the property.",
     );
+    report_fixed(context, artifacts, callees, IssueCode::InvalidArrayIndex, issue, otherwise);
 
     true
 }

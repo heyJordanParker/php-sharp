@@ -25,6 +25,8 @@ use mago_names::EMIT_EFFECT;
 use mago_names::binding::php_variable_name;
 use mago_names::display_sharp_member;
 use mago_names::scope::NamespaceScope;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_span::Span;
 use mago_word::Word;
@@ -161,6 +163,64 @@ pub(crate) struct ReadonlyCall {
     pub(crate) method: String,
     pub(crate) class: String,
     pub(crate) declaration: String,
+}
+
+/// An error as the analysis gives it, kept as its parts so a stored summary holds it: each primary annotation, with the
+/// span it marks and its message.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Report {
+    pub(crate) code: IssueCode,
+    pub(crate) message: String,
+    pub(crate) annotations: Vec<(Span, Option<String>)>,
+    pub(crate) notes: Vec<String>,
+    pub(crate) help: Option<String>,
+}
+
+impl Report {
+    /// The report of `issue` under `code`.
+    pub(crate) fn of(code: IssueCode, issue: &Issue) -> Report {
+        Report {
+            code,
+            message: issue.message.clone(),
+            annotations: issue
+                .annotations
+                .iter()
+                .filter(|annotation| annotation.is_primary())
+                .map(|annotation| (annotation.span, annotation.message.clone()))
+                .collect(),
+            notes: issue.notes.clone(),
+            help: issue.help.clone(),
+        }
+    }
+
+    fn issue(&self) -> Issue {
+        let mut issue = Issue::error(self.message.clone()).with_code(self.code.as_str());
+        for (span, message) in &self.annotations {
+            let annotation = Annotation::primary(*span);
+            issue = issue.with_annotation(match message {
+                Some(message) => annotation.with_message(message.clone()),
+                None => annotation,
+            });
+        }
+        for note in &self.notes {
+            issue = issue.with_note(note.clone());
+        }
+
+        match &self.help {
+            Some(help) => issue.with_help(help.clone()),
+            None => issue,
+        }
+    }
+}
+
+/// An error about a string fixed at compile time, spec sections 12 and 24, whose value some calls compute from fixed
+/// values: it holds only where each of those calls has no effects, which only the solve knows. A call with an effect
+/// depends on more than its inputs, so the value is from data and the error `otherwise` stands, if there is one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FixedCall {
+    pub(crate) callees: Vec<FunctionLikeIdentifier>,
+    pub(crate) reported: Report,
+    pub(crate) otherwise: Option<Report>,
 }
 
 /// A call from one PHP# body to another, with the roots of what it passes.
@@ -339,6 +399,7 @@ pub struct EffectSummary {
     pub(crate) changes: Vec<(Changed, Span, Word)>,
     pub(crate) function_values: Vec<FunctionValue>,
     pub(crate) readonly_calls: Vec<ReadonlyCall>,
+    pub(crate) fixed_calls: Vec<FixedCall>,
     /// Each call, `new` or property read of plain PHP that no `extern` line declares, spec section 29, with the line
     /// it needs: the full name of the class that declares the member reached, and an empty member, or an empty class
     /// and the full name of a function.
@@ -530,6 +591,7 @@ pub struct Effects {
     function_values: Vec<(FunctionValue, usize)>,
     /// Each call of a method without `readonly` through a readonly value, with the position of the body that makes it.
     readonly_calls: Vec<(ReadonlyCall, usize)>,
+    fixed_calls: Vec<FixedCall>,
     /// Each use of plain PHP no `extern` line declares, once, with the line it needs and the position of the body that
     /// makes it, whose file names the line's class: the body's own, and a value of the plain PHP method or function a
     /// function value gives a place.
@@ -554,6 +616,7 @@ struct StoredEffects<'effects> {
     solved: Cow<'effects, [Vec<(Item, Origin)>]>,
     function_values: Cow<'effects, [(FunctionValue, usize)]>,
     readonly_calls: Cow<'effects, [(ReadonlyCall, usize)]>,
+    fixed_calls: Cow<'effects, [FixedCall]>,
     undeclared: Cow<'effects, [Undeclared]>,
     uses_none: Cow<'effects, [(Span, usize)]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
@@ -596,6 +659,7 @@ impl serde::Serialize for Effects {
             solved: Cow::Borrowed(&self.solved),
             function_values: Cow::Borrowed(&self.function_values),
             readonly_calls: Cow::Borrowed(&self.readonly_calls),
+            fixed_calls: Cow::Borrowed(&self.fixed_calls),
             undeclared: Cow::Borrowed(&self.undeclared),
             uses_none: Cow::Borrowed(&self.uses_none),
             calls: Cow::Borrowed(&self.calls),
@@ -635,6 +699,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
             solved: stored.solved.into_owned(),
             function_values: stored.function_values.into_owned(),
             readonly_calls: stored.readonly_calls.into_owned(),
+            fixed_calls: stored.fixed_calls.into_owned(),
             undeclared: stored.undeclared.into_owned(),
             uses_none: stored.uses_none.into_owned(),
             calls: stored.calls.into_owned(),
@@ -884,6 +949,7 @@ impl Effects {
                 .enumerate()
                 .flat_map(|(position, summary)| summary.readonly_calls.iter().map(move |call| (call.clone(), position)))
                 .collect(),
+            fixed_calls: summaries.iter().flat_map(|summary| summary.fixed_calls.iter().cloned()).collect(),
             undeclared: undeclared(summaries),
             uses_none: summaries
                 .iter()
@@ -1042,6 +1108,7 @@ impl Effects {
         issues.extend(check::accessors_have_no_effects(self, codebase));
         issues.extend(check::builds_have_pure_constructions(self, codebase));
         issues.extend(check::readonly_values_call_readonly_methods(self, codebase));
+        issues.extend(check::fixed_calls_have_no_effects(self, codebase));
         issues.extend(check::values_have_no_effects(self, codebase));
         issues.extend(check::attributes_have_no_effects(self, codebase));
 
@@ -1058,6 +1125,22 @@ impl Effects {
 
             (call, &*self.imports[*caller], change)
         })
+    }
+
+    /// The error each fixed string computed by calls gets, as [`FixedCall`] says: the one its calls' effects decide.
+    fn fixed_call_issues(&self, codebase: &CodebaseMetadata) -> Vec<Issue> {
+        self.fixed_calls
+            .iter()
+            .filter_map(|fixed| {
+                let has_no_effects = fixed.callees.iter().all(|callee| {
+                    matches!(callee, FunctionLikeIdentifier::Method(..))
+                        && self.function_effects(codebase, callee).is_some_and(|effects| effects.is_empty())
+                });
+                let report = if has_no_effects { Some(&fixed.reported) } else { fixed.otherwise.as_ref() };
+
+                report.map(Report::issue)
+            })
+            .collect()
     }
 
     /// Each use of plain PHP no `extern` line declares, with the line it needs, as [`EffectSummary::undeclared`] holds

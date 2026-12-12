@@ -67,8 +67,8 @@ use crate::utils::expression::array::report_null_array_access;
 use crate::utils::expression::expression_is_nullsafe;
 use crate::utils::expression::get_block_expression_id;
 use crate::utils::expression::get_index_id;
+use crate::utils::fixed_through_calls;
 use crate::utils::int_refused_for_float;
-use crate::utils::is_compile_time_string;
 use crate::utils::names::display_sharp_type;
 use crate::utils::names::display_type;
 use crate::utils::names::display_value_type;
@@ -220,9 +220,9 @@ pub(crate) fn analyze<'ctx, 'arena>(
     if let ArrayTarget::Access(access) = array_target
         && let Some(written) = artifacts.get_expression_type(access.array)
         && matches!(indexed_collection(written), Some((CollectionKind::Map, _)))
-        && is_compile_time_string(context, artifacts, access.index)
+        && let Some(callees) = fixed_through_calls(context, artifacts, access.index)
     {
-        report_fixed_map_key(context, access.index);
+        report_fixed_map_key(context, artifacts, access.index, &callees, None);
     }
 
     let root_is_string = root_array_type.has_string();
