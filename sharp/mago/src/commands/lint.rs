@@ -50,6 +50,7 @@ use crate::commands::compile::compile_for_hosts;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
+use crate::consts::MARKUP_EXTENSION;
 use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
 use crate::extensions::initialize_external_linter;
@@ -589,7 +590,8 @@ fn without_sharp_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths
         .into_iter()
         .filter(|path| {
-            let sharp = path.extension().is_some_and(|extension| extension == SHARP_EXTENSION);
+            let sharp =
+                path.extension().is_some_and(|extension| extension == SHARP_EXTENSION || extension == MARKUP_EXTENSION);
             if sharp {
                 tracing::warn!(
                     "skipped {}: `mago lint` checks plain PHP, and `mago analyze` checks PHP# code.",

@@ -1200,7 +1200,7 @@ fn report_array_append_overflow(context: &mut Context<'_, '_>, target_span: mago
 fn report_append_in_sharp(context: &mut Context<'_, '_>, left_bracket: Span) {
     let error = ParseError::unexpected_in_sharp(
         left_bracket.file_id,
-        context.source_file.contents(),
+        context.source_file.sharp_source(),
         left_bracket.start.offset,
     );
     context.collector.report(Issue::from(&error));

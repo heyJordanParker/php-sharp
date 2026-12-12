@@ -47,6 +47,9 @@ pub const PHP_EXTENSION: &str = "php";
 /// The extension for PHP# files.
 pub const SHARP_EXTENSION: &str = "sharp";
 
+/// The extension for PHP# views, which compile to PHP# classes.
+pub const MARKUP_EXTENSION: &str = "sharphtml";
+
 /// The name of the repository owner.
 pub const REPO_OWNER: &str = "heyJordanParker";
 

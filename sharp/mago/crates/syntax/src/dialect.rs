@@ -1,4 +1,5 @@
 use mago_database::file::File;
+use mago_database::markup::is_sharp_name;
 
 /// The grammar a file is written in.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, PartialOrd, Ord)]
@@ -14,11 +15,11 @@ pub enum Dialect {
 impl Dialect {
     /// Returns the dialect of the given file, chosen from its name.
     ///
-    /// A file whose name ends in `.sharp` is PHP#; every other file is PHP.
+    /// A file whose name ends in `.sharp` or `.sharphtml` is PHP#; every other file is PHP.
     #[inline]
     #[must_use]
     pub fn of(file: &File) -> Dialect {
-        if file.name.ends_with(b".sharp") { Dialect::Sharp } else { Dialect::Php }
+        if is_sharp_name(&file.name) { Dialect::Sharp } else { Dialect::Php }
     }
 
     /// Returns `true` for PHP#.

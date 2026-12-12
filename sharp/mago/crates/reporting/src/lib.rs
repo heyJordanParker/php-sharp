@@ -478,7 +478,7 @@ impl Issue {
     #[must_use]
     pub fn can_be_suppressed_in(&self, file_name: &[u8]) -> bool {
         self.level < Level::Error
-            || !file_name.ends_with(b".sharp")
+            || !mago_database::markup::is_sharp_name(file_name)
             || self.code.as_deref().is_some_and(|code| code.contains('/'))
     }
 

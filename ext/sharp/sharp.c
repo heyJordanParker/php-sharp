@@ -502,8 +502,7 @@ static void sharp_stamp_listing(const char *path, size_t length, sharp_stamp *st
 	zend_hash_init(&names, 8, NULL, NULL, 0);
 	while (directory && (entry = readdir(directory))) {
 		size_t name_length = strlen(entry->d_name);
-		bool source = name_length > sizeof(SHARP_FILE_EXTENSION) - 1
-			&& memcmp(entry->d_name + name_length - (sizeof(SHARP_FILE_EXTENSION) - 1), SHARP_FILE_EXTENSION, sizeof(SHARP_FILE_EXTENSION) - 1) == 0;
+		bool source = sharp_is_sharp_name(entry->d_name, name_length);
 		zend_stat_t status;
 		zend_string *file;
 
