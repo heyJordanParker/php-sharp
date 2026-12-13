@@ -118,6 +118,8 @@ function parseHeld(string $class, mixed $value): object {}
 
 function withTag(string $family, string $tag): ?string {}
 
+function variants(string $family): array {}
+
 function tag(string $variant): ?string {}
 
 function silencedWarning(): ?string {}

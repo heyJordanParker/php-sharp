@@ -17506,6 +17506,36 @@ ZEND_FUNCTION(Sharp_Internal_withTag)
 	RETURN_STR_COPY(Z_STR_P(variant));
 }
 
+/* Spec section 25: `Class<T>.variants()`, the class names of the variants of the family `family`, in the order of their
+ * names, as the table `withTag` reads lists them, or an empty list for a class that is no family. */
+ZEND_FUNCTION(Sharp_Internal_variants)
+{
+	zend_string *family_name;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(family_name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_class_entry *family = zend_lookup_class(family_name);
+	zend_string *key;
+	HashTable *variants = family ? sharp_family_variants(family, &key) : NULL;
+	if (!variants) {
+		if (EG(exception)) {
+			RETURN_THROWS();
+		}
+		if (family && zend_get_attribute_str(family->attributes, "sharp\\tag", sizeof("sharp\\tag") - 1)) {
+			sharp_family_out_of_date(family_name);
+			RETURN_THROWS();
+		}
+		RETURN_EMPTY_ARRAY();
+	}
+	array_init_size(return_value, zend_hash_num_elements(variants));
+	zval *variant;
+	ZEND_HASH_FOREACH_VAL(variants, variant) {
+		add_next_index_str(return_value, zend_string_copy(Z_STR_P(variant)));
+	} ZEND_HASH_FOREACH_END();
+}
+
 /* The name the family `family` stores for its variant `variant`, from the table `withTag` reads, or NULL when `family`
  * is no family that lists it, or after an exception reading the table threw. */
 static zend_string *sharp_variant_tag(const zend_class_entry *family, const zend_class_entry *variant)

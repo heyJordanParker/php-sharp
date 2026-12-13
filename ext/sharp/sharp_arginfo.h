@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 026cd29ee535c09fae7828293ce72fe338fd3881 */
+ * Stub hash: 3f0492139ede3d5b204a4c8f3ca5acdd82a501de */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -55,6 +55,10 @@ ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_withTag, 0, 2, IS_STRING, 1)
 	ZEND_ARG_TYPE_INFO(0, family, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, tag, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_variants, 0, 1, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, family, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_tag, 0, 1, IS_STRING, 1)
@@ -634,6 +638,7 @@ ZEND_FUNCTION(Sharp_Internal_parseAs);
 ZEND_FUNCTION(Sharp_Internal_parseVariant);
 ZEND_FUNCTION(Sharp_Internal_parseHeld);
 ZEND_FUNCTION(Sharp_Internal_withTag);
+ZEND_FUNCTION(Sharp_Internal_variants);
 ZEND_FUNCTION(Sharp_Internal_tag);
 ZEND_FUNCTION(Sharp_Internal_silencedWarning);
 ZEND_FUNCTION(Sharp_Internal_seal);
@@ -781,6 +786,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseVariant"), zif_Sharp_Internal_parseVariant, arginfo_Sharp_Internal_parseVariant, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseHeld"), zif_Sharp_Internal_parseHeld, arginfo_Sharp_Internal_parseHeld, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "withTag"), zif_Sharp_Internal_withTag, arginfo_Sharp_Internal_withTag, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "variants"), zif_Sharp_Internal_variants, arginfo_Sharp_Internal_variants, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "tag"), zif_Sharp_Internal_tag, arginfo_Sharp_Internal_tag, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "silencedWarning"), zif_Sharp_Internal_silencedWarning, arginfo_Sharp_Internal_silencedWarning, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "seal"), zif_Sharp_Internal_seal, arginfo_Sharp_Internal_seal, 0, NULL, NULL)
