@@ -5478,7 +5478,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         let (_, cold) = run();
         append_newline(&root, "app/Order.sharp");
-        let (analyzed, _) = run();
+        let (analyzed, lowered) = run();
 
         let cold = cold.expect("the first compile lowers what the hosts reach");
         assert!(
@@ -5490,6 +5490,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             analyzed,
             Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
             "the edit analyzes the edited file alone"
+        );
+        assert_eq!(
+            lowered,
+            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            "the edit lowers the edited file alone"
         );
     }
 
