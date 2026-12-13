@@ -68,6 +68,9 @@ pub struct BlockContext<'ctx> {
     /// The PHP# `Async` locals an `await` has run in this path of the method, each with the line of that `await` and
     /// the assignment that gave the local its value, so a second `await` of the same value is seen, spec section 34.
     pub awaited_variable_ids: WordMap<(u32, Option<u32>)>,
+
+    /// The call whose `Async<T>` each PHP# local holds, by the span of that call, as the errors about an `Async` name it.
+    pub async_origins: WordMap<Span>,
     pub possibly_undefined_variable_ids: WordSet,
 
     /// Maps variable names to the number of times they have been referenced in the current scope.
@@ -242,6 +245,7 @@ impl<'ctx> BlockContext<'ctx> {
             possibly_assigned_variable_ids: WordSet::default(),
             derived_local_sources: WordMap::default(),
             awaited_variable_ids: WordMap::default(),
+            async_origins: WordMap::default(),
             possibly_undefined_variable_ids: WordSet::default(),
             referenced_counts: WordMap::default(),
             references_in_scope: WordMap::default(),

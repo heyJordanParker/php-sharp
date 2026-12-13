@@ -270,6 +270,7 @@ use crate::sharp_kind::SHARP_AST_VAR;
 use crate::sharp_kind::SHARP_AST_VERIFY_TYPE_ARGS;
 use crate::sharp_kind::SHARP_AST_WHILE;
 use crate::sharp_kind::SHARP_AST_YIELD;
+use crate::sharp_kind::SHARP_AST_YIELD_FROM;
 use crate::sharp_kind::SHARP_AST_ZVAL;
 use crate::sharp_node;
 use crate::sharp_str;
@@ -3158,6 +3159,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let crossing = self.crossing_result(method.return_type_hint.as_ref().map(|return_type| &return_type.hint))
             && self.types.plain_result(word(self.class), word(php_method_name(method))).is_none();
         let (start, return_type) = match &method.return_type_hint {
+            Some(return_type_hint) if method.modifiers.contains_async() => {
+                let generator = self.php_type(&PhpType::Classes(vec![word("Generator")]), self.line(return_type_hint));
+
+                (return_type_hint.span(), generator)
+            }
             Some(return_type_hint) => (
                 return_type_hint.span(),
                 self.return_hint(word(php_method_name(method)), &return_type_hint.hint, crossing),
@@ -3201,7 +3207,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
         self.declaration(
             SHARP_AST_METHOD,
-            flags | generator_flag(&method.body) | self.reach_flag(Member::Method(word(php_method_name(method)))),
+            flags | generator_flag(method) | self.reach_flag(Member::Method(word(php_method_name(method)))),
             start,
             method.body.span(),
             php_method_name(method),
@@ -3492,7 +3498,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     SHARP_AST_METHOD,
                     modifier_flags(&method.modifiers)
                         | ZEND_ACC_STATIC
-                        | generator_flag(&method.body)
+                        | generator_flag(method)
                         | self.reach_flag(Member::Method(word(method.name.value))),
                     start,
                     method.body.span(),
@@ -6653,6 +6659,13 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 }
             }
             Expression::UnaryPrefix(unary) => {
+                if let UnaryPrefixOperator::Await(_) = unary.operator {
+                    let awaited = self.expression(unary.operand);
+                    let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[awaited]);
+
+                    return self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed]);
+                }
+
                 if let UnaryPrefixOperator::Negation(operator) = unary.operator
                     && let Some(name) = php_operator_name(&BinaryOperator::Subtraction(operator), 1)
                     && let Some(owner) =
@@ -11089,9 +11102,11 @@ fn result_alone(result: &str) -> String {
 }
 
 /// `ZEND_ACC_GENERATOR` for a method whose body yields, as php-src's grammar flags a function whose body holds a
-/// `yield`, and zero for any other.
-fn generator_flag(body: &MethodBody) -> u32 {
-    match body {
+/// `yield`, and for an `async` method, spec section 34, whose call gives the generator that runs its body. Zero for
+/// any other.
+fn generator_flag(method: &Method) -> u32 {
+    match &method.body {
+        MethodBody::Concrete(_) if method.modifiers.contains_async() => ZEND_ACC_GENERATOR,
         MethodBody::Concrete(block) if block_has_yield(block) => ZEND_ACC_GENERATOR,
         _ => 0,
     }
@@ -11121,7 +11136,8 @@ fn modifier_flags(modifiers: &Sequence<Modifier>) -> u32 {
             | Modifier::Required(_)
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
-            | Modifier::Late(_) => 0,
+            | Modifier::Late(_)
+            | Modifier::Async(_) => 0,
             Modifier::Readonly(_)
             | Modifier::PublicSet(_)
             | Modifier::ProtectedSet(_)
@@ -11183,6 +11199,7 @@ fn class_flags(modifiers: &Sequence<Modifier>) -> u32 {
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
             | Modifier::Late(_)
+            | Modifier::Async(_)
             | Modifier::Ref(_) => unreachable!("check_slice refuses the class modifier `{modifier}`"),
         };
     }
@@ -11401,7 +11418,8 @@ fn prefix_kind(operator: &UnaryPrefixOperator) -> (sharp_kind, u32) {
         UnaryPrefixOperator::IntCast(..) => (SHARP_AST_CAST, IS_LONG),
         UnaryPrefixOperator::FloatCast(..) => (SHARP_AST_CAST, IS_DOUBLE),
         UnaryPrefixOperator::StringCast(..) => (SHARP_AST_CAST, IS_STRING),
-        UnaryPrefixOperator::ErrorControl(_)
+        UnaryPrefixOperator::Await(_)
+        | UnaryPrefixOperator::ErrorControl(_)
         | UnaryPrefixOperator::Reference(_)
         | UnaryPrefixOperator::ArrayCast(..)
         | UnaryPrefixOperator::BoolCast(..)

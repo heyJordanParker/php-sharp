@@ -11,7 +11,7 @@ import Sharp.Net.Http;
 
 class Page
 {
-    public Page(Http http) {}
+    public Page(private Http http) {}
 
     public string dashboard(string id)
     {
@@ -35,7 +35,7 @@ import Sharp.Net.Http;
 
 class Page
 {
-    public Page(Http http) {}
+    public Page(private Http http) {}
 
     public async string dashboard(string id)
     {
