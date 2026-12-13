@@ -5444,6 +5444,55 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         );
     }
 
+    /// A compile after an edit of one file analyzes, for the hosts, that file alone and lowers only the files the hosts
+    /// reach, in a project whose `Module.sharp` no host reaches: the module leaves no file of the reach deleted from
+    /// the analysis the hosts' reach restores, so the edit of `App\Order` rechecks no other file of its namespace, and
+    /// the module is lowered for no host.
+    #[test]
+    fn a_module_outside_the_hosts_reach_leaves_an_edit_s_recheck_to_the_edited_file() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
+        write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Order = Order;\n}\n");
+        write(
+            &root,
+            "tools/host.php",
+            &BOX_HOST.replace(
+                "(new Worker",
+                "\\App\\Order::class;\n\\App\\Paced::class;\n\\App\\Shelf::class;\n\n(new Worker",
+            ),
+        );
+        let hosts_compile = |compiles: &Mutex<Vec<(PathBuf, BTreeSet<String>)>>| {
+            let mut compiles = compiles.lock().unwrap_or_else(PoisonError::into_inner);
+            let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
+            compiles.retain(|(compiled, _)| *compiled != root);
+
+            names
+        };
+        let run = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+
+            (hosts_compile(&HOSTS_ANALYZED), hosts_compile(&HOSTS_LOWERED))
+        };
+
+        let (_, cold) = run();
+        append_newline(&root, "app/Order.sharp");
+        let (analyzed, _) = run();
+
+        let cold = cold.expect("the first compile lowers what the hosts reach");
+        assert!(
+            ["app/Order.sharp", "app/Paced.sharp", "app/Shelf.sharp"].iter().all(|name| cold.contains(*name)),
+            "{cold:?}"
+        );
+        assert!(!cold.contains("app/Module.sharp"), "{cold:?}");
+        assert_eq!(
+            analyzed,
+            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            "the edit analyzes the edited file alone"
+        );
+    }
+
     /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to
     /// every file, and a file whose only `extern` is an extern property no file names stays out, so an edit of another
     /// file reaches what a compile from scratch reaches.
