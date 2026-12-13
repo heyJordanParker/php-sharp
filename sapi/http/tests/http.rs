@@ -914,6 +914,55 @@ fn a_request_after_one_that_included_a_php_file_declaring_a_class_answers_200() 
     }
 }
 
+/// The number of plain PHP files the app's autoloader requires in the test below, enough that every worker is still
+/// compiling them while the others start.
+const AUTOLOADED_FILES: usize = 300;
+
+/// A plain PHP file of a class with `methods` methods, each a few statements, as an application's classes are.
+fn autoloaded_class(index: usize, methods: usize) -> String {
+    let mut code =
+        format!("<?php\n\nnamespace Lib;\n\nfinal class Heavy{index}\n{{\n    public const NAME = 'heavy-{index}';\n");
+    for method in 0..methods {
+        code.push_str(&format!(
+            "\n    public function method{method}(array $values, string $prefix = 'p{method}'): array\n    {{\n        \
+             $result = [];\n        foreach ($values as $key => $value) {{\n            \
+             $result[$prefix . $key . self::NAME] = is_string($value) ? strtoupper($value) . '{method}' : $value;\n        }}\n\n        \
+             return $result;\n    }}\n"
+        ));
+    }
+    code.push_str("}\n");
+    code
+}
+
+/// Each worker compiles the plain PHP files its app's autoloader requires as it starts, all of them at the same time,
+/// so no worker's compile may write what another worker's heap holds. php-http starts 10 times, and each start serves
+/// 10 requests.
+#[test]
+fn workers_that_compile_the_apps_php_files_at_once_serve_every_request() {
+    let project = project_running("compile-at-once", "context.response.write(\"served\");", "");
+    for index in 0..AUTOLOADED_FILES {
+        project.write(&format!("lib/Heavy{index}.php"), &autoloaded_class(index, 12));
+    }
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n\
+         foreach (glob(dirname(__DIR__) . '/lib/*.php') as $file) {\n    require_once $file;\n}\n",
+    );
+
+    for start in 0..10 {
+        let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+        for request in 0..10 {
+            let reply = server.get("/", &[]);
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (200, "served"),
+                "start {start}, request {request}: {reply:?}"
+            );
+        }
+    }
+}
+
 /// A front controller that prints "logged", then answers with its request's url.
 const ECHOING: &str = r#"namespace App;
 
