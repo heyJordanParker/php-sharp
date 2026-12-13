@@ -49,7 +49,7 @@ public class Member
 SHARP);
 refusal(
     ["$root/app/Shared/Ledger.sharp", "$root/app/Tenant/Store/Receipts.sharp"],
-    ['sharp.compile_command' => escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check build'],
+    ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build'],
 );
 remove_project($root);
 ?>

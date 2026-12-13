@@ -793,6 +793,31 @@ impl Configuration {
 }
 
 impl Configuration {
+    /// Returns a filtered version of the configuration suitable for display.
+    ///
+    /// This method excludes linter rules that don't match the configured integrations,
+    /// so that only applicable rules are shown in the output.
+    #[must_use]
+    pub fn to_filtered_value(&self) -> Value {
+        serde_json::json!({
+            "version": self.version,
+            "threads": self.threads,
+            "stack-size": self.stack_size,
+            "php-version": self.php_version,
+            "allow-unsupported-php-version": self.allow_unsupported_php_version,
+            "no-version-check": self.no_version_check,
+            "version-drift-fail-level": self.version_drift_fail_level,
+            "source": self.source,
+            "extension-hosts": self.extension_hosts,
+            "linter": self.linter.to_filtered_value(self.php_version),
+            "parser": self.parser,
+            "formatter": self.formatter.to_value(),
+            "analyzer": self.analyzer,
+            "guard": self.guard,
+            "server": self.server,
+        })
+    }
+
     /// Normalizes and validates configuration values.
     ///
     /// This method ensures that all configuration values are within acceptable ranges

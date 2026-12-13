@@ -270,7 +270,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
-            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/sharp" sharp/composer/.sharp
+            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/sharp" "$build/mago/debug/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -289,7 +289,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/mago" \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
@@ -592,7 +592,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sharp-${{ runner.os }}
-          path: sharp/build/linux-x86_64/mago/test-run/sharp
+          path: |
+            sharp/build/linux-x86_64/mago/test-run/sharp
+            sharp/build/linux-x86_64/mago/test-run/mago
           if-no-files-found: error
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -846,7 +848,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sharp/bin/download-artifact "sharp-$RUNNER_OS" "sharp/build/linux-$(uname -m)/mago/test-run"
-          chmod +x "sharp/build/linux-$(uname -m)/mago/test-run/sharp"
+          chmod +x "sharp/build/linux-$(uname -m)/mago/test-run/sharp" "sharp/build/linux-$(uname -m)/mago/test-run/mago"
       - name: Test PHP#
         env:
           SHARP_TEST_MYSQL: host=172.17.0.1;port=3306;dbname=sharp|root|sharp
@@ -977,7 +979,7 @@ jobs:
       - name: Check sharp/bin/spec's rules on sharp/spec-self-test.md
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/sharp" "$build/sapi/cli/php" sharp/bin/spec --self-test
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --self-test
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1020,7 +1022,7 @@ jobs:
       - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/test-run/sharp" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/test-run/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
       # sharp downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
       # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
       # Lean, as sharp/docker/Dockerfile explains.

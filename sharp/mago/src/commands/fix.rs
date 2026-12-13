@@ -132,7 +132,7 @@ impl FixCommand {
                     FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
                         .execute(configuration, color_choice)?,
                     FixTool::Format => {
-                        FormatCommand { path, ..FormatCommand::default() }.format(configuration, color_choice)?
+                        FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)?
                     }
                 };
 

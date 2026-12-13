@@ -168,6 +168,14 @@ impl VersionPin {
             _ => format!("{}", self.major),
         }
     }
+
+    /// Returns `true` when this pin nails every version component
+    /// (`"major.minor.patch"`), which is the only form that maps unambiguously
+    /// onto a single release tag for `self-update --to-project-version`.
+    #[must_use]
+    pub const fn is_exact(&self) -> bool {
+        self.minor.is_some() && self.patch.is_some()
+    }
 }
 
 impl std::fmt::Display for VersionPin {
@@ -247,18 +255,21 @@ mod tests {
     fn parses_major_only_pin() {
         let pin = VersionPin::parse("1").unwrap();
         assert_eq!(pin.as_string(), "1");
+        assert!(!pin.is_exact());
     }
 
     #[test]
     fn parses_major_minor_pin() {
         let pin = VersionPin::parse("1.19").unwrap();
         assert_eq!(pin.as_string(), "1.19");
+        assert!(!pin.is_exact());
     }
 
     #[test]
     fn parses_exact_pin() {
         let pin = VersionPin::parse("1.19.3").unwrap();
         assert_eq!(pin.as_string(), "1.19.3");
+        assert!(pin.is_exact());
     }
 
     #[test]

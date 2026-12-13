@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds sharp/mago as `cargo test --workspace` builds it, sharp and every test binary in the dev profile, into
 # sharp/build/<os>-<arch>/mago, with the toolchain the repository's rust-toolchain.toml pins, and the binary is the sharp the
-# tests run, sharp/build/<os>-<arch>/mago/debug/sharp. `--bin` builds that sharp with one test, sharp's tests/publish.rs, for
+# tests run, sharp/build/<os>-<arch>/mago/debug/sharp. `--bin` builds that sharp with one test, mago's tests/suite.rs, for
 # a run of no workspace test, as sharp/bin/test runs a .phpt file. A build with a test resolves every feature the
 # workspace's tests do, so each unit it builds is one of the workspace build's: `cargo build --bin sharp` resolved
 # features without the tests' dev-dependencies, and compiled 129 of its 393 units apart from it (#847).
@@ -1234,8 +1234,8 @@ messages_to_file() {
 crates_command() {
   case $1 in
     tests) profile=debug command=(build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build) ;;
-    bin) profile=debug command=(build --workspace --test publish) ;;
-    test-run) profile=test-run command=(build --profile test-run --bin sharp) ;;
+    bin) profile=debug command=(build --workspace --test suite) ;;
+    test-run) profile=test-run command=(build --profile test-run --bin mago --bin sharp) ;;
   esac
 }
 third_party_crates() {
@@ -1411,11 +1411,11 @@ case $mode in
     ;;
   bin)
     third_party_crates bin
-    cargo_in_target test --workspace --no-run --test publish "$@" > "$messages.part.$$"
+    cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
   test-run)
     third_party_crates test-run
-    cargo_in_target build --profile test-run --bin sharp "$@" > "$messages.part.$$"
+    cargo_in_target build --profile test-run --bin mago --bin sharp "$@" > "$messages.part.$$"
     ;;
   profiling)
     # The profiling build lints what it compiles, as the test build does, since --features dhat-heap compiles the

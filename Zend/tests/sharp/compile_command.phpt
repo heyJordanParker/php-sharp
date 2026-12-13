@@ -5,7 +5,7 @@ With sharp.compile_command set, the engine runs it in the project root once per 
 require __DIR__ . '/project.inc';
 
 $root = compile_project('compile-command', ['Counter.sharp' => COUNTER]);
-$settings = ['sharp.compile_command' => 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check build'];
+$settings = ['sharp.compile_command' => 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build'];
 
 file_put_contents("$root/Counter.sharp", COUNTER . "\n");
 file_put_contents("$root/Shop.sharp", SHOP);

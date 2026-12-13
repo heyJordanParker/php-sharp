@@ -23,7 +23,7 @@ use common::compiling::write;
 /// `mago publish` in `root`, with each issue on one line as `compile_lines` prints it.
 fn publish(root: &Path) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
+        Command::new(env!("CARGO_BIN_EXE_mago"))
             .args(["--no-version-check", "--colors", "never", "publish"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "emacs")

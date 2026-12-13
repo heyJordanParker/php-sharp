@@ -9,7 +9,7 @@
 //! The formatter supports three distinct modes:
 //!
 //! - **In-place Formatting** (default): Modifies files directly on disk
-//! - **Check Mode** (`--verify-no-changes`): Validates formatting without making changes (CI-friendly)
+//! - **Check Mode** (`--check`): Validates formatting without making changes (CI-friendly)
 //! - **Dry Run** (`--dry-run`): Shows what would change via diff without modifying files
 //! - **STDIN Mode** (`--stdin-input`): Reads from stdin, writes formatted code to stdout
 //!
@@ -53,7 +53,6 @@ use mago_orchestrator::service::format::FileFormatStatus;
 use mago_orchestrator::service::format::FormatResult;
 
 use crate::EXIT_CODE_ERROR;
-use crate::commands::fix::FixCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -71,7 +70,8 @@ use crate::utils::git::update_staged_file;
 #[derive(Parser, Debug, Default)]
 #[command(
     name = "format",
-    about = "Apply every safe fix, then format the project",
+    aliases = ["fmt"],
+    about = "Format source files to match defined style rules",
     long_about = r#"
 The `format` command applies consistent formatting to source files based on the rules defined in the configuration file.
 
@@ -79,32 +79,67 @@ This command helps maintain a consistent codebase style, improving readability a
 "#
 )]
 pub struct FormatCommand {
-    /// The files or folders to format in place of the source configuration. The fixes run on every source.
-    #[arg(skip)]
+    /// Format specific files or directories, overriding the source configuration.
+    #[arg()]
     pub path: Vec<PathBuf>,
 
-    /// Print the diff of each change instead of writing it.
-    #[arg(skip)]
+    /// Perform a dry run, printing a diff without modifying files.
+    ///
+    /// This will calculate and print a diff of any changes that would be made.
+    /// No files will be modified on disk.
+    #[arg(long, short = 'd', conflicts_with_all = ["check", "stdin_input"], alias = "diff")]
     pub dry_run: bool,
 
-    /// Fail when a source file is not formatted, printing `error: <file> would change: run sharp format.` for each.
-    #[arg(long, conflicts_with_all = ["stdin_input_path", "staged"])]
-    pub verify_no_changes: bool,
+    /// Check if the source files are formatted.
+    ///
+    /// This flag is ideal for CI environments. The command will exit with a
+    /// success code (`0`) if all files are formatted, and a failure code (`1`)
+    /// if any files would be changed. No output is printed to `stdout`.
+    #[arg(long, short = 'c', conflicts_with_all = ["dry_run", "stdin_input"])]
+    pub check: bool,
 
-    /// Format the unsaved content of a file read from standard input, as the file at this path, and write it to
-    /// standard output, for an editor.
-    #[arg(long = "stdin-input", value_name = "PATH", conflicts_with = "staged")]
-    pub stdin_input_path: Option<PathBuf>,
-
-    #[arg(skip)]
+    /// Read input from STDIN, format it, and write to STDOUT.
+    ///
+    /// This flag allows you to pipe PHP code directly into the formatter.
+    ///
+    /// When using this option, the formatter reads from standard input,
+    /// formats the code according to the configuration, and outputs the
+    /// formatted code to standard output. This is useful for integrating
+    /// with other tools or for quick formatting tasks without modifying files.
+    #[arg(long, short = 'i', conflicts_with_all = ["dry_run", "check", "path", "staged"])]
     pub stdin_input: bool,
 
-    #[arg(skip)]
+    /// Logical filepath of the buffer being read from STDIN.
+    ///
+    /// When provided alongside `--stdin-input`, the formatter treats the
+    /// piped content as if it lived at this path. The path is used to:
+    ///
+    /// - Honor `source.excludes` and `formatter.excludes` from `mago.toml`.
+    ///   If the path matches an exclude pattern, the input is written back
+    ///   to STDOUT unchanged.
+    /// - Improve diagnostic messages by referencing the real filepath.
+    ///
+    /// Editor integrations should pass the buffer path here (for example,
+    /// Zed's `{buffer_path}` substitution).
+    #[arg(long, requires = "stdin_input", value_name = "PATH")]
     pub stdin_filepath: Option<PathBuf>,
 
-    /// Format the files staged in git and stage the formatted versions, for a pre-commit hook.
-    #[arg(long)]
+    /// Format files that are staged in git.
+    ///
+    /// This flag is designed for git pre-commit hooks. It will:
+    /// 1. Find all PHP files currently staged for commit
+    /// 2. Format those staged files in memory
+    /// 3. Update the staged files so the formatted version is committed
+    ///
+    /// Fails if:
+    /// - Not in a git repository
+    #[arg(long, short = 's', conflicts_with_all = ["dry_run", "check", "stdin_input", "path"])]
     pub staged: bool,
+
+    /// Print `error: <file> would change: run sharp format.` for each file `check` finds, which `sharp format
+    /// --verify-no-changes` sets.
+    #[arg(skip)]
+    pub name_each_change: bool,
 }
 
 impl FormatCommand {
@@ -135,24 +170,11 @@ impl FormatCommand {
     /// # Modes
     ///
     /// - **In-place** (default): Writes formatted code back to files
-    /// - **Check** (`--verify-no-changes`): Returns failure if any file needs formatting
+    /// - **Check** (`--check`): Returns failure if any file needs formatting
     /// - **Dry run** (`--dry-run`): Prints diffs without modifying files
     /// - **STDIN** (`--stdin-input`): Formats input from stdin to stdout
     /// - **Staged** (`--staged`): Formats staged files and re-stages them
-    pub fn execute(mut self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
-        if let Some(path) = self.stdin_input_path.take() {
-            self.stdin_input = true;
-            self.stdin_filepath = Some(path);
-        }
-
-        if self.verify_no_changes || self.stdin_input || self.staged {
-            return self.format(configuration, color_choice);
-        }
-
-        FixCommand::every_tool(self.path).execute(configuration, color_choice).map(CommandOutcome::from)
-    }
-
-    pub fn format(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         if self.staged {
             return self.execute_staged(configuration, color_choice).map(CommandOutcome::from);
         }
@@ -190,7 +212,7 @@ impl FormatCommand {
             return Ok(ExitCode::SUCCESS.into());
         }
 
-        if self.verify_no_changes {
+        if self.check && self.name_each_change {
             let mut names = Vec::with_capacity(changed_files_count);
             for (file_id, _) in result.changed_files() {
                 names.push(mago_bytes::BytesDisplay(&database.get_ref(file_id)?.name).to_string());
@@ -199,6 +221,14 @@ impl FormatCommand {
             for name in names {
                 eprintln!("error: {name} would change: run sharp format.");
             }
+
+            return Ok(ExitCode::FAILURE.into());
+        }
+
+        if self.check {
+            tracing::info!(
+                "Found {changed_files_count} file(s) need formatting. Run the command without '--check' to format them.",
+            );
 
             return Ok(ExitCode::FAILURE.into());
         }

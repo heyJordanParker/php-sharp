@@ -1,36 +1,90 @@
 //! Command-line interface definitions and argument parsing.
 //!
-//! The `sharp` command is [`SharpCommand`], over the global options of [`CliArguments`]. Each command's arguments
-//! live in its own module, and a verb a later slice builds is a [`NotBuilt`] stub.
+//! This module defines the CLI structure for Mago using the [`clap`] crate. It provides
+//! a unified interface for all Mago commands (lint, analyze, format, etc.) along with
+//! global options that apply across all commands.
+//!
+//! # Architecture
+//!
+//! The CLI is structured in three layers:
+//!
+//! 1. **Top-Level Arguments** ([`CliArguments`]): Global options like workspace path,
+//!    configuration file, PHP version, and color settings
+//! 2. **Command Enum** ([`MagoCommand`]): The specific command to execute (lint, analyze, etc.)
+//! 3. **Command-Specific Arguments**: Each command variant contains its own argument struct
+//!    with command-specific options
+//!
+//! # Command Execution Flow
+//!
+//! 1. **Parse Arguments**: [`clap`] parses command-line arguments into [`CliArguments`]
+//! 2. **Load Configuration**: Global options are used to load and merge configuration
+//! 3. **Dispatch Command**: The [`MagoCommand`] variant dispatches to the appropriate
+//!    command implementation
+//! 4. **Execute**: Each command's `execute()` method performs the actual operation
+//!
+//! # Available Commands
+//!
+//! - **`init`** ([`InitCommand`]): Initialize a new Mago configuration file
+//! - **`config`** ([`ConfigCommand`]): Display the effective configuration
+//! - **`list-files`** ([`ListFilesCommand`]): List files that will be processed
+//! - **`lint`** ([`LintCommand`]): Run linting rules on PHP code
+//! - **`analyze`** ([`AnalyzeCommand`]): Perform static analysis
+//! - **`compile`** ([`CompileCommand`]): Compile every PHP# file into the `.sharp` folder
+//! - **`publish`** ([`PublishCommand`]): Compile the project and keep only what the runtime reads
+//! - **`move`** ([`MoveCommand`]): Move a PHP# class, or every class of a namespace, into another namespace
+//! - **`machine`** ([`MachineCommand`]): Print a PHP# machine's graph as a Mermaid state diagram
+//! - **`effects`** ([`EffectsCommand`]): Check each `extern` line's `uses` against what a test run's calls ran
+//! - **`format`** ([`FormatCommand`]): Format PHP code
+//! - **`guard`** ([`GuardCommand`]): Enforce architectural rules
+//! - **`inspect-baseline`** ([`InspectBaselineCommand`]): Visualize a baseline file
+//! - **`cst`** ([`CstCommand`]): Display the concrete syntax tree
+//! - **`outline`** ([`OutlineCommand`]): Print each file's symbols, imports and references
+//! - **`self-update`** ([`SelfUpdateCommand`]): Update Mago to the latest version
+//! - **`generate-completions`** ([`GenerateCompletionsCommand`]): Generate shell completions
+//! - **`generate-key`** ([`GenerateKeyCommand`]): Print a new key for `SHARP_KEYS`
+//!
+//! # Configuration Hierarchy
+//!
+//! Command-line arguments have the highest precedence in the configuration hierarchy:
+//!
+//! 1. **CLI Arguments** (highest precedence)
+//! 2. Environment variables (prefixed with `MAGO_`)
+//! 3. `mago.toml` in the workspace
+//! 4. Global config at `~/.config/mago/config.toml`
+//! 5. Built-in defaults (lowest precedence)
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::str::FromStr;
 
 use clap::ColorChoice;
 use clap::Parser;
-use clap::Subcommand;
 use clap::builder::Styles;
 use clap::builder::styling::AnsiColor;
 use clap::builder::styling::Effects;
 
 use mago_php_version::PHPVersion;
 
-use crate::commands::build::BuildCommand;
+use crate::commands::analyze::AnalyzeCommand;
+use crate::commands::compile::CompileCommand;
+use crate::commands::config::ConfigCommand;
 use crate::commands::convert::ConvertCommand;
 use crate::commands::cst::CstCommand;
 use crate::commands::effects::EffectsCommand;
 use crate::commands::extension::ExtensionCommand;
+use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
 use crate::commands::generate_completions::GenerateCompletionsCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
+use crate::commands::guard::GuardCommand;
 use crate::commands::init::InitCommand;
+use crate::commands::inspect_baseline::InspectBaselineCommand;
+use crate::commands::lint::LintCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
 use crate::commands::r#move::MoveCommand;
 use crate::commands::outline::OutlineCommand;
 use crate::commands::publish::PublishCommand;
-use crate::commands::stub::NotBuilt;
+use crate::commands::self_update::SelfUpdateCommand;
 use crate::error::Error;
 
 mod args;
@@ -38,6 +92,7 @@ mod args;
 pub mod analyze;
 pub mod build;
 pub mod compile;
+pub mod config;
 pub mod convert;
 pub mod cst;
 pub mod effects;
@@ -48,6 +103,7 @@ pub mod generate_completions;
 pub mod generate_key;
 pub mod guard;
 pub mod init;
+pub mod inspect_baseline;
 pub mod lint;
 pub mod list_files;
 pub mod machine;
@@ -55,6 +111,8 @@ pub mod r#move;
 mod outcome;
 pub mod outline;
 pub mod publish;
+pub mod self_update;
+pub mod sharp;
 pub mod stdin_input;
 pub mod stub;
 
@@ -83,149 +141,235 @@ pub const CLAP_STYLING: Styles = Styles::styled()
     .valid(AnsiColor::Cyan.on_default().effects(Effects::BOLD))
     .invalid(AnsiColor::Yellow.on_default().effects(Effects::BOLD));
 
-/// Every `sharp` command.
+/// Enum representing all available Mago commands.
+///
+/// This enum is used by [`clap`] to dispatch to the appropriate command implementation
+/// based on the subcommand provided by the user. Each variant contains the parsed
+/// arguments specific to that command.
+///
+/// # Command Dispatch
+///
+/// Commands are dispatched in [`run()`](crate::run) using a match statement that calls
+/// the `execute()` method on each command variant. Most commands follow a common pattern:
+///
+/// 1. Load the database using the orchestrator
+/// 2. Create the appropriate service (lint, analyze, format, guard)
+/// 3. Run the service and collect results
+/// 4. Report results using the configured output format
+///
+/// # Special Cases
+///
+/// - **`self-update`**: Handled before configuration loading since it doesn't need
+///   project configuration
+/// - **`init`**: Interactive command that creates a new configuration file
+/// - **`config`**: Diagnostic command that displays the effective configuration
+/// - **`list-files`**: Diagnostic command that shows which files will be processed
 #[derive(Parser, Debug)]
-pub enum SharpCommand {
-    /// Check and compile the project.
+pub enum MagoCommand {
+    /// Initialize a new Mago configuration file.
     ///
-    /// Runs the analyzer, the linter and the guard, then compiles every PHP# file into the `.sharp` folder, and stops
-    /// at the first one that reports an error.
+    /// Creates a new `mago.toml` configuration file in the workspace directory with
+    /// default settings. This command is interactive and will prompt for various
+    /// options if not provided via command-line arguments.
     ///
-    /// **Usage**: `sharp build`
-    #[command(name = "build")]
-    Build(BuildCommand),
+    /// **Usage**: `mago init`
+    #[command(name = "init")]
+    Init(InitCommand),
 
-    /// Format the project, then apply the fixes.
+    /// Display the effective configuration.
     ///
-    /// **Usage**: `sharp format [--verify-no-changes]`
-    #[command(name = "format")]
-    Format(FormatCommand),
+    /// Shows the final, merged configuration that Mago is using after combining
+    /// all configuration sources (CLI args, environment variables, config files,
+    /// and defaults). Useful for debugging configuration issues.
+    ///
+    /// **Usage**: `mago config`
+    #[command(name = "config")]
+    Config(ConfigCommand),
+
+    /// Inspect or validate configured external extensions.
+    ///
+    /// **Usage**: `mago extension list` or `mago extension validate`
+    #[command(name = "extension")]
+    Extension(ExtensionCommand),
+
+    /// List all files that will be processed.
+    ///
+    /// Displays all PHP files that Mago will scan based on the current configuration's
+    /// paths, includes, and excludes. Useful for verifying that the correct files are
+    /// being targeted before running analysis commands.
+    ///
+    /// **Usage**: `mago list-files`
+    #[command(name = "list-files")]
+    ListFiles(ListFilesCommand),
+
+    /// Display the concrete syntax tree (CST) of PHP code.
+    ///
+    /// Parses PHP code and displays its CST structure, useful for understanding how
+    /// Mago interprets code structure and for debugging parser issues.
+    ///
+    /// **Usage**: `mago cst [FILES...]`
+    #[command(name = "cst")]
+    Cst(CstCommand),
+
+    /// Print each file's symbols, imports and references.
+    ///
+    /// Each call's target is the declaration the last `mago compile` resolved it to, and it compiles nothing, so a tool
+    /// that indexes files can run it on each file as it changes. `--json` prints them in the Language Server Protocol's
+    /// document-symbol shape.
+    ///
+    /// **Usage**: `mago outline [--json] [--stdin-input] <PATHS>...`
+    #[command(name = "outline")]
+    Outline(OutlineCommand),
+
+    /// Run linting rules on PHP code.
+    ///
+    /// Checks PHP code against configured linting rules to identify style violations,
+    /// code smells, and potential bugs. Results can be output in various formats
+    /// including human-readable, JSON, and GitHub Actions.
+    ///
+    /// **Usage**: `mago lint [OPTIONS]`
+    #[command(name = "lint")]
+    Lint(LintCommand),
+
+    /// Apply fixes until guard, analyzer, linter, and formatter make no more changes.
+    #[command(name = "fix")]
+    Fix(FixCommand),
+
+    /// Perform static analysis on PHP code.
+    ///
+    /// Runs deep static analysis including type checking, control flow analysis,
+    /// and detection of logical errors. This is the most comprehensive analysis
+    /// command and may take longer than linting.
+    ///
+    /// **Usage**: `mago analyze [OPTIONS]`
+    #[command(name = "analyze")]
+    Analyze(AnalyzeCommand),
+
+    /// Compile every PHP# file into the `.sharp` folder the engine runs.
+    ///
+    /// Checks every `.sharp` file, the ones in `vendor/` too, and writes each accepted
+    /// file as a `.sharpc` file into one `.sharp` folder at the workspace root. A file
+    /// with an error gets no compiled file, and the command fails.
+    ///
+    /// **Usage**: `mago compile`
+    #[command(name = "compile")]
+    Compile(CompileCommand),
 
     /// Compile the project and keep only what the runtime reads.
     ///
-    /// **Usage**: `sharp publish`
+    /// Compiles as `mago compile` does. When every file is accepted, it leaves the `.sharp`
+    /// folder with `autoload.php`, `classes.php`, `exports.php`, the newest generation and
+    /// the objects that generation reaches, and exits 0. When a file is refused, it prints
+    /// the refusals as `mago compile` does, exits 1 and deletes nothing.
+    ///
+    /// **Usage**: `mago publish`
     #[command(name = "publish")]
     Publish(PublishCommand),
 
-    /// Convert PHP files into PHP# files.
+    /// Raise plain PHP class files into PHP#, in place.
     ///
-    /// **Usage**: `sharp convert`
+    /// Takes the types from the project's analysis, proves each converted file
+    /// against the whole project before it writes it, writes `Foo.sharp` in place
+    /// of `Foo.php` for each file that converts, and names each construct that
+    /// keeps a file plain PHP.
+    ///
+    /// Exits 0 when the run completes, whatever files stay plain PHP, since the
+    /// report says why each one stays. Exits 1 when the run itself fails: a
+    /// path it names reaches no plain PHP file, a proof can't finish, the
+    /// written files' proof with the extension hosts doesn't hold, a write
+    /// fails, or a lowering panics.
+    ///
+    /// **Usage**: `mago convert <PATHS>... [--dry-run]`
     #[command(name = "convert")]
     Convert(ConvertCommand),
 
     /// Move a PHP# class, or every class of a namespace, into another namespace.
     ///
-    /// **Usage**: `sharp move`
+    /// Moves each class's file into the namespace's folder, rewrites its `namespace` line,
+    /// and rewrites every file that names a moved class. A moved class's name inside a
+    /// string is printed with its place and never rewritten.
+    ///
+    /// **Usage**: `mago move <NAME> <TARGET>`
     #[command(name = "move")]
     Move(MoveCommand),
 
-    /// Inspect what the checker sees: `cst`, `outline`, `machine`, `effects`, `extension` and `list-files`.
-    ///
-    /// **Usage**: `sharp debug <cst|outline|machine|effects|extension|list-files>`
-    #[command(name = "debug")]
-    Debug(DebugCommand),
-
-    /// Create a new thing: `sharp new key` prints a key for `SHARP_KEYS`.
-    ///
-    /// **Usage**: `sharp new <key|web|console>`
-    #[command(name = "new")]
-    New(NewCommand),
-
-    /// Generate shell completions for the given shell.
-    ///
-    /// **Usage**: `sharp completions <shell>`
-    #[command(name = "completions")]
-    Completions(GenerateCompletionsCommand),
-
-    /// Initialize a new configuration file.
-    ///
-    /// **Usage**: `sharp init`
-    #[command(name = "init")]
-    Init(InitCommand),
-
-    /// Run the project.
-    #[command(name = "run")]
-    Run(NotBuilt),
-
-    /// Run the project and restart it when a file changes.
-    #[command(name = "watch")]
-    Watch(NotBuilt),
-
-    /// Add a migration.
-    #[command(name = "migrations")]
-    Migrations(NotBuilt),
-
-    /// Update the database.
-    #[command(name = "database")]
-    Database(NotBuilt),
-
-    /// Run the project's tests.
-    #[command(name = "test")]
-    Test(NotBuilt),
-
-    /// Install the project's packages.
-    #[command(name = "restore")]
-    Restore(NotBuilt),
-
-    /// Add a package to the project.
-    #[command(name = "add")]
-    Add(NotBuilt),
-}
-
-/// The checks that show what the checker sees.
-#[derive(Parser, Debug)]
-pub struct DebugCommand {
-    #[command(subcommand)]
-    pub command: DebugSubcommand,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum DebugSubcommand {
-    /// Display the concrete syntax tree.
-    #[command(name = "cst")]
-    Cst(CstCommand),
-
-    /// Print each file's symbols, imports and references.
-    #[command(name = "outline")]
-    Outline(OutlineCommand),
-
     /// Print a PHP# machine's graph as a Mermaid state diagram.
+    ///
+    /// Draws an arrow from the start to the case each entry point gives, one from each
+    /// case to each case a move from it gives, and one from each `final` case to the end.
+    ///
+    /// **Usage**: `mago machine <NAME>`
     #[command(name = "machine")]
     Machine(MachineCommand),
 
     /// Check each `extern` line's `uses` against what a test run's calls ran.
+    ///
+    /// Reads the report the engine writes under `-d sharp.effect_report=<file>`. A line
+    /// whose calls ran a built-in with an effect it doesn't list is an error, and a `uses
+    /// any` line gets the `uses` its calls needed.
+    ///
+    /// **Usage**: `mago effects <REPORT>`
     #[command(name = "effects")]
     Effects(EffectsCommand),
 
-    /// Inspect or validate configured external extensions.
-    #[command(name = "extension")]
-    Extension(ExtensionCommand),
+    /// Enforce architectural rules and layer dependencies.
+    ///
+    /// Checks that code follows defined architectural constraints, such as ensuring
+    /// that certain layers don't depend on others. Helps maintain clean architecture
+    /// in larger codebases.
+    ///
+    /// **Usage**: `mago guard [OPTIONS]`
+    #[command(name = "guard")]
+    Guard(GuardCommand),
 
-    /// List all files that will be processed.
-    #[command(name = "list-files")]
-    ListFiles(ListFilesCommand),
-}
+    /// Inspect and visualize a baseline file.
+    ///
+    /// Summarizes the issues recorded in a baseline - by code, by file, or drilling into a
+    /// single code or file - so large baselines are easy to navigate and prioritize.
+    ///
+    /// **Usage**: `mago inspect-baseline [BASELINE] [CODE_OR_FILE] [OPTIONS]`
+    #[command(name = "inspect-baseline")]
+    InspectBaseline(InspectBaselineCommand),
 
-/// What `sharp new` creates.
-#[derive(Parser, Debug)]
-pub struct NewCommand {
-    #[command(subcommand)]
-    pub command: NewSubcommand,
-}
+    /// Format PHP code according to style settings.
+    ///
+    /// Automatically formats PHP code to match the configured style preferences.
+    /// Can check formatting (`--check`) or apply changes in-place (`--fix`).
+    ///
+    /// **Usage**: `mago format [OPTIONS]`
+    #[command(name = "format")]
+    Format(FormatCommand),
 
-#[derive(Subcommand, Debug)]
-pub enum NewSubcommand {
-    /// Print a new key for the key ring `SHARP_KEYS`, which encrypts each `Secret`'s stored form.
-    #[command(name = "key")]
-    Key(GenerateKeyCommand),
+    /// Update Mago to the latest version.
+    ///
+    /// Downloads and installs the latest version of Mago from GitHub releases.
+    /// This command doesn't require project configuration and is handled specially
+    /// before configuration loading.
+    ///
+    /// **Usage**: `mago self-update`
+    #[command(name = "self-update")]
+    SelfUpdate(SelfUpdateCommand),
 
-    /// Create a web project.
-    #[command(name = "web")]
-    Web(NotBuilt),
+    /// Generate shell completions for the given shell
+    ///
+    /// **Usage**: `mago generate-completions`
+    #[command(name = "generate-completions")]
+    GenerateCompletions(GenerateCompletionsCommand),
 
-    /// Create a console project.
-    #[command(name = "console")]
-    Console(NotBuilt),
+    /// Print a new key for the key ring `SHARP_KEYS`, which encrypts each `Secret`'s stored form
+    ///
+    /// **Usage**: `mago generate-key`
+    #[command(name = "generate-key")]
+    GenerateKey(GenerateKeyCommand),
+
+    /// Display Mago's version.
+    ///
+    /// Prints the same output as the `--version` flag. Provided as a command so
+    /// it can be used alongside the `help` command.
+    ///
+    /// **Usage**: `mago version`
+    #[command(name = "version")]
+    Version,
 }
 
 /// Top-level CLI arguments parsed by [`clap`].
@@ -264,16 +408,21 @@ pub enum NewSubcommand {
 /// support ANSI escape codes.
 #[derive(Parser, Debug)]
 #[command(
-    name = "sharp",
     version = crate::consts::VERSION,
     author,
     styles = CLAP_STYLING,
-    about = "PHP#'s command: builds, formats, runs and publishes a project.",
+    about = "PHP#'s checker and toolchain: checks PHP and PHP# code, compiles PHP#, and lints and formats PHP.",
     long_about = r#"
-sharp is PHP#'s command.
+mago-sharp is PHP#'s checker and toolchain.
 
-It checks and compiles a project (`sharp build`), formats it (`sharp format`), publishes it (`sharp publish`) and
-converts PHP into PHP# (`sharp convert`).
+It checks PHP and PHP# (`.sharp`) code, compiles PHP# for the PHP# engine, and lints and formats PHP code.
+
+Features:
+
+* **Linting:** Identify and fix code style issues and potential bugs.
+* **Formatting:** Format your code consistently and automatically.
+* **Analyzing:** Analyze your code for structure, complexity, and dependencies.
+* **CST Inspection:** Dive deep into the structure of your PHP code with Concrete Syntax Tree (CST) visualization.
 
 Get started by exploring the commands below!
 "#
@@ -343,29 +492,7 @@ pub struct CliArguments {
     ///
     /// Use `mago <command> --help` to see detailed usage information for each command.
     #[clap(subcommand)]
-    pub command: SharpCommand,
-}
-
-impl SharpCommand {
-    /// Runs a command that reads no project: the one that prints a key or completions, and a verb a later slice builds.
-    pub fn execute_without_a_project(&self) -> Option<Result<ExitCode, Error>> {
-        match self {
-            Self::Completions(command) => Some(GenerateCompletionsCommand { shell: command.shell }.execute()),
-            Self::New(NewCommand { command: NewSubcommand::Key(_) }) => Some(GenerateKeyCommand.execute()),
-            Self::New(NewCommand { command: NewSubcommand::Web(stub) }) => Some(Ok(stub.execute("new web", 2602))),
-            Self::New(NewCommand { command: NewSubcommand::Console(stub) }) => {
-                Some(Ok(stub.execute("new console", 2602)))
-            }
-            Self::Run(stub) => Some(Ok(stub.execute("run", 2601))),
-            Self::Watch(stub) => Some(Ok(stub.execute("watch", 2601))),
-            Self::Migrations(stub) => Some(Ok(stub.execute("migrations", 2602))),
-            Self::Database(stub) => Some(Ok(stub.execute("database", 2602))),
-            Self::Test(stub) => Some(Ok(stub.execute("test", 2602))),
-            Self::Restore(stub) => Some(Ok(stub.execute("restore", 2603))),
-            Self::Add(stub) => Some(Ok(stub.execute("add", 2603))),
-            _ => None,
-        }
-    }
+    pub command: MagoCommand,
 }
 
 impl CliArguments {

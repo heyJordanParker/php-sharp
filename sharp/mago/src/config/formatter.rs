@@ -75,6 +75,23 @@ struct RawFormatterConfiguration {
     settings: RawFormatSettings,
 }
 
+impl FormatterConfiguration {
+    /// Returns a JSON value that includes the resolved `settings` field.
+    ///
+    /// Since `settings` is marked `#[serde(skip_serializing)]` (it's computed
+    /// from preset + overrides during deserialization), direct serialization
+    /// omits it. This method explicitly includes it for display purposes.
+    #[must_use]
+    pub fn to_value(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self.settings).unwrap_or_default();
+        if let serde_json::Value::Object(ref mut map) = value {
+            map.insert("excludes".to_string(), serde_json::to_value(&self.excludes).unwrap_or_default());
+        }
+
+        value
+    }
+}
+
 impl From<RawFormatterConfiguration> for FormatterConfiguration {
     fn from(raw: RawFormatterConfiguration) -> Self {
         let base = raw.preset.map(|p| p.settings()).unwrap_or_default();

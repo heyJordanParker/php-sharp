@@ -163,7 +163,7 @@ function newest_generation(string $root): string
 
 function run_mago(string $root): void
 {
-    exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' build 2>&1', $output, $status);
+    exec(escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' build 2>&1', $output, $status);
     if ($status !== 0) {
         throw new RuntimeException(implode("\n", $output));
     }

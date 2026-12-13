@@ -2314,8 +2314,8 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
     let refusal = "Law shapeIsShape reaches a type test of the interface Figure in Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` sealed.";
 
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -2340,6 +2340,23 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
         "{}",
         printed(&compiled)
     );
+}
+
+/// A law refusal is a result of analysis, and `mago analyze --scan-only` analyzes no method body, so it refuses no law,
+/// where it once refused each law that reaches a method for having no body it could read.
+#[test]
+fn analyze_scan_only_refuses_no_law() {
+    let directory = lawful_project(&[(
+        "app/Level.sharp",
+        "namespace App;\n\npublic final class Level\n{\n    public Level(public int rank { get; }) { }\n\n    public bool meets(Level other) => this.rank >= other.rank;\n\n    law meetsItself(Level a) => a.meets(a);\n}\n",
+    )]);
+
+    for arguments in [&["--scan-only"][..], &[]] {
+        let analyzed = analyze(directory.path(), arguments);
+
+        assert_eq!(analyzed.status.code(), Some(0), "{arguments:?}: {}", printed(&analyzed));
+        assert!(printed(&analyzed).contains("No issues found."), "{arguments:?}: {}", printed(&analyzed));
+    }
 }
 
 /// `mago analyze` translates each PHP# file a law reaches, a package's in `includes` too, as `mago compile` does, so a
@@ -2375,15 +2392,16 @@ fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
     assert!(
         printed(&analyzed).contains(
-            "app/Shared/Ledger.sharp:5:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/sharp build again."
+            "app/Shared/Ledger.sharp:5:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/mago compile again."
         ),
         "{}",
         printed(&analyzed)
     );
 }
 
-/// `sharp build` refuses a law that reaches a package's PHP# file with an error for that file's errors, and reports the
-/// compile's refusal of the package's file once.
+/// `mago analyze` refuses a law that reaches a package's PHP# file with an error for that file's errors, as `mago
+/// compile` does. An analyze of the project's files reports no issue of the package's own, and an analyze of the whole
+/// project, which compiles it, reports the compile's refusal of the package's file once.
 #[test]
 fn analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors() {
     let money = LAWFUL_MONEY
@@ -2401,9 +2419,13 @@ fn analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors(
         ),
     ]);
 
+    let named = analyze(directory.path(), &["app"]);
     let whole = analyze(directory.path(), &[]);
-    let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/sharp build again.";
+    let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/mago compile again.";
 
+    assert_eq!(named.status.code(), Some(1), "{}", printed(&named));
+    assert!(printed(&named).contains(refused), "{}", printed(&named));
+    assert!(!printed(&named).contains("Money.sharp"), "{}", printed(&named));
     assert_eq!(whole.status.code(), Some(1), "{}", printed(&whole));
     for issue in [
         refused,
@@ -3121,8 +3143,7 @@ fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
 
 /// Checks that the compile `output` of `root` refused nothing in `file`, and wrote its compiled file.
 fn assert_file_proven(root: &Path, output: &std::process::Output, file: &str) {
-    let refused = |line: &str| line.starts_with(&format!("{file}:")) && line.contains(": error[");
-    assert!(!printed(output).lines().any(refused), "{file}: {}", printed(output));
+    assert!(!printed(output).contains(&format!("{file}:")), "{file}: {}", printed(output));
     assert!(generation_file(&compiled(root, file)).is_some(), "{file}: {}", printed(output));
 }
 
@@ -3576,7 +3597,7 @@ fn a_call_of_a_law_whose_file_has_errors_names_the_errors_to_fix() {
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(
         printed(&output).contains(
-            "app/Shared/Ledger.sharp:5:5:error - law-unproven: Law usesMoney is not proven: it reaches Money.same, whose file has errors. Fix them, then run vendor/bin/sharp build again."
+            "app/Shared/Ledger.sharp:5:5:error - law-unproven: Law usesMoney is not proven: it reaches Money.same, whose file has errors. Fix them, then run vendor/bin/mago compile again."
         ),
         "{}",
         printed(&output)

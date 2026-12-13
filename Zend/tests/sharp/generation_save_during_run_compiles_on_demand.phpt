@@ -13,7 +13,7 @@ $code = 'require ' . var_export("$root/Shop.sharp", true) . '; echo "started\n";
     . ' file_put_contents(' . var_export("$root/Counter.sharp", true) . ', ' . var_export($saved, true) . ');'
     . ' try { require ' . var_export("$root/Counter.sharp", true) . '; echo Demo\Shop::run(5), "\n"; }'
     . ' catch (CompileError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }';
-$command = escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check build';
+$command = escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build';
 $process = proc_open(
     [getenv('TEST_PHP_EXECUTABLE'), '-n', '-d', "sharp.compile_command=\"$command\"", '-r', $code],
     [1 => ['pipe', 'w']],

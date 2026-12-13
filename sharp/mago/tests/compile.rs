@@ -28,6 +28,7 @@ use crate::common::compiling::LEGACY;
 use crate::common::compiling::MONEY;
 use crate::common::compiling::MONEY_PATH;
 use crate::common::compiling::ORDER;
+use crate::common::compiling::analyze;
 #[cfg(unix)]
 use crate::common::compiling::cache_with_runner;
 use crate::common::compiling::command;
@@ -233,7 +234,7 @@ fn compile_refuses_a_plain_php_class_that_extends_a_struct_or_replaces_a_closed_
     assert!(printed(&output).contains("`App\\Base::save()` is not `virtual`"), "{}", printed(&output));
     assert!(printed(&output).contains("`App\\Base::kind()` is not `virtual`"), "{}", printed(&output));
     assert!(!printed(&output).contains("OverridesVirtual"), "{}", printed(&output));
-    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
+    assert!(printed(&output).contains("3 plain PHP files were refused"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Base.sharp")).is_some());
 }
 
@@ -269,7 +270,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
+    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some());
 
     write(
@@ -348,7 +349,7 @@ fn compile_takes_an_untyped_method_under_an_interface_member_and_refuses_one_und
             printed(&output)
         );
     }
-    assert!(printed(&output).contains("found 2 issues: 2 error(s)"), "{}", printed(&output));
+    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
 }
 
 /// The engine erases a PHP# class's type parameters and reads no docblock, so it links a plain PHP class that implements
@@ -365,11 +366,32 @@ fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argu
         "<?php\n\nnamespace App;\n\nclass Bare implements Morphs\n{\n    public function morph()\n    {\n        return 'row';\n    }\n}\n",
     );
 
-    let output = compile(root);
+    compile_succeeds(root);
+}
 
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(printed(&output).contains("app/Bare.php:5:23: error[missing-template-parameter]"), "{}", printed(&output));
-    assert!(!printed(&output).contains("refused"), "{}", printed(&output));
+/// The compile checks a plain PHP file only where its class meets a PHP# type, as kotlinc checks a Java type only
+/// where it meets a Kotlin declaration. Every other error there stays `mago analyze`'s, as in a plain PHP project.
+#[test]
+fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "app/Keyed.sharp", KEYED);
+    write(
+        root,
+        "app/Sorting.php",
+        "<?php\n\nnamespace App;\n\nfunction sorted(): array\n{\n    ksort($prices);\n\n    return $prices;\n}\n",
+    );
+
+    let analyzed = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
+    assert!(printed(&analyzed).contains("app/Sorting.php"), "{}", printed(&analyzed));
+    compile_succeeds(root);
 }
 
 /// An extension host that loads `App\Word` as its hooks run, from the compile mago names in `SHARP_COMPILED`, and appends
@@ -437,8 +459,8 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     let compiled_by_compile = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     write(root, "app/Word.sharp", &word("second"));
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -449,8 +471,8 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     let compiled_by_analyze = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     assert_ne!(compiled_by_analyze, compiled_by_compile, "analyze compiled the edit into the `.sharp` folder");
     let without_hosts = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -575,8 +597,8 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
 /// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -662,8 +684,8 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
 
     write(root, "app/Word.sharp", &word("        const unread = 1;\n"));
     let without_hosts = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -682,8 +704,8 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
 /// and the issues it reports.
 fn analyze_logged(root: &Path) -> (String, String) {
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -970,8 +992,8 @@ fn project_with_a_host_narrowing_make(maker_comment: &str) -> tempfile::TempDir 
 fn compiled_from_scratch_without_hosts(root: &Path) -> (Vec<String>, Vec<(PathBuf, Vec<u8>)>) {
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -1426,8 +1448,8 @@ fn an_extension_host_requests_a_url_through_curl() {
     );
 
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -1569,8 +1591,8 @@ fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
 /// `mago analyze` of the project at `root`, with mago's cache in `cache`.
 fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("XDG_CACHE_HOME", cache)
             .current_dir(root),
     )
@@ -1791,8 +1813,8 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
+            Command::new(env!("CARGO_BIN_EXE_mago"))
+                .args(["--no-version-check", "--colors", "never", "analyze"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -1821,8 +1843,11 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
         for output in &outputs {
             assert!(output.status.success(), "round {round}: {}", printed(output));
         }
-        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
-        assert!(!log.is_empty() && log.lines().all(|line| line == word), "round {round}: {log}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("host.log")).unwrap(),
+            format!("{word}\n{word}\n{word}\n"),
+            "round {round}"
+        );
     }
 }
 
@@ -1901,8 +1926,8 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
+            Command::new(env!("CARGO_BIN_EXE_mago"))
+                .args(["--no-version-check", "--colors", "never", "analyze"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -2238,8 +2263,8 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     );
 
     let linted = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "lint"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -2248,6 +2273,7 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     assert!(linted.status.success(), "{}", printed(&linted));
     let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
     assert!(!log.is_empty() && log.lines().all(|line| line == "first"), "{log}{}", printed(&linted));
+    assert!(!root.join(".sharp").exists());
 }
 
 /// An extension host that loads `App\Word`, the class of `app/Word.sharp`, and appends its process id, the id of the
@@ -2314,8 +2340,8 @@ fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
@@ -2400,8 +2426,8 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
@@ -2452,9 +2478,9 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     write(root, "app/Order.php", &calling("total", 5));
     write(root, "app/Extra.php", "<?php\n\nnamespace App;\n\nfinal class Extra\n{\n}\n");
     let analyze = |watch: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
         command
-            .args(["--no-version-check", "--colors", "never", "build", "--reporting-format", "rich"])
+            .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "rich"])
             .args(watch.then_some("--watch"))
             .env("MAGO_LOG", "info")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2526,8 +2552,8 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
     // The watch's reports, outside the watched project, so a failure shows what the watch saw.
     let reports = tempfile::NamedTempFile::new().unwrap();
     let mut watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2578,8 +2604,8 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
             .env("XDG_CACHE_HOME", cache.path())
             .current_dir(root)
@@ -2605,8 +2631,8 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
     let terminal = idle.then(|| {
         write(root, "app/Word.sharp", &word("second"));
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
+            Command::new(env!("CARGO_BIN_EXE_mago"))
+                .args(["--no-version-check", "--colors", "never", "analyze"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -2665,11 +2691,171 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     for run in ["fresh", "again"] {
         let output = printed(&compile(root));
         assert!(output.contains("app/Greeting.sharp:9:37: error[mixed-return-statement]"), "{run}: {output}");
-        assert!(output.contains("found 1 issues: 1 error(s)"), "{run}: {output}");
+        assert!(output.contains("1 PHP# file was refused"), "{run}: {output}");
         assert!(!output.contains("isn't compiled for the hosts"), "{run}: {output}");
     }
     assert!(generation_file(&compiled(root, "app/Greeting.sharp")).is_none());
     assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
+}
+
+/// An extension host whose one plugin types `App\Box::value()` as a string and declines every other method of
+/// `App\Box`, as a framework's host types the few methods it knows.
+const BOX_HOST: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
+use Mago\Sdk\Analyzer\MethodTarget;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
+use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class Boxes implements Plugin, MethodReturnTypeProvider
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('boxes', 'Boxes', 'Types the value of a box.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerMethodReturnTypeProvider($this);
+    }
+
+    public function getTargets(): array
+    {
+        return [MethodTarget::allMethods('App\\Box')];
+    }
+
+    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    {
+        return $context->invocation->name === 'value' ? Type::string() : null;
+    }
+}
+
+(new Worker(new Extension('boxes', 'Boxes', '0.0.0', analyzerPlugins: [new Boxes()])))->run();
+"#;
+
+/// A whole `mago analyze` whose host only answers return types reports what an analysis of every file with the host
+/// reports, as `mago analyze app` gives it: the type the host gives a call reaches the file that makes it, and a file
+/// whose calls the host declines reports what it reports with no host.
+#[test]
+fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Box.php",
+        "<?php\n\nnamespace App;\n\nfinal class Box\n{\n    public function value()\n    {\n        return 1;\n    }\n\n    public function label(): string\n    {\n        return 'box';\n    }\n}\n",
+    );
+    write(
+        root,
+        "app/Reader.php",
+        "<?php\n\nnamespace App;\n\nfunction read_value(Box $box): int\n{\n    return $box->value();\n}\n",
+    );
+    write(
+        root,
+        "app/Labels.php",
+        "<?php\n\nnamespace App;\n\nfunction read_label(Box $box): int\n{\n    return $box->label();\n}\n",
+    );
+    write(root, "tools/host.php", BOX_HOST);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
+    );
+
+    let whole = analyze(root, &[]);
+    let every_file = analyze(root, &["app"]);
+
+    let issues = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(issues(&whole), issues(&every_file), "{}", printed(&whole));
+    for issue in [
+        "app/Reader.php:7:12: error[invalid-return-statement]: Invalid return type for function `App\\read_value`: \
+         expected `int`, but found `string`.",
+        "app/Labels.php:7:12: error[invalid-return-statement]: Invalid return type for function `App\\read_label`: \
+         expected `int`, but found `string`.",
+    ] {
+        assert!(issues(&whole).contains(issue), "{issue}: {}", printed(&whole));
+    }
+}
+
+/// An extension host that declares the class `Stubbed` in a stub, whose `name()` returns a string.
+const STUB_HOST: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\InitializationContext;
+use Mago\Sdk\Analyzer\InitializationHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class Stubs implements Plugin, InitializationHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('stubs', 'Stubs', 'Declares a stub.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerInitializationHook($this);
+    }
+
+    public function initialize(InitializationContext $context): void
+    {
+        $context->addStub('stubbed.php', "<?php\n\nfinal class Stubbed\n{\n    public function name(): string\n    {\n        return 'stub';\n    }\n}\n");
+    }
+}
+
+(new Worker(new Extension('stubs', 'Stubs', '0.0.0', analyzerPlugins: [new Stubs()])))->run();
+"#;
+
+/// A whole `mago analyze` whose host declares a stub or reports from an after-file hook reports what an analysis of
+/// every file with the host reports, as `mago analyze app` gives it: a file that reads the stub's class reads it, and
+/// the hook reports in each file.
+#[test]
+fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    for (host, reported) in [
+        (
+            STUB_HOST,
+            "app/Names.php:8:12: error[invalid-return-statement]: Invalid return type for function `App\\stubbed_name`: \
+             expected `int`, but found `string`.",
+        ),
+        (MARKER_HOST, "app/Names.php:5:4: error[acme/no-marker]: The marker `host-error-here` is here."),
+    ] {
+        let directory = project(ORDER, MONEY);
+        let root = directory.path();
+        write(
+            root,
+            "app/Names.php",
+            "<?php\n\nnamespace App;\n\n// host-error-here\nfunction stubbed_name(\\Stubbed $stubbed): int\n{\n    return $stubbed->name();\n}\n",
+        );
+        write(root, "tools/host.php", host);
+        write(
+            root,
+            "mago.toml",
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.host]\nfile = \"tools/host.php\"\n",
+        );
+
+        let whole = analyze(root, &[]);
+        let every_file = analyze(root, &["app"]);
+
+        let issues = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!(issues(&whole), issues(&every_file), "{}", printed(&whole));
+        assert!(issues(&whole).contains(reported), "{reported}: {}", printed(&whole));
+    }
 }
 
 /// An extension host whose rule `acme/no-marker` reports an error at each `host-error-here` in a file.
@@ -3383,7 +3569,7 @@ fn compile_refuses_a_plain_php_class_that_takes_a_php_sharp_class_s_name() {
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("found 1 issues: 1 error(s)"), "{}", printed(&output));
+    assert!(printed(&output).contains("1 plain PHP file was refused"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shop/StoreService.sharp")).is_some());
 }
 
@@ -3509,8 +3695,12 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
     let counting = |root: &Path| {
         process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
     };
+    let phases = |output: &Output| {
+        String::from_utf8_lossy(&output.stderr).lines().filter(|line| line.contains("Phase ")).count()
+    };
     let full = counting(directory.path());
     assert!(full.status.success(), "{}", printed(&full));
+    assert_ne!(phases(&full), 0, "the first compile runs its phases");
     let written = compiled_bytes(directory.path(), "app/Order.sharp");
     let copy = tempfile::tempdir().unwrap();
     let copied =
@@ -3522,6 +3712,7 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
 
     assert_eq!(in_the_copy.status.code(), full.status.code());
     assert_eq!(in_the_copy.stdout, full.stdout);
+    assert_eq!(phases(&in_the_copy), 0, "the compile in the copy ran its phases: {}", printed(&in_the_copy));
     assert_eq!(compiled_bytes(copy.path(), "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
@@ -3576,8 +3767,8 @@ fn compiles_with_different_threads_share_one_compile() {
     let root = directory.path();
     let compile_on = |threads: &str| {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "--threads", threads, "build"])
+            Command::new(env!("CARGO_BIN_EXE_mago"))
+                .args(["--no-version-check", "--colors", "never", "--threads", threads, "compile"])
                 .env("MAGO_REPORTING_FORMAT", "medium")
                 .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
                 .current_dir(root),
@@ -3679,8 +3870,8 @@ fn compiles_of_one_tree_write_the_same_record_on_any_number_of_threads() {
     );
     let record_on = |threads: &str| {
         let output = process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "--threads", threads, "build"])
+            Command::new(env!("CARGO_BIN_EXE_mago"))
+                .args(["--no-version-check", "--colors", "never", "--threads", threads, "compile"])
                 .env("MAGO_REPORTING_FORMAT", "medium")
                 .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
                 .current_dir(root),
@@ -3764,7 +3955,7 @@ fn compile_refuses_a_plain_php_class_that_changed_or_appeared_since_the_last_com
     let appeared = compile(root);
 
     assert_eq!(changed.status.code(), Some(1), "{}", printed(&changed));
-    assert!(printed(&changed).contains("found 1 issues: 1 error(s)"), "{}", printed(&changed));
+    assert!(printed(&changed).contains("1 plain PHP file was refused"), "{}", printed(&changed));
     assert_eq!(appeared.status.code(), Some(1), "{}", printed(&appeared));
     assert!(
         printed(&appeared).contains("`App\\Other` implements `App\\Keyed` without its default bodies"),
@@ -5439,6 +5630,62 @@ fn a_host_that_reaches_a_class_nothing_uses_leaves_the_compile_s_own_issues_as_t
     }
 }
 
+/// An extension host whose before-analysis hook writes, to `parents.log`, each class of `App` with its parent classes,
+/// as a host that writes a manifest from the codebase does.
+const HOST_RECORDING_THE_PARENTS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class RecordsTheParents implements Plugin, BeforeAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('records-the-parents', 'Records the parents', 'Records each class and its parents.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        $lines = [];
+        foreach ($context->codebase->getClassNames() as $name) {
+            if (stripos($name, 'App\\') === 0) {
+                $lines[] = $name . ': ' . implode(',', $context->codebase->getClass($name)->parentClasses);
+            }
+        }
+        sort($lines);
+        file_put_contents('parents.log', implode("\n", $lines) . "\n");
+    }
+}
+
+(new Worker(new Extension('parents', 'Parents', '0.0.0', analyzerPlugins: [new RecordsTheParents()])))->run();
+"#;
+
+/// `mago analyze --scan-only` of the project at `root`, with mago's cache in `cache`, its issues one to a line and its
+/// debug log, which names each file a recheck finds changed.
+fn scan_only(root: &Path, cache: &Path) -> Output {
+    process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--scan-only"])
+            .env("MAGO_LOG", "debug")
+            .env("MAGO_REPORTING_FORMAT", "emacs")
+            .env("XDG_CACHE_HOME", cache)
+            .current_dir(root),
+    )
+    .unwrap()
+}
+
 /// A compile with an extension host keeps the `root` file that names its project in the project's hosts store, so once
 /// the project's folder is deleted, the next project's first compile deletes the store, as it deletes the store of a
 /// project compiled without a host.
@@ -5472,6 +5719,52 @@ fn a_compile_with_a_host_keeps_the_root_its_store_is_collected_by() {
 
     assert!(next_compiled.status.success(), "{}", printed(&next_compiled));
     assert!(!store.exists(), "the store of the deleted project is gone");
+}
+
+/// A scan-only run after a compile and a body edit restores the analysis the compile kept and rescans the edited file
+/// alone, and its before-analysis hook reads the codebase a scan from scratch gives, every class's parents included,
+/// and it reports what that scan reports, none of the compile's analysis errors.
+#[test]
+fn a_scan_only_run_after_a_compile_restores_the_stored_analysis_and_gives_its_hooks_the_same_codebase() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = library_project(&[
+        ("app/Shapes/Shape.sharp", "namespace App.Shapes;\n\npublic class Shape\n{\n    public int sides() => 0;\n}\n"),
+        (
+            "app/Shapes/Square.sharp",
+            "namespace App.Shapes;\n\npublic class Square : Shape\n{\n    public int size() => 4;\n}\n",
+        ),
+        ("tools/host.php", HOST_RECORDING_THE_PARENTS),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.parents]\nfile = \"tools/host.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    assert!(root.join(".sharp/analysis").is_file(), "the compile kept no analysis: {}", printed(&compiled));
+    write(
+        root,
+        "app/Shapes/Square.sharp",
+        "namespace App.Shapes;\n\npublic class Square : Shape\n{\n    public int size() => 5;\n}\n",
+    );
+
+    let restored = scan_only(root, cache.path());
+    let restored_parents = std::fs::read_to_string(root.join("parents.log")).unwrap();
+    std::fs::remove_file(root.join(".sharp/analysis")).unwrap();
+    let scanned = scan_only(root, cache.path());
+    let scanned_parents = std::fs::read_to_string(root.join("parents.log")).unwrap();
+
+    let log = printed(&restored);
+    let changed: Vec<&str> = log.lines().filter(|line| line.contains("File changed")).collect();
+    assert_eq!(changed.len(), 1, "{}", printed(&restored));
+    assert!(changed[0].ends_with("app/Shapes/Square.sharp"), "{}", printed(&restored));
+    assert!(restored_parents.contains("App\\Shapes\\Square: App\\Shapes\\Shape\n"), "{restored_parents}");
+    assert_eq!(restored_parents, scanned_parents);
+    assert_eq!(restored.status.code(), scanned.status.code(), "{}", printed(&restored));
+    assert_eq!(issue_lines(&restored), issue_lines(&scanned), "{}", printed(&restored));
 }
 
 /// After a signature edit that breaks a caller in another file, a compile restores the last analysis, checks the

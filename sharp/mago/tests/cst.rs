@@ -9,8 +9,8 @@ fn run(file: &str, arguments: &[&str]) -> Output {
     std::fs::write(workspace.path().join("mago.toml"), "").unwrap();
 
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "debug", "cst"])
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "cst"])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cst").join(file))
             .args(["--reporting-target", "stderr", "--reporting-format", "short"])
             .args(arguments)

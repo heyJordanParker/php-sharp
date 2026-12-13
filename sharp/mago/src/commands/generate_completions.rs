@@ -11,10 +11,10 @@ use crate::error::Error;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "completions",
+    name = "generate-completions",
     about = "Generate shell completions",
     long_about = r#"
-The `completions` command generates shell completions for sharp for the given shell.
+The `generate-completions` command generates shell completions for Mago for the given shell.
 "#
 )]
 pub struct GenerateCompletionsCommand {
@@ -24,7 +24,7 @@ pub struct GenerateCompletionsCommand {
 
 impl GenerateCompletionsCommand {
     pub fn execute(self) -> Result<ExitCode, Error> {
-        generate(self.shell, &mut CliArguments::command(), "sharp", &mut io::stdout());
+        generate(self.shell, &mut CliArguments::command(), "mago", &mut io::stdout());
 
         Ok(ExitCode::SUCCESS)
     }

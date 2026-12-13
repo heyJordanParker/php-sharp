@@ -332,9 +332,15 @@ schemars = { workspace = true }
 workspace-hack = { version = "0.1", path = "crates/workspace-hack" }
 
 [[bin]]
-name = "sharp"
+name = "mago"
 path = "src/main.rs"
 # No unit test lives in src/main.rs, so no bin test binary builds. A unit test added there removes this line.
+test = false
+
+[[bin]]
+name = "sharp"
+path = "src/sharp_main.rs"
+# No unit test lives in src/sharp_main.rs, so no bin test binary builds. A unit test added there removes this line.
 test = false
 
 # Each crate's integration test takes the crate's name, so `cargo test --workspace --test mago` builds this one alone.
@@ -349,6 +355,10 @@ path = "tests/laws.rs"
 [[test]]
 name = "publish"
 path = "tests/publish.rs"
+
+[[test]]
+name = "suite"
+harness = false
 
 [dev-dependencies]
 libtest-mimic = { workspace = true }
