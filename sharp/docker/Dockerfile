@@ -21,43 +21,68 @@ RUN test -n "$LEAN_IMPORTS" \
 
 FROM ${BASE_IMAGE} AS base
 
-# procps gives sharp/bin/build-mago's prune pgrep and ps, which find a process running from the build folder.
-# Composer runs on Debian's php-cli, so php-bcmath and php-zip give it the ext-bcmath and ext-zip
-# heyjordanparker/php-sharp-composer requires. cmake builds the libzip mago's engine links from its archive, and mago's
-# engine runs readline on libedit and links libxml2's archive, which needs liblzma's. valgrind counts what SPEED
-# measures. actionlint checks each workflow's scripts with shellcheck when it finds one. time is GNU time, which gives
-# sharp/bin/record the peak memory the kernel counted of each command it records. gh publishes each library package
-# sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568). sharp/bin/build-mago packs and
-# extracts the third-party crates' package with zstd, in the image as on MAGO_CHECKS' runner (#2041). rsync resets
-# benchmark/speed.php's copy of the frozen project, which each lane counts in this image (#2114).
-# jq reads the saved run sharp/bin/check workflows compares in its step ci_cost_package_builds (#2199).
+# What every job runs: the test jobs, the build jobs and SPEED. Composer runs on Debian's php-cli, so php-bcmath and
+# php-zip give it the ext-bcmath and ext-zip heyjordanparker/php-sharp-composer requires. The engine's shared libraries
+# are the runtime ones: libicu76, libsqlite3-0, libedit2, libsodium23, libssl3t64, libxml2, liblzma5 and zlib1g. procps
+# gives sharp/bin/build-mago's prune pgrep and ps, which find a process running from the build folder. valgrind counts
+# what SPEED measures. time is GNU time, which gives sharp/bin/record the peak memory the kernel counted of each command
+# it records. zstd packs and extracts the third-party crates' package (#2041). rsync resets benchmark/speed.php's copy
+# of the frozen project, which each lane counts in this image (#2114). jq reads the saved run sharp/bin/check workflows
+# compares in its step ci_cost_package_builds (#2199). This layer comes first and changes least, so the test image's
+# layers are the Debian base, this one, then the Lean modules.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates \
+      composer \
+      curl \
+      git \
+      jq \
+      libedit2 \
+      libicu76 \
+      liblzma5 \
+      libsodium23 \
+      libsqlite3-0 \
+      libssl3t64 \
+      libxml2 \
+      php-bcmath \
+      php-cli \
+      php-xml \
+      php-zip \
+      procps \
+      rsync \
+      time \
+      unzip \
+      valgrind \
+      zlib1g \
+      zstd \
+ && rm -rf /var/lib/apt/lists/*
+
+# The image the Linux test jobs run in: the base layer and the Lean modules a law proof reads, in ELAN_HOME, where mago
+# finds them. It has no compiler, no headers, no Rust and no Go, which only the build jobs run.
+FROM base AS test
+ENV ELAN_HOME=/opt/elan
+COPY --from=lean /opt/elan/ /opt/elan/
+
+# The image the build jobs run in.
+FROM base AS build
+
+# autoconf, bison, build-essential, cmake, pkg-config and re2c build the engine. cmake builds the libzip mago's engine
+# links from its archive, and mago's engine runs readline on libedit and links libxml2's archive, which needs liblzma's.
+# The lib*-dev packages are the headers it builds against. actionlint checks each workflow's scripts with shellcheck when
+# it finds one. gh publishes each library package sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
+# elan and rustup install the toolchains below.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       autoconf \
       bison \
       build-essential \
-      ca-certificates \
       cmake \
-      composer \
-      curl \
       elan \
       gh \
-      git \
-      jq \
-      php-bcmath \
-      php-cli \
-      php-xml \
-      php-zip \
       pkg-config \
-      procps \
       re2c \
-      rsync \
       rustup \
       shellcheck \
-      time \
-      unzip \
-      valgrind \
-      zstd \
       libargon2-dev \
       libcurl4-openssl-dev \
       libedit-dev \
@@ -73,15 +98,6 @@ RUN apt-get update \
       libzip-dev \
       zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
-
-# The image the Linux test jobs run in: the apt layer and the Lean modules a law proof reads, in ELAN_HOME, where mago
-# finds them. It has no Rust and no Go, which only the build jobs run.
-FROM base AS test
-ENV ELAN_HOME=/opt/elan
-COPY --from=lean /opt/elan/ /opt/elan/
-
-# The image the build jobs run in.
-FROM base AS build
 
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
 # actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where mago finds it,
