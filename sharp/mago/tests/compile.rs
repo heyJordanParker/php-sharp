@@ -269,7 +269,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("found 2 issues: 2 error(s)"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some());
 
     write(
