@@ -5,8 +5,8 @@ TestServer sends a request through a web front controller's own routes in the te
 require __DIR__ . '/program.inc';
 
 $root = program_project('test-server', 'vendor', [
-    'app/Pages/HealthRoute.sharp' => <<<'SHARP'
-namespace App.Pages;
+    'app/Web/HealthRoute.sharp' => <<<'SHARP'
+namespace App.Web;
 
 public struct HealthRoute
 {
@@ -14,8 +14,8 @@ public struct HealthRoute
 }
 
 SHARP,
-    'app/Pages/Routes/OrderRoute.sharp' => <<<'SHARP'
-namespace App.Pages.Routes;
+    'app/Web/Routes/OrderRoute.sharp' => <<<'SHARP'
+namespace App.Web.Routes;
 
 public struct OrderRoute
 {
@@ -25,18 +25,16 @@ public struct OrderRoute
 }
 
 SHARP,
-    'app/Web.sharp' => <<<'SHARP'
-namespace App;
+    'app/Web/Front.sharp' => <<<'SHARP'
+namespace App.Web;
 
-import App.Pages.HealthRoute;
-
-import App.Pages.Routes.OrderRoute;
+import App.Web.Routes.OrderRoute;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 
-public class Web
+public class Front
 {
     public void main(HttpContext context)
     {
@@ -50,7 +48,7 @@ SHARP,
     'app/Console/Probe.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import App.Web;
+import App.Web.Front;
 import Sharp.IO.Console;
 import Sharp.Testing.TestServer;
 
@@ -60,7 +58,7 @@ public class Probe
 
     public void main()
     {
-        const server = new TestServer<Web>();
+        const server = new TestServer<Front>();
         const health = server.get("/health");
         this.console.writeLine(`${health.status} ${health.body.toText()}`);
         const order = server.get("/orders/x");

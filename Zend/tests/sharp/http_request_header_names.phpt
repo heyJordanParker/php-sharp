@@ -5,13 +5,13 @@ HttpRequest holds each header name lowercase, whoever builds it, so one lookup r
 require __DIR__ . '/program.inc';
 
 $root = program_project('http-request-header-names', 'vendor', [
-    'app/Web.sharp' => <<<'SHARP'
-namespace App;
+    'app/Web/Front.sharp' => <<<'SHARP'
+namespace App.Web;
 
 import Sharp.Globalization.Localizer;
 import Sharp.Net.HttpContext;
 
-public class Web
+public class Front
 {
     public void main(HttpContext context)
     {
@@ -24,7 +24,7 @@ SHARP,
     'app/Console/Probe.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import App.Web;
+import App.Web.Front;
 import Sharp.IO.Console;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
@@ -47,7 +47,7 @@ public class Probe
         } catch (ValueError error) {
             this.console.writeLine(error.getMessage());
         }
-        const answer = new TestServer<Web>().send(request);
+        const answer = new TestServer<Front>().send(request);
         this.console.writeLine(answer.body.toText());
     }
 }

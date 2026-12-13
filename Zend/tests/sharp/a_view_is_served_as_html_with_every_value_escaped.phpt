@@ -52,8 +52,8 @@ SHARP,
     [Parameter] public List<Order> orders { get; init; }
 }
 SHARP,
-    'app/Pages/OrdersRoute.sharp' => <<<'SHARP'
-namespace App.Pages;
+    'app/Web/OrdersRoute.sharp' => <<<'SHARP'
+namespace App.Web;
 
 public struct OrdersRoute
 {
@@ -61,10 +61,8 @@ public struct OrdersRoute
 }
 
 SHARP,
-    'app/Web.sharp' => <<<'SHARP'
-namespace App;
-
-import App.Pages.OrdersRoute;
+    'app/Web/Front.sharp' => <<<'SHARP'
+namespace App.Web;
 
 import App.Views.Order;
 import App.Views.OrderList;
@@ -73,7 +71,7 @@ import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 
-public class Web
+public class Front
 {
     public void main(HttpContext context)
     {
@@ -91,7 +89,7 @@ SHARP,
     'app/Console/Probe.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import App.Web;
+import App.Web.Front;
 import Sharp.IO.Console;
 import Sharp.Testing.TestServer;
 
@@ -101,7 +99,7 @@ public class Probe
 
     public void main()
     {
-        const server = new TestServer<Web>();
+        const server = new TestServer<Front>();
         const response = server.get("/orders");
         this.console.writeLine(`${response.status} ${Probe.header(response.headers, "content-type")}`);
         const page = response.body.toText();

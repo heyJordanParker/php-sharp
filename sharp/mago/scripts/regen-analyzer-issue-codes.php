@@ -377,7 +377,6 @@ final class AnalyzerCodeModuleGenerator
         'law-unproven',
         'law-recursion',
         'law-missing-case',
-        'project-shape',
         'invalid-law',
         'interface-law-implementer',
         'law-checker-unavailable',

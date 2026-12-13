@@ -17,13 +17,8 @@ use crate::metadata::class_like::TemplateTypes;
 use crate::metadata::constant::ConstantMetadata;
 use crate::metadata::flags::MetadataFlags;
 use crate::metadata::function_like::FunctionLikeMetadata;
-use crate::metadata::module::BindingMetadata;
-use crate::metadata::module::BindingValueMetadata;
-use crate::metadata::module::Lifetime;
-use crate::metadata::module::ModuleKind;
 use crate::metadata::module::populate_service_ids;
 use crate::metadata::shared::Shared;
-use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
 use crate::reference::ReferenceOrigin;
 use crate::reference::ReferenceSource;
@@ -38,14 +33,10 @@ use crate::ttype::atomic::object::TObject;
 use crate::ttype::atomic::reference::TReference;
 use crate::ttype::atomic::scalar::TScalar;
 use crate::ttype::atomic::scalar::class_like_string::TClassLikeString;
-use crate::ttype::get_list;
-use crate::ttype::get_named_object;
 use crate::ttype::template::GenericTemplate;
 use crate::ttype::template::refuse_bounds;
 use crate::ttype::union::TUnion;
 use crate::ttype::union::populate_union_type;
-use mago_span::Span;
-use mago_word::word;
 
 mod docblock;
 mod hierarchy;
@@ -347,7 +338,6 @@ fn populate_codebase_inner(
     // Each class-like written moves between the class-likes above it, as population gave them.
     codebase.index_direct_parents();
     codebase.index_ancestors();
-    bind_migrations(codebase, symbol_references);
 
     if !incremental || !class_likes_to_repopulate.is_empty() {
         docblock::inherit_method_docblocks(codebase, &safe_symbols, Some(&class_likes_to_repopulate));
@@ -743,49 +733,4 @@ fn populate_constant(
     }
 
     constant.flags |= MetadataFlags::POPULATED;
-}
-
-/// Spec section 35: the app's module binds `List<Migration>` to the project's migrations, the classes of
-/// `app/Migrations/` in the order of their names, as Entity Framework Core finds a project's migrations by their folder.
-/// The binding is no binding the module writes: its span is the module's, which no written binding has, so each
-/// population takes the one an earlier population made away before it makes it again.
-fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut SymbolReferences) {
-    const MIGRATION: &str = "Sharp\\Data\\Migration";
-    const FOLDER: &[u8] = b"app/Migrations/";
-    const APP_MODULE: &[u8] = b"app/Module.sharp";
-
-    let migration = word(MIGRATION);
-    let mut classes: Vec<(Word, Span)> = codebase
-        .class_likes
-        .values()
-        .filter(|class| {
-            class.flags.is_user_defined()
-                && class.flags.is_project()
-                && class.kind.is_class()
-                && codebase.is_instance_of(class.name, migration)
-                && codebase.file_name(class.span.file_id).is_some_and(|file| file.as_bytes().starts_with(FOLDER))
-        })
-        .map(|class| (class.original_name, class.span))
-        .collect();
-    classes.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
-
-    for module in &mut codebase.modules {
-        if module.file.as_bytes() != APP_MODULE || module.kind != ModuleKind::Base {
-            continue;
-        }
-        module.bindings.retain(|binding| binding.span != module.span);
-        if classes.is_empty() {
-            continue;
-        }
-        let mut service = get_list(get_named_object(migration, None));
-        populate_union_type(&mut service, &codebase.symbols, None, symbol_references, true);
-        module.bindings.push(BindingMetadata {
-            span: module.span,
-            lifetime: Lifetime::Singleton,
-            service: TypeMetadata::new(service, module.span),
-            service_id: mago_word::empty_word(),
-            target: None,
-            value: BindingValueMetadata::Classes(classes.clone()),
-        });
-    }
 }

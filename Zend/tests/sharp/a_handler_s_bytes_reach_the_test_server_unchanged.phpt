@@ -6,8 +6,8 @@ require __DIR__ . '/program.inc';
 
 $every = bin2hex(implode('', array_map('chr', range(0, 255))));
 $root = program_project('test-server-bytes', 'vendor', [
-    'app/Raw.sharp' => <<<'SHARP'
-namespace App;
+    'app/Web/Raw.sharp' => <<<'SHARP'
+namespace App.Web;
 
 import Sharp.Interop.Import;
 
@@ -18,13 +18,12 @@ internal static class Raw
 }
 
 SHARP,
-    'app/Web.sharp' => str_replace('EVERY_BYTE_VALUE', $every, <<<'SHARP'
-namespace App;
-
+    'app/Web/Front.sharp' => str_replace('EVERY_BYTE_VALUE', $every, <<<'SHARP'
+namespace App.Web;
 
 import Sharp.Net.HttpContext;
 
-public class Web
+public class Front
 {
     public void main(HttpContext context)
     {
@@ -41,7 +40,7 @@ SHARP),
     'app/Console/Probe.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import App.Web;
+import App.Web.Front;
 import Sharp.IO.Console;
 import Sharp.Testing.TestServer;
 
@@ -51,7 +50,7 @@ public class Probe
 
     public void main()
     {
-        const server = new TestServer<Web>();
+        const server = new TestServer<Front>();
         this.console.writeLine(`bytes: ${Probe.inOrder(server.get("/bytes").body)}`);
         this.console.writeLine(`text: ${Probe.shown(server.get("/text").body)}`);
     }

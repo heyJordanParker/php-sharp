@@ -10215,34 +10215,6 @@ public final class Order
 - **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
 - **Every error points at the line and the column of the `.sharphtml` file.**
 
-## 35. Project shape
-
-A project is a Composer package whose `composer.json` says `"type": "project"`. Its PHP# files sit in one shape, which `sharp new` writes, so any project reads like any other.
-
-- **A project's PHP# files are under `app/` or `tests/`.** `vendor/` is no part of the project. A file anywhere else is a compile error that names its place: ``src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.``
-- **The app has one web entry, `app/Web.sharp`.** A class whose `main` takes an `HttpContext` anywhere else is a compile error: ``app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.``
-- **Migrations are the classes of `app/Migrations/`.** Each is named `M<yyyyMMddHHmmss>_<Name>`, the UTC time `sharp migrations add <Name>` writes, so the names sort in the order the migrations apply. A migration outside the folder is a compile error, ``database/M1_Users.sharp` is a migration outside app/Migrations/.``, and so is one with no timestamp, ``app/Migrations/Users.sharp` is a migration named Users. Name it M<yyyyMMddHHmmss>_Users, as sharp migrations add does.``
-- **The compiler binds `List<Migration>` to those classes, in the order of their names,** in the app's module, `app/Module.sharp`, so a binding of `Migrations` takes the list as any service. A module that binds `List<Migration>` itself is a compile error: ``app/Module.sharp` binds List<Migration>. The migrations are the classes in app/Migrations/, in name order.``
-
-<!-- example project-migration -->
-```csharp
-// app/Migrations/M20261213153000_CreateUsers.sharp
-namespace App.Migrations;
-
-import Sharp.Data.Database;
-import Sharp.Data.Migration;
-
-public class M20261213153000_CreateUsers : Migration
-{
-    public override string id => "M20261213153000_CreateUsers";
-
-    public override void up(Database database)
-    {
-        database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
-    }
-}
-```
-
 ## Undecided, in order
 
 None. The standard library is specified with the library itself.
