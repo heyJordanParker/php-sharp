@@ -1214,13 +1214,19 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
 async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
     let stream = &transport.stream;
     loop {
-        let filled = buffer.len();
-        buffer.resize(filled + 16 * 1024, 0);
         let read = match &transport.tls {
-            Some(session) => lock(session).reader().read(&mut buffer[filled..]),
-            None => stream.try_read(&mut buffer[filled..]),
+            Some(session) => {
+                let filled = buffer.len();
+                buffer.resize(filled + 16 * 1024, 0);
+                let read = lock(session).reader().read(&mut buffer[filled..]);
+                buffer.truncate(filled + *read.as_ref().unwrap_or(&0));
+                read
+            }
+            None => {
+                buffer.reserve(16 * 1024);
+                stream.try_read_buf(buffer)
+            }
         };
-        buffer.truncate(filled + *read.as_ref().unwrap_or(&0));
         match read {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             read => return read,
