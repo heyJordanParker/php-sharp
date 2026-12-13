@@ -1934,7 +1934,8 @@ static zend_persistent_script *zend_file_cache_script_unserialize_private(const 
 /* The bytes zend_file_cache_script_store writes for a script that zend_accel_script_persist_private persisted: the
  * metainfo, the script's memory and its strings, in one string, with no file and no opcache state, then the places in the
  * script's memory that name its filename, as 32-bit offsets from the start of that memory, and how many they are. A script
- * restored under another name than the one it was compiled under has the name put into each of those places. */
+ * restored under another name than the one it was compiled under has the name put into each of those places. A script
+ * persisted into process memory holds no JIT code, so the JIT being on changes none of them. */
 ZEND_API zend_string *zend_file_cache_script_to_string(zend_persistent_script *script)
 {
 	zend_file_cache_metainfo info;
