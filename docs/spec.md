@@ -8078,6 +8078,8 @@ public class Report
 }
 ```
 
+**A response body is bytes.** `context.response.write(content)` takes a `string`, a `Component` or `Bytes`: a `string` goes out as its UTF-8 bytes, `Bytes` go out as they are, so a ZIP, a PDF or an image arrives unchanged, and a `Component` sets `content-type: text/html; charset=utf-8` and writes its markup. A plain PHP string that crosses into a `Bytes` place keeps its bytes (section 18), so a plain PHP library's output reaches the client as it is. `HttpResponseFeature.write(Bytes data)` is the feature's one write, as ASP.NET Core's `IHttpResponseBodyFeature` writes bytes: `SystemHttpResponseFeature` sends them, and `Sharp.Testing.FakeHttpResponseFeature` keeps them as `Bytes`, which `TestServer` gives as the `HttpResponse`'s body.
+
 A web front controller reads a request's cookies through `context.request.cookies`, writes a cookie with `context.response.cookie`, which sends it Secure, HttpOnly and SameSite=Lax on Path=/ unless a `CookieOptions` says otherwise, and keeps each visitor's values across requests in the `Session` that `Sessions.of(context)` gives, which the app's `Cache` holds for 20 minutes after its last write:
 
 <!-- example web-session -->
