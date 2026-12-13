@@ -312,6 +312,8 @@ structure Shared where
   exactly the generated modules it imports, transitively, and those modules with it, or why it has none. A check that
   reaches it later waits for it. -/
   modules : IO.Ref (NameMap (Task (Except Refusal (Environment × NameSet))))
+  /-- The generated modules each generated module imports. -/
+  imports : NameMap (Array Name)
   /-- What elaborating each theorem gave, by its statement. -/
   theorems : IO.Ref (NameMap Elaborated)
 
@@ -410,6 +412,24 @@ partial def withImports (check : Nat) (modules : Array Name) : ModulesM (Environ
   return (env, present)
 
 end
+
+/-- Whether the check `request` would wait for a generated module another check is elaborating, which it reaches through
+the generated modules it imports, transitively: a module the runner started and has not finished. A module no check
+started is no wait, since this check elaborates it. -/
+def waits (shared : Shared) (request : Check) : IO Bool := do
+  let started ← shared.modules.get
+  let mut seen : NameSet := {}
+  let mut pending := request.modules.filter isGenerated
+  repeat
+    let some next := pending.back? | break
+    pending := pending.pop
+    if seen.contains next then continue
+    seen := seen.insert next
+    if let some task := started.find? next then
+      if !(← IO.hasFinished task) then return true
+      continue
+    pending := pending ++ (shared.imports.find? next).getD #[]
+  return false
 
 /-- `env` with `item`'s theorem elaborated in it, and what that gave: with its fixed steps when it has them, and with
 Lean's search when it has none or they leave it unproven and the runner holds that search, whose heartbeats then count
@@ -639,6 +659,7 @@ def respond : IO Unit := do
     cyclic := cyclicModules imports
     heartbeats
     modules := ← IO.mkRef {}
+    imports
     theorems := ← IO.mkRef {}
   }
   let stdout ← IO.getStdout
@@ -647,10 +668,19 @@ def respond : IO Unit := do
   -- Each check's answer, or the error that ended the thread that answered it.
   let answers ← checks.mapM fun _ => (IO.Promise.new : BaseIO (IO.Promise (Except String ByteArray)))
   let next ← IO.mkRef 0
+  let deferred ← IO.mkRef (#[] : Array Nat)
   for _ in [0:max threads 1] do
     let _ ← IO.asTask (prio := .dedicated) do
       repeat
-        let index ← next.modifyGet fun index => (index, index + 1)
+        let fresh ← next.modifyGet fun index => (index, index + 1)
+        let mut index := fresh
+        if let some request := checks[fresh]? then
+          if ← waits shared request then
+            deferred.modify (·.push fresh)
+            continue
+        else
+          let some later ← deferred.modifyGet fun later => (later.back?, later.pop) | break
+          index := later
         let (some request, some promise) := (checks[index]?, answers[index]?) | break
         let answered ← (answerCheck shared index request).toBaseIO
         promise.resolve (answered.mapError toString)
