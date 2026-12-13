@@ -1528,7 +1528,9 @@ zend_persistent_script *zend_accel_script_persist(zend_persistent_script *script
 	}
 #endif
 
-	zend_map_ptr_extend(ZCSG(map_ptr_last));
+	if (accel_shared_globals) {
+		zend_map_ptr_extend(ZCSG(map_ptr_last));
+	}
 	if (for_shm) {
 		zend_accel_pending_ce_cache_begin();
 	}
@@ -1573,6 +1575,34 @@ zend_persistent_script *zend_accel_script_persist(zend_persistent_script *script
 
 	script->corrupted = false;
 	ZCG(current_persistent_script) = NULL;
+
+	return script;
+}
+
+/* The script persisted into memory this process owns, as the file cache stores it, whatever state opcache is in: it
+ * reads no shared state, so a process that never started opcache can use it. */
+ZEND_API zend_persistent_script *zend_accel_script_persist_private(zend_persistent_script *script)
+{
+	uint32_t memory_used;
+
+	zend_shared_alloc_init_xlat_table();
+	memory_used = zend_accel_script_persist_calc(script, 0);
+
+#if defined(__AVX__) || defined(__SSE2__)
+	/* Align to 64-byte boundary */
+	ZCG(mem) = zend_arena_alloc(&CG(arena), memory_used + 64);
+	ZCG(mem) = (void*)(((uintptr_t)ZCG(mem) + 63L) & ~63L);
+#elif ZEND_MM_NEED_EIGHT_BYTE_REALIGNMENT
+	/* Align to 8-byte boundary */
+	ZCG(mem) = zend_arena_alloc(&CG(arena), memory_used + 8);
+	ZCG(mem) = (void*)(((uintptr_t)ZCG(mem) + 7L) & ~7L);
+#else
+	ZCG(mem) = zend_arena_alloc(&CG(arena), memory_used);
+#endif
+
+	zend_shared_alloc_clear_xlat_table();
+	script = zend_accel_script_persist(script, 0);
+	zend_shared_alloc_destroy_xlat_table();
 
 	return script;
 }
