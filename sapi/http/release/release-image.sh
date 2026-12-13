@@ -77,7 +77,7 @@ while [ "$start" -le "$starts" ]; do
     if kill -0 "$pid" 2> /dev/null; then
         kill "$pid"
         wait "$pid" || true
-        echo "start $start: served $served/$requests"
+        echo "start $start: served $served/$requests, $(find "$work/opcache-$start" -type f | wc -l) files in the file cache"
     else
         code=0
         wait "$pid" || code=$?
