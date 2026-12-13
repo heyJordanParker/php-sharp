@@ -802,19 +802,19 @@ jobs:
           - 3306:3306
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -psharp --silent"
-          --health-interval 5s
+          --health-interval 1s
           --health-timeout 5s
           --health-retries 20
       postgres:
-        image: postgres:17
+        image: postgres:17-alpine
         env:
           POSTGRES_PASSWORD: sharp
           POSTGRES_DB: sharp
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 1s
           --health-timeout 5s
           --health-retries 20
     steps:
