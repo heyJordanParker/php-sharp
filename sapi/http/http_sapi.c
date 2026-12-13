@@ -81,6 +81,9 @@ static __thread struct {
   zend_function *main;
   /* The `table` property of Sharp.Net.HttpHeaders, which request_of fills with the request's header table. */
   zend_property_info *headers_table;
+  /* The properties of Sharp.Net.HttpRequest in the order its constructor takes them, which request_of writes by their
+   * offsets, so no request runs the constructor. The first is NULL when the class lacks one of them. */
+  zend_property_info *request_slots[8];
   /* The type arguments of the form Map request_of builds, which the process keeps, so no request parses their text. */
   const sharp_type *form_type;
 } kept;
@@ -820,6 +823,26 @@ static bool is_form_content_type(http_bytes type) {
          (length == sizeof("multipart/form-data") - 1 && strncasecmp(type.ptr + start, "multipart/form-data", length) == 0);
 }
 
+/* Creates the HttpRequest in `request` from the eight values of its constructor's parameters, which it takes over, by
+ * writing each into its property, as the constructor would have stored it: the class's `headers` is the HttpHeaders
+ * the caller built, and the properties the class declares after its constructor hold their initial values, as
+ * object_init_to_build sets them. False when the class can't be made. */
+static bool request_made(zval *request, zval *values) {
+  if (kept.request == NULL || kept.request_slots[0] == NULL || object_init_to_build(request, kept.request) != SUCCESS) {
+    for (size_t i = 0; i < 8; i++) {
+      zval_ptr_dtor(&values[i]);
+    }
+    return false;
+  }
+  zend_object *object = Z_OBJ_P(request);
+  for (size_t i = 0; i < 8; i++) {
+    zval *slot = OBJ_PROP(object, kept.request_slots[i]->offset);
+    ZVAL_COPY_VALUE(slot, &values[i]);
+    Z_PROP_FLAG_P(slot) = 0;
+  }
+  return true;
+}
+
 /* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
  * header fields by name, the fields of one name joined by ", " and the Cookie fields by "; " (RFC 9113 section 8.2.3),
  * and its body as Bytes, or null when it has none. False when its build throws. */
@@ -886,19 +909,21 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_NULL(&arguments[4]);
   if (!is_form_content_type(r->content_type)) {
     upload_refusal = 0;
-    zval files, remote_address;
-    array_init(&files);
-    ZVAL_STRING(&remote_address, r->remote_addr);
-    mark_valid(&remote_address);
-    HashTable *named = zend_new_array(2);
-    zend_hash_str_add_new(named, ZEND_STRL("files"), &files);
-    zend_hash_str_add_new(named, ZEND_STRL("remoteAddress"), &remote_address);
-    bool made = built_proven(request, kept.request, 5, arguments, named);
-    zend_array_destroy(named);
-    for (size_t i = 0; i < 4; i++) {
-      zval_ptr_dtor(&arguments[i]);
+    zval empty_form;
+    array_init(&empty_form);
+    zend_object *form = sharp_map_of_type(Z_ARRVAL(empty_form), kept.form_type);
+    zval_ptr_dtor(&empty_form);
+    if (form == NULL) {
+      for (size_t i = 0; i < 5; i++) {
+        zval_ptr_dtor(&arguments[i]);
+      }
+      return false;
     }
-    return made;
+    ZVAL_OBJ(&arguments[5], form);
+    array_init(&arguments[6]);
+    ZVAL_STRING(&arguments[7], r->remote_addr);
+    mark_valid(&arguments[7]);
+    return request_made(request, arguments);
   }
   zval form_fields;
   upload_refusal = form_of(&form_fields, &arguments[6]);
@@ -915,11 +940,7 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_STRING(&arguments[7], r->remote_addr);
   mark_valid(&arguments[7]);
 
-  bool made = built_proven(request, kept.request, 8, arguments, NULL);
-  for (size_t i = 0; i < 8; i++) {
-    zval_ptr_dtor(&arguments[i]);
-  }
-  return made;
+  return request_made(request, arguments);
 }
 
 /* The request's Sharp.Net.HttpContext, its HttpRequest and a new HttpResponseWriter over a SystemHttpResponseFeature, which writes
@@ -1165,6 +1186,17 @@ static void keep_classes(void) {
   kept.headers = class_named(ZEND_STRL("Sharp\\Net\\HttpHeaders"));
   kept.headers_table = kept.headers ? zend_hash_str_find_ptr(&kept.headers->properties_info, ZEND_STRL("table")) : NULL;
   kept.form_type = sharp_type_list(ZEND_STRL("int|string, Any?"));
+  static const char *const request_properties[8] = {"method", "url",   "headers", "body",
+                                                    "timeout", "form", "files",   "remoteAddress"};
+  for (size_t i = 0; i < 8; i++) {
+    kept.request_slots[i] =
+        kept.request ? zend_hash_str_find_ptr(&kept.request->properties_info, request_properties[i], strlen(request_properties[i]))
+                     : NULL;
+    if (kept.request_slots[i] == NULL) {
+      kept.request_slots[0] = NULL;
+      break;
+    }
+  }
 }
 
 /* Drops the headers a PHP request's shutdown sent through http_send_headers, which no HTTP response carries. */
