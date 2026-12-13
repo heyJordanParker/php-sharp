@@ -57,6 +57,13 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_native.h"
 #include "sharp_version.h"
 
+/* The key a hash table holds the object at `address` by. A table indexes an integer key by its low bits, which every
+ * allocation's alignment leaves zero, so an address used as it is crowds its keys into a fraction of the table's slots. */
+static zend_always_inline zend_ulong sharp_address_key(const void *address)
+{
+	return (zend_ulong) ((uintptr_t) address >> ZEND_MM_ALIGNMENT_LOG2);
+}
+
 /* Gives bytes the file at relative under the generation whose ref is at the path generation, read from the compiled
  * folder's store, and returns true, or returns false when there is no such file: ext/sharp's Rust crate, which mago and
  * the bridge read a generation through too. */
@@ -4475,7 +4482,7 @@ static const sharp_type *sharp_class_values_find(zend_ulong address)
 /* Adds `type` to sharp_class_values by its class value, under SHARP_TYPES_LOCK: in a new version, which it publishes. */
 static void sharp_class_values_add(sharp_type *type)
 {
-	zend_ulong address = (zend_ulong) (uintptr_t) type->class_name;
+	zend_ulong address = sharp_address_key(type->class_name);
 #ifdef ZTS
 	sharp_class_values_version *current = atomic_load_explicit(&sharp_class_values, memory_order_relaxed);
 	sharp_class_values_version *version = pemalloc(sizeof(*version), true);
@@ -4774,7 +4781,7 @@ static const sharp_type *sharp_type_intern(const sharp_type_node *node, sharp_ty
 				ALLOC_HASHTABLE(SHARP_G(request_class_values));
 				zend_hash_init(SHARP_G(request_class_values), 8, NULL, NULL, false);
 			}
-			zend_hash_index_add_new_ptr(SHARP_G(request_class_values), (zend_ulong) (uintptr_t) type->class_name, type);
+			zend_hash_index_add_new_ptr(SHARP_G(request_class_values), sharp_address_key(type->class_name), type);
 		}
 
 		return type;
@@ -5631,7 +5638,7 @@ static HashTable *sharp_type_kept_trees(void)
  * for `Any?`, and NULL for a text that reads as no whole type, as one with SHARP_TYPE_UNRESOLVED in it. */
 static sharp_type_node *sharp_type_tree(const sharp_type *type)
 {
-	zend_ulong key = (zend_ulong) (uintptr_t) type;
+	zend_ulong key = sharp_address_key(type);
 	zval *kept = zend_hash_index_find(sharp_type_kept_trees(), key);
 	if (kept) {
 		return Z_PTR_P(kept);
@@ -5654,7 +5661,7 @@ static sharp_type_node *sharp_type_tree(const sharp_type *type)
  * walk through the class and kept beside the kept types. */
 static const sharp_type_node *sharp_type_header(const zend_string *header)
 {
-	zend_ulong key = (zend_ulong) (uintptr_t) header;
+	zend_ulong key = sharp_address_key(header);
 	zval *kept = zend_hash_index_find(sharp_type_kept_trees(), key);
 	if (kept) {
 		return Z_PTR_P(kept);
@@ -6183,7 +6190,7 @@ const sharp_type *sharp_class_value_type(const zend_string *value)
 	if (!ZSTR_IS_INTERNED(value)) {
 		return NULL;
 	}
-	zend_ulong address = (zend_ulong) (uintptr_t) value;
+	zend_ulong address = sharp_address_key(value);
 
 	const sharp_type *type = sharp_class_values_find(address);
 	if (!type && SHARP_G(request_class_values)) {
@@ -6519,7 +6526,7 @@ static bool sharp_declared_member_of(
 static sharp_declared_index *sharp_declared_index_of(HashTable *indexes, const zend_class_entry *ce,
 	const zend_string *declared)
 {
-	sharp_declared_index *index = zend_hash_index_find_ptr(indexes, (zend_ulong) (uintptr_t) ce);
+	sharp_declared_index *index = zend_hash_index_find_ptr(indexes, sharp_address_key(ce));
 	if (index) {
 		return index;
 	}
@@ -6565,7 +6572,7 @@ static sharp_declared_index *sharp_declared_index_of(HashTable *indexes, const z
 		read++;
 	}
 
-	return zend_hash_index_add_new_ptr(indexes, (zend_ulong) (uintptr_t) ce, index);
+	return zend_hash_index_add_new_ptr(indexes, sharp_address_key(ce), index);
 }
 
 /* The line of sharp_declared of `ce` for the member `key` names: `$tags` a property and `first` a method, by its name in
@@ -9070,7 +9077,7 @@ static const sharp_type *sharp_class_value_of(const zend_string *value)
 	/* The request's read table comes first: a string enters it only once sharp_class_values and the built-in types missed
 	 * it, and the first two take only a type with a class name and type arguments, so no string is in two of them. */
 	HashTable **read = &SHARP_G(request_read_class_values);
-	zend_ulong address = (zend_ulong) (uintptr_t) value;
+	zend_ulong address = sharp_address_key(value);
 	const sharp_type *type = ZSTR_IS_INTERNED(value) && *read ? zend_hash_index_find_ptr(*read, address) : NULL;
 	if (type) {
 		return type;
@@ -13099,7 +13106,7 @@ static void **sharp_carried_cache(const zend_op *opcodes)
 		ALLOC_HASHTABLE(SHARP_G(request_carried_lists));
 		zend_hash_init(SHARP_G(request_carried_lists), 8, NULL, sharp_carried_cache_free, false);
 	}
-	zval *slots = zend_hash_index_lookup(SHARP_G(request_carried_lists), (zend_ulong) (uintptr_t) opcodes);
+	zval *slots = zend_hash_index_lookup(SHARP_G(request_carried_lists), sharp_address_key(opcodes));
 	if (Z_TYPE_P(slots) == IS_NULL) {
 		ZVAL_PTR(slots, ecalloc(4, sizeof(void *)));
 	}
@@ -15139,7 +15146,7 @@ static bool sharp_container_recorded_arguments(HashTable *rows, zval *arguments)
 static bool sharp_container_build(zend_class_entry *ce, zval *object)
 {
 	HashTable *building = &sharp_running_fiber_scopes()->building;
-	if (!zend_hash_index_add_empty_element(building, (zend_ulong) (uintptr_t) ce)) {
+	if (!zend_hash_index_add_empty_element(building, sharp_address_key(ce))) {
 		zend_throw_error(sharp_ce_container_error, "%s needs itself, so the container can't build it", ZSTR_VAL(ce->name));
 		return false;
 	}
@@ -15149,7 +15156,7 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 	ZVAL_UNDEF(&rows);
 	bool built = true;
 	uint32_t cleared = SHARP_G(container_activations_cleared);
-	zval *recorded = zend_hash_index_find(&SHARP_G(container_activations), (zend_ulong) (uintptr_t) ce);
+	zval *recorded = zend_hash_index_find(&SHARP_G(container_activations), sharp_address_key(ce));
 	if (recorded) {
 		/* A module a service reads as it builds empties the records, so the build holds its own reference. */
 		HashTable *recorded_rows = Z_ARRVAL_P(recorded);
@@ -15182,12 +15189,12 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 	}
 
 	if (built && !Z_ISUNDEF(rows) && !EG(exception) && cleared == SHARP_G(container_activations_cleared)) {
-		zend_hash_index_update(&SHARP_G(container_activations), (zend_ulong) (uintptr_t) ce, &rows);
+		zend_hash_index_update(&SHARP_G(container_activations), sharp_address_key(ce), &rows);
 	} else {
 		zval_ptr_dtor(&rows);
 	}
 	zval_ptr_dtor(&arguments);
-	zend_hash_index_del(building, (zend_ulong) (uintptr_t) ce);
+	zend_hash_index_del(building, sharp_address_key(ce));
 
 	return built;
 }
@@ -15219,7 +15226,7 @@ static bool sharp_container_bound(zval *row, zval *service)
 	zend_string *namespace = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0));
 	zend_string *lifetime = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3));
 	zval *value = zend_hash_index_find(Z_ARRVAL_P(row), 4);
-	zend_ulong key = (zend_ulong) (uintptr_t) Z_ARRVAL_P(row);
+	zend_ulong key = sharp_address_key(Z_ARRVAL_P(row));
 	/* A class the row binds is named as it is written, and any other service by its id. */
 	const char *name = Z_STRVAL_P(Z_TYPE_P(value) == IS_STRING ? value : zend_hash_index_find(Z_ARRVAL_P(row), 1));
 	HashTable *kept = NULL;
@@ -16808,7 +16815,7 @@ static bool sharp_hears(zend_object *event, zend_string *type)
 static HashTable *sharp_listeners_of(zend_object *event)
 {
 	zend_class_entry *ce = event->ce;
-	zend_ulong key = (zend_ulong) (uintptr_t) ce;
+	zend_ulong key = sharp_address_key(ce);
 	zval *known = zend_hash_index_find(&SHARP_G(event_listeners), key);
 	zend_string *arguments = NULL;
 	zval listeners, *row, *type;
@@ -17218,7 +17225,7 @@ static void sharp_struct_fields_free(zval *entry)
 static sharp_struct_fields *sharp_struct_fields_of(zend_class_entry *ce)
 {
 	HashTable **tables = &SHARP_G(request_struct_fields);
-	zend_ulong address = (zend_ulong) (uintptr_t) ce;
+	zend_ulong address = sharp_address_key(ce);
 	sharp_struct_fields *table = *tables ? zend_hash_index_find_ptr(*tables, address) : NULL;
 	if (table) {
 		return table;
@@ -17257,7 +17264,7 @@ static sharp_struct_fields *sharp_struct_fields_of(zend_class_entry *ce)
 static const sharp_type **sharp_struct_field_types(sharp_struct_fields *table, const zend_class_entry *ce,
 	const sharp_type *arguments)
 {
-	zend_ulong address = (zend_ulong) (uintptr_t) arguments;
+	zend_ulong address = sharp_address_key(arguments);
 	const sharp_type **types = zend_hash_index_find_ptr(&table->types, address);
 	if (types) {
 		return types;
