@@ -6,11 +6,11 @@
 #
 # The plaintext test: axum 0.8 answers `Hello, World!` as text/plain on one tokio worker thread, built --release in a
 # Debian container (benchmark/runtime/axum/Dockerfile). Debian's valgrind runs it under cachegrind on one of the docker
-# host's first-half CPUs, once answering 200 requests and once 1,200, each sent by oha on one connection from the
-# second half. A request's count is the 1,200 run's total less the 200 run's, over 1,000, so start-up cancels out. It
-# prints:
+# host's first-half CPUs, once answering 200 requests and once 10,200, each sent by oha on one connection from the
+# second half. A request's count is the 10,200 run's total less the 200 run's, over 10,000, so start-up cancels out.
+# The count is the median of 3 such pairs, and its spread is their range over the median, in percent. It prints:
 #
-#   axum instructions_per_request=<n>
+#   axum instructions_per_request=<n> spread=<percent>%
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -63,6 +63,11 @@ instructions() {
     docker rm "$name-run" >/dev/null
 }
 
-started=$(instructions 200)
-served=$(instructions 1200)
-awk -v started="$started" -v served="$served" 'BEGIN { printf("axum instructions_per_request=%.0f\n", (served - started) / 1000) }'
+counts=()
+for _ in 1 2 3; do
+    started=$(instructions 200)
+    served=$(instructions 10200)
+    counts+=("$(((served - started) / 10000))")
+done
+printf '%s\n' "${counts[@]}" | sort -n |
+    awk '{ v[NR] = $1 } END { printf "axum instructions_per_request=%d spread=%.2f%%\n", v[2], (v[3] - v[1]) * 100 / v[2] }'
