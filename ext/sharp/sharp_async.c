@@ -73,13 +73,14 @@ extern void sharp_http_cancel(void *exchange);
 extern void sharp_native_str_free(sharp_http_str string);
 
 /* Waits until the exchange wrote its answer, true, or until the request's time limit fired while the worker was not
- * unwinding, false. A signal the heartbeat sends makes the wait return so the limit is read at once. */
+ * unwinding, false. A signal the server's heartbeat sends makes the wait return at once, and the wait returns each 50
+ * milliseconds besides, since the timer of PHP's own limit raises no signal on every platform. */
 static bool sharp_async_wait(int read_end, bool unwinding)
 {
 	struct pollfd watched = { .fd = read_end, .events = POLLIN, .revents = 0 };
 
 	for (;;) {
-		int ready = poll(&watched, 1, -1);
+		int ready = poll(&watched, 1, 50);
 		if (ready > 0 || (ready < 0 && errno != EINTR)) {
 			return true;
 		}
