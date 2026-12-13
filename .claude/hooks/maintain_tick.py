@@ -930,26 +930,23 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
-        # Nor while the maintainer's process files differ from master's with no sop/ pull request carrying them: each lane
-        # works from origin/master, and from 12-06 01:23Z to 12-08 the SOP commits stayed on this checkout, so the 12-07
-        # rule to count speed in sharp/docker's image never reached a builder (retros 12-07 02:3xZ finding 3, 15:2xZ
-        # finding 2).
-        # The hooks run from this checkout, `worktrees/live`: detached, it follows origin/master, so a merged hook fix runs
-        # from the next turn on; on a sop/ branch it runs that branch's fix until the pull request merges (retro 12-08
-        # 22:30Z finding 2: the main checkout's master lagged origin by 2,520 commits, so #2205's merged fix never ran).
+        # Nor while the process files in this checkout differ from origin/master's: every builder's session runs in this
+        # checkout and reads them as saved, and a change is committed and pushed straight to master the same tick, the
+        # repository admin bypassing the merge gate, so its history holds every rule a session ran under (12-13, the
+        # language owner: no pull request or CI wait for text).
+        # The hooks run from the main checkout, the project folder settings.json's `$CLAUDE_PROJECT_DIR` names. A process
+        # file drifts when it is changed or new and uncommitted, or committed and not on origin/master.
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", "master"], capture_output=True, timeout=60)
-        if subprocess.run(["git", "-C", repo, "symbolic-ref", "-q", "HEAD"], capture_output=True).returncode != 0:
-            subprocess.run(["git", "-C", repo, "switch", "-q", "--detach", "origin/master"], capture_output=True, timeout=30)
-        drift = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "--", ".claude",
-                                "rulebook.config.ts"], capture_output=True, text=True, timeout=30).stdout.split()
-        carried = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
-                                  "head:sop/", "--json", "number", "--jq", "length"],
-                                 capture_output=True, text=True, timeout=60).stdout.strip()
-        if drift and carried == "0":
-            held = (f"SOP NOT LANDED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}) and no "
-                    "sop/ pull request carries them. Open one from worktrees/live, on a sop/ branch from origin/master, "
-                    "with auto-merge on, so every builder reads them.\n" + held)
+        paths = ["--", ".claude", "rulebook.config.ts"]
+        uncommitted = subprocess.run(["git", "-C", repo, "status", "--porcelain", "--untracked-files=all", *paths],
+                                     capture_output=True, text=True, timeout=30).stdout.splitlines()
+        unpushed = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", *paths],
+                                  capture_output=True, text=True, timeout=30).stdout.split()
+        drift = sorted({line[3:] for line in uncommitted} | set(unpushed))
+        if drift:
+            held = (f"PROCESS NOT PUSHED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}). "
+                    "Commit them on master in this checkout and `git push origin master`.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
