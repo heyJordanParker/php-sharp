@@ -2179,9 +2179,15 @@ static zend_persistent_script *accel_restore_stored_script(zend_file_handle *fil
 	/* A script restored from bytes holds no JIT code, so it stays out of shared memory, as the file cache does. */
 	in_process_memory = in_process_memory || JIT_G(on);
 #endif
-	script = zend_file_cache_script_from_string(ZSTR_VAL(stored), ZSTR_LEN(stored), file_handle->opened_path,
-		file_handle->opened_path, (accel_time_t) revision, in_process_memory);
+	zend_string *path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
+	script = zend_file_cache_script_from_string(ZSTR_VAL(stored), ZSTR_LEN(stored), path, path, (accel_time_t) revision,
+		in_process_memory);
 	zend_string_release(stored);
+	if (script && (ZCG(accel_directives).opt_debug_level & ZEND_DUMP_AFTER_OPTIMIZER)) {
+		/* PHP# departs from php-src here: the optimizer ran in the compile that wrote this script, so its dump is the one
+		 * of the op arrays the script holds. */
+		zend_optimizer_dump_script(&script->script);
+	}
 
 	return script;
 }
@@ -2471,7 +2477,7 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 		HANDLE_UNBLOCK_INTERRUPTIONS();
 		return NULL;
 	}
-	if (!persistent_script && zend_accel_stored_script && file_handle->opened_path) {
+	if (!persistent_script && zend_accel_stored_script) {
 		zend_string *stored = NULL;
 		zend_long revision = 0;
 		bool refused;

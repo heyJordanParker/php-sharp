@@ -2396,7 +2396,7 @@ static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type
  * memory as it restores the scripts of its own file cache, and the revision it validates them by. */
 static bool sharp_stored_script(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision)
 {
-	zend_string *path = file_handle->opened_path;
+	zend_string *path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
 	sharp_compiled compiled;
 	sharp_code code;
 	char *source;
