@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 64f54f5adf182d122b95c1a175cbc8a258d25302 */
+ * Stub hash: ecfd5a1916d4150e837684c2818cd26794dd8583 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_zend_trigger_bailout, 0, 0, IS_NEVER, 0)
 ZEND_END_ARG_INFO()
@@ -246,6 +246,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_zend_test_sharp_script_run, 0, 1
 	ZEND_ARG_TYPE_INFO(0, bytes, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_zend_test_generator_throw_graceful_exit, 0, 1, IS_VOID, 0)
+	ZEND_ARG_OBJ_INFO(0, generator, Generator, 0)
+ZEND_END_ARG_INFO()
+
 #define arginfo_ZendTestNS2_namespaced_func arginfo_zend_test_is_pcre_bundled
 
 #define arginfo_ZendTestNS2_namespaced_deprecated_func arginfo_zend_test_void_return
@@ -401,6 +405,7 @@ static ZEND_FUNCTION(zend_test_sharp_generation_read);
 static ZEND_FUNCTION(zend_test_sharp_generation_write);
 static ZEND_FUNCTION(zend_test_sharp_script_store);
 static ZEND_FUNCTION(zend_test_sharp_script_run);
+static ZEND_FUNCTION(zend_test_generator_throw_graceful_exit);
 static ZEND_FUNCTION(ZendTestNS2_namespaced_func);
 static ZEND_FUNCTION(ZendTestNS2_namespaced_deprecated_func);
 static ZEND_FUNCTION(ZendTestNS2_ZendSubNS_namespaced_func);
@@ -551,6 +556,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_FE(zend_test_sharp_generation_write, arginfo_zend_test_sharp_generation_write)
 	ZEND_FE(zend_test_sharp_script_store, arginfo_zend_test_sharp_script_store)
 	ZEND_FE(zend_test_sharp_script_run, arginfo_zend_test_sharp_script_run)
+	ZEND_FE(zend_test_generator_throw_graceful_exit, arginfo_zend_test_generator_throw_graceful_exit)
 #if (PHP_VERSION_ID >= 80400)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("ZendTestNS2", "namespaced_func"), zif_ZendTestNS2_namespaced_func, arginfo_ZendTestNS2_namespaced_func, 0, NULL, NULL)
 #else

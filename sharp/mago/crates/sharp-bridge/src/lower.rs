@@ -11086,7 +11086,7 @@ fn result_alone(result: &str) -> String {
 /// any other.
 fn generator_flag(method: &Method) -> u32 {
     match &method.body {
-        MethodBody::Concrete(_) if method.modifiers.contains_async() => ZEND_ACC_GENERATOR,
+        MethodBody::Concrete(_) | MethodBody::Expression(_) if method.modifiers.contains_async() => ZEND_ACC_GENERATOR,
         MethodBody::Concrete(block) if block_has_yield(block) => ZEND_ACC_GENERATOR,
         _ => 0,
     }

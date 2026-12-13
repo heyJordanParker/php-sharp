@@ -528,7 +528,13 @@ ZEND_API zend_result zend_generator_throw_exception(zend_generator *generator, z
 	generator->execute_data->prev_execute_data = original_execute_data;
 
 	if (exception) {
-		zend_throw_exception_object(exception);
+		/* PHP's graceful exit implements no Throwable, so no catch block matches it, and a program's time limit
+		 * unwinds a paused generator through its finally blocks alone. */
+		if (Z_TYPE_P(exception) == IS_OBJECT && zend_is_graceful_exit(Z_OBJ_P(exception))) {
+			zend_throw_exception_internal(Z_OBJ_P(exception));
+		} else {
+			zend_throw_exception_object(exception);
+		}
 	} else {
 		zend_rethrow_exception(EG(current_execute_data));
 	}
