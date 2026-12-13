@@ -1374,7 +1374,7 @@ JSON
   fi
   output=$(vendor/bin/sharp --version 2>&1)
   echo "$output"
-  if [[ $output != "mago $version" ]]; then
+  if [[ $output != "sharp $version" ]]; then
     echo "vendor/bin/sharp --version printed \"$output\", not \"sharp $version\"." >&2
     return 1
   fi
