@@ -52,12 +52,14 @@ impl BuildCommand {
         };
         let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().collect();
         let stdin_input = self.stdin_input.is_some();
+        let whole_project = !self.staged && !stdin_input;
 
         let analyze = AnalyzeCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
             watch: self.watch,
+            keeps_hosts_run: true,
             baseline_reporting: baseline_reporting.clone(),
             ..AnalyzeCommand::default()
         };
@@ -72,6 +74,7 @@ impl BuildCommand {
             staged: self.staged,
             stdin_input,
             baseline_reporting: baseline_reporting.clone(),
+            hosts_compiled: whole_project,
             ..LintCommand::default()
         };
         let outcome = lint.execute(configuration.clone(), color_choice)?;
@@ -79,7 +82,7 @@ impl BuildCommand {
             return Ok(outcome);
         }
 
-        let guard = GuardCommand { path, stdin_input, baseline_reporting, ..GuardCommand::default() };
+        let guard = GuardCommand { path, stdin_input, baseline_reporting, ends_without_rules: true, ..GuardCommand::default() };
         let outcome = guard.execute(configuration, color_choice)?;
         if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
             tracing::info!("{summary}");

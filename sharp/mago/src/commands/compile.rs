@@ -550,6 +550,18 @@ pub(crate) fn compile_for_hosts(
     Ok((hosts.extension_hosts, compiled))
 }
 
+/// The project's extension hosts, each enabled one given the folder [`compile_for_hosts`] compiles into, for a run whose
+/// own compile of that folder is current, as the compile of a `build` that reaches its lint is.
+///
+/// # Errors
+///
+/// Returns the error of reading the project's folders.
+pub(crate) fn hosts_of_current_compile(
+    configuration: &Configuration,
+) -> Result<BTreeMap<String, ExtensionHostConfiguration>, Error> {
+    Ok(HostsCompile::new(configuration)?.extension_hosts)
+}
+
 /// Runs `compile` with its own thread's log silenced, as the hosts' compile runs: the run with the hosts that follows
 /// reports the project's errors.
 fn silenced<T>(compile: impl FnOnce() -> T) -> T {
@@ -2915,6 +2927,7 @@ pub(crate) fn compile_with_hosts(
     configuration: &Configuration,
     color_choice: ColorChoice,
     analysis: bool,
+    keeps_hosts_run: bool,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2929,7 +2942,21 @@ pub(crate) fn compile_with_hosts(
     if !(analysis && hosts.enabled) || outcome.refused_library {
         return Ok((started, outcome, loaded));
     }
+    let marker = kept.as_ref().map(|kept| kept.marker);
     let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, kept, &folders)?;
+    if let (true, Some(marker), Some(reads)) = (keeps_hosts_run, marker, host_reads(hosts.extension_hosts())) {
+        let database = server.database().read_only();
+        let lowered =
+            |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
+        let errors = issues
+            .iter()
+            .filter(|issue| {
+                issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == *issue)
+            })
+            .cloned();
+        let errors = Hidden::new(configuration)?.shown(IssueCollection::from_iter(errors), &database);
+        keep_hosts_run(configuration, marker, hosts_key(configuration), &reads, &errors, &database)?;
+    }
 
     Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
 }
@@ -5211,7 +5238,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
         };
 
         mago_compile();

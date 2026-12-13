@@ -178,6 +178,10 @@ pub struct AnalyzeCommand {
     #[arg(long, default_value_t = false, conflicts_with = "substitutions")]
     pub watch: bool,
 
+    /// Keep the extension hosts' run in the `.sharp` folder, as `compile` does, which `build` sets.
+    #[arg(skip)]
+    pub keeps_hosts_run: bool,
+
     /// List all available analyzer issue codes in JSON format.
     ///
     /// Outputs a JSON array of all issue code strings that the analyzer
@@ -338,7 +342,7 @@ impl AnalyzeCommand {
             (external_analyzer, None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs && substitutions.is_empty();
-            let (external_analyzer, outcome, loaded) = compile_with_hosts(&configuration, color_choice, analysis)?;
+            let (external_analyzer, outcome, loaded) = compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
             if let Some(refused) = outcome.report_library_refusal() {
                 return Ok(refused);
             }

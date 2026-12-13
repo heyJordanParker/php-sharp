@@ -179,3 +179,14 @@ fn build_runs_no_integration_rule_on_a_project_that_names_none() {
     assert_eq!(output.status.code(), Some(0), "{printed}");
     assert!(!printed.contains("psl-") && !printed.contains("use-wp-functions"), "{printed}");
 }
+
+#[test]
+fn build_says_nothing_of_guard_rules_on_a_project_that_names_none() {
+    let directory = workspace(LAID);
+
+    let output = run(directory.path(), "build", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(output.status.success(), "build: {stderr}");
+    assert!(!stderr.to_lowercase().contains("guard"), "build named the guard: {stderr}");
+}
