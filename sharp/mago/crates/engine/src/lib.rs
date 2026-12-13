@@ -306,7 +306,8 @@ impl Engine {
                 .ok()
                 .and_then(|executable| {
                     let folder = executable.parent()?;
-                    let folder = if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
+                    let folder =
+                        if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
 
                     Some(folder.join("library-code"))
                 })
