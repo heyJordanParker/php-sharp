@@ -82,7 +82,7 @@ public final class Jobs
             try {
                 this.database.transaction(() => this.storeUnique(key, type.name(), payload, at, now, uniqueFor));
             } finally {
-                this.database.scalar("SELECT RELEASE_LOCK(?)", [key]);
+                this.database.releaseLock(key);
             }
 
             return;
