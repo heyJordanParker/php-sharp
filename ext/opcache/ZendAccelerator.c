@@ -681,7 +681,11 @@ static zend_string* ZEND_FASTCALL accel_new_interned_string_for_php(zend_string 
 		zend_string *ret = accel_find_interned_string(str);
 
 		if (ret) {
-			zend_string_release(str);
+			/* A string of the shared table is its own interned string, which a release reads the flags of while another
+			 * thread publishes a CE cache slot in them, and which releasing never changes. */
+			if (ret != str) {
+				zend_string_release(str);
+			}
 			return ret;
 		}
 	}

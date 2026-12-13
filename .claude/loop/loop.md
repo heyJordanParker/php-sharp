@@ -18,7 +18,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
 8. `state.md` updated, and a `target <name>: #<issue or PR>` line in `log.md` once per change against a `ROSE` target.
 
-A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`, and nothing else starts one. Its findings land as one commit pushed to `master`.
+A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one commit pushed to `master`.
 
 ## 2. Triage
 
@@ -40,7 +40,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 ## 4. Propose a specimen change
 
-A proposal is a Rust RFC, shown whole in the reply and filed with `propose` once a `jarvis` agent approves every name in it for its system, alternatives and plain argument, in its sections: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP#, how strict its types are, every need it covers and how today's users use it; Drawbacks, its cost and the capabilities it loses; Rationale and alternatives, two or three alternatives each as its own program, and its attack as an agent that wants a wrong program to compile; Prior art, the third-party systems each option copies and what modern apps use. It has no unresolved questions: research them first. A question from him is answered inside the revised proposal. A proposal is his until he rules.
+A proposal is a Rust RFC, shown whole in the reply and filed with `propose` once a `jarvis` agent approves every name in it for its system, alternatives and plain argument, in its sections: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP#, how strict its types are, every need it covers and how today's users use it; Drawbacks, its cost and the capabilities it loses; Rationale and alternatives, two or three alternatives each as its own program, and its attack as an agent that wants a wrong program to compile; Prior art, the systems each option copies. It has no unresolved questions. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
 
 ## 5. Brief a builder
 
