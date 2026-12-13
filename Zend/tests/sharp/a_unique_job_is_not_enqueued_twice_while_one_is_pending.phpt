@@ -40,6 +40,52 @@ echo 'an event with no UniqueFor, twice: ', $rows('App.Billing.Reminder'), " row
 $clock->advance(new Sharp\Time\Duration(61 * 1_000_000_000));
 $jobs->enqueue(new App\Billing\InvoiceDue(7));
 echo 'the same payload after 61 s: ', $rows('App.Billing.InvoiceDue'), " rows\n";
+
+// Eight connections enqueue the same 60 payloads at the same moment, on SQLite, and on PostgreSQL and MySQL when the environment
+// names them as "connection|user|password": one row is stored for each payload.
+$path = sys_get_temp_dir() . '/sharp-jobs-unique-' . getmypid() . '.sqlite';
+$connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase($path)];
+if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
+    [$connection, $user, $password] = explode('|', $named);
+    $connections['postgres'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
+}
+if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
+    [$connection, $user, $password] = explode('|', $named);
+    $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
+}
+$agree = [];
+foreach ($connections as $provider => $connect) {
+    $connect()->execute('DROP TABLE IF EXISTS sharp_jobs');
+    (new Sharp\Jobs\Jobs($connect(), new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1)))
+        ->enqueue(new App\Billing\Reminder(1));
+    $start = microtime(true) + 1.5;
+    $children = [];
+    for ($child = 0; $child < 8; $child++) {
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            $database = $connect();
+            $jobs = new Sharp\Jobs\Jobs($database, new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
+            while (microtime(true) < $start) {
+            }
+            try {
+                for ($order = 100; $order < 160; $order++) {
+                    $jobs->enqueue(new App\Billing\InvoiceDue($order));
+                }
+            } catch (Throwable $e) {
+                fwrite(STDERR, $e->getMessage());
+                exit(1);
+            }
+            exit(0);
+        }
+        $children[] = $pid;
+    }
+    foreach ($children as $pid) {
+        pcntl_waitpid($pid, $status);
+    }
+    $agree[] = $connect()->scalar("SELECT COUNT(*) FROM sharp_jobs WHERE event = 'App.Billing.InvoiceDue'");
+}
+echo 'eight connections at once, the rows each database stores: ', implode(',', array_unique($agree)), "\n";
+@unlink($path);
 remove_project($root);
 ?>
 --EXPECT--
@@ -47,3 +93,4 @@ the same payload twice: 1 row
 a different payload: 2 rows
 an event with no UniqueFor, twice: 2 rows
 the same payload after 61 s: 3 rows
+eight connections at once, the rows each database stores: 60
