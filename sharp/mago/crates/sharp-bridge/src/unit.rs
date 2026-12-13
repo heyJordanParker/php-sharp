@@ -436,8 +436,10 @@ pub fn with_inputs(bytes: &[u8], declarations_hash: [u8; 16], inputs: &[NamedInp
     Some(assembled(header, code, inputs))
 }
 
-/// The bytes of the compiled file `bytes`, which holds the tree [`encode`] wrote, with the tree replaced by `code`, the
-/// code the engine compiled it to, or none when `bytes` is no file this bridge reads or holds no tree.
+/// The compiled file `bytes` with its tree replaced by `code`.
+///
+/// `bytes` holds the tree [`encode`] wrote, and `code` is what the engine compiled it to. None when `bytes` is no file
+/// this bridge reads or holds no tree.
 #[must_use]
 pub fn with_code(bytes: &[u8], code: &[u8]) -> Option<Vec<u8>> {
     let held = header(bytes).ok()?;
