@@ -914,41 +914,68 @@ fn a_request_after_one_that_included_a_php_file_declaring_a_class_answers_200() 
     }
 }
 
-/// The number of plain PHP files the app's autoloader requires in the test below, enough that every worker is still
-/// compiling them while the others start.
-const AUTOLOADED_FILES: usize = 300;
+/// The classes of the app below, each one extending Base and holding the one before it, so a worker that builds the app
+/// loads and links all of them from their compiled files, as every other worker does at the same moment.
+const LINKED_CLASSES: usize = 120;
 
-/// A plain PHP file of a class with `methods` methods, each a few statements, as an application's classes are.
-fn autoloaded_class(index: usize, methods: usize) -> String {
-    let mut code =
-        format!("<?php\n\nnamespace Lib;\n\nfinal class Heavy{index}\n{{\n    public const NAME = 'heavy-{index}';\n");
-    for method in 0..methods {
-        code.push_str(&format!(
-            "\n    public function method{method}(array $values, string $prefix = 'p{method}'): array\n    {{\n        \
-             $result = [];\n        foreach ($values as $key => $value) {{\n            \
-             $result[$prefix . $key . self::NAME] = is_string($value) ? strtoupper($value) . '{method}' : $value;\n        }}\n\n        \
-             return $result;\n    }}\n"
+/// An app of `LINKED_CLASSES` services that each extend one base class, which implements one interface, and take the
+/// service before them as a constructor argument, and a front controller that answers the count of them.
+fn linked_project(name: &str) -> Project {
+    let mut files = vec![
+        (
+            "app/Weighted.sharp".to_owned(),
+            "namespace App;\n\ninternal interface Weighted\n{\n    int weight();\n}\n".to_owned(),
+        ),
+        (
+            "app/Base.sharp".to_owned(),
+            "namespace App;\n\ninternal abstract class Base : Weighted\n{\n    public virtual int weight() => 0;\n}\n"
+                .to_owned(),
+        ),
+        (
+            "app/Service0.sharp".to_owned(),
+            "namespace App;\n\ninternal class Service0 : Base\n{\n    public Service0() {}\n\n    \
+             public override int weight() => 1;\n}\n"
+                .to_owned(),
+        ),
+    ];
+    for index in 1..LINKED_CLASSES {
+        files.push((
+            format!("app/Service{index}.sharp"),
+            format!(
+                "namespace App;\n\ninternal class Service{index} : Base\n{{\n    \
+                 public Service{index}(private Service{} before) {{}}\n\n    \
+                 public override int weight() => 1 + this.before.weight();\n}}\n",
+                index - 1
+            ),
         ));
     }
-    code.push_str("}\n");
-    code
+    let mut module = "namespace App;\n\nmodule\n{\n".to_owned();
+    for index in 0..LINKED_CLASSES {
+        module.push_str(&format!("    transient Service{index} = Service{index};\n"));
+    }
+    module.push_str("}\n");
+    files.push(("app/Module.sharp".to_owned(), module));
+    files.push((
+        "app/Index.sharp".to_owned(),
+        format!(
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+             public Index(private Service{} last) {{}}\n\n    \
+             public void main(HttpContext context)\n    {{\n        \
+             context.response.write(`${{this.last.weight()}}`);\n    }}\n}}\n",
+            LINKED_CLASSES - 1
+        ),
+    ));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, source)| (path.as_str(), source.as_str())).collect();
+
+    Project::new(name, &files)
 }
 
-/// Each worker compiles the plain PHP files its app's autoloader requires as it starts, all of them at the same time,
-/// so no worker's compile may write what another worker's heap holds. php-http starts 10 times, and each start serves
-/// 10 requests.
+/// Each worker loads and links the app's classes from their compiled files as it starts, all of them at the same time,
+/// so no worker's link may write what another worker's heap holds. php-http starts 10 times, and each start serves 10
+/// requests.
 #[test]
-fn workers_that_compile_the_apps_php_files_at_once_serve_every_request() {
-    let project = project_running("compile-at-once", "context.response.write(\"served\");", "");
-    for index in 0..AUTOLOADED_FILES {
-        project.write(&format!("lib/Heavy{index}.php"), &autoloaded_class(index, 12));
-    }
-    project.write(
-        "vendor/autoload.php",
-        "<?php\n\nrequire_once __DIR__ . '/composer/autoload_real.php';\n\
-         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n\
-         foreach (glob(dirname(__DIR__) . '/lib/*.php') as $file) {\n    require_once $file;\n}\n",
-    );
+fn workers_that_link_the_apps_classes_at_once_serve_every_request() {
+    let project = linked_project("link-at-once");
 
     for start in 0..10 {
         let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
@@ -956,7 +983,7 @@ fn workers_that_compile_the_apps_php_files_at_once_serve_every_request() {
             let reply = server.get("/", &[]);
             assert_eq!(
                 (reply.status, reply.body.as_str()),
-                (200, "served"),
+                (200, LINKED_CLASSES.to_string().as_str()),
                 "start {start}, request {request}: {reply:?}"
             );
         }
