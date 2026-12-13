@@ -48,6 +48,7 @@
 #include "zend_system_id.h"
 #include "php_sharp.h"
 #include "sharp_table.h"
+#include "sharp_async.h"
 
 /* ext/json exports JsonException's class entry, and php_json.h declares only JsonSerializable's. */
 extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
@@ -15700,6 +15701,13 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
 		} else {
 			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+		}
+		/* An async main gives the generator that runs its body, which the driver runs to the end. */
+		if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+			zval driven;
+			sharp_async_drive(&returned, &driven);
+			zval_ptr_dtor(&returned);
+			ZVAL_COPY_VALUE(&returned, &driven);
 		}
 	} zend_catch {
 		EG(exit_status) = 101;

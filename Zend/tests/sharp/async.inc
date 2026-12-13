@@ -44,3 +44,12 @@ function async_fix(string $root): string
 
     return file_get_contents("$root/app/Page.sharp");
 }
+
+// Applies every fix `mago fix` has in the project at $root, which analyzes again after each pass until no fix applies,
+// and returns its app/Page.sharp.
+function async_fix_stable(string $root): string
+{
+    exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' fix --no-guard --no-lint --no-fmt 2>&1');
+
+    return file_get_contents("$root/app/Page.sharp");
+}

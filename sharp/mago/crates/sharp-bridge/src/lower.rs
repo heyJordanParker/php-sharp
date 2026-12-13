@@ -9300,6 +9300,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             // An engine function parameter that takes what the call gives gets it from this call, or in an inline
             // form a slot the inlined call fills.
             let slots = self.types.call_slots(function, call);
+            let suspends = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\suspend");
             let function = self.string(ZEND_NAME_FQ, line, function.as_bytes());
 
             let (parameters, callee) = (self.types.call_parameters(expression), self.types.sharp_callee(expression));
@@ -9320,6 +9321,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
                     this.node(SHARP_AST_ARG_LIST, 0, line, &children)
                 };
+                if suspends {
+                    let first = this.nodes[arguments as usize].first_child as usize;
+                    let request = this.children[first];
+
+                    return this.node(SHARP_AST_YIELD, 0, line, &[request, NULL]);
+                }
                 let call = this.node(SHARP_AST_CALL, 0, line, &[function, arguments]);
                 if quiet { this.node(SHARP_AST_SILENCE, 0, line, &[call]) } else { call }
             });

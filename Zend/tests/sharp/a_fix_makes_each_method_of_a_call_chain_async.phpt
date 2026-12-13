@@ -1,5 +1,5 @@
 --TEST--
-mago analyze --fix makes every method of a chain of calls to an Http call async, and awaits each
+mago fix makes every method of a chain of calls to an Http call async, and awaits each
 --FILE--
 <?php
 require __DIR__ . '/async.inc';
@@ -32,7 +32,7 @@ SHARP;
 
 $root = async_project('async-chain', $source);
 echo implode("\n", async_errors($root)), "\n";
-echo async_fix($root), "\n";
+echo async_fix_stable($root), "\n";
 echo count(async_errors($root)), " errors after the fix\n";
 remove_project($root);
 ?>
