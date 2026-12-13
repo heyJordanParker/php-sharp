@@ -38,7 +38,8 @@ function waiting(): number {
 // and the language owner hadn't seen the bars "in a long time". Every reply, a tick's or not, opens with each decision
 // waiting on him: on 12-08 three waited while replies named none ("why the FUCK if you have fucking shit that you're
 // WAITING FOR, this isn't FUKCING MENTIONED CONSTANTLY IN EVERY FUCKING MESSAGE??"), and the bars sat in a code block
-// as text. On 12-13 10:43Z he asked between ticks and saw no report: "I also don't see a report here & charts".
+// as text. On 12-13 10:43Z he asked between ticks and saw no report: "I also don't see a report here & charts". From
+// 18:18Z to 18:45Z replies opened "Waiting on you" on a concurrency design state.md never named, so no check saw it.
 export default defineRule({
   description: 'Open every reply with each decision waiting on the language owner, and give the tick report in every reply to a Loop tick or to his own prompt.',
   message:
@@ -49,6 +50,15 @@ export default defineRule({
     const asked = (text.match(/Waiting on you:/g) ?? []).length
     if (asked < waiting()) {
       context.report({ node: context.sourceCode.ast })
+      return {}
+    }
+    const named = /Waiting on you:[*\s]*(?!nothing\b)[^*\s]/i.test(text)
+    if (named && waiting() === 0) {
+      context.report({
+        node: context.sourceCode.ast,
+        message:
+          'state.md holds no `- waiting:` line, so nothing waits on him. Write `- waiting: <what> (proposals/<slug>.md)` in the turn whose reply shows its proposal, or open with `Waiting on you: nothing.` (loop.md section 9).',
+      })
       return {}
     }
     const transcript = context.call?.transcriptPath
