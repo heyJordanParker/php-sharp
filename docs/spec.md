@@ -6110,6 +6110,7 @@ public class Layout
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage` and `MailAddress`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
 - `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page` and `Cache`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Logging` holds `Logger`, `LogLevel` and `SystemLogger`, which writes one JSON line to standard error for each record at or above the level `LOG_LEVEL` names, `Information` when it is not set.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
 - `Sharp.Security` holds `Hash`, `Hmac`, `Secret` and `Hashed`.
@@ -8796,6 +8797,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
 - `PhpGlobals`, in `Sharp.Interop`, replaces `global`, `$GLOBALS` and the superglobals, and runs a plain PHP file in the global scope.
 - `RateLimits`, in `Sharp.Net`, counts a route's requests across every worker of the server.
+- `Logger`, in `Sharp.Logging`, writes a record with a level, a message and fields. Its `error` and `critical` also take the exception.
 - `HttpResponseFeature`, in `Sharp.Net`, sends a response's status, headers and body: the server's, or a test's.
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.

@@ -1617,6 +1617,44 @@ fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
     }
 }
 
+/// php-http on the front controller that logs a warning and a debug record on each request, with `level` as `LOG_LEVEL`.
+fn logging(level: &str) -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));
+    Server::serving(front, &[("LOG_LEVEL", level)])
+}
+
+#[test]
+fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
+    let server = logging("Warning");
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "done"));
+    assert!(server.writes_to_stderr(r#""message":"order failed""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let stderr = server.stderr.lock().expect("the stderr buffer");
+    let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert!(lines[0].contains(r#""level":"Warning""#), "{}", lines[0]);
+    assert!(lines[0].contains(r#""fields":{"orderId":42}"#), "{}", lines[0]);
+    assert!(!stderr.contains("order detail"), "{stderr}");
+}
+
+#[test]
+fn an_unknown_log_level_names_the_six_levels() {
+    let server = logging("Verbose");
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!(reply.status, 500);
+    assert!(
+        server.writes_to_stderr(
+            r#"Logger: the log level "Verbose" is not one of Trace, Debug, Information, Warning, Error and Critical"#
+        ),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
 #[test]
 fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
     let server = routed();

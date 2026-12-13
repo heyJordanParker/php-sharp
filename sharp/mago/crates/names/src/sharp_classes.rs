@@ -392,12 +392,13 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 37] = [
 
 /// The standard effects, spec section 29: each `effect abstract` class of the standard library, which a bare name in
 /// `uses` names by default, as a bare name of `Sharp` names its class. Sorted.
-pub(crate) const STANDARD_EFFECTS: [&str; 14] = [
+pub(crate) const STANDARD_EFFECTS: [&str; 15] = [
     "Sharp\\Data\\Cache",
     "Sharp\\Data\\Database",
     "Sharp\\IO\\Console",
     "Sharp\\IO\\Files",
     "Sharp\\Interop\\PhpGlobals",
+    "Sharp\\Logging\\Logger",
     "Sharp\\Net\\Dns",
     "Sharp\\Net\\Http",
     "Sharp\\Net\\HttpResponseFeature",
