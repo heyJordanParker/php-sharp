@@ -320,7 +320,7 @@ fn every_node_child_and_text_lies_inside_its_section() {
 }
 
 #[test]
-fn the_engine_compiles_the_tree_of_a_compiled_file_to_code_that_replaces_it() {
+fn the_engine_compiles_the_tree_of_a_compiled_file_to_code_that_is_kept_beside_it() {
     let written = encoded(SOURCE);
     let code = b"the code the engine compiled".to_vec();
 
@@ -329,11 +329,15 @@ fn the_engine_compiles_the_tree_of_a_compiled_file_to_code_that_replaces_it() {
     let compiled = with_code(&written, &code).expect("a file that holds a tree takes code");
     let held = header(&compiled).expect("the file with code is a compiled file");
     let decoded = Decoded::new(&compiled);
+    let tree_of = |bytes: &[u8]| {
+        let decoded = Decoded::new(bytes);
+        bytes[decoded.offsets[1]..decoded.offsets[3] + decoded.texts.len()].to_vec()
+    };
 
-    assert!(!held.holds_tree);
-    assert_eq!(tree(&compiled), None, "a file with code holds no tree");
+    assert!(held.holds_tree && held.holds_code);
+    assert_eq!(tree(&compiled), None, "a file with code is not the file the engine compiles");
     assert_eq!(decoded.code, code);
-    assert_eq!((decoded.header.node_count, decoded.header.children_count, decoded.header.texts_size), (0, 0, 0));
+    assert_eq!(tree_of(&compiled), tree_of(&written), "the tree stays as it was written");
     assert_eq!(decoded.header.code_size as usize, code.len());
     assert_eq!(
         (held.key, held.source_hash, held.declarations_hash),

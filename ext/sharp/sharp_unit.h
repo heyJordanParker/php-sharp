@@ -324,8 +324,8 @@ typedef struct {
   uint32_t root;
   uint32_t texts_size;
   // The size of the code the engine compiled the tree to, which follows the texts. Zero in the file [`encode`]
-  // writes, which holds the tree for the engine to compile, and in a file whose code the engine compiled, the tree's
-  // sections are empty.
+  // writes, which holds the tree for the engine to compile, and in a file the standard library ships, whose code the
+  // engine reads from beside itself. A file whose code the engine compiled holds the tree as well.
   uint32_t code_size;
   // How many [`sharp_input_path`] entries follow the header.
   uint32_t input_count;

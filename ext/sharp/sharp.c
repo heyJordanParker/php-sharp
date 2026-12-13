@@ -1560,10 +1560,10 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 	}
 	inputs = (const sharp_input_path *) (bytes + sizeof(sharp_unit_header));
 	input_texts = bytes + ZSTR_LEN(compiled->bytes) - header->input_texts_size;
-	if (header->node_count != 0) {
-		/* The standard library's file holds its tree, since one tree serves every platform, and its code is the engine
-		 * build's, which is read from beside the engine. A build whose folder holds none can't run the file. */
-		if (header->code_size != 0
+	if (header->code_size == 0) {
+		/* The standard library's file holds its tree alone, since one tree serves every platform, and its code is the
+		 * engine build's, which is read from beside the engine. A build whose folder holds none can't run the file. */
+		if (header->node_count == 0
 				|| sizeof(sharp_unit_header)
 				+ sizeof(sharp_input_path) * (uint64_t) header->input_count
 				+ sizeof(sharp_node) * (uint64_t) header->node_count
@@ -1581,15 +1581,21 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		compiled->code = ZSTR_VAL(compiled->library_code);
 		compiled->code_length = ZSTR_LEN(compiled->library_code);
 	} else {
-		if (header->children_count != 0 || header->texts_size != 0
-				|| header->code_size < SHARP_CODE_PREFIX
+		/* A project's file holds its code after its tree, which a preload compiles and a run never reads. */
+		uint64_t tree_length = sizeof(sharp_node) * (uint64_t) header->node_count
+			+ sizeof(uint32_t) * (uint64_t) header->children_count
+			+ header->texts_size;
+
+		if (header->code_size < SHARP_CODE_PREFIX
+				|| (header->node_count == 0 && tree_length != 0)
 				|| sizeof(sharp_unit_header)
 				+ sizeof(sharp_input_path) * (uint64_t) header->input_count
+				+ tree_length
 				+ header->code_size
 				+ header->input_texts_size != ZSTR_LEN(compiled->bytes)) {
 			return SHARP_NOT_COMPILED;
 		}
-		compiled->code = (const char *) (inputs + header->input_count);
+		compiled->code = (const char *) (inputs + header->input_count) + tree_length;
 		compiled->code_length = header->code_size;
 	}
 	if (memcmp(compiled->code, sharp_build_hash(), SHARP_CODE_PREFIX) != 0) {
@@ -2355,6 +2361,62 @@ HashTable *sharp_equality_operators(void)
 	return SHARP_G(equality_operators);
 }
 
+/* The tree sharp_parse_unit translates: the one a compile to code, or a preload's compile of a file, runs on. */
+ZEND_TLS const sharp_unit *sharp_compiling_unit;
+
+static int sharp_parse_unit(void)
+{
+	const sharp_unit *unit = sharp_compiling_unit;
+	bool failed = false;
+
+	zend_try {
+		CG(ast) = sharp_translate(unit, unit->root);
+		CG(zend_lineno) = unit->nodes[unit->root].end_line;
+	} zend_catch {
+		failed = true;
+	} zend_end_try();
+	if (failed) {
+		zend_bailout();
+	}
+
+	return SUCCESS;
+}
+
+/* The tree of the compiled file that passed sharp_check, which a file of a project holds beside its code, or false for a
+ * file with none or one that doesn't fit its sections. */
+static bool sharp_tree_of(const sharp_compiled *compiled, sharp_unit *unit)
+{
+	const sharp_unit_header *header = (const sharp_unit_header *) ZSTR_VAL(compiled->bytes);
+
+	if (header->node_count == 0) {
+		return false;
+	}
+	unit->nodes = (const sharp_node *) (ZSTR_VAL(compiled->bytes) + sizeof(*header)
+		+ sizeof(sharp_input_path) * header->input_count);
+	unit->children = (const uint32_t *) (unit->nodes + header->node_count);
+	unit->texts = (const char *) (unit->children + header->children_count);
+	unit->root = header->root;
+
+	return sharp_tree_fits(header, unit);
+}
+
+/* The main op array of the compiled file compiled, compiled from its tree as PHP compiles a source, which is what a
+ * preload persists, or NULL when the file holds no tree. */
+static zend_op_array *sharp_compile_tree(const sharp_compiled *compiled, zend_file_handle *file_handle, int type)
+{
+	sharp_unit unit;
+	zend_op_array *op_array;
+
+	if (!sharp_tree_of(compiled, &unit)) {
+		return NULL;
+	}
+	sharp_compiling_unit = &unit;
+	op_array = zend_compile_file_with(file_handle, type, sharp_parse_unit);
+	sharp_compiling_unit = NULL;
+
+	return op_array;
+}
+
 static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type)
 {
 	if (!file_handle->filename || !sharp_is_sharp_file(file_handle->filename)) {
@@ -2376,8 +2438,12 @@ static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type
 	}
 	path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
 	if (sharp_check_current(&compiled, ZSTR_VAL(path), source, source_length)) {
-		op_array = sharp_load_code(&compiled, path);
-		if (!op_array) {
+		/* Preload persists only a script it compiled, so it compiles the file's tree, as opcache's own preload compiles a
+		 * source. A request loads the code. */
+		op_array = (CG(compiler_options) & ZEND_COMPILE_PRELOAD)
+			? sharp_compile_tree(&compiled, file_handle, type)
+			: sharp_load_code(&compiled, path);
+		if (!op_array && !EG(exception)) {
 			sharp_refuse(&compiled, SHARP_NOT_COMPILED);
 		}
 		sharp_release(&compiled);
@@ -16781,27 +16847,8 @@ static void sharp_write_effect_report(void)
 
 /* The compile of a file's code, which runs once per file in `mago compile`, in the engine's interpreter: the tree
  * sharp_compile_code translates, and the holders of its `extern` lines' attributes, as the compile builds them. */
-ZEND_TLS const sharp_unit *sharp_compiling_unit;
 ZEND_TLS smart_str *sharp_compiling_keys;
 ZEND_TLS uint32_t sharp_compiling_externs;
-
-static int sharp_parse_unit(void)
-{
-	const sharp_unit *unit = sharp_compiling_unit;
-	bool failed = false;
-
-	zend_try {
-		CG(ast) = sharp_translate(unit, unit->root);
-		CG(zend_lineno) = unit->nodes[unit->root].end_line;
-	} zend_catch {
-		failed = true;
-	} zend_end_try();
-	if (failed) {
-		zend_bailout();
-	}
-
-	return SUCCESS;
-}
 
 /* The parser of the compile of a file's `extern` lines, spec section 29. In place of the file's code it gives, for each
  * line, `new class {}` that holds the line's attributes: on the class for a class's line, and on its one method,
