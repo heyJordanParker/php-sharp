@@ -1,7 +1,7 @@
 {
     "name": "heyjordanparker/php-sharp-converter-fixture",
     "description": "A plain PHP project that mago convert moves to PHP#, with the neutral refinement worker as its extension host.",
-    "type": "library",
+    "type": "project",
     "license": "PHP-3.01",
     "require": {
         "acme/format": "*@dev",

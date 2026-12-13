@@ -971,33 +971,6 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             let entry = self.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &fields);
             bindings.push(self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[entry, NULL]));
         }
-        // A binding the compiler makes, spec section 35, as the app's list of migrations, which no written binding states.
-        let written = module.members.iter().filter(|member| matches!(member, ModuleMember::Binding(_))).count();
-        for binding_metadata in metadata.bindings.iter().skip(written) {
-            let BindingValueMetadata::Classes(classes) = &binding_metadata.value else {
-                unreachable!("the populator makes only a list of classes");
-            };
-            let line = self.line(module.span());
-            let namespace = self.string(0, line, metadata.namespace.as_bytes());
-            let service = self.string(0, line, binding_metadata.service_id.as_bytes());
-            let target = match binding_metadata.target {
-                Some(target) => self.string(0, line, target.as_bytes()),
-                None => self.zval(line, sharp_value::SHARP_NULL, |_| {}),
-            };
-            let lifetime = self.string(0, line, binding_metadata.lifetime.as_str().as_bytes());
-            let mut elements = Vec::new();
-            for (class, _) in classes {
-                let class = self.string(0, line, class.as_bytes());
-                elements.push(self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[class, NULL]));
-            }
-            let value = self.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &elements);
-            let fields: Vec<u32> = [namespace, service, target, lifetime, value]
-                .into_iter()
-                .map(|field| self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[field, NULL]))
-                .collect();
-            let entry = self.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &fields);
-            bindings.push(self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[entry, NULL]));
-        }
     }
 
     /// A class sets the initial values PHP takes as no default, those that are not constant or belong to a `readonly`
