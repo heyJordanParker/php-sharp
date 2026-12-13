@@ -53,7 +53,7 @@ opcache.file_cache_only=0
 opcache.jit=disable
 opcache.optimization_level=0x7FFEBFFF
 INI
-export PHP_INI_SCAN_DIR="$work/ini"
+export PHP_INI_SCAN_DIR="$(php -r 'echo PHP_CONFIG_FILE_SCAN_DIR;'):$work/ini"
 
 echo "php $(php -r 'echo PHP_VERSION;') $(php -r 'echo PHP_ZTS ? "ZTS" : "NTS";') $(uname -m), $(taskset -c "$cpus" nproc) CPUs"
 status=0
