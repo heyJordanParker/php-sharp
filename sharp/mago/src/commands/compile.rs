@@ -968,16 +968,8 @@ fn compile_into(
         orchestrator.autoloader().as_deref(),
         stamps,
     );
-    let mut last = LastCompile::analyzed(
-        configuration,
-        root,
-        folder,
-        orchestrator,
-        listing,
-        sources,
-        outputs,
-        analysis.as_ref(),
-    )?;
+    let mut last =
+        LastCompile::analyzed(configuration, root, folder, orchestrator, listing, sources, outputs, analysis.as_ref())?;
     stamps.load(last.server.database().files());
     let compiled = write_hosts_folder(configuration, root, folder, &mut last, record, stamps)?;
 
@@ -1007,10 +999,8 @@ impl LastCompile {
             };
             let name = String::from_utf8_lossy(&file.name).into_owned();
             let path = root.join(&name);
-            let status = std::fs::metadata(&path)
-                .ok()
-                .filter(std::fs::Metadata::is_file)
-                .map(|metadata| Status::of(&metadata));
+            let status =
+                std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).map(|metadata| Status::of(&metadata));
             match (status, read_listed(&path)) {
                 (Some(status), Ok(Some(contents))) => {
                     let file_type = match file.file_type {
@@ -2959,14 +2949,7 @@ fn compiled(
     {
         Some(hosts) => {
             let hosts_file = RecordFile::read(hosts.folder.join(INPUTS));
-            let locked = hosts.lock(
-                hosts_file,
-                &mut listing,
-                &mut sources,
-                &orchestrator,
-                &stamps,
-                &mut verdicts,
-            )?;
+            let locked = hosts.lock(hosts_file, &mut listing, &mut sources, &orchestrator, &stamps, &mut verdicts)?;
             Some((hosts, locked))
         }
         None => None,
@@ -4360,11 +4343,7 @@ fn without_hosts(configuration: &Configuration) -> Configuration {
 /// Each file the loader reads, as the walk of `listing` found it, by the name the database gives it, as [`Found`]
 /// holds it: its status, from the metadata the walk read before any file was read, and its real path's name when that
 /// differs. Each file `autoloader`'s maps serve is left out, which the record stamps when the analysis reads it.
-fn source_files(
-    root: &Path,
-    listing: &Listing,
-    autoloader: Option<&Autoloader>,
-) -> BTreeMap<String, Found> {
+fn source_files(root: &Path, listing: &Listing, autoloader: Option<&Autoloader>) -> BTreeMap<String, Found> {
     let mut files = BTreeMap::new();
     for listed in listing.files() {
         if autoloader.is_some_and(|autoloader| autoloader.serves(&listed.path)) {
@@ -5704,7 +5683,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             .unwrap()
     }
 
-
     /// A source file the record holds the hash of is read again when its times aren't older than the record's marker,
     /// since a write in the marker's tick can leave its status as recorded, and the hash is taken only once they are.
     #[test]
@@ -5714,35 +5692,19 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let folder = folder.path();
         let sources = source_files(&root, &listing(&configuration), None);
         let stamps = unit::Stamps::new(&root);
-        let record = Record::start(
-            &configuration,
-            &root,
-            &sources,
-            ListedFolders::new(),
-            folder,
-            None,
-            &stamps,
-        )
-        .unwrap();
+        let record =
+            Record::start(&configuration, &root, &sources, ListedFolders::new(), folder, None, &stamps).unwrap();
         let name = "app/Order.sharp";
         let hash = unit::source_hash(&std::fs::read(root.join(name)).unwrap());
 
         let written_in_its_tick = Found(Status(sources[name].0.0, record.marker, 0, 0), None);
         let mut recorded = record;
         recorded.files.insert(name.to_owned(), (written_in_its_tick.clone(), hash));
-        assert_eq!(
-            recorded.source_hash(name, &written_in_its_tick),
-            None,
-            "a file of the marker's tick is read"
-        );
+        assert_eq!(recorded.source_hash(name, &written_in_its_tick), None, "a file of the marker's tick is read");
 
         let written_before = Found(Status(sources[name].0.0, recorded.marker - 1, 0, 0), None);
         recorded.files.insert(name.to_owned(), (written_before.clone(), hash));
-        assert_eq!(
-            recorded.source_hash(name, &written_before),
-            Some(hash),
-            "an older file takes the recorded hash"
-        );
+        assert_eq!(recorded.source_hash(name, &written_before), Some(hash), "an older file takes the recorded hash");
     }
 
     /// A source file the compile took the hash of from its record and that is deleted before the compile reads it gets
@@ -5768,23 +5730,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(messages, ["app/Order.sharp couldn't be read: No such file or directory (os error 2)."]);
 
         let stamps = unit::Stamps::new(&root);
-        let record = Record::start(
-            &configuration,
-            &root,
-            &sources,
-            ListedFolders::new(),
-            folder,
-            None,
-            &stamps,
-        )
-        .unwrap();
+        let record =
+            Record::start(&configuration, &root, &sources, ListedFolders::new(), folder, None, &stamps).unwrap();
         record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
         let written = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
-        assert_eq!(
-            written.source_hash(name, &sources[name]),
-            None,
-            "the next compile reads the file again"
-        );
+        assert_eq!(written.source_hash(name, &sources[name]), None, "the next compile reads the file again");
         assert!(written.files.contains_key("app/Paced.sharp"), "the record keeps every file it read");
     }
 

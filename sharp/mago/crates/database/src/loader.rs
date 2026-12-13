@@ -780,10 +780,12 @@ pub enum EntryKind {
 }
 
 /// A file's or a folder's size, modification time in nanoseconds since the epoch, inode and device, as Git's index keeps
-/// them with `core.trustctime=false`: a file whose status is unchanged and whose modification time is older than a
-/// moment holds the bytes it held then, and a folder the entries. The status change time is never read, since a bind
-/// mount doesn't record every write in it. The one case this accepts is the one `git status` accepts: a rewrite of the
-/// same size whose modification time is set back by hand.
+/// them with `core.trustctime=false`.
+///
+/// A file whose status is unchanged and whose modification time is older than a moment holds the bytes it held then,
+/// and a folder the entries. The status change time is never read, since a bind mount doesn't record every write in it.
+/// The one case this accepts is the one `git status` accepts: a rewrite of the same size whose modification time is set
+/// back by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Status(pub u64, pub i64, pub u64, pub u64);
