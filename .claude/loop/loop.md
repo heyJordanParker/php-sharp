@@ -2,7 +2,7 @@
 
 PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
 
-The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide nothing but a speed brief's cuts. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
+The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
 
 The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, as Kanban's manager serves the customer while workers pull from the ready column.
 
@@ -46,7 +46,7 @@ The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivatio
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief states its bar once, and the builder picks each cut from its own profile and reports it against the bar. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
+A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief states its bar once, and the builder reports each cut against it. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
 
 ## 6. Run builders
 

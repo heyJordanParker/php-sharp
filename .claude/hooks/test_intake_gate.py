@@ -292,6 +292,29 @@ class StackedReviews(unittest.TestCase):
                 self.assertTrue(refused, base)
 
 
+class BreakingTitles(unittest.TestCase):
+    def test_a_new_issue_code_is_reviewed_only_under_a_bang_title(self):
+        # 12-13: PR #2610 added `project-shape` under `feat:`, and v0.13.451 shipped it as a patch (#2613).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        added = "@@ -306,6 +306,7 @@ pub enum IssueCode {\n     PossiblyUndefinedVariable,\n+    ProjectShape,\n" \
+                "+            Self::ProjectShape => \"project-shape\",\n"
+        for title, patch, refused in (("feat: a project's shape is enforced", added, True),
+                                      ("feat!: a project's shape is enforced", added, False),
+                                      ("fix: a refusal's message names the file", "-    Old,\n+    // new\n", False)):
+
+            class Done:
+                stdout = patch
+
+            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done())})
+            try:
+                gate["require_breaking_title"]("2610", title)
+                self.assertFalse(refused, title)
+            except gate["Refused"]:
+                self.assertTrue(refused, title)
+
+
 class ResearchLimit(unittest.TestCase):
     def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
         # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.
