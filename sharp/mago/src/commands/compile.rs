@@ -2688,7 +2688,13 @@ fn restore_kept(
 ) -> Result<(), Error> {
     if let Some(tree) = stored_analysis(compiled_folder) {
         let store = objects(compiled_folder);
-        server.restore(&store, tree, &analysis_key(configuration, record.marker), hosts, &CanonicalFolders::default())?;
+        server.restore(
+            &store,
+            tree,
+            &analysis_key(configuration, record.marker),
+            hosts,
+            &CanonicalFolders::default(),
+        )?;
     }
 
     Ok(())
