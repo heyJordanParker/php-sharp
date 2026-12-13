@@ -24,10 +24,12 @@ use mago_engine::Engine;
 use mago_engine::EngineError;
 use mago_engine::Frame;
 pub use mago_engine::Reads;
-use mago_engine::Value;
+use mago_extension_api::ExtensionHost;
+use mago_extension_api::Value;
+use mago_extension_api::WorkerError;
+use mago_extension_api::WorkerRequestHandler;
 use mago_hash::HashMap;
 
-use crate::WorkerError;
 use crate::reduction;
 
 include!(concat!(env!("OUT_DIR"), "/sdk.rs"));
@@ -76,25 +78,6 @@ pub struct HostFile {
     pub environment: BTreeMap<String, String>,
     /// The PHP settings the host's worker runs with, by name.
     pub ini: BTreeMap<String, String>,
-}
-
-/// Answers the codebase queries a worker asks while it serves a request.
-pub trait WorkerRequestHandler {
-    /// Answers one query.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the query failed, which the worker receives as an exception.
-    fn handle(&mut self, query: &[Value]) -> Result<Vec<Value>, Vec<u8>>;
-}
-
-impl<F> WorkerRequestHandler for F
-where
-    F: FnMut(&[Value]) -> Result<Vec<Value>, Vec<u8>>,
-{
-    fn handle(&mut self, query: &[Value]) -> Result<Vec<Value>, Vec<u8>> {
-        self(query)
-    }
 }
 
 /// A request one host received for every interpreter: each interpreter that starts later receives it too, in order.
@@ -156,7 +139,8 @@ impl Hosts {
         settings.retain(|(name, _)| name.as_bytes() != b"opcache.revalidate_freq");
         settings.push((c"opcache.revalidate_freq".to_owned(), c"0".to_owned()));
         let preload = write_sdk(cache, id).map_err(WorkerError::Sdk)?;
-        let engine = Engine::new(vec![preload], variables, settings).map_err(WorkerError::Start)?;
+        let engine =
+            Engine::new(vec![preload], variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();
 
         Ok(Arc::new(Self {
@@ -203,7 +187,7 @@ impl Hosts {
     fn start(&self) -> Result<(), WorkerError> {
         self.engine
             .call("chdir", &[path_value(&self.directory)], CHDIR, backstop(CHDIR), &mut refuse)
-            .map_err(WorkerError::Start)?;
+            .map_err(|error| WorkerError::Start(Box::new(error)))?;
         for (index, host) in self.files.iter().enumerate() {
             let arguments = [Value::String(host.name.clone().into_bytes()), path_value(&host.file)];
             if let Err(error) = self.engine.call(LOAD, &arguments, host.deadline, host.backstop, &mut refuse) {
@@ -410,7 +394,7 @@ impl Hosts {
 }
 
 impl Drop for Hosts {
-    /// Runs the worker reducers of each host [`Host::enable_worker_reduction`] armed, as a linter's are, whose issues no
+    /// Runs the worker reducers of each host [`ExtensionHost::enable_worker_reduction`] armed, as a linter's are, whose issues no
     /// report holds, then ends the interpreter of every thread of the current pool, and the calling thread's, so stopped
     /// hosts keep no interpreter alive.
     fn drop(&mut self) {
@@ -442,29 +426,14 @@ impl Host {
     pub fn name(&self) -> &str {
         &self.hosts.files[self.index].name
     }
+}
 
-    /// Sends `request`, a message of values, to the host's worker in every interpreter, this thread's now and each other
-    /// one before its next request, and returns this thread's response.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the interpreter can't be made ready or the worker fails the request.
-    pub fn broadcast(&self, request: &[Value]) -> Result<Vec<Value>, WorkerError> {
+impl ExtensionHost for Host {
+    fn broadcast(&self, request: &[Value]) -> Result<Vec<Value>, WorkerError> {
         Ok(self.broadcast_sequence(None, &[request.to_vec()])?.pop().unwrap_or_default())
     }
 
-    /// Sends `requests` in order as [`Self::broadcast`] sends one, and keeps each as a bootstrap. Those of a `group`
-    /// replace the ones an earlier sequence of that group sent, so an interpreter that starts later receives only the
-    /// latest.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the interpreter can't be made ready or the worker fails a request.
-    pub fn broadcast_sequence(
-        &self,
-        group: Option<u64>,
-        requests: &[Vec<Value>],
-    ) -> Result<Vec<Vec<Value>>, WorkerError> {
+    fn broadcast_sequence(&self, group: Option<u64>, requests: &[Vec<Value>]) -> Result<Vec<Vec<Value>>, WorkerError> {
         let hosts = &self.hosts;
         hosts.prepare()?;
         let responses = requests
@@ -485,15 +454,7 @@ impl Host {
         Ok(responses)
     }
 
-    /// Sends `request`, a message of values, to the host's worker in the calling thread's interpreter, answering its
-    /// codebase queries with `handler`. `running` names the request for its deadline's error, unless the worker names
-    /// the unit it started.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the interpreter can't be made ready, the worker fails the request, or the request runs past
-    /// its deadline.
-    pub fn request(
+    fn request(
         &self,
         request: Vec<Value>,
         running: Option<&dyn Display>,
@@ -503,25 +464,15 @@ impl Host {
         self.hosts.handle(self.index, request, running, handler)
     }
 
-    /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: each interpreter that loaded
-    /// one starts again before its next request, since PHP declares a class once.
-    pub fn reload_holding(&self, classes: &[&[u8]]) {
+    fn reload_holding(&self, classes: &[&[u8]]) {
         lock(&self.hosts.reloads).extend(classes.iter().map(|class| class.to_vec()));
     }
 
-    /// Has the host's worker reducers run when mago stops the hosts.
-    pub fn enable_worker_reduction(&self) {
+    fn enable_worker_reduction(&self) {
         self.hosts.reducing[self.index].store(true, Ordering::Release);
     }
 
-    /// Runs the host's worker reducers now, over what each interpreter gathered since its last collection, and returns
-    /// the issues they reported, as the analyzer protocol writes them, or none when no extension of the host has a
-    /// reducer.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an interpreter can't collect, the reducing one can't be made ready, or a reducer fails.
-    pub fn reduce(&self) -> Result<Vec<Value>, WorkerError> {
+    fn reduce(&self) -> Result<Vec<Value>, WorkerError> {
         self.hosts.reduce(self.index)
     }
 }

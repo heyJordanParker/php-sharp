@@ -33,8 +33,10 @@ use sharp as _;
 
 mod value;
 
-pub use value::Value;
-
+use mago_extension_api::Clock;
+use mago_extension_api::Thrown;
+use mago_extension_api::Value;
+use value::Marshal;
 use value::Zval;
 use value::engine_value_release;
 
@@ -155,66 +157,23 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-/// The clock whose limit stopped a call that made no progress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Clock {
-    /// The CPU time of the thread that runs the call, which a call that runs uses, and a machine that starves the
-    /// thread of CPU never does.
-    Cpu,
-    /// Wall time, which passes however the call spends it, as when it sleeps or waits on a lock.
-    Wall,
-}
-
-impl fmt::Display for Clock {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cpu => write!(formatter, "CPU time"),
-            Self::Wall => write!(formatter, "wall time"),
-        }
+/// The exception the engine wrote as `read`, the list of its class, message, file and line, or else, when the
+/// engine could write none, an exception of no class whose message is what the interpreter printed.
+fn thrown(read: Result<Value, EngineError>) -> Thrown {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    match read {
+        Ok(Value::List(fields)) => match fields.as_slice() {
+            [Value::String(class), Value::String(message), Value::String(file), Value::Int(line)] => {
+                Thrown { class: text(class), message: text(message), file: PathBuf::from(text(file)), line: *line }
+            }
+            _ => printed(),
+        },
+        _ => printed(),
     }
 }
 
-/// An exception a call or a script threw: its class, its message, and the file and line it was thrown at.
-///
-/// A `CompileError` the engine throws for a PHP# file it refuses to load names that file. It displays as
-/// `Class: message in file:line`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Thrown {
-    pub class: String,
-    pub message: String,
-    pub file: PathBuf,
-    pub line: i64,
-}
-
-impl Thrown {
-    /// The exception the engine wrote as `read`, the list of its class, message, file and line, or else, when the
-    /// engine could write none, an exception of no class whose message is what the interpreter printed.
-    fn of(read: Result<Value, EngineError>) -> Self {
-        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        match read {
-            Ok(Value::List(fields)) => match fields.as_slice() {
-                [Value::String(class), Value::String(message), Value::String(file), Value::Int(line)] => {
-                    Self { class: text(class), message: text(message), file: PathBuf::from(text(file)), line: *line }
-                }
-                _ => Self::printed(),
-            },
-            _ => Self::printed(),
-        }
-    }
-
-    fn printed() -> Self {
-        Self { class: String::new(), message: output(), file: PathBuf::new(), line: 0 }
-    }
-}
-
-impl fmt::Display for Thrown {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.class.is_empty() {
-            return write!(formatter, "{}", self.message);
-        }
-
-        write!(formatter, "{}: {} in {}:{}", self.class, self.message, self.file.display(), self.line)
-    }
+fn printed() -> Thrown {
+    Thrown { class: String::new(), message: output(), file: PathBuf::new(), line: 0 }
 }
 
 /// A function a call was running: the class it belongs to, empty for a function of no class, and its name.
@@ -519,7 +478,7 @@ impl Engine {
             engine_value_release(&raw mut result);
             match status {
                 DONE => read,
-                THREW => Err(EngineError::Threw(Thrown::of(read))),
+                THREW => Err(EngineError::Threw(thrown(read))),
                 _ => {
                     *frames = Frame::all(read);
 
@@ -573,7 +532,7 @@ impl Engine {
                 engine_value_release(&raw mut result);
                 let message = match status {
                     DONE => continue,
-                    THREW => Thrown::of(read).to_string(),
+                    THREW => thrown(read).to_string(),
                     _ => output(),
                 };
 

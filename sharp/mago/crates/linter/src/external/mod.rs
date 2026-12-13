@@ -12,10 +12,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use mago_database::file::File;
-use mago_extension::Host;
-use mago_extension::RuleTimes;
-use mago_extension::Value;
-use mago_extension::WorkerError;
+use mago_extension_api::ExtensionHost;
+use mago_extension_api::RuleTimes;
+use mago_extension_api::Value;
 use mago_hash::HashSet;
 use mago_hash::HashSetExt;
 use mago_names::ResolvedNames;
@@ -86,24 +85,6 @@ pub struct ExternalExtension {
     pub rules: Vec<ExternalRule>,
 }
 
-pub(crate) trait LinterTransport: std::fmt::Debug + Send + Sync {
-    fn broadcast(&self, payload: &[Value]) -> Result<Vec<Value>, WorkerError>;
-    /// Sends one lint request, named by `running` for its deadline's error.
-    fn request(&self, payload: Vec<Value>, running: &dyn std::fmt::Display) -> Result<Vec<Value>, WorkerError>;
-}
-
-impl LinterTransport for Host {
-    fn broadcast(&self, payload: &[Value]) -> Result<Vec<Value>, WorkerError> {
-        Self::broadcast(self, payload)
-    }
-
-    fn request(&self, payload: Vec<Value>, running: &dyn std::fmt::Display) -> Result<Vec<Value>, WorkerError> {
-        Self::request(self, payload, Some(running), &mut |_: &[Value]| {
-            Err(b"a linter rule queries no codebase".to_vec())
-        })
-    }
-}
-
 #[derive(Debug)]
 struct Backend<T> {
     transport: Arc<T>,
@@ -137,7 +118,7 @@ impl ActiveRulePlan {
 
 /// A set of custom linter rules backed by one or more extension hosts.
 #[derive(Debug)]
-pub struct ExternalLinter<T = Host> {
+pub struct ExternalLinter<T = Box<dyn ExtensionHost>> {
     backends: Box<[Backend<T>]>,
     extensions: Box<[ExternalExtension]>,
     trace_enabled: bool,
@@ -146,17 +127,14 @@ pub struct ExternalLinter<T = Host> {
     rule_times: RuleTimes,
 }
 
-impl ExternalLinter<Host> {
+impl<T: ExtensionHost> ExternalLinter<T> {
     /// Discovers and validates the rules each extension host exposes. Extension identifiers and rule codes must be
     /// unique across hosts.
     ///
     /// # Errors
     ///
     /// Returns an error if a worker fails, sends malformed metadata, or conflicts with another extension.
-    pub fn initialize(
-        hosts: impl IntoIterator<Item = Host>,
-        php_version: PHPVersion,
-    ) -> Result<Self, ExternalLintError> {
+    pub fn initialize(hosts: impl IntoIterator<Item = T>, php_version: PHPVersion) -> Result<Self, ExternalLintError> {
         let linter = Self::initialize_transports(hosts.into_iter().map(Arc::new), php_version)?;
         for backend in &linter.backends {
             if backend.registration.has_worker_reducer {
@@ -191,7 +169,7 @@ impl<T> ExternalLinter<T> {
         only: Option<&[String]>,
     ) -> Result<IssueCollection, ExternalLintError>
     where
-        T: LinterTransport,
+        T: ExtensionHost,
     {
         let trace_start = self.trace_enabled.then(Instant::now);
         let mut file_encode_ns = 0u64;
@@ -274,7 +252,11 @@ impl<T> ExternalLinter<T> {
             // A lint request runs one file's rules, so Mago names them and the worker sends no progress for it.
             let response = backend
                 .transport
-                .request(request.payload, &format_args!("the linter rules of {}", mago_bytes::BytesDisplay(&file.name)))
+                .request(
+                    request.payload,
+                    Some(&format_args!("the linter rules of {}", mago_bytes::BytesDisplay(&file.name))),
+                    &mut |_: &[Value]| Err(b"a linter rule queries no codebase".to_vec()),
+                )
                 .inspect_err(|_| {
                     if self.trace_enabled {
                         self.telemetry.errors.fetch_add(1, Ordering::Relaxed);
@@ -333,7 +315,7 @@ impl<T> ExternalLinter<T> {
         php_version: PHPVersion,
     ) -> Result<Self, ExternalLintError>
     where
-        T: LinterTransport,
+        T: ExtensionHost,
     {
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
         let started_at = trace_enabled.then(Instant::now);

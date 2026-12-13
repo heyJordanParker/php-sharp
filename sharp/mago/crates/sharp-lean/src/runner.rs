@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
 
-use mago_extension::PayloadReader;
-use mago_extension::PayloadWriter;
+use mago_extension_api::PayloadReader;
+use mago_extension_api::PayloadWriter;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -270,7 +270,7 @@ fn decode(
     stopped: &[(String, Stop)],
 ) -> Result<Vec<(usize, Answer)>, String> {
     let mut reader = PayloadReader::new(payload);
-    let error = |error: mago_extension::PayloadError| error.to_string();
+    let error = |error: mago_extension_api::PayloadError| error.to_string();
     let count = match header(&mut reader, checks.len()) {
         Ok(count) => count,
         // A runner Mago stopped before it wrote its header, as in a module whose code writes first, answered nothing.
@@ -298,7 +298,7 @@ fn decode(
 
 /// The header of a `Checked` answer to `checks` checks, and the count of checks it answers, which is `checks`.
 fn header(reader: &mut PayloadReader<'_>, checks: usize) -> Result<usize, String> {
-    let error = |error: mago_extension::PayloadError| error.to_string();
+    let error = |error: mago_extension_api::PayloadError| error.to_string();
     if reader.read_array::<4>("law message magic").map_err(error)? != LAW_PROTOCOL_MAGIC {
         return Err("the runner's answer does not start with MLAW".to_owned());
     }
@@ -327,7 +327,7 @@ fn answer(
     stopped: &[(String, Stop)],
     answered: &[(usize, Answer)],
 ) -> Result<(usize, Answer), String> {
-    let error = |error: mago_extension::PayloadError| error.to_string();
+    let error = |error: mago_extension_api::PayloadError| error.to_string();
     let index = reader.read_u32("answered check").map_err(error)? as usize;
     let Some(check) = checks.get(index).filter(|_| answered.iter().all(|(known, _)| *known != index)) else {
         return Err(format!("the runner answered check {index} of {} twice or out of range", checks.len()));
@@ -362,7 +362,7 @@ fn answer(
 
 /// The next `count` judgments of `reader`, each with the milliseconds and the thousands of heartbeats its theorem took.
 fn judgments(reader: &mut PayloadReader<'_>, count: usize) -> Result<Vec<Judged>, String> {
-    let error = |error: mago_extension::PayloadError| error.to_string();
+    let error = |error: mago_extension_api::PayloadError| error.to_string();
     let mut judgments = Vec::with_capacity(count);
     for _ in 0..count {
         let judgment = match reader.read_u8("judgment").map_err(error)? {

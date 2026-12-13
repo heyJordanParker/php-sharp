@@ -409,7 +409,7 @@ fn run_git_with_input(command: &'static str, git: &mut Command, input: Vec<u8>) 
 
     let mut stdin = child.stdin.take().expect("failed to get stdin");
     std::thread::spawn(move || {
-        mago_extension::process_group::block_sigpipe(&stdin);
+        mago_extension_api::process_group::block_sigpipe(&stdin);
         // A git that exits before it reads the input closes the pipe, and its exit status reports why.
         let _result = stdin.write_all(&input);
     });

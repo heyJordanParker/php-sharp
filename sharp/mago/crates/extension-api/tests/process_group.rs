@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use mago_database::clock::poll_until;
-use mago_extension::ProcessGroup;
+use mago_extension_api::ProcessGroup;
 
 /// A group whose leader keeps starting a process and ending it, so a process is starting whenever the group ends.
 /// On macOS, a process that starts while the group's `SIGKILL` goes out never gets it and lives on, holding all

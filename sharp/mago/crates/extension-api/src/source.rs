@@ -12,7 +12,7 @@ use mago_syntax::cst::Program;
 use mago_syntax::cst::TriviaKind;
 use strum::IntoEnumIterator;
 
-use mago_engine::Value;
+use crate::Value;
 
 use crate::PayloadError;
 use crate::PayloadWriter;
