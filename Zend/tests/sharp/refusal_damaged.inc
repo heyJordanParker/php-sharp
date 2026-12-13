@@ -40,11 +40,6 @@ foreach ([
     'shorter than a header' => fn () => zend_test_sharp_generation_write($root, $compiled, substr($bytes, 0, $header['size'] - 1)),
     'a root past the nodes' => fn () => overwrite($root, $compiled, $header['root'], pack('V', $nodes)),
     'a library version past the texts' => fn () => overwrite($root, 'generation.inputs', unit_layout('sharp_generation_header')['library_version'], pack('V', 0x7fffffff)),
-    // The namespace's name "Demo" becomes the int 0x4141414141414141, which zend_compile would read as a string.
-    'sections changed after mago wrote them' => function () use ($root, $compiled, $first_node, $demo) {
-        overwrite($root, $compiled, $first_node + 56 * $demo + 24, chr(3));
-        overwrite($root, $compiled, $first_node + 56 * $demo + 32, pack('P', 0x4141414141414141));
-    },
 ] as $damage => $write) {
     refused($damage, $write);
 }

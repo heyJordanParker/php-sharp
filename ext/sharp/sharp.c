@@ -1386,17 +1386,6 @@ static void sharp_hash_bytes(const char *bytes, size_t length, uint8_t hash[16])
 	PHP_XXH3_128_Final(hash, &context);
 }
 
-/* Whether the file's inputs, tree and texts, every byte after its header, are the ones mago wrote. */
-static bool sharp_sections_intact(const zend_string *bytes)
-{
-	const sharp_unit_header *header = (const sharp_unit_header *) ZSTR_VAL(bytes);
-	uint8_t hash[16];
-
-	sharp_hash_bytes(ZSTR_VAL(bytes) + sizeof(sharp_unit_header), ZSTR_LEN(bytes) - sizeof(sharp_unit_header), hash);
-
-	return memcmp(hash, header->sections_hash, sizeof(hash)) == 0;
-}
-
 static bool sharp_kind_declared(sharp_kind kind)
 {
 	switch (kind) {
@@ -1574,7 +1563,7 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		}
 	}
 	/* The revision opcache asks for reads no node, so only a compile pays for these. */
-	if (source && (!sharp_sections_intact(compiled->bytes) || !sharp_tree_fits(header, &compiled->unit))) {
+	if (source && !sharp_tree_fits(header, &compiled->unit)) {
 		return SHARP_NOT_COMPILED;
 	}
 

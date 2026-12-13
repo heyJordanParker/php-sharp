@@ -1,5 +1,5 @@
 --TEST--
-The engine refuses a compiled file whose length, offsets or sections disagree with its header, or whose tree it can't translate, as not compiled
+The engine refuses a compiled file whose length or offsets disagree with its header, or whose tree it can't translate, as not compiled
 --EXTENSIONS--
 zend_test
 --FILE--
@@ -12,7 +12,6 @@ one byte too short: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago
 shorter than a header: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
 a root past the nodes: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
 a library version past the texts: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
-sections changed after mago wrote them: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
 a child past the nodes: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
 a text past the texts: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
 a kind php-src does not declare: CompileError: Shop.sharp isn't compiled. Run vendor/bin/mago compile.
