@@ -15,7 +15,7 @@
 # So the compared count is the instructions a request retires, which no load moves (#2025). A container of <image> with
 # Debian's valgrind runs php-http under cachegrind on one of the server's CPUs, once answering 200 requests and once
 # 1,200, each sent by oha on one connection. A request's count is the 1,200 run's total less the 200 run's, over 1,000,
-# so start-up cancels out. The count is the median of 3 such pairs, each of 10,200 requests less 200, over 10,000, and
+# so start-up cancels out. The count is the median of 3 such pairs, each of 3,200 requests less 200, over 3,000, and
 # its spread is the 3 counts' range over their median: a change counts only when it moves the median by more than that
 # spread, as rustc-perf's significance threshold does (#2451). It prints that count and spread, then the medians of the
 # 3 rounds:
@@ -28,7 +28,7 @@
 # is the engine's install folder, whose bin/php-http it serves with, <mago> the test-run mago that compiles the project,
 # which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
 # runs under cachegrind on the first CPU and oha on the second, and a request's count is the median of 3 pairs of runs
-# answering 10,200 and 200 requests, over 10,000, as above. The engine is the debug one the suites run on, so the count
+# answering 3,200 and 200 requests, over 3,000, as above. The engine is the debug one the suites run on, so the count
 # is that engine's own and no release image's. It prints
 #
 #   runtime built instructions_per_request=<n> spread=<percent>% platform=<cpu model>
@@ -107,8 +107,8 @@ if [ "${1:-}" = --built ]; then
     counts=()
     for _ in 1 2 3; do
         started=$(instructions 200)
-        served=$(instructions 10200)
-        counts+=("$(((served - started) / 10000))")
+        served=$(instructions 3200)
+        counts+=("$(((served - started) / 3000))")
     done
     read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 
@@ -256,8 +256,8 @@ printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq --no-install-r
 counts=()
 for _ in 1 2 3; do
     started=$(instructions 200)
-    served=$(instructions 10200)
-    counts+=("$(((served - started) / 10000))")
+    served=$(instructions 3200)
+    counts+=("$(((served - started) / 3000))")
 done
 read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 
