@@ -280,7 +280,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       # What MAGO's slices run: the test binaries build.json names, mago, which the tests run, build.json, and the
-      # standard library mago compiled, which the tests install in their projects. The binaries share most of their code,
+      # standard library mago compiled, which the tests install in their projects, and its code, which each test's engine
+      # loads from beside the profile's folder. The binaries share most of their code,
       # and a 1 GB window over the whole tar compresses it once: zstd's default 128 MB window packed run 46666655279's
       # 2.71 GB tar into 772 MB, and --long=30 packed it into 413 MB at 7.2 CPU-s against 6.8 (#1394). MAGO unpacks it
       # with the same window.
@@ -289,7 +290,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/mago" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/mago" "$build/debug/library-code" \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
