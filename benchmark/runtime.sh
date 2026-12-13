@@ -15,7 +15,10 @@
 # So the compared count is the instructions a request retires, which no load moves (#2025). A container of <image> with
 # Debian's valgrind runs php-http under cachegrind on one of the server's CPUs, once answering 200 requests and once
 # 1,200, each sent by oha on one connection. A request's count is the 1,200 run's total less the 200 run's, over 1,000,
-# so start-up cancels out. The count is the median of 3 such pairs, each of 3,200 requests less 200, over 3,000, and
+# so start-up cancels out. valgrind runs with --fair-sched=yes, which gives php-http's threads their turns in a fixed
+# order: with its default scheduler, the timer wheel's and the worker threads' idle polling, the functions whose counts
+# differed most between two runs of one build, followed the timing of the load generator and moved a count by up to 2%.
+# The count is the median of 3 such pairs, each of 3,200 requests less 200, over 3,000, and
 # its spread is the 3 counts' range over their median: a change counts only when it moves the median by more than that
 # spread, as rustc-perf's significance threshold does (#2451). It prints that count and spread, then the medians of the
 # 3 rounds:
@@ -80,7 +83,7 @@ if [ "${1:-}" = --built ]; then
     # The instructions php-http retires under cachegrind on the first CPU, answering $1 requests on one connection.
     instructions() {
         local server
-        taskset -c 0 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file="$work/cachegrind.out" \
+        taskset -c 0 valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file="$work/cachegrind.out" \
             "$install/bin/php-http" "$work/Plaintext.sharp" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
         until taskset -c 1 "$oha" --no-tui -n 1 http://127.0.0.1:8080/ 2>"$work/oha.err" | grep -q '\[200\]'; do
@@ -200,7 +203,7 @@ all_200() {
 instructions() {
     local try
     docker create --name "$server-valgrind" --cpuset-cpus "${server_cpus%%-*}" -w /app "$server-valgrind" \
-        valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/tmp/cachegrind.out \
+        valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file=/tmp/cachegrind.out \
         php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
     docker cp -q "$work/project/." "$server-valgrind:/app"
     docker start "$server-valgrind" >/dev/null
