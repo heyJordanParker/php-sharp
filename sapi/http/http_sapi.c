@@ -77,10 +77,12 @@ static __thread zend_string *front_class;
  * request looks a class up: the front class and its main, and the Sharp.Net types of the request's HttpContext. Each is
  * NULL in a worker whose start failed. */
 static __thread struct {
-  zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file;
+  zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file, *headers;
   zend_function *main;
-  /* The type arguments of the Maps request_of builds, which the process keeps, so no request parses their text. */
-  const sharp_type *headers_type, *form_type;
+  /* The `table` property of Sharp.Net.HttpHeaders, which request_of fills with the request's header table. */
+  zend_property_info *headers_table;
+  /* The type arguments of the form Map request_of builds, which the process keeps, so no request parses their text. */
+  const sharp_type *form_type;
 } kept;
 
 /* The front controller and the project's autoloader, which every worker loads once. */
@@ -865,17 +867,16 @@ static bool request_of(const http_request *r, zval *request) {
     ZVAL_STR(&value, smart_str_extract(&joined));
     zend_string *name = zend_string_init(f->name.ptr, f->name.len, 0);
     zend_str_tolower(ZSTR_VAL(name), ZSTR_LEN(name));
-    zend_symtable_update(Z_ARRVAL(fields), name, &value);
+    zend_hash_update(Z_ARRVAL(fields), name, &value);
     zend_string_release(name);
   }
-  zend_object *headers = sharp_map_of_type(Z_ARRVAL(fields), kept.headers_type);
-  zval_ptr_dtor(&fields);
-  if (headers == NULL) {
+  if (kept.headers == NULL || kept.headers_table == NULL || object_init_to_build(&arguments[2], kept.headers) != SUCCESS) {
+    zval_ptr_dtor(&fields);
     zval_ptr_dtor(&arguments[0]);
     zval_ptr_dtor(&arguments[1]);
     return false;
   }
-  ZVAL_OBJ(&arguments[2], headers);
+  ZVAL_COPY_VALUE(OBJ_PROP(Z_OBJ(arguments[2]), kept.headers_table->offset), &fields);
   if (r->body.len > 0) {
     ZVAL_STRINGL(&arguments[3], r->body.ptr, r->body.len);
     sharp_bytes_of(&arguments[3]);
@@ -1161,7 +1162,8 @@ static void keep_classes(void) {
   kept.writer = class_named(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"));
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
   kept.form_file = class_named(ZEND_STRL("Sharp\\Net\\FormFile"));
-  kept.headers_type = sharp_type_list(ZEND_STRL("string, string"));
+  kept.headers = class_named(ZEND_STRL("Sharp\\Net\\HttpHeaders"));
+  kept.headers_table = kept.headers ? zend_hash_str_find_ptr(&kept.headers->properties_info, ZEND_STRL("table")) : NULL;
   kept.form_type = sharp_type_list(ZEND_STRL("int|string, Any?"));
 }
 
