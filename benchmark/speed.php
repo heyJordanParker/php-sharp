@@ -99,7 +99,7 @@ if ($mago === null || !is_executable($mago) || (isset($options['--project']) && 
 }
 $mago = realpath($mago);
 
-$root = sys_get_temp_dir() . '/mago-speed-' . getmypid();
+$root = sprintf('%s/mago-speed-%010d', sys_get_temp_dir(), getmypid());
 register_shutdown_function(static fn () => remove_tree($root));
 $measured = isset($options['--project'])
     ? measure_project($mago, $options['--project'], $root, $scenarios)

@@ -731,12 +731,14 @@ jobs:
         run: |
           echo "count=$(jq '.rises | length' sharp/build/speed/speed.json)" >> "$GITHUB_OUTPUT"
           jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json >> "$GITHUB_STEP_SUMMARY"
+          { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json; echo RISES; } >> "$GITHUB_OUTPUT"
       # As .github/actions/red-master-issue explains. One issue a commit, since its title names the commit.
       - name: Open an issue for the rises
         if: steps.rises.outputs.count != '0'
         uses: ./.github/actions/red-master-issue
         with:
           title: SPEED counted ${{ steps.rises.outputs.count }} rises on staging's ${{ github.sha }}
+          details: ${{ steps.rises.outputs.lines }}
           range: ${{ needs.CHANGES.outputs.base && format('{0}..{1}', needs.CHANGES.outputs.base, github.sha) || '' }}
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
@@ -1126,12 +1128,14 @@ jobs:
         run: |
           echo "count=$(jq '.rises | length' sharp/build/request/request.json)" >> "$GITHUB_OUTPUT"
           jq -r '.rises[] | "- " + .' sharp/build/request/request.json >> "$GITHUB_STEP_SUMMARY"
+          { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/request/request.json; echo RISES; } >> "$GITHUB_OUTPUT"
       # As .github/actions/red-master-issue explains. One issue a commit, since its title names the commit.
       - name: Open an issue for the rise
         if: steps.rises.outputs.count != '0'
         uses: ./.github/actions/red-master-issue
         with:
           title: SPEED counted a request's instructions rise on staging's ${{ github.sha }}
+          details: ${{ steps.rises.outputs.lines }}
           range: ${{ needs.CHANGES.outputs.base && format('{0}..{1}', needs.CHANGES.outputs.base, github.sha) || '' }}
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
