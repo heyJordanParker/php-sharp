@@ -21844,7 +21844,7 @@ fn a_class_with_an_effects_name_hides_the_effect_in_uses() {
 }
 
 /// The files the listener tests listen to: `OrderEvent` and its events `OrderPaid` and `OrderRefunded`, `Shipped` of no
-/// family, the plain PHP `JobFailed` an `extern event` marks, and the plain class `Logger`.
+/// family, the plain PHP `JobFailed` an `extern event` marks, and the plain class `Journal`.
 fn listened() -> [(&'static str, &'static str); 7] {
     let [order_event, order_paid] = ORDER_EVENTS;
 
@@ -21864,7 +21864,7 @@ fn listened() -> [(&'static str, &'static str); 7] {
             "app/Stubs/Queue.sharp",
             "namespace App.Stubs;\n\nimport Illuminate.Queue.Events.JobFailed;\n\nextern event JobFailed uses none;\n",
         ),
-        ("app/Shop/Logger.sharp", "namespace App.Shop;\n\npublic class Logger\n{\n}\n"),
+        ("app/Shop/Journal.sharp", "namespace App.Shop;\n\npublic class Journal\n{\n}\n"),
     ]
 }
 
@@ -21880,7 +21880,7 @@ fn a_listener_takes_no_parameter_or_one_that_every_listed_event_is() {
     );
     let errors = (
         "app/Shop/Errors.sharp",
-        "namespace App.Shop;\n\npublic class Errors\n{\n    public void send(OrderPaid e) on OrderPaid, OrderRefunded { }\n\n    public void ship(OrderPaid e) on OrderPaid, Shipped { }\n\n    public void log(OrderPaid e, Logger logger) on OrderPaid { }\n\n    public void settle(OrderPaid e) on OrderRefunded, OrderSettled { }\n\n    public void bill(Charge e) on Charge, Credit { }\n\n    public void watch(OrderPaid e) on OrderPaid, OrderEvent { }\n}\n",
+        "namespace App.Shop;\n\npublic class Errors\n{\n    public void send(OrderPaid e) on OrderPaid, OrderRefunded { }\n\n    public void ship(OrderPaid e) on OrderPaid, Shipped { }\n\n    public void log(OrderPaid e, Journal logger) on OrderPaid { }\n\n    public void settle(OrderPaid e) on OrderRefunded, OrderSettled { }\n\n    public void bill(Charge e) on Charge, Credit { }\n\n    public void watch(OrderPaid e) on OrderPaid, OrderEvent { }\n}\n",
     );
     let billed = ("app/Shop/Billed.sharp", "namespace App.Shop;\n\npublic interface Billed\n{\n}\n");
     let charged = ("app/Shop/Charged.sharp", "namespace App.Shop;\n\npublic interface Charged : Billed\n{\n}\n");
@@ -21896,7 +21896,7 @@ fn a_listener_takes_no_parameter_or_one_that_every_listed_event_is() {
     );
     let twice = (
         "app/Shop/Twice.sharp",
-        "namespace App.Shop;\n\npublic class Twice\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void send(OrderPaid e, Logger logger) on OrderPaid { }\n}\n",
+        "namespace App.Shop;\n\npublic class Twice\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void send(OrderPaid e, Journal logger) on OrderPaid { }\n}\n",
     );
     let [order_event, order_paid, refunded, shipped, events, queue, logger] = listened();
     let others = [order_event, order_paid, refunded, shipped, events, queue, logger, billed, charged, charge, credit];
@@ -21934,7 +21934,7 @@ fn a_listener_takes_no_parameter_or_one_that_every_listed_event_is() {
 fn an_on_clause_lists_events_or_interfaces_an_event_implements() {
     let watch = (
         "app/Shop/Watch.sharp",
-        "namespace App.Shop;\n\npublic class Watch\n{\n    public void log(Logger logger) on Logger { }\n\n    public void track() on Tracked, OrderSettled { }\n\n    public void scalar() on int, string { }\n\n    public void any() on Any { }\n\n    public void level() on Level { }\n}\n",
+        "namespace App.Shop;\n\npublic class Watch\n{\n    public void log(Journal logger) on Journal { }\n\n    public void track() on Tracked, OrderSettled { }\n\n    public void scalar() on int, string { }\n\n    public void any() on Any { }\n\n    public void level() on Level { }\n}\n",
     );
     let tracked = ("app/Shop/Tracked.sharp", "namespace App.Shop;\n\npublic interface Tracked\n{\n}\n");
     let level = ("app/Shop/Level.sharp", "namespace App.Shop;\n\npublic enum Level\n{\n    case Low;\n}\n");
@@ -21945,7 +21945,7 @@ fn an_on_clause_lists_events_or_interfaces_an_event_implements() {
     assert_eq!(
         worded(watch, &[order_event, order_paid, refunded, shipped, events, queue, logger, tracked, level]),
         [
-            format!("5:39 invalid-event `Logger` is not an event. | Listed here. | {note}"),
+            format!("5:40 invalid-event `Journal` is not an event. | Listed here. | {note}"),
             format!("7:28 invalid-event No event implements `Tracked`, so `track` never runs. | Listed here. | {note}"),
             "7:37 non-existent-class-like Cannot find type `App.Shop.OrderSettled`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it.".to_owned(),
             format!("9:29 invalid-event `int` is not an event. | Listed here. | {note}"),
@@ -22079,24 +22079,24 @@ fn a_listener_is_an_instance_method_returning_nothing_in_a_class_the_container_c
 /// Spec sections 15 and 32: PHP# creates a new object of a listener's class for every event, with no binding of the
 /// class, and fills its constructor as it fills a bound class's: each parameter from a binding in the base module of
 /// the class's namespace or of a namespace above it, of any lifetime. Each row is the modules of the project and the
-/// refusals `Tick`, which takes a `Logger`, gets.
+/// refusals `Tick`, which takes a `Journal`, gets.
 #[test]
 fn a_listener_class_takes_services_its_namespace_modules_bind() {
     let tick = (
         "app/Shop/Tick.sharp",
-        "namespace App.Shop;\n\npublic class Tick\n{\n    public Tick(private Logger logger) { }\n\n    public void ping() on OrderPaid { }\n}\n",
+        "namespace App.Shop;\n\npublic class Tick\n{\n    public Tick(private Journal logger) { }\n\n    public void ping() on OrderPaid { }\n}\n",
     );
     let module = |path: &'static str, namespace: &str, members: &str| {
-        (path, leak(format!("namespace {namespace};\n\nimport App.Shop.Logger;\n\nmodule\n{{\n{members}\n}}\n")))
+        (path, leak(format!("namespace {namespace};\n\nimport App.Shop.Journal;\n\nmodule\n{{\n{members}\n}}\n")))
     };
-    let missing = "5:17 missing-service `Tick` listens to `OrderPaid` and needs a `Logger`, and no module binds one: the container can't build `Tick`. | Bind `Logger` in a module of `Tick`'s namespace or one above it, as in `transient Logger = Logger;`.";
+    let missing = "5:17 missing-service `Tick` listens to `OrderPaid` and needs a `Journal`, and no module binds one: the container can't build `Tick`. | Bind `Journal` in a module of `Tick`'s namespace or one above it, as in `transient Journal = Journal;`.";
 
     for (modules, expected) in [
         (vec![], vec![missing]),
-        (vec![module("app/Shop/Module.sharp", "App.Shop", "    transient Logger = Logger;")], vec![]),
-        (vec![module("app/Shop/Module.sharp", "App.Shop", "    scoped Logger = Logger;")], vec![]),
-        (vec![module("app/Module.sharp", "App", "    singleton Logger = Logger;")], vec![]),
-        (vec![module("app/Mail/Module.sharp", "App.Mail", "    singleton Logger = Logger;")], vec![missing]),
+        (vec![module("app/Shop/Module.sharp", "App.Shop", "    transient Journal = Journal;")], vec![]),
+        (vec![module("app/Shop/Module.sharp", "App.Shop", "    scoped Journal = Journal;")], vec![]),
+        (vec![module("app/Module.sharp", "App", "    singleton Journal = Journal;")], vec![]),
+        (vec![module("app/Mail/Module.sharp", "App.Mail", "    singleton Journal = Journal;")], vec![missing]),
     ] {
         let files: Vec<_> = listened().into_iter().chain(modules.iter().copied()).collect();
         let refused: Vec<_> =
