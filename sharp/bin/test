@@ -199,13 +199,15 @@ fi
 # One pool of the run's jobs runs every test of the run, both lanes of the Mac's job among them, as cargo-nextest runs a
 # workspace: a slot runs one process on one thread with a list of tests, and the heaviest unit waiting starts the
 # moment a slot frees, so the run holds at most its jobs threads and no slot idles while a unit waits. A test
-# sharp/baseline/seconds lists runs alone, and the tests it doesn't list run in lists of 100: a process sets up what
-# its tests share once, and one process per test cost the analyzer's integration tests 0.513 CPU-seconds a test, about
-# 2,057 over their 4,012, where they used 493 (#736). A unit weighs its tests' seconds, 1 for each test the file
+# sharp/baseline/seconds lists runs alone, and the tests it doesn't list run in lists of 100, and the .phpt and PHP#
+# test programs it doesn't list in lists of 10, as add_test_units explains: a process sets up what its tests share
+# once, and one process per test cost the analyzer's integration tests 0.513 CPU-seconds a test, about 2,057 over their
+# 4,012, where they used 493 (#736). A unit weighs its tests' seconds, 1 for each test the file
 # doesn't list, as --shard weighs them, and units that weigh the same start in the order they were added. When every
 # part of a run started at once on all of the Mac's 12 cores, a test ran past run-tests' 120 s timeout on run
 # 45315093503, and one part after another the Mac's test step took 1,251 to 1,442 s while each part's last tests ran.
 batch=100
+phpt_batch=10
 unit_count=0
 unit_weight=()
 unit_heading=()
@@ -1100,7 +1102,9 @@ xml_text() {
   printf '%s' "$text"
 }
 # Adds the units of the tests in every mode. A test sharp/baseline/seconds lists runs alone, and the others in lists of
-# 100 that hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
+# phpt_batch that hold the same conflict keys, which a list runs in 4 modes one after another, so a list's chain is the
+# pool's shortest end: lists of 100 ended shard 1 of LINUX's Test PHP# with one 78.7 s chain, and lists of 10 took it
+# from 138 and 197 s to 114 and 109 s on the Studio (#2447). The lists hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
 # before: run-tests.php writes the .php file of each test in the test's own folder, and deletes it before and after the
 # test runs, so one test in two modes at once would delete its other run's. Each unit writes its results, one
 # `RESULT<TAB>path` line for each test it ran, to a file of its mode's, and its tests' times to a JUnit file of its own,
@@ -1130,9 +1134,9 @@ add_test_units() {
     slot="$kind/$keys"
     grouped[$slot]+="$test "
     counted[$slot]=$((${counted[$slot]:-0} + 1))
-    if ((counted[$slot] == batch)); then
+    if ((counted[$slot] == phpt_batch)); then
       lists+=("${grouped[$slot]% }")
-      weights+=("$batch")
+      weights+=("$phpt_batch")
       list_keys+=("$keys")
       list_kinds+=("$kind")
       unset "grouped[$slot]" "counted[$slot]"
