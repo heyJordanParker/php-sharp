@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts php-http of the release image it runs in, STARTS times on the CPUs its second argument names, as the images'
 # users start it, over an app of SERVICES services, and serves REQUESTS requests from each start. The app installs the
-# release's Composer package, so mago compiles it with the library code of that release's engine.
+# release's Composer package, so mago compiles it with the library code of that release's engine. The starts run with
+# the opcache settings of a production host that keeps opcache's file cache.
 set -eu
 
 version=$1
@@ -43,6 +44,16 @@ printf '[source]\npaths = ["app"]\nincludes = ["vendor"]\n' > mago.toml
 composer install --no-interaction --no-progress
 php linked-app.php app "$services"
 vendor/bin/mago --no-version-check --colors never compile | tail -2
+
+mkdir -p "$work/ini" "$work/opcache"
+cat > "$work/ini/opcache.ini" <<INI
+opcache.enable_cli=1
+opcache.file_cache=$work/opcache
+opcache.file_cache_only=0
+opcache.jit=disable
+opcache.optimization_level=0x7FFEBFFF
+INI
+export PHP_INI_SCAN_DIR="$work/ini"
 
 echo "php $(php -r 'echo PHP_VERSION;') $(php -r 'echo PHP_ZTS ? "ZTS" : "NTS";') $(uname -m), $(taskset -c "$cpus" nproc) CPUs"
 status=0
