@@ -27,7 +27,7 @@ $root = container_project('events-fresh', [
 
         SHARP,
 ]);
-$compile = 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check compile > /dev/null';
+$compile = 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check build > /dev/null';
 
 // Each request runs in a process of its own, since a request reads its table once.
 function request(string $root, ?string $compile): void

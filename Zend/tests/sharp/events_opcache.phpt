@@ -20,7 +20,7 @@ $root = container_project('events-opcache', [
 
         SHARP,
 ]);
-$compile = 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check compile > /dev/null';
+$compile = 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check build > /dev/null';
 $audit = "namespace App.Fresh;\n\npublic class Audit\n{\n    public void record() on Paid { Notices.log.add(\"audit\"); }\n}\n";
 $warmup = "namespace App.Fresh;\n\npublic class Warmup\n{\n}\n";
 

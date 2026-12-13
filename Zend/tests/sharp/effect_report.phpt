@@ -101,7 +101,7 @@ var_dump(file_exists($report));
 echo shell_exec("$php -n -d " . escapeshellarg("sharp.effect_report=$report") . ' ' . escapeshellarg("$root/run.php"));
 echo file_get_contents($report);
 
-exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' effects ' . escapeshellarg($report) . ' 2>/dev/null', $output, $status);
+exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' debug effects ' . escapeshellarg($report) . ' 2>/dev/null', $output, $status);
 echo implode("\n", $output), "\n";
 echo "mago effects exited $status\n";
 remove_project($root);

@@ -16,7 +16,7 @@ $root = program_project('refused-reader-class-map', 'vendor', [
 run_program($root, 'app/Index.sharp');
 
 file_put_contents("$root/app/A.sharp", str_replace('=> 1;', '=> ;', A));
-exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' compile 2>&1', $output, $status);
+exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' build 2>&1', $output, $status);
 clearstatcache(true);
 echo "compile exit $status\n";
 run_program($root, 'app/Index.sharp');

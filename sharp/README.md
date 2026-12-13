@@ -231,7 +231,7 @@ COPY . /app
 CMD ["php-http", "/app/public/Front.sharp", "--listen", "0.0.0.0:8080"]
 ```
 
-The project is copied after `vendor/bin/sharp compile` ran in it, since the engine runs only the `.sharp/…c` units that command writes, never a `.sharp` source, and php-http refuses to start without the `.sharp/autoload.php` it writes. The image loads no `php.ini`, so until the app copies `php.ini-production`, PHP runs with `display_errors` on. `php.ini-production` still leaves `expose_php` on and `memory_limit` at `128M`, so `app.ini` sets them:
+The project is copied after `vendor/bin/sharp build` ran in it, since the engine runs only the `.sharp/…c` units that command writes, never a `.sharp` source, and php-http refuses to start without the `.sharp/autoload.php` it writes. The image loads no `php.ini`, so until the app copies `php.ini-production`, PHP runs with `display_errors` on. `php.ini-production` still leaves `expose_php` on and `memory_limit` at `128M`, so `app.ini` sets them:
 
 ```ini
 expose_php = Off
@@ -283,7 +283,7 @@ docker rm app worker scheduler
 
 Then the `docker run` lines above start them on the new image.
 
-`vendor/bin/sharp publish` compiles as `vendor/bin/sharp compile` does, and when every file is accepted it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack with the objects that generation reaches. When a file is refused it prints the refusals, exits 1 and deletes nothing.
+`vendor/bin/sharp publish` compiles as `vendor/bin/sharp build` does, and when every file is accepted it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack with the objects that generation reaches. When a file is refused it prints the refusals, exits 1 and deletes nothing.
 
 `composer install --no-dev` installs no `require-dev` package, so `heyjordanparker/mago-sharp` goes in the app's `require-dev`: the build stage installs it, and `--no-dev` drops it after `publish`.
 
@@ -296,7 +296,7 @@ A worker or scheduler container resolves `-w /srv/www/app/current` once, when it
 An edit to a `.sharp` file, or to a plain PHP file whose signature a unit read, such as a base model's, makes the unit out of date, and the engine refuses it until the next `sharp build`. A dev container compiles it when it loads instead, with this line in its `php.ini`, or in a file in `conf.d`:
 
 ```ini
-sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions compile"
+sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions build"
 ```
 
 - **The engine runs the command at most once per request,** when a `.sharp` file it loads isn't compiled or is out of date, then loads what it wrote. FrankenPHP, its worker mode and `php` on the command line all run it.
@@ -336,12 +336,12 @@ Production leaves the setting empty. A stale deploy is then refused, loudly, ins
 An app's tests run on the PHP# engine under PHPUnit or Pest, through the same loading as the app:
 
 ```sh
-vendor/bin/sharp compile         # first, after every change to a .sharp file
+vendor/bin/sharp build         # first, after every change to a .sharp file
 vendor/bin/phpunit
 vendor/bin/pest --parallel      # or vendor/bin/pest
 ```
 
-A test run loads a PHP# class the way the app does. The test runner includes a test file it lists itself, and the plugin's loader includes any other `.sharp` file by the PSR-4 rules. Either way, the engine runs the compiled unit, `.sharp/<path of the source>c` under the project root, and never the source. So `sharp build` runs before the tests. A test that loads a class whose unit is missing or out of date fails with the refusal, such as `app/Mail/SmtpMailer.sharp is out of date (app/Mail/SmtpMailer.sharp changed). Run vendor/bin/sharp compile.`
+A test run loads a PHP# class the way the app does. The test runner includes a test file it lists itself, and the plugin's loader includes any other `.sharp` file by the PSR-4 rules. Either way, the engine runs the compiled unit, `.sharp/<path of the source>c` under the project root, and never the source. So `sharp build` runs before the tests. A test that loads a class whose unit is missing or out of date fails with the refusal, such as `app/Mail/SmtpMailer.sharp is out of date (app/Mail/SmtpMailer.sharp changed). Run vendor/bin/sharp build.`
 
 A test runner includes each `.sharp` test file it lists itself, past the plugin's loader, and plain PHP prints a `.sharp` file's source as output: Pest then reports "No tests found" and exits 0. So `phpunit.xml` names the plugin's bootstrap, `<phpunit bootstrap="vendor/heyjordanparker/php-sharp-composer/require-engine.php">`, in place of `vendor/autoload.php`. PHPUnit, Pest and ParaTest load it before any test file, in each child process too. It loads `vendor/autoload.php` when the runner hasn't, and on plain PHP it stops the run with "This project needs the PHP# engine" before any test file is read.
 
@@ -362,7 +362,7 @@ The file cache outlives each run, and `opcache.validate_timestamps=0` skips the 
 **A test run checks the `extern` lines.** An `extern` line's `uses` is a claim about plain PHP that `sharp build` can't check. Start the tests with `sharp.effect_report` set to a file, and each call of a plain PHP method an `extern` line declares records each built-in it runs, then `sharp debug effects` reads the file:
 
 ```sh
-vendor/bin/sharp compile
+vendor/bin/sharp build
 rm -f build/effects.json
 php -d sharp.effect_report=build/effects.json vendor/bin/phpunit
 vendor/bin/sharp effects build/effects.json

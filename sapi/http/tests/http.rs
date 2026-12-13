@@ -374,7 +374,7 @@ impl Project {
         Command::new(mago)
             .args(["--no-version-check", "--colors", "never", "--workspace"])
             .arg(&self.root)
-            .arg("compile")
+            .arg("build")
             .output()
             .expect("mago runs")
     }

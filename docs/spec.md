@@ -8321,13 +8321,13 @@ Log.info("charged", ["class": typeof(Order)]);                   // compiles: re
 public int total() => "one";                                    // compile error: a comment hides no error
 ```
 
-**`vendor/bin/sharp compile` compiles the project.** It checks every `.sharp` file, vendor packages included, and proves every law they state (section 28).
+**`vendor/bin/sharp build` compiles the project.** It checks every `.sharp` file, vendor packages included, and proves every law they state (section 28).
 
 - **A `.sharp` file that isn't compiled, or is out of date, is refused,** and the refusal names the fix:
 
 ```text
-app/Orders/Order.sharp isn't compiled. Run vendor/bin/sharp compile.
-app/Orders/Order.sharp is out of date (app/Shared/Money.sharp changed). Run vendor/bin/sharp compile.
+app/Orders/Order.sharp isn't compiled. Run vendor/bin/sharp build.
+app/Orders/Order.sharp is out of date (app/Shared/Money.sharp changed). Run vendor/bin/sharp build.
 app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.
 ```
 
@@ -8347,13 +8347,13 @@ FROM ghcr.io/heyjordanparker/php-sharp:0.13
 COPY --from=build /app /app
 ```
 
-- **`vendor/bin/sharp publish` compiles as `vendor/bin/sharp compile` does, and keeps only what the runtime reads.** When every file is accepted, it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack per store with only the objects that generation reaches, and exits 0. When any file is refused, it prints the refusals as `sharp build` does, exits 1 and deletes nothing. `composer install --no-dev` then drops `mago-sharp`, which an app requires in `require-dev`.
+- **`vendor/bin/sharp publish` compiles as `vendor/bin/sharp build` does, and keeps only what the runtime reads.** When every file is accepted, it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack per store with only the objects that generation reaches, and exits 0. When any file is refused, it prints the refusals as `sharp build` does, exits 1 and deletes nothing. `composer install --no-dev` then drops `mago-sharp`, which an app requires in `require-dev`.
 - **A compile with nothing to do returns at once.** A compile keeps `.sharp/inputs.json`, a record of everything it read and wrote and of what it printed: each `.php` and `.sharp` file under the configured paths, includes and patches with its real path, but for the folders the configuration excludes and the plain PHP files of the vendor folder, which `composer.lock`, Composer's `installed.json` and its autoload maps stand for, every `composer.json` the loader reads, Composer's `installed.json` and its autoload maps in `vendor/composer`, the baseline, the configuration, the checker build, and each file it wrote. The next compile checks the record before it analyzes anything, and when nothing in it changed, it prints the same outcome, a refused file's errors included, exits as the compile did, and stops. A project copied or moved with its `.sharp` folder has nothing to do in its new folder when nothing in it changed, since the record names each file by its path in the project. A file whose size, times, inode or device changed is hashed. On a filesystem whose change time records every write, as APFS, ext4 and most others do, that sees a rewrite that keeps the size and sets the time back. On FAT and exFAT, and on a system other than macOS and Linux, the compile hashes every file. A compile that warns keeps no record, so the next one prints the same warnings. A law that isn't proven is a refused file's error like any other, since its heartbeats fix how its proof ends, so the record keeps it. A compile whose law checker couldn't be installed, or whose law a generated module refused, keeps no record, so the next one checks that law again. A project with an extension host enabled records each file and environment variable its hosts read, and a compile whose recorded files and variables are all unchanged runs no hook. A host's hooks give the same answer from the same files, variables and codebase. The compile for the hosts keeps the same record in its own folder, whatever it logs, since the run that follows it reports what the project's files hold.
 - **A compile lowers again only the files an edit changes.** A `.sharp` file keeps its compiled file while its key holds: its source, and the declarations, inferred returns, sets of names, library forms and effects its check read. `.sharp/compiled.bin` keeps what each file read, so the next compile checks that without lowering it, and is set aside once the configuration or the checker changes. A law is proved once while its key holds: its statement and proof, those of each law it calls, and the text of every declaration they reach. `.sharp/proofs.json` keeps how each proof ended, proven or not, so an edit no law reaches proves nothing again, and an unproven law is reported again without Lean.
 - **In development, the engine compiles a file that isn't current when it loads,** so a request always runs the code on disk. The engine's `sharp.compile_command` setting names the command, in a dev `php.ini`:
 
 ```text
-sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions compile"
+sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions build"
 ```
 
 - **A request runs the command at most once,** in the project root, waits for it, and loads what it wrote. The root is the nearest folder above the file that holds `.sharp/`, so a project's first compile is by hand.
@@ -8367,7 +8367,7 @@ sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions com
 - **A command that fails adds how it ended to the refusal,** with its last lines of stderr:
 
 ```text
-app/Orders/Order.sharp is out of date (app/Shared/Database/BaseModel.php changed). Run vendor/bin/sharp compile. `vendor/bin/no-such-mago compile` failed with exit 127: /bin/sh: 1: vendor/bin/no-such-mago: not found
+app/Orders/Order.sharp is out of date (app/Shared/Database/BaseModel.php changed). Run vendor/bin/sharp build. `vendor/bin/no-such-mago compile` failed with exit 127: /bin/sh: 1: vendor/bin/no-such-mago: not found
 ```
 
 - **Production leaves the setting empty,** as the runtime images do. A stale deploy is then refused by the CLI, and php-http serves the build it was given.
