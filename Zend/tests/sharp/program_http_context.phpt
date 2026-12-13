@@ -5,12 +5,12 @@ A program whose main takes an HttpContext, run by the CLI, exits 1 with "Error: 
 require __DIR__ . '/program.inc';
 
 $root = program_project('program-http-context', 'vendor', [
-    'app/Console/Serve.sharp' => <<<'SHARP'
-namespace App.Console;
+    'app/Web.sharp' => <<<'SHARP'
+namespace App;
 
 import Sharp.Net.HttpContext;
 
-public class Serve
+public class Web
 {
     public void main(HttpContext context)
     {
@@ -21,11 +21,11 @@ public class Serve
 SHARP,
 ]);
 
-run_program($root, 'app/Console/Serve.sharp');
+run_program($root, 'app/Web.sharp');
 
 remove_project($root);
 ?>
 --EXPECT--
-php app/Console/Serve.sharp
+php app/Web.sharp
   Error: main takes an HttpContext, which only php-http gives: run it with php-http
 exit 1
