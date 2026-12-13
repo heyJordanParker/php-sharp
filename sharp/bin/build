@@ -32,11 +32,24 @@ if [[ "$(uname -s)" != Linux ]]; then
 fi
 
 build_dir="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-# The release build sharp/bin/bench --release measures, at -O2 without debug, as Users run the engine, sits beside it.
-if $release; then
-  build_dir+=-release
-  export CFLAGS=-O2
+# The debug engine is sharp/bin/build-mago's, the one CI's BUILD_LINUX builds and every Linux suite runs on, so it
+# installs each folder's objects from the deps-objects package of its configure and compiles PHP#'s own ext/sharp and
+# the folders a change touched, where this script's own configure compiled all 813 objects on every fresh tree: 285 s
+# and 722 CPU-s of one build, against 121 s and 105 CPU-s with the packages (#2568). It differs from the engine this
+# script configured in the options of the image's configure line, such as openssl, sqlite, mysqlnd and phpdbg, which the
+# suites run on in CI, and in -O2 with --enable-debug-assertions in place of --enable-debug's -O0.
+if ! $release; then
+  if $clean; then
+    rm -rf "$build_dir"
+  fi
+  "$root/sharp/bin/build-mago" --engine --debug
+  "$build_dir/sapi/cli/php" -v
+  exit
 fi
+
+# The release build sharp/bin/bench --release measures, at -O2 without debug, as Users run the engine, sits beside it.
+build_dir+=-release
+export CFLAGS=-O2
 
 # PHP# serves on php-http, which runs PHP threads in one process, so the engine is thread-safe, with the embed SAPI's
 # libphp, which php-http links, and without Zend signals, as docker-library's zts images and
@@ -62,10 +75,6 @@ flags=(
   --with-pgsql
   --with-pdo-pgsql
 )
-
-if ! $release; then
-  flags+=(--enable-debug)
-fi
 
 status="$build_dir/config.status"
 # php-src's build writes its parsers, scanners and configure into the source tree, and a configured build's dependency
