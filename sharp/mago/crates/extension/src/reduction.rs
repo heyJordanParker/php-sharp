@@ -1,11 +1,10 @@
 //! The worker management messages a host's worker answers beside its extensions' requests: the reduction of every
 //! worker's state and the issues it reports, and the question whether a worker loaded one of some classes.
 
-use mago_engine::Value;
-
-use crate::ValueReader;
-use crate::ValueWriter;
-use crate::WorkerError;
+use mago_extension_api::Value;
+use mago_extension_api::ValueReader;
+use mago_extension_api::ValueWriter;
+use mago_extension_api::WorkerError;
 
 /// The name every worker management message starts with, which the SDK routes it by.
 const PROTOCOL: &[u8] = b"worker";

@@ -42,8 +42,8 @@ syntax (name := sharpSimpAll) "sharp_simp_all" optConfig (discharger)? (&" only"
 @[tactic sharpSimpAll] def evalSharpSimpAll : Tactic := fun stx => withMainContext do withSimpDiagnostics do
   let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := true) (kind := .simpAll) (ignoreStarArg := true)
   let ctx := match ctx.simpTheorems.toList with
-    | first :: rest => ctx.setSimpTheorems #[rest.foldl joinSimpTheorems first]
-    | [] => ctx
+    | first :: second :: rest => ctx.setSimpTheorems #[(first :: rest).foldl joinSimpTheorems second]
+    | _ => ctx
   let simprocs := simprocs.filter (!·.simprocNames.isEmpty)
   let (result?, stats) ← simpAll (← getMainGoal) ctx (simprocs := simprocs)
   match result? with

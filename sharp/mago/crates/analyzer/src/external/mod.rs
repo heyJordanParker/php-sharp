@@ -26,12 +26,11 @@ use mago_codex::ttype::union::TUnion;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_extension::Host;
-use mago_extension::RuleCalls;
-use mago_extension::RuleTimes;
-use mago_extension::Value;
-use mago_extension::WorkerError;
-use mago_extension::WorkerRequestHandler;
+use mago_extension_api::ExtensionHost;
+use mago_extension_api::RuleCalls;
+use mago_extension_api::RuleTimes;
+use mago_extension_api::Value;
+use mago_extension_api::WorkerRequestHandler;
 use mago_names::ResolvedNames;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
@@ -843,84 +842,6 @@ impl ProviderIndices {
     }
 }
 
-/// Request transport used by worker-backed analyzer providers.
-pub trait AnalyzerTransport: std::fmt::Debug + Send + Sync {
-    /// Sends initialization data to the host's worker in every interpreter.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the worker cannot process the request.
-    fn broadcast(&self, payload: &[Value]) -> Result<Vec<Value>, WorkerError>;
-
-    /// Sends an ordered, replayable state-replacement sequence to the host's worker in every interpreter.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the worker cannot process the complete sequence.
-    fn broadcast_sequence(&self, _group: u64, payloads: &[Vec<Value>]) -> Result<Vec<Vec<Value>>, WorkerError> {
-        payloads.iter().map(|payload| self.broadcast(payload)).collect()
-    }
-
-    /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: each interpreter whose
-    /// worker loaded one starts again before its next request. A transport with no interpreter holds no class.
-    fn reload_holding(&self, _classes: &[&[u8]]) {}
-
-    /// Runs the worker reducers over what each interpreter gathered since its last collection, and returns the issues
-    /// they reported, as the analyzer protocol writes them. A transport with no interpreter gathered nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an interpreter fails to collect or a reducer fails.
-    fn reduce(&self) -> Result<Vec<Value>, WorkerError> {
-        Ok(Vec::new())
-    }
-
-    /// Sends one request, servicing the worker's codebase queries with `handler`. `running` names what the request
-    /// runs, for its deadline's error when the worker names nothing it started.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the worker or the query handler fails.
-    fn request_with_handler<H>(
-        &self,
-        payload: Vec<Value>,
-        running: Option<&dyn Display>,
-        handler: &mut H,
-    ) -> Result<Vec<Value>, WorkerError>
-    where
-        H: WorkerRequestHandler;
-}
-
-impl AnalyzerTransport for Host {
-    fn broadcast(&self, payload: &[Value]) -> Result<Vec<Value>, WorkerError> {
-        Self::broadcast(self, payload)
-    }
-
-    fn broadcast_sequence(&self, group: u64, payloads: &[Vec<Value>]) -> Result<Vec<Vec<Value>>, WorkerError> {
-        Self::broadcast_sequence(self, Some(group), payloads)
-    }
-
-    fn reload_holding(&self, classes: &[&[u8]]) {
-        Self::reload_holding(self, classes);
-    }
-
-    fn reduce(&self) -> Result<Vec<Value>, WorkerError> {
-        Self::reduce(self)
-    }
-
-    fn request_with_handler<H>(
-        &self,
-        payload: Vec<Value>,
-        running: Option<&dyn Display>,
-        handler: &mut H,
-    ) -> Result<Vec<Value>, WorkerError>
-    where
-        H: WorkerRequestHandler,
-    {
-        self.request(payload, running, handler)
-    }
-}
-
 #[derive(Debug)]
 struct Backend<T> {
     transport: Arc<T>,
@@ -1529,7 +1450,7 @@ fn class_hierarchy(codebase: &CodebaseMetadata, class: Word) -> impl Iterator<It
 }
 
 #[derive(Debug)]
-pub struct ExternalAnalyzer<T = Host> {
+pub struct ExternalAnalyzer<T = Box<dyn ExtensionHost>> {
     backends: Box<[Backend<T>]>,
     extensions: Box<[ExternalExtension]>,
     initialization_stubs: Box<[ExternalStub]>,
@@ -1672,14 +1593,14 @@ impl Drop for ExternalAnalyzerHandle {
     }
 }
 
-impl ExternalAnalyzer<Host> {
+impl<T: ExtensionHost> ExternalAnalyzer<T> {
     /// Discovers and validates the analyzer plugins the extension hosts expose.
     ///
     /// # Errors
     ///
     /// Returns an error when a worker fails, sends malformed metadata, or advertises duplicate identifiers.
     pub fn initialize(
-        hosts: impl IntoIterator<Item = Host>,
+        hosts: impl IntoIterator<Item = T>,
         php_version: PHPVersion,
         enabled_plugins: &[String],
         disable_defaults: bool,
@@ -1790,7 +1711,7 @@ impl<T> ExternalAnalyzer<T> {
 
 impl<T> ExternalAnalyzer<T>
 where
-    T: AnalyzerTransport,
+    T: ExtensionHost,
 {
     pub(crate) fn codebase_scan_plan(&self) -> Result<Option<CodebaseScanPlan>, ExternalAnalyzerError> {
         CodebaseScanPlan::compile(&self.backends)
@@ -1862,7 +1783,7 @@ where
             let ipc_start = self.trace_enabled.then(Instant::now);
             let response = backend
                 .transport
-                .request_with_handler(
+                .request(
                     session.asking_rule_times(request),
                     Some(&format_args!("the issue-filter hooks of {}", mago_bytes::BytesDisplay(&file.name))),
                     &mut handler,
@@ -1965,7 +1886,7 @@ where
         let ipc_start = self.trace_enabled.then(Instant::now);
         let response = backend
             .transport
-            .request_with_handler(
+            .request(
                 session.asking_rule_times(request),
                 file_hooks.as_ref().map(|hooks| hooks as &dyn Display),
                 handler,
@@ -2411,7 +2332,7 @@ where
         }
         let response = backend
             .transport
-            .request_with_handler(session.asking_rule_times(request), Some(running), &mut handler)
+            .request(session.asking_rule_times(request), Some(running), &mut handler)
             .inspect_err(|_| self.record_error())?;
         if let Some(start) = ipc_start {
             self.telemetry.ipc_ns.fetch_add(duration_nanos(start.elapsed()), Ordering::Relaxed);

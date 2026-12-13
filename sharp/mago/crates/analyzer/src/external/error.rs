@@ -1,5 +1,5 @@
-use mago_extension::PayloadError;
-use mago_extension::WorkerError;
+use mago_extension_api::PayloadError;
+use mago_extension_api::WorkerError;
 
 #[derive(Debug)]
 pub enum ExternalAnalyzerError {

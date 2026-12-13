@@ -17,6 +17,12 @@ set -euo pipefail
 # layers of 7a75041b were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip
 # took 5.43. The tools push is a build of its own, which takes the folder's build and compressed layers from the
 # builder: one build with both outputs wrote an index.json that names an image index the folder lacks.
+# The host's CPU ticks at the start, as .github/actions/usage counts a job's: the image build's CPU-seconds are the ticks
+# since, so sharp/bin/check's ci_cost leaves them out of the run's CPU as it leaves out the build's seconds.
+cpu_ticks() {
+  awk '/^cpu /{print $2 + $3 + $4 + $7 + $8}' /proc/stat
+}
+cpu_started="$(cpu_ticks)"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 registry=ghcr.io/heyjordanparker
 lean_imports="$("$root/sharp/docker/lean-imports")"
@@ -78,4 +84,4 @@ for entry in ${targets[@]+"${targets[@]}"}; do
 done
 # The run's wall leaves this build out, as sharp/bin/check's ci_cost explains, so it prints its own wall, from the
 # script's start.
-echo "::notice title=image build::seconds=$SECONDS"
+echo "::notice title=image build::seconds=$SECONDS cpu_seconds=$((($(cpu_ticks) - cpu_started) / $(getconf CLK_TCK)))"
