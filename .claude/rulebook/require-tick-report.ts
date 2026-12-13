@@ -38,11 +38,11 @@ function waiting(): number {
 // and the language owner hadn't seen the bars "in a long time". Every reply, a tick's or not, opens with each decision
 // waiting on him: on 12-08 three waited while replies named none ("why the FUCK if you have fucking shit that you're
 // WAITING FOR, this isn't FUKCING MENTIONED CONSTANTLY IN EVERY FUCKING MESSAGE??"), and the bars sat in a code block
-// as text.
+// as text. On 12-13 10:43Z he asked between ticks and saw no report: "I also don't see a report here & charts".
 export default defineRule({
-  description: 'Open every reply with each decision waiting on the language owner, and give the tick report in every Loop tick reply.',
+  description: 'Open every reply with each decision waiting on the language owner, and give the tick report in every reply to a Loop tick or to his own prompt.',
   message:
-    'Open the reply with one `Waiting on you:` line per `- waiting:` line of state.md, and in a `Loop tick` reply give what `python3 .claude/hooks/maintain_tick.py report` prints, every line, its bars as `<progress>` lines (loop.md section 9).',
+    'Open the reply with one `Waiting on you:` line per `- waiting:` line of state.md, and in a reply to a `Loop tick` or to his own prompt give what `python3 .claude/hooks/maintain_tick.py report` prints, every line, its bars as `<progress>` lines (loop.md section 9).',
   files: ['@reply'],
   create(context) {
     const text = context.sourceCode.text
@@ -59,7 +59,8 @@ export default defineRule({
     } catch {
       return {}
     }
-    if (prompt !== 'Loop tick') return {}
+    const own = prompt === 'Loop tick' || !/^Loop retro$|<task-notification>|<cmod-message|Stop hook/.test(prompt)
+    if (!own) return {}
     if (!text.includes('Targets, worst first') || !text.includes('<progress')) context.report({ node: context.sourceCode.ast })
     return {}
   },
