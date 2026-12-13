@@ -1,73 +1,112 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { defineRule } from '@cmodjs/rulebook'
 
 const LOOP = `${homedir()}/.claude/orchestrate/php-sharp`
+const SHOWN = ['Summary', 'Guide-level explanation', 'Prior art']
+const COMPARED = ['C#', 'TypeScript', 'Rust']
 
-// The text of the last prompt a person or a cron typed in the transcript, skipping tool results.
-function lastPrompt(transcript: string): string {
-  const lines = readFileSync(transcript, 'utf8').trimEnd().split('\n')
-  for (let index = lines.length - 1; index >= 0; index--) {
-    let entry: { type?: string; message?: { content?: unknown } }
-    try {
-      entry = JSON.parse(lines[index])
-    } catch {
-      continue
-    }
-    if (entry.type !== 'user') continue
-    const content = entry.message?.content
-    if (typeof content === 'string') return content.trim()
-    if (Array.isArray(content)) {
-      const text = content.find((part) => part?.type === 'text')
-      if (text) return String(text.text).trim()
-    }
+type Entry = { type?: string; timestamp?: string; message?: { content?: unknown } }
+
+function entries(transcript: string): Entry[] {
+  return readFileSync(transcript, 'utf8')
+    .trimEnd()
+    .split('\n')
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as Entry]
+      } catch {
+        return []
+      }
+    })
+}
+
+function words(content: unknown): string {
+  if (typeof content === 'string') return content.trim()
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((part) => part?.type === 'text')
+    .map((part) => String(part.text))
+    .join('\n')
+    .trim()
+}
+
+function lastPrompt(log: Entry[]): string {
+  for (let index = log.length - 1; index >= 0; index--) {
+    if (log[index].type !== 'user') continue
+    const text = words(log[index].message?.content)
+    if (text) return text
   }
   return ''
 }
 
-// The first line of each section a proposal shows: what PHP# does today, the design and its precedent.
-function shownLines(): string[] {
-  let state = ''
+function section(text: string, name: string): string {
+  return text.split(`\n## ${name}\n`)[1]?.split('\n## ')[0] ?? ''
+}
+
+function firstLine(body: string): string {
+  return body.split('\n').find((line) => line.trim() !== '')?.trim() ?? ''
+}
+
+function waiting(): string[] {
   try {
-    state = readFileSync(`${LOOP}/state.md`, 'utf8')
+    const state = readFileSync(`${LOOP}/state.md`, 'utf8')
+    return [...state.matchAll(/^- waiting: .*?\((proposals\/[\w.-]+\.md)\)/gm)].map((match) => match[1])
   } catch {
     return []
   }
-  const files = [...state.matchAll(/^- waiting: .*?\((proposals\/[\w.-]+\.md)\)/gm)].map((match) => match[1])
-  return files.flatMap((file) => {
-    let text = ''
-    try {
-      text = readFileSync(`${LOOP}/${file}`, 'utf8')
-    } catch {
-      return []
-    }
-    return ['Today', 'Design', 'Precedent'].flatMap((section) => {
-      const body = text.split(`\n## ${section}\n`)[1]?.split('\n## ')[0] ?? ''
-      const first = body.split('\n').find((line) => line.trim() !== '')
-      return first ? [first.trim()] : []
-    })
-  })
 }
 
-// loop.md section 9: a proposal is shown whole, never linked. On 12-08 the language owner asked for the whole proposal
-// three times, at 23:20Z, 23:21Z and 23:45Z, while replies gave its question and a link (retro 22:30Z, finding 3).
+// loop.md section 4: the language owner's proposal is the design file's Summary, Guide-level explanation and Prior art,
+// quoted. On 12-08 he asked for the whole proposal three times while replies linked it (retro 22:30Z, finding 3). On
+// 12-13 18:45Z he asked "how the FUCK are you waiting on me if you haven't showed me the fucking design": replies from
+// 18:42Z opened "Waiting on you" on a design jarvis had changed since he saw it, and none of this checked it, since it
+// read sections no RFC has and the design had no `- waiting:` line (retro 14:52Z, finding 3).
 export default defineRule({
-  description: 'Show a waiting proposal whole when the language owner asks about it.',
+  description: 'Show a waiting proposal whole when the language owner asks about it, and again each time its file changes.',
   message:
-    "Quote the waiting proposal's `## Today`, `## Design` and `## Precedent` sections from its proposals/*.md file, as loop.md section 9 shows a proposal whole.",
+    "Quote the waiting proposal's `## Summary`, `## Guide-level explanation` and `## Prior art` from its proposals/*.md file, as loop.md section 4 gives him a proposal.",
   files: ['@reply'],
   create(context) {
     const transcript = context.call?.transcriptPath
     if (!transcript) return {}
-    let prompt = ''
+    let log: Entry[] = []
     try {
-      prompt = lastPrompt(transcript)
+      log = entries(transcript)
     } catch {
       return {}
     }
-    if (!/\bproposal/i.test(prompt) || prompt.startsWith('Maintainer ')) return {}
     const text = context.sourceCode.text
-    if (shownLines().some((line) => !text.includes(line))) context.report({ node: context.sourceCode.ast })
+    const prompt = lastPrompt(log)
+    const asked = /\bproposal/i.test(prompt) && !prompt.startsWith('Maintainer ')
+    for (const file of waiting()) {
+      const path = `${LOOP}/${file}`
+      let design = ''
+      let changed = 0
+      try {
+        design = readFileSync(path, 'utf8')
+        changed = statSync(path).mtimeMs
+      } catch {
+        continue
+      }
+      const missing = SHOWN.filter((name) => !firstLine(section(design, name)))
+      if (missing.length > 0) {
+        context.report({ node: context.sourceCode.ast, message: `${file} has no ${missing.map((name) => `\`## ${name}\``).join(', ')}: write it as loop.md section 4's Rust RFC.` })
+        continue
+      }
+      const uncompared = COMPARED.filter((language) => !section(design, 'Prior art').includes(language))
+      if (uncompared.length > 0) {
+        context.report({ node: context.sourceCode.ast, message: `${file}'s \`## Prior art\` shows no ${uncompared.join(', ')} program: write the same program in C#, TypeScript and Rust.` })
+        continue
+      }
+      const lines = SHOWN.map((name) => firstLine(section(design, name)))
+      const shows = (reply: string) => lines.every((line) => reply.includes(line))
+      if (shows(text)) continue
+      const shownSince = log.some(
+        (entry) => entry.type === 'assistant' && Date.parse(entry.timestamp ?? '') >= changed && shows(words(entry.message?.content)),
+      )
+      if (asked || !shownSince) context.report({ node: context.sourceCode.ast })
+    }
     return {}
   },
 })

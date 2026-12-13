@@ -441,10 +441,10 @@ def lanes():
     # owner's 60 GB line, in the GB Finder shows him.
     free = free_gb()
     if free < 60:
-        stalled.append(f"disk {free} GB free on this MacBook: loop.md section 1 step 3")
+        stalled.append(f"disk {free} GB free on this MacBook: loop.md section 1 step 5")
     studio = studio_gb()
     if studio is not None and studio < 60:
-        stalled.append(f"disk {studio} GB free on the Studio, no build starts: loop.md section 1 step 3")
+        stalled.append(f"disk {studio} GB free on the Studio, no build starts: loop.md section 1 step 5")
     stalled += unrunnable_steps()
     if os.path.exists(STUDIO_DOWN):
         with open(STUDIO_DOWN, encoding="utf-8") as fh:

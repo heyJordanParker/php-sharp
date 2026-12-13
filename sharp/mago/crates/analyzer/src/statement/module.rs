@@ -108,6 +108,20 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
             continue;
         };
 
+        if is_list_of_migrations(service) {
+            context.collector.report_with_code(
+                IssueCode::ProjectShape,
+                Issue::error(format!(
+                    "`{}` binds List<Migration>. The migrations are the classes in app/Migrations/, in name order.",
+                    metadata.file
+                ))
+                .with_annotation(
+                    Annotation::primary(binding_metadata.span).with_message("This binding is the compiler's to make."),
+                ),
+            );
+            continue;
+        }
+
         let key =
             (binding_metadata.service_id, binding_metadata.target.map(|target| context.codebase.class_key(target)));
         if let Some((_, first)) = bound.iter().find(|(earlier, _)| *earlier == key) {
@@ -1217,4 +1231,16 @@ fn namespace_of(class: Word) -> Vec<u8> {
     let namespace = name.iter().rposition(|byte| *byte == b'\\').map_or(&[][..], |end| &name[..end]);
 
     namespace.to_ascii_lowercase()
+}
+
+/// Whether `service` is a `List` of `Sharp.Data.Migration`s, spec section 35, which the compiler binds to the classes of
+/// `app/Migrations/`.
+fn is_list_of_migrations(service: &TUnion) -> bool {
+    let [TAtomic::Array(TArray::List(list))] = service.types.as_ref() else {
+        return false;
+    };
+
+    list.element_type
+        .get_single_named_object()
+        .is_some_and(|element| element.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Data\\Migration"))
 }

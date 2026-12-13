@@ -6110,6 +6110,7 @@ public class Layout
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
 - `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Logging` holds `Logger`, `LogLevel` and `SystemLogger`, which writes one JSON line to standard error for each record at or above the level `LOG_LEVEL` names, `Information` when it is not set.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
 - `Sharp.Security` holds `Hash`, `Hmac`, `Secret` and `Hashed`.
@@ -8802,6 +8803,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
 - `PhpGlobals`, in `Sharp.Interop`, replaces `global`, `$GLOBALS` and the superglobals, and runs a plain PHP file in the global scope.
 - `RateLimits`, in `Sharp.Net`, counts a route's requests across every worker of the server.
+- `Logger`, in `Sharp.Logging`, writes a record with a level, a message and fields. Its `error` and `critical` also take the exception.
 - `HttpResponseFeature`, in `Sharp.Net`, sends a response's status, headers and body: the server's, or a test's.
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
@@ -10212,6 +10214,34 @@ public final class Order
 
 - **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
 - **Every error points at the line and the column of the `.sharphtml` file.**
+
+## 35. Project shape
+
+A project is a Composer package whose `composer.json` says `"type": "project"`. Its PHP# files sit in one shape, which `sharp new` writes, so any project reads like any other.
+
+- **A project's PHP# files are under `app/` or `tests/`.** `vendor/` is no part of the project. A file anywhere else is a compile error that names its place: ``src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.``
+- **The app has one web entry, `app/Web.sharp`.** A class whose `main` takes an `HttpContext` anywhere else is a compile error: ``app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.``
+- **Migrations are the classes of `app/Migrations/`.** Each is named `M<yyyyMMddHHmmss>_<Name>`, the UTC time `sharp migrations add <Name>` writes, so the names sort in the order the migrations apply. A migration outside the folder is a compile error, ``database/M1_Users.sharp` is a migration outside app/Migrations/.``, and so is one with no timestamp, ``app/Migrations/Users.sharp` is a migration named Users. Name it M<yyyyMMddHHmmss>_Users, as sharp migrations add does.``
+- **The compiler binds `List<Migration>` to those classes, in the order of their names,** in the app's module, `app/Module.sharp`, so a binding of `Migrations` takes the list as any service. A module that binds `List<Migration>` itself is a compile error: ``app/Module.sharp` binds List<Migration>. The migrations are the classes in app/Migrations/, in name order.``
+
+<!-- example project-migration -->
+```csharp
+// app/Migrations/M20261213153000_CreateUsers.sharp
+namespace App.Migrations;
+
+import Sharp.Data.Database;
+import Sharp.Data.Migration;
+
+public class M20261213153000_CreateUsers : Migration
+{
+    public override string id => "M20261213153000_CreateUsers";
+
+    public override void up(Database database)
+    {
+        database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+    }
+}
+```
 
 ## Undecided, in order
 

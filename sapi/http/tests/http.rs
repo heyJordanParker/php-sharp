@@ -459,12 +459,14 @@ namespace {
 ";
 
 /// The interface the greeting projects' front controller implements, so its file loads this one.
+const HOME: &str = "namespace App;\n\npublic class Home : Greets\n{\n    public string greeting() => \"Hello from Home\";\n\n    public void main() { }\n}\n";
+
 const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
 
 /// A front controller that answers each request with `greeting`.
 fn greeting_index(greeting: &str) -> String {
     format!(
-        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index : Greets\n{{\n    \
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web : Greets\n{{\n    \
          public string greeting() => \"{greeting}\";\n\n    \
          public void main(HttpContext context)\n    {{\n        context.response.write(this.greeting());\n    }}\n}}\n"
     )
@@ -487,11 +489,10 @@ fn within_two_seconds<T>(mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool)
 
 #[test]
 fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
-    let home = greeting_index("Hello from Home").replace("Index", "Home");
-    let project = Project::new("cannot-start", &[("app/Greets.sharp", GREETS), ("app/Home.sharp", &home)]);
+    let project = Project::new("cannot-start", &[("app/Greets.sharp", GREETS), ("app/Home.sharp", HOME)]);
     // The front controller is written after the last compile, so the build holds no compiled file of it.
-    project.write("app/Index.sharp", &greeting_index("Hello from Index"));
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    project.write("app/Web.sharp", &greeting_index("Hello from Index"));
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let refused = server.get("/", &[]);
     project.compile();
@@ -524,8 +525,8 @@ const SLOW_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\nintern
 const SLOW_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Slow = Slow.make();\n}\n";
 
 /// A slow app's front controller, which answers with its singleton's answer.
-const SLOW_INDEX: &str = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{\n    \
-                          public Index(private Slow slow) { }\n\n    \
+const SLOW_INDEX: &str = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                          public Web(private Slow slow) { }\n\n    \
                           public void main(HttpContext context)\n    {\n        \
                           context.response.write(this.slow.answer);\n    }\n}\n";
 
@@ -546,7 +547,7 @@ fn slow_project(name: &str) -> Project {
             ("app/Php.sharp", SLOW_PHP),
             ("app/Module.sharp", SLOW_MODULE),
             ("app/Slow.sharp", &slow_singleton("built", "generation 1")),
-            ("app/Index.sharp", SLOW_INDEX),
+            ("app/Web.sharp", SLOW_INDEX),
         ],
     )
 }
@@ -561,7 +562,7 @@ fn worker_threads() -> usize {
 #[test]
 fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
     let project = slow_project("built-before-listening");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let listening = server.output().len() - 1;
 
     let served = server.get("/", &[]);
@@ -578,7 +579,7 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
 #[test]
 fn a_new_generation_is_built_before_a_request_reaches_it() {
     let project = slow_project("new-generation");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     project.write("app/Slow.sharp", &slow_singleton("built 2", "generation 2"));
     project.compile();
@@ -594,7 +595,7 @@ fn a_new_generation_is_built_before_a_request_reaches_it() {
 #[test]
 fn a_connection_accepted_before_a_new_generation_gets_its_answer() {
     let project = slow_project("accepted-before");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let mut stream = server.connection();
 
     project.write("app/Slow.sharp", &slow_singleton("built 2", "generation 2"));
@@ -643,8 +644,8 @@ const BOOTED_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Booted =
 /// A front controller that answers `booted <value> <build>`.
 fn booted_index(build: &str) -> String {
     format!(
-        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
-         public Index(private Booted booted) {{ }}\n\n    \
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
+         public Web(private Booted booted) {{ }}\n\n    \
          public void main(HttpContext context)\n    {{\n        \
          context.response.write(`booted ${{this.booted.value}} {build}`);\n    }}\n}}\n"
     )
@@ -660,7 +661,7 @@ fn a_service_build_that_installs_a_handler_and_throws_answers_500_and_serves_aft
             ("app/Boot.php", BOOT),
             ("app/Booted.sharp", BOOTED),
             ("app/Module.sharp", BOOTED_MODULE),
-            ("app/Index.sharp", &booted_index("good")),
+            ("app/Web.sharp", &booted_index("good")),
         ],
     );
     // The test projects' Composer loader serves only compiled PHP# classes, so app/Boot.php loads through a loader of
@@ -673,16 +674,16 @@ fn a_service_build_that_installs_a_handler_and_throws_answers_500_and_serves_aft
          require_once __DIR__ . '/composer/autoload_real.php';\n\
          require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
     );
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let good = server.get("/", &[]);
     project.write("failing", "");
-    project.write("app/Index.sharp", &booted_index("throwing"));
+    project.write("app/Web.sharp", &booted_index("throwing"));
     project.compile();
     let throwing = within_two_seconds(|| server.get("/", &[]), |throwing| throwing.status == 500);
     let handled = server.writes_to_stderr("[boot] the handler runs: boot failed");
     std::fs::remove_file(project.root.join("failing")).expect("the failing file is removed");
-    project.write("app/Index.sharp", &booted_index("fixed"));
+    project.write("app/Web.sharp", &booted_index("fixed"));
     project.compile();
     let fixed = within_two_seconds(|| server.get("/", &[]), |fixed| fixed.body == "booted 1 fixed");
 
@@ -710,9 +711,9 @@ import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 import Sharp.Net.HttpContext;
 
-public class Index
+public class Web
 {
-    public Index(private PhpGlobals globals) { }
+    public Web(private PhpGlobals globals) { }
 
     public void main(HttpContext context)
     {
@@ -744,7 +745,7 @@ public class Index
 
 /// A project whose front controller is SPINNING, compiled with `server`, the `[server]` table of its mago.toml.
 fn project_serving_with(name: &str, server: &str) -> Project {
-    let project = Project::new(name, &[("app/Php.sharp", PHP), ("app/Index.sharp", SPINNING)]);
+    let project = Project::new(name, &[("app/Php.sharp", PHP), ("app/Web.sharp", SPINNING)]);
     project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
     project.compile();
     project
@@ -754,10 +755,10 @@ fn project_serving_with(name: &str, server: &str) -> Project {
 /// mago.toml.
 fn project_running(name: &str, statement: &str, server: &str) -> Project {
     let index = format!(
-        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
          public void main(HttpContext context)\n    {{\n        {statement}\n    }}\n}}\n"
     );
-    let project = Project::new(name, &[("app/Index.sharp", &index)]);
+    let project = Project::new(name, &[("app/Web.sharp", &index)]);
     project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
     project.compile();
     project
@@ -874,7 +875,7 @@ async fn http2_body(response: http::Response<h2::RecvStream>) -> Vec<u8> {
 #[test]
 fn an_https_request_is_served_with_the_configured_certificate() {
     let project = https_project("https", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
 
@@ -885,7 +886,7 @@ fn an_https_request_is_served_with_the_configured_certificate() {
 #[test]
 fn an_https_requests_url_has_the_https_scheme() {
     let project = https_project("https-url", "context.response.write(context.request.url);");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let reply = request(&mut tls_connection(&server), "GET", "/orders?id=7", &[], &[]);
 
@@ -900,14 +901,14 @@ fn a_request_after_one_that_included_a_php_file_declaring_a_class_answers_200() 
     project.write("legacy/site.php", "<?php\n\nclass LegacySite\n{\n}\n");
     let legacy = project.root.join("legacy/site.php");
     let index = format!(
-        "namespace App;\n\nimport Sharp.Interop.PhpGlobals;\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
-         public Index(private PhpGlobals globals) {{ }}\n\n    public void main(HttpContext context)\n    {{\n        \
+        "namespace App;\n\nimport Sharp.Interop.PhpGlobals;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
+         public Web(private PhpGlobals globals) {{ }}\n\n    public void main(HttpContext context)\n    {{\n        \
          this.globals.include(\"{}\");\n        context.response.write(\"Hello\");\n    }}\n}}\n",
         legacy.display()
     );
-    project.write("app/Index.sharp", &index);
+    project.write("app/Web.sharp", &index);
     project.compile();
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let replies = server.get_each(&["/", "/", "/"]);
 
@@ -922,9 +923,9 @@ const ECHOING: &str = r#"namespace App;
 import Sharp.IO.Console;
 import Sharp.Net.HttpContext;
 
-public class Index
+public class Web
 {
-    public Index(private Console console) { }
+    public Web(private Console console) { }
 
     public void main(HttpContext context)
     {
@@ -938,8 +939,8 @@ public class Index
 /// `context.response`, and what it prints goes to the server's log, never the response.
 #[test]
 fn a_front_controller_answers_through_its_http_context_and_prints_to_the_log() {
-    let project = Project::new("context", &[("app/Index.sharp", ECHOING)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("context", &[("app/Web.sharp", ECHOING)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let head = format!("GET /orders?id=7 HTTP/1.1\r\nHost: {}\r\n\r\n", server.address);
     let reply = read_reply(&mut send(&server, head.as_bytes()));
@@ -954,8 +955,8 @@ fn a_front_controller_answers_through_its_http_context_and_prints_to_the_log() {
 /// address as its url's authority, so `Url.parse` takes it.
 #[test]
 fn an_http_1_0_request_without_a_host_has_the_servers_address_in_its_url() {
-    let project = Project::new("no-host", &[("app/Index.sharp", ECHOING)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("no-host", &[("app/Web.sharp", ECHOING)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let reply = read_reply(&mut send(&server, b"GET /orders?id=7 HTTP/1.0\r\n\r\n"));
 
@@ -966,8 +967,8 @@ fn an_http_1_0_request_without_a_host_has_the_servers_address_in_its_url() {
 /// never runs: only the GET after it prints to the log.
 #[test]
 fn a_method_with_no_http_method_case_gets_501_before_the_app_runs() {
-    let project = Project::new("propfind", &[("app/Index.sharp", ECHOING)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("propfind", &[("app/Web.sharp", ECHOING)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let refused = read_reply(&mut send(&server, b"PROPFIND / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
     let served = server.get("/", &[]);
@@ -981,7 +982,7 @@ fn a_method_with_no_http_method_case_gets_501_before_the_app_runs() {
 #[test]
 fn a_plain_request_to_an_https_endpoint_gets_no_response() {
     let project = https_project("https-plain", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let mut stream = server.connection();
 
     stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
@@ -994,7 +995,7 @@ fn a_plain_request_to_an_https_endpoint_gets_no_response() {
 #[test]
 fn a_large_response_over_https_arrives_whole() {
     let project = https_project("https-large", "context.response.write(\"\".padEnd(10000000, \"0123456789\"));");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
 
@@ -1005,7 +1006,7 @@ fn a_large_response_over_https_arrives_whole() {
 #[test]
 fn a_client_offering_h2_over_tls_gets_http2() {
     let project = https_project("h2", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let (status, version, body) = http2_runtime().block_on(async {
         let response = http2_send(&http2_client(&server).await, "GET", "/", &[]).await;
@@ -1019,7 +1020,7 @@ fn a_client_offering_h2_over_tls_gets_http2() {
 #[test]
 fn two_streams_on_one_connection_each_get_their_own_response() {
     let project = https_project("h2-streams", "context.response.write(context.request.url);");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let bodies = http2_runtime().block_on(async {
         let client = http2_client(&server).await;
@@ -1044,7 +1045,7 @@ fn a_request_body_past_the_stream_window_arrives_whole() {
         "context.response.write(context.request.body?.toText() ?? \"-\");",
         "max-request-body-size = 3000000\n",
     );
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let body = "0123456789abcdef".repeat(2 * 1024 * 1024 / 16);
 
     let (whole, refused) = http2_runtime().block_on(async {
@@ -1066,10 +1067,10 @@ fn a_request_body_past_the_stream_window_arrives_whole() {
 fn a_flushed_response_streams_on_http2() {
     let php = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
                [Import(\"sleep\")]\n    internal static int sleep(int seconds);\n}\n";
-    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{\n    \
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
                  public void main(HttpContext context)\n    {\n        context.response.write(\"first\\n\");\n        \
                  context.response.flush();\n        Php.sleep(1);\n        context.response.write(\"second\\n\");\n    }\n}\n";
-    let project = Project::new("h2-flush", &[("app/Php.sharp", php), ("app/Index.sharp", index)]);
+    let project = Project::new("h2-flush", &[("app/Php.sharp", php), ("app/Web.sharp", index)]);
     project.write(
         "mago.toml",
         "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server.certificate]\npath = \"certs/site.pem\"\n\
@@ -1078,7 +1079,7 @@ fn a_flushed_response_streams_on_http2() {
     project.write("certs/site.pem", CERTIFICATE);
     project.write("certs/site.key", KEY);
     project.compile();
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let (first, first_ended, rest) = http2_runtime().block_on(async {
         let response = http2_send(&http2_client(&server).await, "GET", "/", &[]).await;
@@ -1101,7 +1102,7 @@ fn a_flushed_response_streams_on_http2() {
 #[test]
 fn an_http2_body_slower_than_the_minimum_rate_ends_the_connection() {
     let project = https_project("h2-slow-body", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let ended = http2_runtime().block_on(async {
         let (client, connection) = http2_connect(&server).await;
@@ -1136,7 +1137,7 @@ fn an_http2_body_slower_than_the_minimum_rate_ends_the_connection() {
 #[test]
 fn a_server_table_sets_the_limits_php_http_serves_with() {
     let project = project_serving_with("request-line", "max-request-line-size = 100\n");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let long = server.get(&format!("/?{}", "a".repeat(200)), &[]);
     let short = server.get("/", &[]);
@@ -1149,7 +1150,7 @@ fn a_server_table_sets_the_limits_php_http_serves_with() {
 #[test]
 fn the_listen_flag_overrides_the_server_table_s_listen() {
     let project = project_serving_with("listen", "listen = \"127.0.0.1:1\"\n");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let served = server.get("/", &[]);
 
@@ -1160,7 +1161,7 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
 #[test]
 fn a_request_past_its_timeout_answers_504() {
     let project = project_serving_with("request-timeout", "request-timeout = 1\n");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let replies = server.get_each(&["/?spin", "/"]);
 
@@ -1177,14 +1178,14 @@ import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 import Sharp.Net.HttpContext;
 
-public class Index
+public class Web
 {
-    public Index(private PhpGlobals globals) { }
+    public Web(private PhpGlobals globals) { }
 
     public void main(HttpContext context)
     {
         if (this.globals.read(Superglobal.Get, "sleep") is string) {
-            Index.pause(3000000);
+            Web.pause(3000000);
         }
         context.response.write("Hello");
     }
@@ -1202,11 +1203,11 @@ const BLOCKED_READ: Duration = Duration::from_secs(3);
 /// A project whose front controller is SLEEPING, compiled with `request-timeout = 1`, served on one connection whose
 /// reads wait [`BLOCKED_READ`].
 fn serving_blocked(name: &str) -> (Project, Server, TcpStream) {
-    let project = Project::new(name, &[("app/Index.sharp", SLEEPING)]);
+    let project = Project::new(name, &[("app/Web.sharp", SLEEPING)]);
     project
         .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nrequest-timeout = 1\n");
     project.compile();
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let stream = server.connection();
     stream.set_read_timeout(Some(BLOCKED_READ)).expect("a read timeout");
 
@@ -1241,7 +1242,7 @@ fn each_request_blocked_past_request_timeout_answers_504() {
 #[test]
 fn set_time_limit_changes_nothing_in_php_http() {
     let project = project_serving_with("time-limit", "");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let limited = server.get("/?limit", &[]);
 
@@ -1251,9 +1252,9 @@ fn set_time_limit_changes_nothing_in_php_http() {
 #[test]
 fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_build() {
     let index = greeting_index("Hello from Index");
-    let project = Project::new("last-good-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let project = Project::new("last-good-build", &[("app/Greets.sharp", GREETS), ("app/Web.sharp", &index)]);
     project.write("app/Greets.sharp", "namespace App;\n\ninternal interface Greets\n{\n    string greeting(\n}\n");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let served = server.get("/", &[]);
 
@@ -1268,9 +1269,9 @@ fn a_compile_that_refuses_one_file_still_serves_every_other_files_change() {
     let index = greeting_index("Hello from Index");
     let project = Project::new(
         "refused-elsewhere",
-        &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index), ("app/Unrelated.sharp", UNRELATED)],
+        &[("app/Greets.sharp", GREETS), ("app/Web.sharp", &index), ("app/Unrelated.sharp", UNRELATED)],
     );
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let served = || {
         let reply = server.get("/", &[]);
         (reply.status, reply.body)
@@ -1278,7 +1279,7 @@ fn a_compile_that_refuses_one_file_still_serves_every_other_files_change() {
     let before = served();
 
     project.write("app/Unrelated.sharp", &UNRELATED.replace("public void main() { }", "public int main() => \"one\";"));
-    project.write("app/Index.sharp", &greeting_index("Hello again"));
+    project.write("app/Web.sharp", &greeting_index("Hello again"));
     project.compile_refused();
     let after = within_two_seconds(served, |reply| reply.1 == "Hello again");
 
@@ -1289,17 +1290,17 @@ fn a_compile_that_refuses_one_file_still_serves_every_other_files_change() {
 #[test]
 fn a_request_that_loads_a_refused_file_answers_500_until_it_compiles() {
     let index = greeting_index("Hello from Index");
-    let project = Project::new("refused-index", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("refused-index", &[("app/Greets.sharp", GREETS), ("app/Web.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let served = || {
         let reply = server.get("/", &[]);
         (reply.status, reply.body)
     };
 
-    project.write("app/Index.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
+    project.write("app/Web.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
     project.compile_refused();
     let refused = within_two_seconds(served, |reply| reply.0 == 500);
-    project.write("app/Index.sharp", &greeting_index("Hello again"));
+    project.write("app/Web.sharp", &greeting_index("Hello again"));
     project.compile();
     let fixed = within_two_seconds(served, |reply| reply.0 == 200);
 
@@ -1310,8 +1311,8 @@ fn a_request_that_loads_a_refused_file_answers_500_until_it_compiles() {
 #[test]
 fn a_good_compile_reaches_every_worker_within_two_seconds() {
     let index = greeting_index("Hello from Index");
-    let project = Project::new("next-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("next-build", &[("app/Greets.sharp", GREETS), ("app/Web.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let bodies = || -> Vec<String> {
         std::thread::scope(|scope| {
@@ -1321,7 +1322,7 @@ fn a_good_compile_reaches_every_worker_within_two_seconds() {
     };
     let before = bodies();
 
-    project.write("app/Index.sharp", &greeting_index("Hello from the next build"));
+    project.write("app/Web.sharp", &greeting_index("Hello from the next build"));
     project.compile();
     let after = within_two_seconds(bodies, |after| after.iter().all(|body| body == "Hello from the next build"));
 
@@ -1380,7 +1381,7 @@ fn a_start_with_opcache_s_file_cache_on_never_corrupts_the_heap() {
         ("app/Boot.php", BOOT_WITH_CONSTANTS),
         ("app/Booted.sharp", BOOTED),
         ("app/Module.sharp", BOOTED_MODULE),
-        ("app/Index.sharp", &index),
+        ("app/Web.sharp", &index),
     ];
     files.extend(constants.iter().map(|(path, contents)| (path.as_str(), contents.as_str())));
     let project = Project::new("file-cache-constants", &files);
@@ -1392,7 +1393,7 @@ fn a_start_with_opcache_s_file_cache_on_never_corrupts_the_heap() {
          require_once __DIR__ . '/composer/autoload_real.php';\n\
          require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
     );
-    let front = project.root.join("app/Index.sharp");
+    let front = project.root.join("app/Web.sharp");
     for start in 0..200 {
         let root = std::env::temp_dir().join(format!("php-http-file-cache-constants-{}-{start}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1505,7 +1506,7 @@ const READS_COOKIES: &str = r#"namespace App;
 
 import Sharp.Net.HttpContext;
 
-public class Index
+public class Web
 {
     public void main(HttpContext context)
     {
@@ -1530,8 +1531,8 @@ const DUMP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal s
 /// result for the rest of the request, so a request whose handler never reads it parses nothing.
 #[test]
 fn a_request_parses_its_cookie_header_when_the_handler_first_reads_cookies_and_once() {
-    let project = Project::new("reads-cookies", &[("app/Index.sharp", READS_COOKIES), ("app/Dump.sharp", DUMP)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("reads-cookies", &[("app/Web.sharp", READS_COOKIES), ("app/Dump.sharp", DUMP)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let never = server.get("/never", &[("Cookie", "a=1")]);
     let twice = server.get("/twice", &[("Cookie", "a=1")]);
@@ -1680,6 +1681,44 @@ fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
     }
 }
 
+/// php-http on the front controller that logs a warning and a debug record on each request, with `level` as `LOG_LEVEL`.
+fn logging(level: &str) -> Server {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));
+    Server::serving(front, &[("LOG_LEVEL", level)])
+}
+
+#[test]
+fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
+    let server = logging("Warning");
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "done"));
+    assert!(server.writes_to_stderr(r#""message":"order failed""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let stderr = server.stderr.lock().expect("the stderr buffer");
+    let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert!(lines[0].contains(r#""level":"Warning""#), "{}", lines[0]);
+    assert!(lines[0].contains(r#""fields":{"orderId":42}"#), "{}", lines[0]);
+    assert!(!stderr.contains("order detail"), "{stderr}");
+}
+
+#[test]
+fn an_unknown_log_level_names_the_six_levels() {
+    let server = logging("Verbose");
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!(reply.status, 500);
+    assert!(
+        server.writes_to_stderr(
+            r#"Logger: the log level "Verbose" is not one of Trace, Debug, Information, Warning, Error and Critical"#
+        ),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
 #[test]
 fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
     let server = routed();
@@ -1781,9 +1820,9 @@ import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 import Sharp.Net.HttpContext;
 
-public class Index
+public class Web
 {
-    public Index(private PhpGlobals globals) { }
+    public Web(private PhpGlobals globals) { }
 
     public void main(HttpContext context)
     {
@@ -1802,13 +1841,13 @@ public class Index
 /// `heap-hard-limit`.
 #[test]
 fn a_request_past_the_memory_budget_answers_500_with_problem_details_and_the_server_keeps_serving() {
-    let project = Project::new("memory-budget", &[("app/Index.sharp", GROWING)]);
+    let project = Project::new("memory-budget", &[("app/Web.sharp", GROWING)]);
     project.write(
         "mago.toml",
         "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nheap-hard-limit = 67108864\n",
     );
     project.compile();
-    let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let mut server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     for round in 0..10 {
         let grown = server.get("/?grow", &[]);
@@ -2406,7 +2445,7 @@ fn project_with_notes(name: &str) -> Project {
 #[test]
 fn a_file_beside_the_front_controller_is_never_served() {
     let project = project_with_notes("beside");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let beside = server.get("/notes.txt", &[]);
 
@@ -2419,7 +2458,7 @@ fn a_path_that_leaves_wwwroot_reaches_the_app() {
     std::fs::create_dir(project.root.join("wwwroot")).expect("the project's wwwroot");
     std::os::unix::fs::symlink(project.root.join("app/notes.txt"), project.root.join("wwwroot/out.txt"))
         .expect("a link out of wwwroot");
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let replies = ["/../app/notes.txt", "/out.txt"].map(|target| {
         let reply = server.get(target, &[]);
@@ -2507,9 +2546,9 @@ import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 import Sharp.Net.HttpContext;
 
-public class Index
+public class Web
 {
-    public Index(private PhpGlobals globals) { }
+    public Web(private PhpGlobals globals) { }
 
     public void main(HttpContext context)
     {
@@ -2525,13 +2564,13 @@ public class Index
 /// whole and php-http exits 0, and one that sleeps 5 s more is cut, its last chunk never sent, and php-http exits 1.
 #[test]
 fn sigterm_waits_its_shutdown_timeout_for_a_request_in_flight() {
-    let project = Project::new("shutdown-timeout", &[("app/Php.sharp", DRAINING_PHP), ("app/Index.sharp", DRAINING)]);
+    let project = Project::new("shutdown-timeout", &[("app/Php.sharp", DRAINING_PHP), ("app/Web.sharp", DRAINING)]);
     project
         .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nshutdown-timeout = 3\n");
     project.compile();
 
     for (target, code) in [("/", 0), ("/?long", 1)] {
-        let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+        let mut server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
         let mut reader = send(&server, format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
         let (status, _) = read_head(&mut reader);
         let first = read_chunk(&mut reader).expect("the first chunk");
@@ -2904,11 +2943,11 @@ const RAW: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal st
 fn a_handler_s_bytes_reach_the_client_unchanged() {
     let every: String = (0..=255u8).map(|value| format!("{value:02x}")).collect();
     let index = format!(
-        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
          public void main(HttpContext context)\n    {{\n        context.response.write(Raw.bytes(\"{every}\"));\n    }}\n}}\n"
     );
-    let project = Project::new("handler-bytes", &[("app/Index.sharp", &index), ("app/Raw.sharp", RAW)]);
-    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let project = Project::new("handler-bytes", &[("app/Web.sharp", &index), ("app/Raw.sharp", RAW)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let reply = server.get("/", &[]);
 

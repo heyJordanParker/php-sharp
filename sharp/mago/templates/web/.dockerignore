@@ -1,0 +1,4 @@
+.env
+.sharp/
+vendor/
+.git/

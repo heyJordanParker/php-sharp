@@ -7080,8 +7080,8 @@ fn a_map_literal_is_checked_against_a_plain_php_array_shape_key_by_key() {
     assert_eq!(
         package_errors(&[
             ("src/Lib/Template.php", template),
-            ("src/Shop/Part.sharp", part),
-            ("src/Shop/Compose.sharp", compose)
+            ("app/Shop/Part.sharp", part),
+            ("app/Shop/Compose.sharp", compose)
         ]),
         [
             "`array{'code': string, 'raw': bool}` has no key `'cod'`.",
@@ -9217,9 +9217,9 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
 
     assert_eq!(
         package_errors(&[
-            ("src/Shop/OrderStatus.sharp", status),
-            ("src/Shop/Order.sharp", order),
-            ("src/Shop/Checks.sharp", checks),
+            ("app/Shop/OrderStatus.sharp", status),
+            ("app/Shop/Order.sharp", order),
+            ("app/Shop/Checks.sharp", checks),
             ("library/Kit/Checks.sharp", library),
             (
                 "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
@@ -9351,7 +9351,7 @@ const NORMALIZATION_FORM: (&str, &str) = (
 #[test]
 fn a_reflection_name_compared_with_a_literal_is_no_selection() {
     let tags = "namespace App;\n\npublic class Tags\n{\n    private string plan = \"free\";\n\n    public static string defaultTag() => \"div\";\n\n    public bool run(string plan)\n    {\n        const type = typeof(Tags);\n        const method = type.methods().first(method => method.name == \"defaultTag\");\n        const field = type.fields().first(field => field.name == \"plan\");\n        const property = type.properties().first(property => property.name != \"plan\");\n        return method != null && field != null && property != null && plan == \"plan\";\n    }\n}\n";
-    let mut files = vec![("src/App/Tags.sharp", tags)];
+    let mut files = vec![("app/App/Tags.sharp", tags)];
     files.extend(REFLECTION);
 
     assert_eq!(
@@ -9415,8 +9415,8 @@ fn a_bytes_crosses_into_plain_php_as_a_string() {
     assert_eq!(
         package_errors(&[
             ("src/Lib/Stream.php", stream),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Copier.sharp", copier),
+            ("app/Stubs/Library.sharp", stubs),
+            ("app/Shop/Copier.sharp", copier),
         ]),
         [
             "`Bytes offset` does not cross to `Stream.seek`'s `offset`, which the library declares `int`.",
@@ -9438,8 +9438,8 @@ fn an_extern_callable_parameter_takes_a_function_value_and_an_extern_default_fit
     assert_eq!(
         package_errors(&[
             ("src/Lib/Hooks.php", hooks),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Saving.sharp", saving),
+            ("app/Stubs/Library.sharp", stubs),
+            ("app/Shop/Saving.sharp", saving),
         ]),
         [
             "Default value for parameter `priority` is not assignable to its declared type.",
@@ -9460,8 +9460,8 @@ fn an_extern_empty_list_default_fits_a_list_parameter_only() {
     assert_eq!(
         package_errors(&[
             ("src/Lib/Db.php", db),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Reports.sharp", reports)
+            ("app/Stubs/Library.sharp", stubs),
+            ("app/Shop/Reports.sharp", reports)
         ]),
         [
             "`[]` is an empty List. An empty Map is written `[:]`.",
@@ -21681,7 +21681,7 @@ fn uses_none_warns_on_a_method_and_is_refused_beside_another_effect() {
                 format!("7:22 invalid-effect {beside}"),
                 format!("9:45 invalid-effect {beside}"),
                 format!("11:38 invalid-effect {beside}"),
-                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Mail, PhpGlobals, Process, Random, RateLimits, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
+                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Logger, Mail, PhpGlobals, Process, Random, RateLimits, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
             ],
             Vec::<String>::new(),
         )
@@ -21844,7 +21844,7 @@ fn a_class_with_an_effects_name_hides_the_effect_in_uses() {
 }
 
 /// The files the listener tests listen to: `OrderEvent` and its events `OrderPaid` and `OrderRefunded`, `Shipped` of no
-/// family, the plain PHP `JobFailed` an `extern event` marks, and the plain class `Logger`.
+/// family, the plain PHP `JobFailed` an `extern event` marks, and the plain class `Journal`.
 fn listened() -> [(&'static str, &'static str); 7] {
     let [order_event, order_paid] = ORDER_EVENTS;
 
@@ -21864,7 +21864,7 @@ fn listened() -> [(&'static str, &'static str); 7] {
             "app/Stubs/Queue.sharp",
             "namespace App.Stubs;\n\nimport Illuminate.Queue.Events.JobFailed;\n\nextern event JobFailed uses none;\n",
         ),
-        ("app/Shop/Logger.sharp", "namespace App.Shop;\n\npublic class Logger\n{\n}\n"),
+        ("app/Shop/Journal.sharp", "namespace App.Shop;\n\npublic class Journal\n{\n}\n"),
     ]
 }
 
@@ -21880,7 +21880,7 @@ fn a_listener_takes_no_parameter_or_one_that_every_listed_event_is() {
     );
     let errors = (
         "app/Shop/Errors.sharp",
-        "namespace App.Shop;\n\npublic class Errors\n{\n    public void send(OrderPaid e) on OrderPaid, OrderRefunded { }\n\n    public void ship(OrderPaid e) on OrderPaid, Shipped { }\n\n    public void log(OrderPaid e, Logger logger) on OrderPaid { }\n\n    public void settle(OrderPaid e) on OrderRefunded, OrderSettled { }\n\n    public void bill(Charge e) on Charge, Credit { }\n\n    public void watch(OrderPaid e) on OrderPaid, OrderEvent { }\n}\n",
+        "namespace App.Shop;\n\npublic class Errors\n{\n    public void send(OrderPaid e) on OrderPaid, OrderRefunded { }\n\n    public void ship(OrderPaid e) on OrderPaid, Shipped { }\n\n    public void log(OrderPaid e, Journal logger) on OrderPaid { }\n\n    public void settle(OrderPaid e) on OrderRefunded, OrderSettled { }\n\n    public void bill(Charge e) on Charge, Credit { }\n\n    public void watch(OrderPaid e) on OrderPaid, OrderEvent { }\n}\n",
     );
     let billed = ("app/Shop/Billed.sharp", "namespace App.Shop;\n\npublic interface Billed\n{\n}\n");
     let charged = ("app/Shop/Charged.sharp", "namespace App.Shop;\n\npublic interface Charged : Billed\n{\n}\n");
@@ -21896,7 +21896,7 @@ fn a_listener_takes_no_parameter_or_one_that_every_listed_event_is() {
     );
     let twice = (
         "app/Shop/Twice.sharp",
-        "namespace App.Shop;\n\npublic class Twice\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void send(OrderPaid e, Logger logger) on OrderPaid { }\n}\n",
+        "namespace App.Shop;\n\npublic class Twice\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void send(OrderPaid e, Journal logger) on OrderPaid { }\n}\n",
     );
     let [order_event, order_paid, refunded, shipped, events, queue, logger] = listened();
     let others = [order_event, order_paid, refunded, shipped, events, queue, logger, billed, charged, charge, credit];
@@ -21934,7 +21934,7 @@ fn a_listener_takes_no_parameter_or_one_that_every_listed_event_is() {
 fn an_on_clause_lists_events_or_interfaces_an_event_implements() {
     let watch = (
         "app/Shop/Watch.sharp",
-        "namespace App.Shop;\n\npublic class Watch\n{\n    public void log(Logger logger) on Logger { }\n\n    public void track() on Tracked, OrderSettled { }\n\n    public void scalar() on int, string { }\n\n    public void any() on Any { }\n\n    public void level() on Level { }\n}\n",
+        "namespace App.Shop;\n\npublic class Watch\n{\n    public void log(Journal logger) on Journal { }\n\n    public void track() on Tracked, OrderSettled { }\n\n    public void scalar() on int, string { }\n\n    public void any() on Any { }\n\n    public void level() on Level { }\n}\n",
     );
     let tracked = ("app/Shop/Tracked.sharp", "namespace App.Shop;\n\npublic interface Tracked\n{\n}\n");
     let level = ("app/Shop/Level.sharp", "namespace App.Shop;\n\npublic enum Level\n{\n    case Low;\n}\n");
@@ -21945,7 +21945,7 @@ fn an_on_clause_lists_events_or_interfaces_an_event_implements() {
     assert_eq!(
         worded(watch, &[order_event, order_paid, refunded, shipped, events, queue, logger, tracked, level]),
         [
-            format!("5:39 invalid-event `Logger` is not an event. | Listed here. | {note}"),
+            format!("5:40 invalid-event `Journal` is not an event. | Listed here. | {note}"),
             format!("7:28 invalid-event No event implements `Tracked`, so `track` never runs. | Listed here. | {note}"),
             "7:37 non-existent-class-like Cannot find type `App.Shop.OrderSettled`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it.".to_owned(),
             format!("9:29 invalid-event `int` is not an event. | Listed here. | {note}"),
@@ -22079,24 +22079,24 @@ fn a_listener_is_an_instance_method_returning_nothing_in_a_class_the_container_c
 /// Spec sections 15 and 32: PHP# creates a new object of a listener's class for every event, with no binding of the
 /// class, and fills its constructor as it fills a bound class's: each parameter from a binding in the base module of
 /// the class's namespace or of a namespace above it, of any lifetime. Each row is the modules of the project and the
-/// refusals `Tick`, which takes a `Logger`, gets.
+/// refusals `Tick`, which takes a `Journal`, gets.
 #[test]
 fn a_listener_class_takes_services_its_namespace_modules_bind() {
     let tick = (
         "app/Shop/Tick.sharp",
-        "namespace App.Shop;\n\npublic class Tick\n{\n    public Tick(private Logger logger) { }\n\n    public void ping() on OrderPaid { }\n}\n",
+        "namespace App.Shop;\n\npublic class Tick\n{\n    public Tick(private Journal logger) { }\n\n    public void ping() on OrderPaid { }\n}\n",
     );
     let module = |path: &'static str, namespace: &str, members: &str| {
-        (path, leak(format!("namespace {namespace};\n\nimport App.Shop.Logger;\n\nmodule\n{{\n{members}\n}}\n")))
+        (path, leak(format!("namespace {namespace};\n\nimport App.Shop.Journal;\n\nmodule\n{{\n{members}\n}}\n")))
     };
-    let missing = "5:17 missing-service `Tick` listens to `OrderPaid` and needs a `Logger`, and no module binds one: the container can't build `Tick`. | Bind `Logger` in a module of `Tick`'s namespace or one above it, as in `transient Logger = Logger;`.";
+    let missing = "5:17 missing-service `Tick` listens to `OrderPaid` and needs a `Journal`, and no module binds one: the container can't build `Tick`. | Bind `Journal` in a module of `Tick`'s namespace or one above it, as in `transient Journal = Journal;`.";
 
     for (modules, expected) in [
         (vec![], vec![missing]),
-        (vec![module("app/Shop/Module.sharp", "App.Shop", "    transient Logger = Logger;")], vec![]),
-        (vec![module("app/Shop/Module.sharp", "App.Shop", "    scoped Logger = Logger;")], vec![]),
-        (vec![module("app/Module.sharp", "App", "    singleton Logger = Logger;")], vec![]),
-        (vec![module("app/Mail/Module.sharp", "App.Mail", "    singleton Logger = Logger;")], vec![missing]),
+        (vec![module("app/Shop/Module.sharp", "App.Shop", "    transient Journal = Journal;")], vec![]),
+        (vec![module("app/Shop/Module.sharp", "App.Shop", "    scoped Journal = Journal;")], vec![]),
+        (vec![module("app/Module.sharp", "App", "    singleton Journal = Journal;")], vec![]),
+        (vec![module("app/Mail/Module.sharp", "App.Mail", "    singleton Journal = Journal;")], vec![missing]),
     ] {
         let files: Vec<_> = listened().into_iter().chain(modules.iter().copied()).collect();
         let refused: Vec<_> =
