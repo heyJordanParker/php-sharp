@@ -1746,9 +1746,24 @@ impl IncrementalAnalysisService {
             .map(|line| line.span.file_id)
             .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
             .collect();
+        // A file the scope leaves unlowered is read through its declarations too unless an error refuses it, as the
+        // compile of the whole workspace reads it, so a scoped compile writes the bytes the whole one writes.
+        let unlowered: Vec<Arc<File>> = self.lowering_files.as_ref().map_or_else(Vec::new, |scope| {
+            self.database
+                .files()
+                .filter(|file| {
+                    file.file_type == FileType::Host && Dialect::of(file).is_sharp() && !scope.contains(&file.id)
+                })
+                .collect()
+        });
         let read_by_declarations: HashMap<FileId, [u8; 16]> = files
             .iter()
             .filter(|file| inputs.accepted(target, file, lowerings))
+            .chain(
+                unlowered
+                    .iter()
+                    .filter(|file| !inputs.refused.contains_key(&file.id) && !target.errors.contains_key(&file.id)),
+            )
             .map(|file| (file.id, declarations_hash(&self.codebase, file, &stating_extern)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
