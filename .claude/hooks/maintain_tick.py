@@ -509,7 +509,9 @@ def upstream_engine():
     header = subprocess.run(["git", "show", "origin/master:main/php_version.h"], capture_output=True, text=True).stdout
     ours = re.search(r'#define PHP_VERSION "(\d+)\.(\d+)\.(\d+)"', header)
     minor = f"{ours.group(1)}.{ours.group(2)}"
-    listed = subprocess.run(["git", "ls-remote", "--tags", "https://github.com/php/php-src.git", f"php-{minor}.*"],
+    # GitHub's matching-refs returns only this minor version's tags, about 50, in under a second: `git ls-remote` reads
+    # all of php-src's thousands of refs, and on 12-13 at 03:3xZ it ran past its 30 s and stopped the tick.
+    listed = subprocess.run(["gh", "api", f"repos/php/php-src/git/matching-refs/tags/php-{minor}.", "--jq", ".[].ref"],
                             capture_output=True, text=True, timeout=30).stdout
     patches = [int(m.group(1)) for m in re.finditer(rf"refs/tags/php-{re.escape(minor)}\.(\d+)$", listed, re.M)]
     if not patches:
