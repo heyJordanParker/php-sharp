@@ -512,7 +512,7 @@ ZEND_API zend_execute_data *zend_generator_check_placeholder_frame(zend_execute_
 	return ptr;
 }
 
-static zend_result zend_generator_throw_exception(zend_generator *generator, zval *exception)
+ZEND_API zend_result zend_generator_throw_exception(zend_generator *generator, zval *exception)
 {
 	if (generator->flags & ZEND_GENERATOR_CURRENTLY_RUNNING) {
 		zval_ptr_dtor(exception);
