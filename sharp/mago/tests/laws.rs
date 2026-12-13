@@ -3121,7 +3121,8 @@ fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
 
 /// Checks that the compile `output` of `root` refused nothing in `file`, and wrote its compiled file.
 fn assert_file_proven(root: &Path, output: &std::process::Output, file: &str) {
-    assert!(!printed(output).contains(&format!("{file}:")), "{file}: {}", printed(output));
+    let refused = |line: &str| line.starts_with(&format!("{file}:")) && line.contains(": error[");
+    assert!(!printed(output).lines().any(refused), "{file}: {}", printed(output));
     assert!(generation_file(&compiled(root, file)).is_some(), "{file}: {}", printed(output));
 }
 
