@@ -363,9 +363,11 @@ void zend_accel_pending_ce_cache_commit(void)
 		zend_string *type_name = (zend_string*)(uintptr_t)h;
 
 		ZEND_ASSERT(!ZSTR_HAS_CE_CACHE(type_name));
-		GC_SET_REFCOUNT(type_name, (uint32_t)Z_LVAL_P(zv));
-		ZEND_ATOMIC_FENCE_RELEASE();
-		GC_ADD_FLAGS(type_name, IS_STR_CLASS_NAME_MAP_PTR);
+		/* The string is in the shared interned strings table, which other threads read with no lock, so each word they
+		 * read changes with an atomic access, the flag after the slot it announces. */
+		__atomic_store_n(&type_name->gc.refcount, (uint32_t)Z_LVAL_P(zv), __ATOMIC_RELAXED);
+		__atomic_fetch_or(&type_name->gc.u.type_info, (uint32_t)IS_STR_CLASS_NAME_MAP_PTR << GC_FLAGS_SHIFT,
+			__ATOMIC_RELEASE);
 	} ZEND_HASH_FOREACH_END();
 
 	zend_accel_pending_ce_cache_discard();
