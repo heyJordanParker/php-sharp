@@ -1425,6 +1425,7 @@ dependencies = [
  "mago-converter",
  "mago-database",
  "mago-extension",
+ "mago-extension-api",
  "mago-formatter",
  "mago-guard",
  "mago-hash",
@@ -1515,7 +1516,7 @@ dependencies = [
  "mago-codex",
  "mago-collector",
  "mago-database",
- "mago-extension",
+ "mago-extension-api",
  "mago-hash",
  "mago-names",
  "mago-php-version",
@@ -1695,7 +1696,7 @@ version = "0.0.0"
 dependencies = [
  "cc",
  "libc",
- "serde",
+ "mago-extension-api",
  "sharp",
  "workspace-hack",
 ]
@@ -1704,14 +1705,25 @@ dependencies = [
 name = "mago-extension"
 version = "0.0.0"
 dependencies = [
+ "mago-engine",
+ "mago-extension-api",
+ "mago-hash",
+ "rayon",
+ "tracing",
+ "workspace-hack",
+]
+
+[[package]]
+name = "mago-extension-api"
+version = "0.0.0"
+dependencies = [
  "libc",
  "mago-database",
- "mago-engine",
  "mago-hash",
  "mago-names",
  "mago-span",
  "mago-syntax",
- "rayon",
+ "serde",
  "strum 0.28.0",
  "tracing",
  "workspace-hack",
@@ -1798,7 +1810,7 @@ dependencies = [
  "mago-casing",
  "mago-collector",
  "mago-database",
- "mago-extension",
+ "mago-extension-api",
  "mago-hash",
  "mago-names",
  "mago-php-version",
@@ -2024,7 +2036,7 @@ dependencies = [
  "mago-analyzer",
  "mago-codex",
  "mago-database",
- "mago-extension",
+ "mago-extension-api",
  "mago-hash",
  "mago-names",
  "mago-reporting",

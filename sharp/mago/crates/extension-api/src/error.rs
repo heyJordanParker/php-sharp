@@ -1,7 +1,8 @@
 use std::io;
 use std::time::Duration;
 
-use mago_engine::Clock;
+use crate::Clock;
+use crate::Thrown;
 
 /// Errors encountered while encoding or decoding a domain payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,12 +61,12 @@ impl std::error::Error for PayloadError {}
 #[derive(Debug)]
 pub enum WorkerError {
     /// The engine, or a thread's interpreter, could not start.
-    Start(mago_engine::EngineError),
+    Start(Box<dyn std::error::Error + Send + Sync>),
     /// mago could not write its own SDK, which every interpreter loads, to its cache.
     Sdk(io::Error),
     /// A host's file failed while an interpreter ran it, with the exception it threw when it threw one, whose file is
     /// the PHP# file the engine refused to load when the engine refused one.
-    Load { host: String, message: String, thrown: Option<Box<mago_engine::Thrown>> },
+    Load { host: String, message: String, thrown: Option<Box<Thrown>> },
     /// Two hosts declare the class-like `class`, which PHP declares once.
     Clash { class: String, first: String, second: String },
     /// Two hosts set the environment variable `name` to different values.
@@ -127,7 +128,7 @@ impl std::fmt::Display for WorkerError {
 impl std::error::Error for WorkerError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Start(source) => Some(source),
+            Self::Start(source) => Some(source.as_ref()),
             Self::Sdk(source) => Some(source),
             _ => None,
         }

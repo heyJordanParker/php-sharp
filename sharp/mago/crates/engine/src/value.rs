@@ -1,44 +1,13 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::c_char;
 use std::sync::Arc;
 
+use mago_extension_api::Value;
+
 use crate::EngineError;
 
-/// A PHP value as it crosses between Mago and the engine.
-///
-/// A list is a PHP array with the keys 0, 1, 2 and on in order, and a map is any other PHP array. A map's key that
-/// reads as a decimal integer becomes an integer key, as it does in a PHP array literal.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[allow(clippy::unsafe_derive_deserialize)]
-pub enum Value {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    String(Vec<u8>),
-    List(Vec<Value>),
-    Map(Vec<(Vec<u8>, Value)>),
-    /// An object of the loaded class `class`, with no constructor run, and each instance property the class declares
-    /// set once to its value, which its type takes as it is.
-    Object {
-        class: Cow<'static, str>,
-        properties: Vec<(Cow<'static, str>, Value)>,
-    },
-    /// The case `case` of the loaded enum `enumeration`.
-    Case {
-        enumeration: Cow<'static, str>,
-        case: Cow<'static, str>,
-    },
-    /// The value the `Arc` holds, which one write writes the first time it meets that `Arc`, and gives each later place
-    /// it appears as that same PHP value, by its refcount, as every place of an enum's case holds one object. Only a
-    /// write reads it, so nothing stores it.
-    #[serde(skip)]
-    Shared(Arc<Value>),
-}
-
 /// The engine value one write gave each shared node it met, by the node's address, each holding a reference of its own.
-type Written = BTreeMap<usize, Zval>;
+pub(crate) type Written = BTreeMap<usize, Zval>;
 
 /// The storage of one engine value, a `zval`, which the engine reads and writes through its own API.
 #[repr(C, align(8))]
@@ -95,7 +64,45 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-impl Value {
+/// What the engine does with a [`Value`]: writes it into a `zval`, and reads one back.
+pub(crate) trait Marshal: Sized {
+    /// Writes the value into `slot`, which the engine owns afterwards, also when an object in it can't be built.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an object or a case in it names no loaded class, enum, property or case, or leaves a
+    /// property unset or sets one to a value its type doesn't take.
+    ///
+    /// # Safety
+    ///
+    /// `slot` holds no value, and the calling thread runs an interpreter.
+    unsafe fn write(&self, slot: *mut Zval) -> Result<(), EngineError>;
+
+    /// Reads the value `value` holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `value` is of an engine type no [`Value`] holds.
+    ///
+    /// # Safety
+    ///
+    /// `value` holds an initialized engine value, and the calling thread runs an interpreter.
+    unsafe fn read(value: *const Zval) -> Result<Self, EngineError>;
+
+    /// Writes the value into `slot` as [`Self::write`] does, with `written`, the engine value of each shared node this
+    /// write wrote, each holding a reference of its own.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write`].
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::write`].
+    unsafe fn write_once(&self, slot: *mut Zval, written: &mut Written) -> Result<(), EngineError>;
+}
+
+impl Marshal for Value {
     /// Writes this value into `slot`, which the engine owns afterwards, also when an object in it can't be built.
     ///
     /// # Errors
@@ -106,7 +113,7 @@ impl Value {
     /// # Safety
     ///
     /// `slot` holds no value, and the calling thread runs an interpreter.
-    pub(crate) unsafe fn write(&self, slot: *mut Zval) -> Result<(), EngineError> {
+    unsafe fn write(&self, slot: *mut Zval) -> Result<(), EngineError> {
         let mut written = Written::new();
         // SAFETY: the caller's slot and thread, as this write's.
         let result = unsafe { self.write_once(slot, &mut written) };
@@ -222,7 +229,7 @@ impl Value {
         clippy::multiple_unsafe_ops_per_block,
         reason = "each operation is one step of the same engine API call sequence, which the block's SAFETY note covers"
     )]
-    pub(crate) unsafe fn read(value: *const Zval) -> Result<Self, EngineError> {
+    unsafe fn read(value: *const Zval) -> Result<Self, EngineError> {
         // SAFETY: the caller gives a live engine value of this thread's interpreter, and each read below matches the
         // type the engine reports for it.
         unsafe {

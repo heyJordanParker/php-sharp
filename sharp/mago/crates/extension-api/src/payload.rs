@@ -9,7 +9,7 @@
 
 #![allow(clippy::big_endian_bytes, reason = "network byte order is part of the stable extension wire format")]
 
-use mago_engine::Value;
+use crate::Value;
 
 use crate::error::PayloadError;
 
