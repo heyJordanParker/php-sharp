@@ -228,16 +228,18 @@ const MARKED_EVERY: Duration = Duration::from_hours(1);
 /// The file in a project's hosts' folder that names the project's root, which [`delete_stores_of_gone_projects`] reads.
 const ROOT: &str = "root";
 
-/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment, marked used when it is
-/// there, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. It makes nothing: a writer makes the folder with
+/// The hosts' folder of the project at `root` under `configuration`, in the cache of `configuration`'s environment,
+/// marked used when it is there, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. The folder is named by the
+/// project's root and the [`configuration_hash`], so two configurations of one project keep a compile and a lock each,
+/// and two runs of one configuration share both. It makes nothing: a writer makes the folder with
 /// [`make_hosts_folder`], so a run that only reads leaves none behind.
 ///
 /// # Errors
 ///
 /// Returns the error of finding mago's cache.
 pub(crate) fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
-    let project: String =
-        unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let key = [root.as_os_str().as_encoded_bytes(), &configuration_hash(configuration)].concat();
+    let project: String = unit::source_hash(&key).iter().map(|byte| format!("{byte:02x}")).collect();
     let folder = mago_sharp_lean::cache_root(&configuration.environment)
         .map_err(|error| OrchestratorError::General(error.to_string()))?
         .join(HOSTS)
@@ -1725,10 +1727,11 @@ fn holds_compiled(
 /// `database`, the project's database as [`with_packages`] gives it, and the folder's [`REPORT`] of those it refuses,
 /// so a worker that loads one gets the checker's errors, published as the folder's newest generation, which keeps every
 /// other file of the generation before it, so the compile of the whole project that follows writes the rest of the
-/// folder and its record. Those files name no file outside them, so
-/// their analysis holds them and Composer's packages alone, and runs as the hosts' compile does, without the hosts, on
-/// an orchestrator of its own, since the compile's orchestrator records what the hosts are asked. Each input is
-/// stamped from the run's `stamps`. Returns that reach, with each file whose compiled file it wrote.
+/// folder and its record. The analysis keeps every file of `database` and lowers only the reach, so one restored from
+/// the project's stored analysis rechecks the files a save changed and the files that read them, and runs as the
+/// hosts' compile does, without the hosts, on an orchestrator of its own, since the compile's orchestrator records what
+/// the hosts are asked. Each input is stamped from the run's `stamps`. Returns that reach, with each file whose
+/// compiled file it wrote.
 ///
 /// # Errors
 ///
@@ -1751,19 +1754,13 @@ fn write_hosts_reach(
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
-    let mut alone = database.clone();
-    let outside: Vec<FileId> = alone
-        .files()
-        .filter(|file| file.file_type == FileType::Host && !reach.files.contains(&file.id))
-        .map(|file| file.id)
-        .collect();
-    for id in outside {
-        alone.delete(id);
-    }
+    let alone = database.clone();
     let orchestrator = whole_workspace(configuration, ColorChoice::Never, false)?;
+    let lowered = reach.files.clone();
     let mut server = Server::new(alone, decode_prelude, server_settings(&orchestrator))
         .with_library(codex)
-        .keeping_lowering_inputs();
+        .keeping_lowering_inputs()
+        .lowering_only(move |file: &File| lowered.contains(&file.id));
     if let Some(restored) = restored {
         server.start_from(restored.server)?;
     }
@@ -5370,6 +5367,38 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!((seeded.1, seeded.2), (scratch.1, scratch.2));
     }
 
+    /// Two configurations of one project keep a hosts' compile each: a compile with the first, after the second's
+    /// compile, writes nothing into the first's hosts' folder, where one shared folder would be compiled again for each.
+    #[test]
+    fn two_configurations_of_one_project_keep_separate_hosts_compiles() {
+        require_php_sdk();
+        let (_directory, root, first) = boxed_project();
+        write(
+            &root,
+            "second.toml",
+            "php-version = \"8.3\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
+        );
+        let second = Configuration::load(
+            CliOverrides {
+                workspace: Some(root.clone()),
+                config: Some(root.join("second.toml")),
+                no_version_check: true,
+                ..Default::default()
+            },
+            test_environment(),
+        )
+        .unwrap();
+        compile(&first, ColorChoice::Never).unwrap();
+        compile(&second, ColorChoice::Never).unwrap();
+        let folder = HostsCompile::new(&first).unwrap().folder;
+
+        let written = written_under(&folder, || {
+            compile(&first, ColorChoice::Never).unwrap();
+        });
+
+        assert_eq!(written, BTreeSet::new(), "the first configuration's compile after the second's");
+    }
+
     /// An edit compile decides from the hosts' folder's record alone whether the folder holds a current compiled file of
     /// each file the hosts' code reaches, opening none: an edit of a file no host reaches keeps them, and an edit of one
     /// a host reaches compiles them again. The host names `App\Order`, which Composer loads from `app/`.
@@ -5464,6 +5493,55 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         }
         assert_eq!(
             edit,
+            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            "the edit analyzes the edited file alone"
+        );
+    }
+
+    /// A compile after an edit of one file analyzes, for the hosts, that file alone and lowers only the files the hosts
+    /// reach, in a project whose `Module.sharp` no host reaches: the module leaves no file of the reach deleted from
+    /// the analysis the hosts' reach restores, so the edit of `App\Order` rechecks no other file of its namespace, and
+    /// the module is lowered for no host.
+    #[test]
+    fn a_module_outside_the_hosts_reach_leaves_an_edit_s_recheck_to_the_edited_file() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
+        write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Order = Order;\n}\n");
+        write(
+            &root,
+            "tools/host.php",
+            &BOX_HOST.replace(
+                "(new Worker",
+                "\\App\\Order::class;\n\\App\\Paced::class;\n\\App\\Shelf::class;\n\n(new Worker",
+            ),
+        );
+        let hosts_compile = |compiles: &Mutex<Vec<(PathBuf, BTreeSet<String>)>>| {
+            let mut compiles = compiles.lock().unwrap_or_else(PoisonError::into_inner);
+            let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
+            compiles.retain(|(compiled, _)| *compiled != root);
+
+            names
+        };
+        let run = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+
+            (hosts_compile(&HOSTS_ANALYZED), hosts_compile(&HOSTS_LOWERED))
+        };
+
+        let (_, cold) = run();
+        append_newline(&root, "app/Order.sharp");
+        let (analyzed, _) = run();
+
+        let cold = cold.expect("the first compile lowers what the hosts reach");
+        assert!(
+            ["app/Order.sharp", "app/Paced.sharp", "app/Shelf.sharp"].iter().all(|name| cold.contains(*name)),
+            "{cold:?}"
+        );
+        assert!(!cold.contains("app/Module.sharp"), "{cold:?}");
+        assert_eq!(
+            analyzed,
             Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
             "the edit analyzes the edited file alone"
         );

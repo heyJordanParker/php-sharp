@@ -53,9 +53,10 @@ pub struct Server {
     database: Database<'static>,
     service: IncrementalAnalysisService,
     scope: Option<Scope>,
+    lowering: Option<Scope>,
 }
 
-/// Whether a file is one [`Server::scoped_to`] reports in.
+/// Whether a file is one [`Server::scoped_to`] reports in or [`Server::lowering_only`] lowers.
 type Scope = Box<dyn Fn(&File) -> bool + Send + Sync>;
 
 impl Server {
@@ -76,7 +77,7 @@ impl Server {
             .with_progress_bars(use_progress_bars)
             .with_autoloader(autoloader);
 
-        Self { database, service, scope: None }
+        Self { database, service, scope: None, lowering: None }
     }
 
     /// Build the codebase and run the before-analysis hooks, then analyze no
@@ -140,6 +141,15 @@ impl Server {
     #[must_use]
     pub fn scoped_to(mut self, scope: impl Fn(&File) -> bool + Send + Sync + 'static) -> Self {
         self.scope = Some(Box::new(scope));
+        self
+    }
+
+    /// Lower only the files `lowering` holds in [`Server::compile`], which still analyzes the whole workspace and
+    /// reports as [`Server::scoped_to`] says. A file outside it is in the analysis and is never lowered, kept or
+    /// written. A server with none lowers every PHP# file of the workspace.
+    #[must_use]
+    pub fn lowering_only(mut self, lowering: impl Fn(&File) -> bool + Send + Sync + 'static) -> Self {
+        self.lowering = Some(Box::new(lowering));
         self
     }
 
@@ -354,6 +364,12 @@ impl Server {
     where
         Written: Send,
     {
+        let lowering = self
+            .lowering
+            .as_ref()
+            .map(|lowering| self.database.files().filter(|file| lowering(file)).map(|file| file.id).collect());
+        self.service.set_lowering_files(lowering);
+
         self.service.compile(folder, hosts, stamp, check, standard_library, refusing).map_err(ServerError::from)
     }
 
