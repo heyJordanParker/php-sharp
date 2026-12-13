@@ -1893,19 +1893,13 @@ static void zend_file_cache_unserialize(zend_persistent_script  *script,
 static zend_persistent_script file_cache_validate_success_script;
 
 /* The bytes zend_file_cache_script_store writes for a script that zend_accel_script_persist_private persisted: the
- * metainfo, the script's memory and its strings, in one string, with no file and no opcache state. NULL when the JIT is
- * on, since its code is not stored. */
+ * metainfo, the script's memory and its strings, in one string, with no file and no opcache state. A script persisted
+ * into process memory holds no JIT code, so the JIT being on changes none of them. */
 ZEND_API zend_string *zend_file_cache_script_to_string(zend_persistent_script *script)
 {
 	zend_file_cache_metainfo info;
 	void *mem, *buf;
 	zend_string *bytes;
-
-#ifdef HAVE_JIT
-	if (JIT_G(on)) {
-		return NULL;
-	}
-#endif
 
 #if defined(__AVX__) || defined(__SSE2__)
 	/* Align to 64-byte boundary */
