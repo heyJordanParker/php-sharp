@@ -71,18 +71,14 @@ if [ "${1:-}" = --built ]; then
     )
     # The instructions php-http retires under cachegrind on the first CPU, answering $1 requests on one connection.
     instructions() {
-        local try server
+        local server
         taskset -c 0 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file="$work/cachegrind.out" \
             "$install/bin/php-http" "$work/Plaintext.sharp" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
-        for try in $(seq 1 300); do
-            if taskset -c 1 "$oha" --no-tui -n 1 http://127.0.0.1:8080/ 2>/dev/null | grep -q '\[200\]'; then
-                break
-            fi
-            if [ "$try" = 300 ]; then
-                echo "php-http under valgrind never answered 200:" >&2
-                cat "$work/php-http.log" >&2
-                kill "$server" 2>/dev/null || true
+        until taskset -c 1 "$oha" --no-tui -n 1 http://127.0.0.1:8080/ 2>"$work/oha.err" | grep -q '\[200\]'; do
+            if ! kill -0 "$server" 2>/dev/null; then
+                echo "php-http under valgrind ended before it answered 200:" >&2
+                cat "$work/php-http.log" "$work/oha.err" >&2
                 exit 1
             fi
         done
