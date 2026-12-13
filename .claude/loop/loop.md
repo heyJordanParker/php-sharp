@@ -15,15 +15,14 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 4. A `ROSE` target gets a change against its cause this tick.
 5. Under 60 GB free on either machine (`df -H`), delete every tree, target and scratch folder whose pull request merged or whose run ended.
 6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
-7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick, with no branch, pull request or CI wait.
+7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
 8. `state.md` updated, and a `target <name>: #<issue or PR>` line in `log.md` once per change against a `ROSE` target.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`, and nothing else starts one. Its findings land as one commit pushed to `master`.
 
 ## 2. Triage
 
-Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters. Another agent's questions get a no.
-
+Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
 For each entry: file the issue with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
 The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read. PHP#'s numbers come from it and from CI.
@@ -41,7 +40,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 ## 4. Propose a specimen change
 
-A proposal is a Rust RFC, filed with the inbox's `propose` once a `jarvis` agent approves it, in its sections: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP#, how strict its types are, every need it covers and how today's users use it; Drawbacks, its cost and the capabilities it loses; Rationale and alternatives, two or three alternatives each as its own program, and its attack as an agent that wants a wrong program to compile; Prior art, the third-party systems each option copies and what modern apps use. It has no unresolved questions: research them first. A question from him is answered inside the revised proposal. A proposal is his until he rules.
+A proposal is a Rust RFC, shown whole in the reply and filed with `propose` once a `jarvis` agent approves every name in it for its system, alternatives and plain argument, in its sections: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP#, how strict its types are, every need it covers and how today's users use it; Drawbacks, its cost and the capabilities it loses; Rationale and alternatives, two or three alternatives each as its own program, and its attack as an agent that wants a wrong program to compile; Prior art, the third-party systems each option copies and what modern apps use. It has no unresolved questions: research them first. A question from him is answered inside the revised proposal. A proposal is his until he rules.
 
 ## 5. Brief a builder
 
