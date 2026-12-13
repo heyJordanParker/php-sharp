@@ -364,6 +364,14 @@ function parseHeld(string $class, mixed $value): object {}
 function withTag(string $family, string $tag): ?string {}
 
 /**
+ * The class names of the variants of the family `$family`, in the order of their names, or an empty array for a class
+ * that is no family. The standard library's `Class<T>.variants` reads by it.
+ *
+ * @return list<string>
+ */
+function variants(string $family): array {}
+
+/**
  * The name the family of the class `$variant` stores for it, its `[Key]` or its value as a backed machine's case, or
  * null for a class that is no variant of a family. The standard library's `Class<T>.tag` reads by it.
  */

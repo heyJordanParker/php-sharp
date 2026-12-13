@@ -1520,7 +1520,8 @@ jobs:
   # a tree one run tested whole (#843). The push is a fast-forward with the deploy key, which master merge gate lets past
   # its pull request rule and its QUEUE check, a check no run reports, so no pull request reaches master another way.
   # git refuses a push that isn't a fast-forward, and master history refuses one with no bypass, so a master that moved
-  # fails LAND, and queue.yml merges the batch again onto it. GitHub marks each pull request whose head master now holds
+  # leaves LAND where it was, with no failure, as sharp/bin/land-master explains, and queue.yml merges the batch again onto
+  # it. GitHub marks each pull request whose head master now holds
   # merged. LAND then starts queue.yml, since no event of its own does, and queue.yml starts the next batch's run, and
   # release.yml's release of master's tip when nothing waits to land or 2 landings are unreleased (#1023).
   LAND:
@@ -1544,6 +1545,7 @@ jobs:
           # sharp/bin/network runs the step's reads of GitHub's API (#2063).
           sparse-checkout: |
             .github/actions
+            sharp/bin/land-master
             sharp/bin/network
           sparse-checkout-cone-mode: false
       # The checkout holds this commit alone, and git refuses to push over a ref whose commit it doesn't hold, with
@@ -1573,7 +1575,7 @@ jobs:
           fi
           ahead=$(jq .ahead_by <<< "$compare")
           git fetch --quiet --no-tags --depth=$((ahead + 1)) origin "$GITHUB_SHA"
-          git push origin "$GITHUB_SHA:refs/heads/master"
+          sharp/bin/land-master "$GITHUB_SHA" "$(jq -r .merge_base_commit.sha <<< "$compare")"
       - name: Start queue.yml, as staging is free for the next batch
         run: gh workflow run queue.yml --ref master
       - *red-master-issue
