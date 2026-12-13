@@ -587,7 +587,8 @@ zend_string *zval_make_interned_string(zval *zv)
 {
 	ZEND_ASSERT(Z_TYPE_P(zv) == IS_STRING);
 	Z_STR_P(zv) = zend_new_interned_string(Z_STR_P(zv));
-	if (ZSTR_IS_INTERNED(Z_STR_P(zv))) {
+	/* A string of opcache's shared table may gain its class name flag from another thread as this reads it. */
+	if (__atomic_load_n(&GC_TYPE_INFO(Z_STR_P(zv)), __ATOMIC_RELAXED) & (IS_STR_INTERNED << GC_FLAGS_SHIFT)) {
 		Z_TYPE_FLAGS_P(zv) = 0;
 	}
 	return Z_STR_P(zv);

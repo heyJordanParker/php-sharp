@@ -285,7 +285,11 @@ static void *zend_file_cache_serialize_interned(zend_string              *str,
 	 * a worker writes under the shared memory lock while this copy runs without it. */
 	zend_string *new_str = (zend_string *) (ZSTR_VAL(s) + info->str_size);
 	size_t used = _ZSTR_STRUCT_SIZE(ZSTR_LEN(str));
-	memcpy(new_str, str, used);
+	memcpy((char *) new_str + sizeof(zend_refcounted_h), (const char *) str + sizeof(zend_refcounted_h),
+		used - sizeof(zend_refcounted_h));
+	/* The string's counted and flag words change under the lock as a CE cache slot is published, so they are read atomically. */
+	new_str->gc.refcount = __atomic_load_n(&str->gc.refcount, __ATOMIC_RELAXED);
+	new_str->gc.u.type_info = __atomic_load_n(&str->gc.u.type_info, __ATOMIC_ACQUIRE);
 	memset((char *) new_str + used, 0, len - used);
 	GC_ADD_FLAGS(new_str, IS_STR_INTERNED);
 	GC_DEL_FLAGS(new_str, IS_STR_PERMANENT|IS_STR_CLASS_NAME_MAP_PTR);
