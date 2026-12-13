@@ -106,6 +106,7 @@ pub fn check_class_like_constant<'ast, 'arena>(
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
             | Modifier::Late(_)
+            | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
             | Modifier::Ref(_) => {}

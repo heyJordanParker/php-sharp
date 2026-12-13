@@ -73,6 +73,7 @@ use crate::utils::expression::get_block_expression_id;
 use crate::utils::names::display_atomic;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_type;
+use crate::async_call::analyze_await;
 use crate::utils::php_emulation::str_increment_bytes;
 use crate::utils::php_emulation::str_is_numeric_bytes;
 use crate::utils::php_emulation::string_to_int;
@@ -191,6 +192,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
                 } else {
                     artifacts.set_expression_type(self, get_mixed());
                 }
+            }
+            UnaryPrefixOperator::Await(_) => {
+                let awaited = analyze_await(context, block_context, self, operand_type.as_deref());
+                artifacts.set_expression_type(self, awaited);
             }
             UnaryPrefixOperator::Plus(_) => {
                 if let Some(operand_type) = operand_type {

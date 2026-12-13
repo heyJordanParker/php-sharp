@@ -9,6 +9,23 @@ use crate::parser::Parser;
 use crate::token::GetPrecedence;
 
 impl<'arena> Parser<'_, 'arena> {
+    /// Whether PHP# `await` starts an expression here: the word `await` followed by what begins one, so `await` as a
+    /// name, as in a call or an assignment to it, reads as the name it is.
+    pub(crate) fn is_at_await(&mut self) -> Result<bool, ParseError<'arena>> {
+        if !self.dialect.is_sharp()
+            || !self.stream.lookahead(0)?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"await")
+        {
+            return Ok(false);
+        }
+
+        Ok(self.stream.lookahead(1)?.is_some_and(|next| {
+            next.kind.is_literal()
+                || next.kind.is_unary_prefix()
+                || matches!(next.kind, T![Identifier] | T![Variable] | T!["new"] | T!["("] | T!["["])
+                || matches!(next.kind, T!["clone"] | T!["function"] | T!["fn"] | T!["static"])
+        }))
+    }
+
     pub(crate) fn parse_unary_prefix_operation(&mut self) -> Result<UnaryPrefix<'arena>, ParseError<'arena>> {
         let token = self.stream.consume()?;
 
@@ -33,6 +50,9 @@ impl<'arena> Parser<'_, 'arena> {
             T!["+"] => UnaryPrefixOperator::Plus(token.span_for(self.stream.file_id())),
             T!["++"] => UnaryPrefixOperator::PreIncrement(token.span_for(self.stream.file_id())),
             T!["--"] => UnaryPrefixOperator::PreDecrement(token.span_for(self.stream.file_id())),
+            T![Identifier] if self.dialect.is_sharp() && token.value == b"await" => {
+                UnaryPrefixOperator::Await(token.span_for(self.stream.file_id()))
+            }
             _ => {
                 return Err(self.stream.unexpected(
                     Some(token),

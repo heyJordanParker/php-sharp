@@ -64,6 +64,10 @@ pub struct BlockContext<'ctx> {
     pub assigned_variable_ids: WordMap<u32>,
     pub possibly_assigned_variable_ids: WordSet,
     pub derived_local_sources: WordMap<Word>,
+
+    /// The PHP# `Async` locals an `await` has run in this path of the method, each with the line of that `await` and
+    /// the assignment that gave the local its value, so a second `await` of the same value is seen, spec section 34.
+    pub awaited_variable_ids: WordMap<(u32, Option<u32>)>,
     pub possibly_undefined_variable_ids: WordSet,
 
     /// Maps variable names to the number of times they have been referenced in the current scope.
@@ -237,6 +241,7 @@ impl<'ctx> BlockContext<'ctx> {
             assigned_variable_ids: WordMap::default(),
             possibly_assigned_variable_ids: WordSet::default(),
             derived_local_sources: WordMap::default(),
+            awaited_variable_ids: WordMap::default(),
             possibly_undefined_variable_ids: WordSet::default(),
             referenced_counts: WordMap::default(),
             references_in_scope: WordMap::default(),
