@@ -18,6 +18,10 @@
 # so start-up cancels out. valgrind runs with --fair-sched=yes, which gives php-http's threads their turns in a fixed
 # order: with its default scheduler, the timer wheel's and the worker threads' idle polling, the functions whose counts
 # differed most between two runs of one build, followed the timing of the load generator and moved a count by up to 2%.
+# oha sends 200 requests a second (-q), so php-http finds its connection idle before each request: at full speed, whether the
+# next request had arrived as php-http finished one changed how often its workers parked, which moved the scheduler's and
+# the allocator's counts by up to 3.3% between runs of one build (#2451). The count names that rate in its platform, so a
+# baseline counted at another rate compares none.
 # The count is the median of 3 such pairs, each of 3,200 requests less 200, over 3,000, and
 # its spread is the 3 counts' range over their median: a change counts only when it moves the median by more than that
 # spread, as rustc-perf's significance threshold does (#2451). It prints that count and spread, then the medians of the
@@ -44,6 +48,7 @@
 set -euo pipefail
 
 REQUEST_GROWTH=1.015
+REQUEST_RATE=200
 
 # The median of the counts it gets, then their range over that median in percent, on one line.
 median_and_spread() {
@@ -71,6 +76,7 @@ if [ "${1:-}" = --built ]; then
     trap 'rm -rf "$work"' EXIT
     platform=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)
     platform=${platform:-$(uname -m)}
+    platform="$platform, $REQUEST_RATE requests a second"
     commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
 
     cp "$here/runtime/Plaintext.sharp" "$here/runtime/composer.json" "$work"
@@ -93,7 +99,7 @@ if [ "${1:-}" = --built ]; then
                 exit 1
             fi
         done
-        taskset -c 1 "$oha" --no-tui -n "$(($1 - 1))" -c 1 --output-format json http://127.0.0.1:8080/ >"$work/oha.json"
+        taskset -c 1 "$oha" --no-tui -n "$(($1 - 1))" -c 1 -q "$REQUEST_RATE" --output-format json http://127.0.0.1:8080/ >"$work/oha.json"
         # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
         php -r '
             $run = json_decode(file_get_contents($argv[1]), true);
