@@ -18,7 +18,6 @@ use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::input_paths;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
-use mago_sharp_bridge::unit::source_hash;
 use serde_json::json;
 
 use crate::common;
