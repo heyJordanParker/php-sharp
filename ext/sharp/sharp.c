@@ -4655,8 +4655,9 @@ static int sharp_type_built_in_arity(const char *name, size_t length)
 	return index < 0 ? -1 : (int) sharp_built_in_types[index].arity;
 }
 
-/* Whether `token` comes next. */
-static bool sharp_type_ahead(const sharp_type_reader *reader, const char *token)
+/* Whether `token` comes next. Every caller passes a literal, so inlined, its length is a constant and the comparison
+ * reads no more than its bytes. */
+static zend_always_inline bool sharp_type_ahead(const sharp_type_reader *reader, const char *token)
 {
 	size_t length = strlen(token);
 
@@ -4664,7 +4665,7 @@ static bool sharp_type_ahead(const sharp_type_reader *reader, const char *token)
 }
 
 /* Reads past `token` when it comes next. */
-static bool sharp_type_skip(sharp_type_reader *reader, const char *token)
+static zend_always_inline bool sharp_type_skip(sharp_type_reader *reader, const char *token)
 {
 	if (!sharp_type_ahead(reader, token)) {
 		return false;
