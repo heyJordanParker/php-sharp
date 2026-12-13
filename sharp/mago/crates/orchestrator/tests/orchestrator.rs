@@ -4,7 +4,6 @@ use mago_analyzer::plugin::PluginRegistry;
 use mago_database::ReadDatabase;
 use mago_database::file::File;
 use mago_database::file::FileId;
-use mago_database::loader::Filesystems;
 use mago_database::loader::Status;
 use mago_database::membership::CanonicalFolders;
 use mago_hash::HashSet;
@@ -329,14 +328,14 @@ const RENAMED: &str =
 fn marker(root: &Path) -> i64 {
     let path = root.join("marker");
     std::fs::write(&path, b"").unwrap();
-    Status::of(&path, &std::fs::metadata(&path).unwrap(), &mut Filesystems::default()).1
+    Status::of(&std::fs::metadata(&path).unwrap()).1
 }
 
 /// Whether the file `name` of `root` is not older than `marker`, so a restore can't prove it unchanged and reads it
 /// again, as git re-checks a racily clean entry. Taken right after [`marker`], before any later write.
 fn is_tied(root: &Path, name: &str, marker: i64) -> bool {
     let path = root.join(name);
-    let status = Status::of(&path, &std::fs::metadata(&path).unwrap(), &mut Filesystems::default());
+    let status = Status::of(&std::fs::metadata(&path).unwrap());
 
     !status.is_older_than(marker)
 }

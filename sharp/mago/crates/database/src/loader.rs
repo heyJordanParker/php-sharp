@@ -25,8 +25,6 @@ use crate::file::FileId;
 use crate::file::FileType;
 use crate::file::FolderNamespace;
 use crate::file::nanos_since_epoch;
-use crate::filesystem;
-use crate::filesystem::Filesystem;
 use crate::markup::is_sharp_name;
 use crate::matcher::build_glob_set;
 use crate::utils::bytes_to_os_str;
@@ -580,19 +578,18 @@ fn followed_is_folder(path: &Path, kind: EntryKind) -> Option<bool> {
 struct FolderReader<'last> {
     last: &'last ListedFolders,
     read: ListedFolders,
-    filesystems: Filesystems,
 }
 
 impl<'last> FolderReader<'last> {
     fn new(last: &'last ListedFolders) -> Self {
-        Self { last, read: ListedFolders::new(), filesystems: Filesystems::default() }
+        Self { last, read: ListedFolders::new() }
     }
 
     /// The path and kind of each entry of the folder at `path`, a link followed. Its status is taken before it is
     /// read, so a folder that changes as it is read differs from the status it keeps, and the next walk reads it again.
     /// A folder whose path or an entry's name is not UTF-8 is read and kept by no record.
     fn entries(&mut self, path: &Path) -> std::io::Result<Vec<(PathBuf, EntryKind)>> {
-        let status = Status::of(path, &std::fs::metadata(path)?, &mut self.filesystems);
+        let status = Status::of(&std::fs::metadata(path)?);
         let key = path.to_str();
         if let Some(key) = key
             && let Some(recorded) = self.last.get(key)
@@ -782,60 +779,42 @@ pub enum EntryKind {
     Link,
 }
 
-/// A file's or a folder's size, modification time, status change time, inode and device, each time in nanoseconds
-/// since the epoch.
+/// A file's or a folder's size, modification time in nanoseconds since the epoch, inode and device, as Git's index keeps
+/// them with `core.trustctime=false`.
 ///
-/// Where the filesystem's status change time records every write, as APFS, ext4 and most others do, a write changes it,
-/// a time `touch` sets back included, so a file whose status is unchanged and whose times are older than a moment holds
-/// the bytes it held then, and a folder the entries. Where it doesn't, as on FAT and exFAT and on every system but
-/// macOS and Linux, where it is not read, the status change time is `i64::MAX`, so no time is older than any moment.
+/// A file whose status is unchanged and whose modification time is older than a moment holds the bytes it held then,
+/// and a folder the entries. The status change time is never read, since a bind mount doesn't record every write in it.
+/// The one case this accepts is the one `git status` accepts: a rewrite of the same size whose modification time is set
+/// back by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Status(pub u64, pub i64, pub i64, pub u64, pub u64);
+pub struct Status(pub u64, pub i64, pub u64, pub u64);
 
 impl Status {
-    /// The status of the file at `path` from its `metadata`, its status change time read only when `filesystems` says
-    /// its filesystem records every write in it.
+    /// The status of a file or a folder from its `metadata`.
     #[cfg(unix)]
     #[must_use]
-    pub fn of(path: &Path, metadata: &std::fs::Metadata, filesystems: &mut Filesystems) -> Self {
+    pub fn of(metadata: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
 
         let nanoseconds = |seconds: i64, fraction: i64| seconds.saturating_mul(1_000_000_000).saturating_add(fraction);
-        let records_writes =
-            *filesystems.entry(metadata.dev()).or_insert_with(|| filesystem::of(path) == Some(Filesystem::Local));
 
-        Self(
-            metadata.size(),
-            nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
-            if records_writes { nanoseconds(metadata.ctime(), metadata.ctime_nsec()) } else { i64::MAX },
-            metadata.ino(),
-            metadata.dev(),
-        )
+        Self(metadata.size(), nanoseconds(metadata.mtime(), metadata.mtime_nsec()), metadata.ino(), metadata.dev())
     }
 
     #[cfg(not(unix))]
     #[must_use]
-    pub fn of(_: &Path, metadata: &std::fs::Metadata, _: &mut Filesystems) -> Self {
-        Self(metadata.len(), 0, i64::MAX, 0, 0)
+    pub fn of(metadata: &std::fs::Metadata) -> Self {
+        Self(metadata.len(), 0, 0, 0)
     }
 
-    /// Whether both the file's times are older than `marker`.
+    /// Whether the modification time is older than `marker`. A file modified in the marker's tick may have changed
+    /// again since without a change to its status, as Git's racy-clean rule finds, so its bytes are read.
     #[must_use]
     pub fn is_older_than(self, marker: i64) -> bool {
-        self.1 < marker && self.2 < marker
-    }
-
-    /// Whether the file's filesystem records every write in its status change time, so an unchanged status means
-    /// unchanged bytes.
-    #[must_use]
-    pub fn sees_writes(self) -> bool {
-        self.2 != i64::MAX
+        self.1 < marker
     }
 }
-
-/// Whether each filesystem, by its device, records every write in a file's status change time.
-pub type Filesystems = HashMap<u64, bool>;
 
 fn workspace_relative_string(path: &Path, workspace: &Path) -> String {
     let relative = path.strip_prefix(workspace).unwrap_or(path).to_string_lossy();
@@ -1928,7 +1907,7 @@ mod tests {
 
         create_test_file(&temp_dir, "src/kept/hidden.php", "<?php");
         let kept = temp_dir.path().canonicalize().unwrap().join("src/kept");
-        let status = Status::of(&kept, &std::fs::metadata(&kept).unwrap(), &mut Filesystems::default());
+        let status = Status::of(&std::fs::metadata(&kept).unwrap());
         last.get_mut(kept.to_str().unwrap()).expect("the first walk read src/kept").status = status;
         create_test_file(&temp_dir, "src/changed/added.php", "<?php");
 
