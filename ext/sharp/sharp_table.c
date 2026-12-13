@@ -124,54 +124,85 @@ void sharp_table_destroy(sharp_table *table)
 	table->capacity = 0;
 }
 
-static bool sharp_key_equal(zval *a, zval *b, bool *equal);
+/* What a key lookup works with sits in registers: a function whose locals have their address taken carries a stack
+ * canary under -fstack-protector-strong, which the table's hot functions would pay on every Map operation. So the hash
+ * and the equality return their result, and the code that needs a local's address is a function of its own that the
+ * hot path doesn't enter. */
+#define SHARP_HASH_REFUSED ((uint64_t) 1 << 32)
+#define SHARP_EQUAL_REFUSED (-1)
+
+/* The hash of `value`, SHARP_HASH_REFUSED after an exception. */
+static uint64_t sharp_hash_of(zval *value);
+/* 1 for two keys that are one, 0 for two that are not, SHARP_EQUAL_REFUSED after an exception. */
+static int sharp_equal_of(zval *a, zval *b);
+static int sharp_key_equal(zval *a, zval *b);
+
+typedef struct {
+	uint32_t found;
+	uint32_t prev;
+	bool refused;
+} sharp_table_hit;
 
 /* The bucket in hash's chain that holds a key equal to key, through prev the one before it. */
-static bool sharp_table_search(sharp_table *table, zval *key, uint32_t hash, uint32_t *found, uint32_t *prev)
+static sharp_table_hit sharp_table_search(sharp_table *table, zval *key, uint32_t hash)
 {
-	*prev = SHARP_TABLE_INVALID;
+	sharp_table_hit hit = {SHARP_TABLE_INVALID, SHARP_TABLE_INVALID, false};
 	for (uint32_t index = SHARP_TABLE_HEAD(table, hash); index != SHARP_TABLE_INVALID;) {
 		sharp_table_bucket *bucket = &table->buckets[index];
-		bool equal = false;
-		if (SHARP_TABLE_HASH(bucket) == hash && !sharp_key_equal(&bucket->key, key, &equal)) {
-			return false;
+		if (SHARP_TABLE_HASH(bucket) == hash) {
+			int equal = sharp_key_equal(&bucket->key, key);
+			if (equal == SHARP_EQUAL_REFUSED) {
+				hit.refused = true;
+				return hit;
+			}
+			if (equal) {
+				hit.found = index;
+				return hit;
+			}
 		}
-		if (equal) {
-			*found = index;
-			return true;
-		}
-		*prev = index;
+		hit.prev = index;
 		index = SHARP_TABLE_NEXT(bucket);
 	}
-	*found = SHARP_TABLE_INVALID;
 
-	return true;
+	return hit;
 }
 
 sharp_table_bucket *sharp_table_find(sharp_table *table, zval *key)
 {
-	uint32_t hash, found, prev;
-
-	if (!table->buckets || !sharp_hash(key, &hash) || !sharp_table_search(table, key, hash, &found, &prev)) {
+	if (!table->buckets) {
 		return NULL;
 	}
+	uint64_t hash = sharp_hash_of(key);
+	if (hash == SHARP_HASH_REFUSED) {
+		return NULL;
+	}
+	sharp_table_hit hit = sharp_table_search(table, key, (uint32_t) hash);
 
-	return found == SHARP_TABLE_INVALID ? NULL : &table->buckets[found];
+	return hit.refused || hit.found == SHARP_TABLE_INVALID ? NULL : &table->buckets[hit.found];
+}
+
+/* The old value is released last, so a destructor it runs sees the changed table. */
+static zend_never_inline void sharp_table_replace(zval *slot, zval *value)
+{
+	zval old;
+	ZVAL_COPY_VALUE(&old, slot);
+	ZVAL_COPY_DEREF(slot, value);
+	zval_ptr_dtor(&old);
 }
 
 bool sharp_table_put(sharp_table *table, zval *key, zval *value)
 {
-	uint32_t hash, found, prev;
-
-	if (!sharp_hash(key, &hash) || !sharp_table_search(table, key, hash, &found, &prev)) {
+	uint64_t hashed = sharp_hash_of(key);
+	if (hashed == SHARP_HASH_REFUSED) {
 		return false;
 	}
-	if (found != SHARP_TABLE_INVALID) {
-		/* The old value is released last, so a destructor it runs sees the changed table. */
-		zval old;
-		ZVAL_COPY_VALUE(&old, &table->buckets[found].value);
-		ZVAL_COPY_DEREF(&table->buckets[found].value, value);
-		zval_ptr_dtor(&old);
+	uint32_t hash = (uint32_t) hashed;
+	sharp_table_hit hit = sharp_table_search(table, key, hash);
+	if (hit.refused) {
+		return false;
+	}
+	if (hit.found != SHARP_TABLE_INVALID) {
+		sharp_table_replace(&table->buckets[hit.found].value, value);
 		return true;
 	}
 
@@ -189,33 +220,41 @@ bool sharp_table_put(sharp_table *table, zval *key, zval *value)
 	return true;
 }
 
-bool sharp_table_remove(sharp_table *table, zval *key)
+/* The entry is released last, so a destructor it runs sees the changed table. */
+static zend_never_inline void sharp_table_release(sharp_table_bucket *bucket)
 {
-	uint32_t hash, found, prev;
-
-	if (!sharp_hash(key, &hash) || !sharp_table_search(table, key, hash, &found, &prev)) {
-		return false;
-	}
-	if (found == SHARP_TABLE_INVALID) {
-		return true;
-	}
-
-	sharp_table_bucket *bucket = &table->buckets[found];
-	if (prev == SHARP_TABLE_INVALID) {
-		SHARP_TABLE_HEAD(table, hash) = SHARP_TABLE_NEXT(bucket);
-	} else {
-		SHARP_TABLE_NEXT(&table->buckets[prev]) = SHARP_TABLE_NEXT(bucket);
-	}
-
-	/* The entry is released last, so a destructor it runs sees the changed table. */
 	zval old_key, old_value;
 	ZVAL_COPY_VALUE(&old_key, &bucket->key);
 	ZVAL_COPY_VALUE(&old_value, &bucket->value);
 	ZVAL_UNDEF(&bucket->key);
 	ZVAL_UNDEF(&bucket->value);
-	table->size--;
 	zval_ptr_dtor(&old_key);
 	zval_ptr_dtor(&old_value);
+}
+
+bool sharp_table_remove(sharp_table *table, zval *key)
+{
+	uint64_t hashed = sharp_hash_of(key);
+	if (hashed == SHARP_HASH_REFUSED) {
+		return false;
+	}
+	uint32_t hash = (uint32_t) hashed;
+	sharp_table_hit hit = sharp_table_search(table, key, hash);
+	if (hit.refused) {
+		return false;
+	}
+	if (hit.found == SHARP_TABLE_INVALID) {
+		return true;
+	}
+
+	sharp_table_bucket *bucket = &table->buckets[hit.found];
+	if (hit.prev == SHARP_TABLE_INVALID) {
+		SHARP_TABLE_HEAD(table, hash) = SHARP_TABLE_NEXT(bucket);
+	} else {
+		SHARP_TABLE_NEXT(&table->buckets[hit.prev]) = SHARP_TABLE_NEXT(bucket);
+	}
+	table->size--;
+	sharp_table_release(bucket);
 
 	return true;
 }
@@ -258,18 +297,17 @@ static uint32_t sharp_hash_double(double number)
 /* Whether the keys `a` and `b` are one key of a Map or one element of a Set (spec section 12): as == compares them,
  * except that every NAN is one key, as C#'s Double.Equals finds it, where NAN == NAN is false. -0.0 and 0.0 are one
  * key, as == already says. False after an exception an op_Equality threw. */
-static bool sharp_key_equal(zval *a, zval *b, bool *equal)
+static int sharp_key_equal(zval *a, zval *b)
 {
 	zval *left = a, *right = b;
 	ZVAL_DEREF(left);
 	ZVAL_DEREF(right);
 	if (Z_TYPE_P(left) == IS_DOUBLE && Z_TYPE_P(right) == IS_DOUBLE
 			&& zend_isnan(Z_DVAL_P(left)) && zend_isnan(Z_DVAL_P(right))) {
-		*equal = true;
-		return true;
+		return 1;
 	}
 
-	return sharp_equal(left, right, equal);
+	return sharp_equal_of(left, right);
 }
 
 /* The class's method of name, or NULL when it has none, by the name's exact spelling in a class with
@@ -504,79 +542,94 @@ static bool sharp_hash_struct(zend_object *object, uint32_t *hash)
 	return true;
 }
 
-bool sharp_hash(zval *value, uint32_t *hash)
+/* The hash of an array, a Map, a Set, a struct or another object, or the refusal of a value that is no key. */
+static zend_never_inline uint64_t sharp_hash_composite(zval *value)
 {
-	ZVAL_DEREF(value);
+	uint32_t hash = 0;
+
 	switch (Z_TYPE_P(value)) {
-		case IS_NULL:
-			*hash = 1;
-			return true;
-		case IS_FALSE:
-			*hash = 2;
-			return true;
-		case IS_TRUE:
-			*hash = 3;
-			return true;
-		case IS_LONG:
-			*hash = sharp_hash_bits((uint64_t) Z_LVAL_P(value));
-			return true;
-		case IS_DOUBLE:
-			*hash = sharp_hash_double(Z_DVAL_P(value));
-			return true;
-		case IS_STRING: {
-			/* A class value with type arguments hashes as its whole type, which its == compares. */
-			const sharp_type *type = sharp_class_value_type(Z_STR_P(value));
-			*hash = (uint32_t) ZSTR_HASH(type ? type->text : Z_STR_P(value));
-			return true;
-		}
 		case IS_ARRAY: {
 			/* A List, in order. */
 			zval *element;
-			*hash = 4;
+			hash = 4;
 			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), element) {
 				uint32_t next;
 				if (!sharp_hash(element, &next)) {
-					return false;
+					return SHARP_HASH_REFUSED;
 				}
-				*hash = sharp_hash_combine(*hash, next);
+				hash = sharp_hash_combine(hash, next);
 			} ZEND_HASH_FOREACH_END();
-			return true;
+			return hash;
 		}
 		case IS_OBJECT: {
 			zend_object *object = Z_OBJ_P(value);
 			if (object->ce == sharp_ce_map || object->ce == sharp_ce_set) {
 				/* Entries combine regardless of order, so two equal Maps in different orders hash alike. */
 				sharp_table *table = sharp_table_of(object);
-				*hash = object->ce == sharp_ce_map ? 5 : 6;
+				hash = object->ce == sharp_ce_map ? 5 : 6;
 				SHARP_TABLE_FOREACH(table, bucket) {
 					uint32_t entry = SHARP_TABLE_HASH(bucket);
 					if (object->ce == sharp_ce_map) {
 						uint32_t of_value;
 						if (!sharp_hash(&bucket->value, &of_value)) {
-							return false;
+							return SHARP_HASH_REFUSED;
 						}
 						entry = sharp_hash_combine(entry, of_value);
 					}
-					*hash += entry;
+					hash += entry;
 				} SHARP_TABLE_FOREACH_END();
-				return true;
+				return hash;
 			}
 			/* hash() counts only beside an operator ==, the pair spec section 19 declares together. */
 			zend_function *declared = sharp_method(object->ce, ZEND_STRL("hash"));
 			if (declared && !(declared->common.fn_flags & ZEND_ACC_STATIC) && sharp_object_equality(object, object)) {
-				return sharp_hash_declared(object, declared, hash);
+				return sharp_hash_declared(object, declared, &hash) ? hash : SHARP_HASH_REFUSED;
 			}
 			if (instanceof_function(object->ce, sharp_ce_struct)) {
-				return sharp_hash_struct(object, hash);
+				return sharp_hash_struct(object, &hash) ? hash : SHARP_HASH_REFUSED;
 			}
 			/* An enum case is one object, and any other object without hash() is itself. */
-			*hash = sharp_hash_bits((uint64_t) (uintptr_t) object);
-			return true;
+			return sharp_hash_bits((uint64_t) (uintptr_t) object);
 		}
 		default:
 			zend_type_error("A Map key or a Set element can't be of type %s", zend_zval_value_name(value));
-			return false;
+			return SHARP_HASH_REFUSED;
 	}
+}
+
+static uint64_t sharp_hash_of(zval *value)
+{
+	ZVAL_DEREF(value);
+	switch (Z_TYPE_P(value)) {
+		case IS_NULL:
+			return 1;
+		case IS_FALSE:
+			return 2;
+		case IS_TRUE:
+			return 3;
+		case IS_LONG:
+			return sharp_hash_bits((uint64_t) Z_LVAL_P(value));
+		case IS_DOUBLE:
+			return sharp_hash_double(Z_DVAL_P(value));
+		case IS_STRING: {
+			/* A class value with type arguments hashes as its whole type, which its == compares. */
+			const sharp_type *type = sharp_class_value_type(Z_STR_P(value));
+			return (uint32_t) ZSTR_HASH(type ? type->text : Z_STR_P(value));
+		}
+		default:
+			return sharp_hash_composite(value);
+	}
+}
+
+bool sharp_hash(zval *value, uint32_t *hash)
+{
+	uint64_t hashed = sharp_hash_of(value);
+	if (hashed == SHARP_HASH_REFUSED) {
+		return false;
+	}
+	*hash = (uint32_t) hashed;
+
+	return true;
 }
 
 /* Two Maps or two Sets with the same entries, regardless of order. */
@@ -636,7 +689,46 @@ static bool sharp_equal_arrays(HashTable *a, HashTable *b, bool *equal)
 	return true;
 }
 
-bool sharp_equal(zval *a, zval *b, bool *equal)
+/* Two arrays, Maps, Sets or objects. */
+static zend_never_inline int sharp_equal_composite(zval *a, zval *b)
+{
+	bool equal = false;
+
+	switch (Z_TYPE_P(a)) {
+		case IS_ARRAY:
+			return sharp_equal_arrays(Z_ARRVAL_P(a), Z_ARRVAL_P(b), &equal) ? equal : SHARP_EQUAL_REFUSED;
+		default: {
+			zend_object *left = Z_OBJ_P(a), *right = Z_OBJ_P(b);
+			if (left == right) {
+				return 1;
+			}
+			if (left->ce == sharp_ce_map || left->ce == sharp_ce_set) {
+				if (right->ce != left->ce) {
+					return 0;
+				}
+				return sharp_equal_tables(left, right, &equal) ? equal : SHARP_EQUAL_REFUSED;
+			}
+			/* A declared operator ==, a struct's generated one and an interface's, chosen as PHP#'s == chooses one. */
+			zend_function *declared = sharp_object_equality(left, right);
+			if (!declared) {
+				return 0;
+			}
+			zval result, arguments[2];
+			ZVAL_COPY_VALUE(&arguments[0], a);
+			ZVAL_COPY_VALUE(&arguments[1], b);
+			zend_call_known_function(declared, NULL, declared->common.scope, &result, 2, arguments, NULL);
+			if (EG(exception)) {
+				zval_ptr_dtor(&result);
+				return SHARP_EQUAL_REFUSED;
+			}
+			equal = Z_TYPE(result) == IS_TRUE;
+			zval_ptr_dtor(&result);
+			return equal;
+		}
+	}
+}
+
+static int sharp_equal_of(zval *a, zval *b)
 {
 	ZVAL_DEREF(a);
 	ZVAL_DEREF(b);
@@ -646,19 +738,18 @@ bool sharp_equal(zval *a, zval *b, bool *equal)
 	 * nearest 2^53 + 1 is 2^53, and == stays transitive. */
 	if ((Z_TYPE_P(a) == IS_LONG || Z_TYPE_P(a) == IS_DOUBLE) && (Z_TYPE_P(b) == IS_LONG || Z_TYPE_P(b) == IS_DOUBLE)) {
 		if (Z_TYPE_P(a) == IS_LONG && Z_TYPE_P(b) == IS_LONG) {
-			*equal = Z_LVAL_P(a) == Z_LVAL_P(b);
-		} else if (Z_TYPE_P(a) == IS_DOUBLE && Z_TYPE_P(b) == IS_DOUBLE) {
-			*equal = Z_DVAL_P(a) == Z_DVAL_P(b);
-		} else {
-			zend_long whole = Z_TYPE_P(a) == IS_LONG ? Z_LVAL_P(a) : Z_LVAL_P(b);
-			double number = Z_TYPE_P(a) == IS_DOUBLE ? Z_DVAL_P(a) : Z_DVAL_P(b);
-			*equal = sharp_double_is_long(number) && (zend_long) number == whole;
+			return Z_LVAL_P(a) == Z_LVAL_P(b);
 		}
-		return true;
+		if (Z_TYPE_P(a) == IS_DOUBLE && Z_TYPE_P(b) == IS_DOUBLE) {
+			return Z_DVAL_P(a) == Z_DVAL_P(b);
+		}
+		zend_long whole = Z_TYPE_P(a) == IS_LONG ? Z_LVAL_P(a) : Z_LVAL_P(b);
+		double number = Z_TYPE_P(a) == IS_DOUBLE ? Z_DVAL_P(a) : Z_DVAL_P(b);
+
+		return sharp_double_is_long(number) && (zend_long) number == whole;
 	}
 	if (Z_TYPE_P(a) != Z_TYPE_P(b)) {
-		*equal = false;
-		return true;
+		return 0;
 	}
 
 	switch (Z_TYPE_P(a)) {
@@ -667,45 +758,24 @@ bool sharp_equal(zval *a, zval *b, bool *equal)
 			 * `typeof(Box<Order>) == typeof(Box<Invoice>)` is false though both texts are the bare class name. */
 			const sharp_type *type = sharp_class_value_type(Z_STR_P(a));
 			const sharp_type *other = sharp_class_value_type(Z_STR_P(b));
-			*equal = type || other ? sharp_type_equals(type, other) : zend_string_equals(Z_STR_P(a), Z_STR_P(b));
-			return true;
+			return type || other ? sharp_type_equals(type, other) : zend_string_equals(Z_STR_P(a), Z_STR_P(b));
 		}
 		case IS_ARRAY:
-			return sharp_equal_arrays(Z_ARRVAL_P(a), Z_ARRVAL_P(b), equal);
-		case IS_OBJECT: {
-			zend_object *left = Z_OBJ_P(a), *right = Z_OBJ_P(b);
-			if (left == right) {
-				*equal = true;
-				return true;
-			}
-			if (left->ce == sharp_ce_map || left->ce == sharp_ce_set) {
-				if (right->ce != left->ce) {
-					*equal = false;
-					return true;
-				}
-				return sharp_equal_tables(left, right, equal);
-			}
-			/* A declared operator ==, a struct's generated one and an interface's, chosen as PHP#'s == chooses one. */
-			zend_function *declared = sharp_object_equality(left, right);
-			if (!declared) {
-				*equal = false;
-				return true;
-			}
-			zval result, arguments[2];
-			ZVAL_COPY_VALUE(&arguments[0], a);
-			ZVAL_COPY_VALUE(&arguments[1], b);
-			zend_call_known_function(declared, NULL, declared->common.scope, &result, 2, arguments, NULL);
-			if (EG(exception)) {
-				zval_ptr_dtor(&result);
-				return false;
-			}
-			*equal = Z_TYPE(result) == IS_TRUE;
-			zval_ptr_dtor(&result);
-			return true;
-		}
+		case IS_OBJECT:
+			return sharp_equal_composite(a, b);
 		default:
 			/* null, true and false each equal only themselves. */
-			*equal = true;
-			return true;
+			return 1;
 	}
+}
+
+bool sharp_equal(zval *a, zval *b, bool *equal)
+{
+	int result = sharp_equal_of(a, b);
+	if (result == SHARP_EQUAL_REFUSED) {
+		return false;
+	}
+	*equal = result;
+
+	return true;
 }
