@@ -40,3 +40,9 @@ tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]
 cc = "1"
+
+# The debug build sharp/bin/build-mago --engine --debug makes of php-http keeps no debug info and splits none, as sharp/mago's
+# dev profile does: a fresh build holds 0.45 GiB where it held 0.63, and builds in the same 11 s.
+[profile.dev]
+debug = false
+split-debuginfo = 'off'
