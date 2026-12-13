@@ -15,4 +15,4 @@ class StoredCounter
     }
 }
 
-return 'ran';
+return __FILE__;

@@ -23,6 +23,7 @@
 #include "SAPI.h"
 #include "ext/hash/php_hash.h"
 #include "ext/hash/php_hash_xxhash.h"
+#include "ext/opcache/zend_accelerator_api.h"
 #include "ext/json/php_json.h"
 #include "ext/json/php_json_encoder.h"
 #include "ext/json/php_json_parser.h"
@@ -91,7 +92,7 @@ bool sharp_generation_file(sharp_native_str generation, sharp_native_str relativ
 SHARP_KINDS(SHARP_KIND_IS_ZEND_KIND)
 ZEND_STATIC_ASSERT(SHARP_T_FILE == T_FILE, "SHARP_T_FILE differs from T_FILE");
 
-ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 120, "a .sharpc header is 120 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 128, "a .sharpc header is 128 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_input_path) == 16, "a .sharpc input path is 16 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 76, "a generation's header is 76 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_input) == 56, "a .sharpc input is 56 bytes");
@@ -131,8 +132,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * key sharp_extern_key gives it, or NULL for one whose own attributes are all it has. See
 	 * sharp_extern_attributes. */
 	HashTable class_attributes;
-	/* The key of the declaration whose `extern` lines sharp_parse_extern_attributes compiles, or NULL. */
-	zend_string *extern_key;
+	/* For the request: each compiled file whose `extern` lines' holders sharp_extern_holders loaded, by its path. */
+	HashTable extern_holders;
 	/* Spec section 15: for the request, each listener Sharp\Internal\listen started whose handle lives, under the number
 	 * its handle holds, in the order they started, as [the type it listens to, its function]. */
 	HashTable scoped_listeners;
@@ -435,7 +436,9 @@ typedef struct {
 	zend_string *bytes;
 	const char *changed;
 	size_t changed_length;
-	sharp_unit unit;
+	/* The code section of a file that passed sharp_check: what follows the engine's build hash, and its length. */
+	const char *code;
+	size_t code_length;
 	/* Whether it comes from a generation whose every input the process found current, so no input is checked again. */
 	bool trusted;
 	/* Whether it comes from a generation with no inputs list this engine reads, which is refused as out of date. */
@@ -1277,6 +1280,7 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 	sharp_compiled compiled = {0};
 	const sharp_generation_header *header;
 	const sharp_input *inputs;
+	const char *texts = NULL;
 	sharp_generation_verdict verdict = SHARP_GENERATION_UNLISTED;
 
 	if (!bytes) {
@@ -1287,12 +1291,12 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 	if (sharp_generation_header_fits(bytes)) {
 		compiled.source = (zend_string *) root;
 		compiled.root_length = root_length;
-		compiled.unit.texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
+		texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
 		verdict = SHARP_GENERATION_CURRENT;
 		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < header->input_count; i++) {
 			if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
 				verdict = SHARP_GENERATION_UNLISTED;
-			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, compiled.unit.texts, &inputs[i])) {
+			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, texts, &inputs[i])) {
 				verdict = SHARP_GENERATION_STALE;
 			}
 		}
@@ -1384,6 +1388,18 @@ static void sharp_hash_bytes(const char *bytes, size_t length, uint8_t hash[16])
 	PHP_XXH3_128_Init(&context, NULL);
 	PHP_XXH3_128_Update(&context, (const unsigned char *) bytes, length);
 	PHP_XXH3_128_Final(hash, &context);
+}
+
+/* A compiled file's code starts with the hash of the build ID of the engine that compiled it, as SHARP_CODE_PREFIX bytes,
+ * which an engine of another build refuses: the scripts the code holds name the engine's opcodes, functions and
+ * extensions by number. */
+#define SHARP_CODE_PREFIX 16
+
+static uint8_t sharp_engine_hash[SHARP_CODE_PREFIX];
+
+static const uint8_t *sharp_build_hash(void)
+{
+	return sharp_engine_hash;
 }
 
 static bool sharp_kind_declared(sharp_kind kind)
@@ -1487,21 +1503,22 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 			|| memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) != 0) {
 		return SHARP_OTHER_ENGINE;
 	}
-	if (sizeof(sharp_unit_header)
+	if (header->node_count != 0 || header->children_count != 0 || header->texts_size != 0
+			|| header->code_size < SHARP_CODE_PREFIX
+			|| sizeof(sharp_unit_header)
 			+ sizeof(sharp_input_path) * (uint64_t) header->input_count
-			+ sizeof(sharp_node) * (uint64_t) header->node_count
-			+ sizeof(uint32_t) * (uint64_t) header->children_count
-			+ header->texts_size
+			+ header->code_size
 			+ header->input_texts_size != ZSTR_LEN(compiled->bytes)) {
 		return SHARP_NOT_COMPILED;
 	}
 
 	inputs = (const sharp_input_path *) (bytes + sizeof(sharp_unit_header));
 	input_texts = bytes + ZSTR_LEN(compiled->bytes) - header->input_texts_size;
-	compiled->unit.nodes = (const sharp_node *) (inputs + header->input_count);
-	compiled->unit.children = (const uint32_t *) (compiled->unit.nodes + header->node_count);
-	compiled->unit.texts = (const char *) (compiled->unit.children + header->children_count);
-	compiled->unit.root = header->root;
+	compiled->code = (const char *) (inputs + header->input_count);
+	compiled->code_length = header->code_size;
+	if (memcmp(compiled->code, sharp_build_hash(), SHARP_CODE_PREFIX) != 0) {
+		return SHARP_OTHER_ENGINE;
+	}
 
 	if (compiled->unlisted) {
 		sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), ZSTR_VAL(compiled->source),
@@ -1561,10 +1578,6 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 			compiled->changed_length = inputs[i].path.len;
 			return SHARP_OUT_OF_DATE;
 		}
-	}
-	/* The revision opcache asks for reads no node, so only a compile pays for these. */
-	if (source && !sharp_tree_fits(header, &compiled->unit)) {
-		return SHARP_NOT_COMPILED;
 	}
 
 	return SHARP_CURRENT;
@@ -2120,57 +2133,137 @@ static sharp_state sharp_check_again(sharp_compiled *compiled, const char *filen
 	return sharp_check(compiled, source, source_length);
 }
 
-static int sharp_parse(void)
+/* Checks the compiled file of the .sharp file at filename, whose source is source, as every load of it does: compiles
+ * it first when sharp.compile_command is set and the file isn't current, and refuses it, with the exception thrown and
+ * compiled released, when it still isn't. Returns whether compiled holds a current file, which the caller releases. */
+static bool sharp_check_current(sharp_compiled *compiled, const char *filename, const char *source,
+	size_t source_length)
 {
-	const char *source = (const char *) LANG_SCNG(yy_start);
-	size_t source_length = LANG_SCNG(yy_limit) - LANG_SCNG(yy_start);
-	const char *filename = ZSTR_VAL(zend_get_compiled_filename());
-	sharp_compiled compiled;
 	sharp_state state;
-	bool failed = false;
 
-	sharp_locate(&compiled, filename);
-	state = sharp_check(&compiled, source, source_length);
+	sharp_locate(compiled, filename);
+	state = sharp_check(compiled, source, source_length);
 	/* A file with no root has no project to compile, and the current folder is no guess for one. A compile another
 	 * request ran while this one waited for the lock may have compiled the file. */
-	if (state != SHARP_CURRENT && compiled.rooted
+	if (state != SHARP_CURRENT && compiled->rooted
 			&& sharp_compiles_on_demand() && Z_ISUNDEF(SHARP_G(compile_command_report))
-			&& sharp_lock_compiles(ZSTR_VAL(compiled.source), compiled.root_length)) {
-		state = sharp_check_again(&compiled, filename, source, source_length);
+			&& sharp_lock_compiles(ZSTR_VAL(compiled->source), compiled->root_length)) {
+		state = sharp_check_again(compiled, filename, source, source_length);
 		if (state != SHARP_CURRENT) {
-			sharp_run_compile_command(ZSTR_VAL(compiled.source), compiled.root_length);
-			state = sharp_check_again(&compiled, filename, source, source_length);
+			sharp_run_compile_command(ZSTR_VAL(compiled->source), compiled->root_length);
+			state = sharp_check_again(compiled, filename, source, source_length);
 		}
 		sharp_unlock_compiles();
 	}
 	/* A compile that no request started publishes the file's edit before it lets its write lock go. */
-	if (state != SHARP_CURRENT && compiled.rooted && !sharp_compiles_on_demand()
-			&& sharp_wait_for_compile(ZSTR_VAL(compiled.source), compiled.root_length)) {
-		state = sharp_check_again(&compiled, filename, source, source_length);
+	if (state != SHARP_CURRENT && compiled->rooted && !sharp_compiles_on_demand()
+			&& sharp_wait_for_compile(ZSTR_VAL(compiled->source), compiled->root_length)) {
+		state = sharp_check_again(compiled, filename, source, source_length);
 	}
-	if (state != SHARP_CURRENT && compiled.rooted && Z_ISUNDEF(SHARP_G(compile_command_report))) {
-		sharp_read_report(&compiled);
+	if (state != SHARP_CURRENT && compiled->rooted && Z_ISUNDEF(SHARP_G(compile_command_report))) {
+		sharp_read_report(compiled);
 	}
 	if (state != SHARP_CURRENT) {
-		sharp_refuse(&compiled, state);
-		sharp_release(&compiled);
-		return FAILURE;
+		sharp_refuse(compiled, state);
+		sharp_release(compiled);
+		return false;
 	}
 
-	zend_try {
-		CG(ast) = sharp_translate(&compiled.unit, compiled.unit.root);
-		CG(zend_lineno) = compiled.unit.nodes[compiled.unit.root].end_line;
-	} zend_catch {
-		failed = true;
-	} zend_end_try();
+	return true;
+}
 
-	sharp_release(&compiled);
+/* The sections of the code of a compiled file that passed sharp_check, as sharp_compile_code wrote them after the
+ * engine's build hash: the count of the file's `extern` lines, the key of each as a length and its bytes, the stored
+ * script of the file as a length and its bytes, and the stored script of the `extern` lines' holders as a length and its
+ * bytes, a length of zero when the file has none. Lengths are 32-bit, in the machine's byte order. */
+typedef struct {
+	uint32_t extern_count;
+	const char *keys;
+	const char *main;
+	uint32_t main_length;
+	const char *externs;
+	uint32_t externs_length;
+} sharp_code;
 
-	if (failed) {
-		zend_bailout();
+typedef struct {
+	const char *at;
+	const char *end;
+} sharp_code_reader;
+
+static bool sharp_code_length(sharp_code_reader *reader, uint32_t *length)
+{
+	if ((size_t) (reader->end - reader->at) < sizeof(*length)) {
+		return false;
+	}
+	memcpy(length, reader->at, sizeof(*length));
+	reader->at += sizeof(*length);
+
+	return true;
+}
+
+static bool sharp_code_take(sharp_code_reader *reader, uint32_t length, const char **bytes)
+{
+	if ((size_t) (reader->end - reader->at) < length) {
+		return false;
+	}
+	*bytes = reader->at;
+	reader->at += length;
+
+	return true;
+}
+
+/* The sections of the code of compiled, or false when its lengths don't add up to it. */
+static bool sharp_code_of(const sharp_compiled *compiled, sharp_code *code)
+{
+	sharp_code_reader reader = {compiled->code + SHARP_CODE_PREFIX, compiled->code + compiled->code_length};
+	const char *skipped;
+	uint32_t length;
+
+	if (!sharp_code_length(&reader, &code->extern_count)) {
+		return false;
+	}
+	code->keys = reader.at;
+	for (uint32_t i = 0; i < code->extern_count; i++) {
+		if (!sharp_code_length(&reader, &length) || !sharp_code_take(&reader, length, &skipped)) {
+			return false;
+		}
+	}
+	if (!sharp_code_length(&reader, &code->main_length) || !sharp_code_take(&reader, code->main_length, &code->main)
+			|| !sharp_code_length(&reader, &code->externs_length)
+			|| !sharp_code_take(&reader, code->externs_length, &code->externs)) {
+		return false;
 	}
 
-	return SUCCESS;
+	return reader.at == reader.end;
+}
+
+/* The time opcache validates the file whose compiled file is compiled by: the low 63 bits of its key, which changes
+ * whenever the code may. It is never 0, which equals the timestamp opcache gives a script it discards. */
+static zend_long sharp_revision(const sharp_compiled *compiled)
+{
+	const uint8_t *key = ((const sharp_unit_header *) ZSTR_VAL(compiled->bytes))->key;
+	uint64_t low = 0;
+	zend_long revision;
+
+	for (int i = 8; i < 16; i++) {
+		low = (low << 8) | key[i];
+	}
+	revision = (zend_long) (low & ZEND_LONG_MAX);
+
+	return revision == 0 ? 1 : revision;
+}
+
+/* The main op array of the compiled file compiled, declared as opcache declares a script it restores from the file cache,
+ * under the name path in place of the one it compiled under, or NULL when the file's code is damaged. */
+static zend_op_array *sharp_load_code(const sharp_compiled *compiled, zend_string *path)
+{
+	sharp_code code;
+
+	if (!sharp_code_of(compiled, &code)) {
+		return NULL;
+	}
+
+	return zend_accel_load_from_string(code.main, code.main_length, path);
 }
 
 HashTable *sharp_equality_operators(void)
@@ -2189,7 +2282,27 @@ static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type
 		return sharp_next_compile_file(file_handle, type);
 	}
 
-	zend_op_array *op_array = zend_compile_file_with(file_handle, type, sharp_parse);
+	zend_op_array *op_array = NULL;
+	zend_string *path;
+	sharp_compiled compiled;
+	char *source;
+	size_t source_length;
+
+	if (zend_stream_fixup(file_handle, &source, &source_length) == FAILURE) {
+		if (!EG(exception)) {
+			zend_message_dispatcher(type == ZEND_REQUIRE ? ZMSG_FAILED_REQUIRE_FOPEN : ZMSG_FAILED_INCLUDE_FOPEN,
+				ZSTR_VAL(file_handle->filename));
+		}
+		return NULL;
+	}
+	path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
+	if (sharp_check_current(&compiled, ZSTR_VAL(path), source, source_length)) {
+		op_array = sharp_load_code(&compiled, path);
+		if (!op_array) {
+			sharp_refuse(&compiled, SHARP_NOT_COMPILED);
+		}
+		sharp_release(&compiled);
+	}
 
 	/* A file the engine refuses was never included, so a later require_once compiles it again and gives the same
 	 * refusal, where PHP would skip it and leave its classes undeclared. */
@@ -2198,6 +2311,36 @@ static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type
 	}
 
 	return op_array;
+}
+
+/* Opcache's way to a compiled file's stored script: the bytes of the file's code, which opcache restores into shared
+ * memory as it restores the scripts of its own file cache, and the revision it validates them by. */
+static bool sharp_stored_script(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision)
+{
+	zend_string *path = file_handle->opened_path;
+	sharp_compiled compiled;
+	sharp_code code;
+	char *source;
+	size_t source_length;
+
+	if (!path || !sharp_is_sharp_file(path)) {
+		return false;
+	}
+	if (zend_stream_fixup(file_handle, &source, &source_length) == FAILURE) {
+		return false;
+	}
+	*bytes = NULL;
+	if (sharp_check_current(&compiled, ZSTR_VAL(path), source, source_length)) {
+		if (sharp_code_of(&compiled, &code)) {
+			*bytes = zend_string_init(code.main, code.main_length, 0);
+			*revision = sharp_revision(&compiled);
+		} else {
+			sharp_refuse(&compiled, SHARP_NOT_COMPILED);
+		}
+		sharp_release(&compiled);
+	}
+
+	return true;
 }
 
 /* The revision is the low 63 bits of the compiled file's key, which changes whenever its code may. It runs the
@@ -2218,16 +2361,7 @@ static bool sharp_compiled_revision(zend_file_handle *file_handle, zend_long *re
 	sharp_locate(&compiled, ZSTR_VAL(path));
 	current = sharp_check(&compiled, NULL, 0) == SHARP_CURRENT;
 	if (current) {
-		const uint8_t *key = ((const sharp_unit_header *) ZSTR_VAL(compiled.bytes))->key;
-		uint64_t low = 0;
-
-		for (int i = 8; i < 16; i++) {
-			low = (low << 8) | key[i];
-		}
-		*revision = (zend_long) (low & ZEND_LONG_MAX);
-		if (*revision == 0) {
-			*revision = 1;
-		}
+		*revision = sharp_revision(&compiled);
 	}
 	sharp_release(&compiled);
 
@@ -16566,43 +16700,58 @@ static void sharp_write_effect_report(void)
 /* The name of the method of an anonymous class that holds a method's or a function's `extern` attributes. */
 #define SHARP_EXTERN_HOLDER "holder"
 
-/* The parser of a .sharp file whose `extern` lines give the declaration SHARP_G(extern_key) names attributes, spec
- * section 29. In place of the file's code it gives, for each such line, `new class {}` that holds the line's
- * attributes: on the class for a class's line, and on its one method, SHARP_EXTERN_HOLDER, for a method's or a
- * function's. PHP compiles them as it compiles a declaration's attributes, and the file's own classes stay undeclared. */
-static int sharp_parse_extern_attributes(void)
+/* The compile of a file's code, which runs once per file in `mago compile`, in the engine's interpreter: the tree
+ * sharp_compile_code translates, and the holders of its `extern` lines' attributes, as the compile builds them. */
+ZEND_TLS const sharp_unit *sharp_compiling_unit;
+ZEND_TLS smart_str *sharp_compiling_keys;
+ZEND_TLS uint32_t sharp_compiling_externs;
+
+static int sharp_parse_unit(void)
 {
-	const char *filename = ZSTR_VAL(zend_get_compiled_filename());
-	zend_ast *statements = zend_ast_create_list(0, ZEND_AST_STMT_LIST);
-	sharp_compiled compiled;
+	const sharp_unit *unit = sharp_compiling_unit;
 	bool failed = false;
 
-	sharp_locate(&compiled, filename);
-	if (sharp_check(&compiled, NULL, 0) != SHARP_CURRENT) {
-		sharp_release(&compiled);
-		return FAILURE;
+	zend_try {
+		CG(ast) = sharp_translate(unit, unit->root);
+		CG(zend_lineno) = unit->nodes[unit->root].end_line;
+	} zend_catch {
+		failed = true;
+	} zend_end_try();
+	if (failed) {
+		zend_bailout();
 	}
 
-	zend_try {
-		const sharp_node *root = &compiled.unit.nodes[compiled.unit.root];
+	return SUCCESS;
+}
 
+/* The parser of the compile of a file's `extern` lines, spec section 29. In place of the file's code it gives, for each
+ * line, `new class {}` that holds the line's attributes: on the class for a class's line, and on its one method,
+ * SHARP_EXTERN_HOLDER, for a method's or a function's. PHP compiles them as it compiles a declaration's attributes, and
+ * the file's own classes stay undeclared. The keys of the lines it holds are added to sharp_compiling_keys. */
+static int sharp_parse_externs(void)
+{
+	const sharp_unit *unit = sharp_compiling_unit;
+	const sharp_node *root = &unit->nodes[unit->root];
+	zend_ast *statements = zend_ast_create_list(0, ZEND_AST_STMT_LIST);
+	bool failed = false;
+
+	zend_try {
 		for (uint32_t i = 0; i < root->child_count; i++) {
-			uint32_t child = compiled.unit.children[root->first_child + i];
+			uint32_t child = unit->children[root->first_child + i];
 			zend_ast *line, *holder, *members;
 			zend_string *key;
-			bool named;
+			uint32_t length;
 
-			if (compiled.unit.nodes[child].kind != SHARP_AST_SHARP_EXTERN) {
+			if (child == UINT32_MAX || unit->nodes[child].kind != SHARP_AST_SHARP_EXTERN) {
 				continue;
 			}
-			line = sharp_translate(&compiled.unit, child);
+			line = sharp_translate(unit, child);
 			key = sharp_extern_key(zend_ast_get_str(line->child[0]), line->attr);
-			named = zend_string_equals(key, SHARP_G(extern_key));
+			length = (uint32_t) ZSTR_LEN(key);
+			smart_str_appendl(sharp_compiling_keys, (const char *) &length, sizeof(length));
+			smart_str_append(sharp_compiling_keys, key);
+			sharp_compiling_externs++;
 			zend_string_release(key);
-			if (!named) {
-				zend_ast_destroy(line);
-				continue;
-			}
 			members = zend_ast_create_list(0, ZEND_AST_STMT_LIST);
 			if (line->attr != ZEND_ATTRIBUTE_TARGET_CLASS) {
 				members = zend_ast_list_add(members, zend_ast_create_decl(ZEND_AST_METHOD, ZEND_ACC_PUBLIC,
@@ -16618,8 +16767,6 @@ static int sharp_parse_extern_attributes(void)
 	} zend_catch {
 		failed = true;
 	} zend_end_try();
-
-	sharp_release(&compiled);
 	if (failed) {
 		zend_bailout();
 	}
@@ -16628,52 +16775,231 @@ static int sharp_parse_extern_attributes(void)
 	return SUCCESS;
 }
 
+/* The compiled file `compiled`, which holds the tree sharp_translate turns into a zend_ast, as `mago compile` first writes
+ * it, compiled to the code a load takes: the engine's build hash, then the sections sharp_code names, for the file
+ * called `name` in the project, which the stored scripts carry in place of the file's path, so a project run from
+ * another folder reports the folder it runs in. The file's script is optimized as opcache's is, to optimization_level,
+ * and the `extern` lines' holders, which are read by the order of their opcodes, are not. NULL when the file's tree is no
+ * tree. */
+ZEND_API zend_string *sharp_compile_code(const char *compiled, size_t length, const char *name, size_t name_length,
+	zend_long optimization_level)
+{
+	static char empty[ZEND_MMAP_AHEAD];
+	const sharp_unit_header *header;
+	const sharp_node *root;
+	sharp_unit unit;
+	smart_str keys = {0}, code = {0};
+	zend_string *placeholder, *main, *externs = NULL;
+	zend_file_handle handle;
+	uint32_t main_length, externs_length;
+
+	if (length < sizeof(*header)) {
+		return NULL;
+	}
+	header = (const sharp_unit_header *) compiled;
+	if (memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) != 0
+			|| memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) != 0
+			|| header->node_count == 0 || header->code_size != 0
+			|| sizeof(*header) + sizeof(sharp_input_path) * (uint64_t) header->input_count
+			+ sizeof(sharp_node) * (uint64_t) header->node_count
+			+ sizeof(uint32_t) * (uint64_t) header->children_count
+			+ header->texts_size + header->input_texts_size != length) {
+		return NULL;
+	}
+	unit.nodes = (const sharp_node *) (compiled + sizeof(*header) + sizeof(sharp_input_path) * header->input_count);
+	unit.children = (const uint32_t *) (unit.nodes + header->node_count);
+	unit.texts = (const char *) (unit.children + header->children_count);
+	unit.root = header->root;
+	if (!sharp_tree_fits(header, &unit)) {
+		return NULL;
+	}
+	root = &unit.nodes[unit.root];
+
+	/* The file's name ends in a NUL, so no string of the file's code equals it, and a compile that names the file in a
+	 * message or a class's name writes the name alone. */
+	placeholder = zend_string_alloc(name_length + 1, 0);
+	memcpy(ZSTR_VAL(placeholder), name, name_length);
+	ZSTR_VAL(placeholder)[name_length] = '\0';
+	ZSTR_VAL(placeholder)[name_length + 1] = '\0';
+	sharp_compiling_unit = &unit;
+	sharp_compiling_keys = &keys;
+	sharp_compiling_externs = 0;
+
+	zend_stream_init_filename_ex(&handle, placeholder);
+	handle.buf = empty;
+	handle.len = 0;
+	main = zend_accel_compile_to_string(&handle, sharp_parse_unit, optimization_level);
+	zend_destroy_file_handle(&handle);
+	for (uint32_t i = 0; main && !externs && i < root->child_count; i++) {
+		uint32_t child = unit.children[root->first_child + i];
+
+		if (child != UINT32_MAX && unit.nodes[child].kind == SHARP_AST_SHARP_EXTERN) {
+			zend_stream_init_filename_ex(&handle, placeholder);
+			handle.buf = empty;
+			handle.len = 0;
+			externs = zend_accel_compile_to_string(&handle, sharp_parse_externs, 0);
+			zend_destroy_file_handle(&handle);
+			if (!externs) {
+				break;
+			}
+		}
+	}
+	zend_string_release(placeholder);
+	if (!main || (sharp_compiling_externs > 0 && !externs)) {
+		smart_str_free(&keys);
+		if (main) {
+			zend_string_release(main);
+		}
+		sharp_compiling_unit = NULL;
+		sharp_compiling_keys = NULL;
+		return NULL;
+	}
+
+	main_length = (uint32_t) ZSTR_LEN(main);
+	externs_length = externs ? (uint32_t) ZSTR_LEN(externs) : 0;
+	smart_str_appendl(&code, (const char *) sharp_build_hash(), SHARP_CODE_PREFIX);
+	smart_str_appendl(&code, (const char *) &sharp_compiling_externs, sizeof(uint32_t));
+	if (keys.s) {
+		smart_str_append(&code, keys.s);
+	}
+	smart_str_appendl(&code, (const char *) &main_length, sizeof(main_length));
+	smart_str_append(&code, main);
+	smart_str_appendl(&code, (const char *) &externs_length, sizeof(externs_length));
+	if (externs) {
+		smart_str_append(&code, externs);
+		zend_string_release(externs);
+	}
+	smart_str_free(&keys);
+	zend_string_release(main);
+	sharp_compiling_unit = NULL;
+	sharp_compiling_keys = NULL;
+	smart_str_0(&code);
+
+	return code.s;
+}
+
+/* Frees a list of the holders of one key's `extern` lines, which owns none of them. */
+static void sharp_free_holder_list(zval *entry)
+{
+	HashTable *holders = Z_PTR_P(entry);
+
+	zend_hash_destroy(holders);
+	FREE_HASHTABLE(holders);
+}
+
+/* Frees a file's table of holders by key. */
+static void sharp_free_extern_file(zval *entry)
+{
+	HashTable *keys = Z_PTR_P(entry);
+
+	zend_hash_destroy(keys);
+	FREE_HASHTABLE(keys);
+}
+
+/* The holders of the `extern` lines of the compiled file source, for the request: by the key of each line, the holders
+ * that name it in the order the file lists them. NULL, with nothing thrown, when the file is not compiled, or its code is
+ * damaged. */
+static HashTable *sharp_extern_holders(zend_string *source)
+{
+	zval *known = zend_hash_find(&SHARP_G(extern_holders), source);
+	sharp_compiled compiled;
+	sharp_code code;
+	HashTable *holders;
+	zend_op_array *op_array;
+	sharp_code_reader keys;
+	uint32_t key_count = 0;
+
+	if (known) {
+		return Z_PTR_P(known);
+	}
+	sharp_locate(&compiled, ZSTR_VAL(source));
+	if (sharp_check(&compiled, NULL, 0) != SHARP_CURRENT || !sharp_code_of(&compiled, &code)) {
+		sharp_release(&compiled);
+		return NULL;
+	}
+
+	ALLOC_HASHTABLE(holders);
+	zend_hash_init(holders, 0, NULL, sharp_free_holder_list, false);
+	if (code.extern_count > 0) {
+		op_array = zend_accel_load_from_string(code.externs, code.externs_length, source);
+		if (!op_array) {
+			zend_hash_destroy(holders);
+			FREE_HASHTABLE(holders);
+			sharp_release(&compiled);
+
+			return NULL;
+		}
+		keys.at = code.keys;
+		keys.end = compiled.code + compiled.code_length;
+		for (uint32_t i = 0; i < op_array->last && key_count < code.extern_count; i++) {
+			const zend_op *opline = &op_array->opcodes[i];
+			zend_class_entry *holder;
+			const char *key = "";
+			uint32_t length = 0;
+			zval *list;
+
+			if (opline->opcode != ZEND_DECLARE_ANON_CLASS) {
+				continue;
+			}
+			holder = zend_hash_find_ptr(CG(class_table), Z_STR_P(RT_CONSTANT(opline, opline->op1)));
+			sharp_code_length(&keys, &length);
+			sharp_code_take(&keys, length, &key);
+			key_count++;
+			if (!holder) {
+				continue;
+			}
+			list = zend_hash_str_find(holders, key, length);
+			if (!list) {
+				HashTable *created;
+
+				ALLOC_HASHTABLE(created);
+				zend_hash_init(created, 1, NULL, NULL, false);
+				zend_hash_real_init_packed(created);
+				list = zend_hash_str_add_new_ptr(holders, key, length, created);
+			}
+			zend_hash_next_index_insert_ptr(Z_PTR_P(list), holder);
+		}
+		destroy_op_array(op_array);
+		efree_size(op_array, sizeof(zend_op_array));
+	}
+	zend_hash_add_new_ptr(&SHARP_G(extern_holders), source, holders);
+	sharp_release(&compiled);
+
+	return holders;
+}
+
 /* Appends to attributes the attributes the `extern` lines of the .sharp file source give the declaration key names,
- * compiled as the anonymous classes of sharp_parse_extern_attributes, which the request's class table keeps. Throws and
+ * held by the anonymous classes sharp_compile_code compiled them to, which the request's class table keeps. Throws and
  * returns false when the file is not compiled. */
 static bool sharp_add_extern_attributes(HashTable *attributes, zend_string *key, zend_string *source)
 {
-	zend_string *previous = SHARP_G(extern_key);
-	zend_file_handle handle;
-	zend_op_array *op_array;
+	HashTable *holders = sharp_extern_holders(source);
+	zval *list;
+	zend_class_entry *holder;
 
-	SHARP_G(extern_key) = key;
-	zend_stream_init_filename_ex(&handle, source);
-	op_array = zend_compile_file_with(&handle, ZEND_INCLUDE, sharp_parse_extern_attributes);
-	zend_destroy_file_handle(&handle);
-	SHARP_G(extern_key) = previous;
-	if (!op_array) {
+	if (!holders) {
 		if (!EG(exception)) {
 			zend_throw_exception_ex(zend_ce_compile_error, 0,
 				"%s gives %s attributes and is not compiled. Run vendor/bin/mago compile.", ZSTR_VAL(source), ZSTR_VAL(key));
 		}
 		return false;
 	}
-
-	for (uint32_t i = 0; i < op_array->last; i++) {
-		const zend_op *opline = &op_array->opcodes[i];
-		zend_class_entry *holder;
-		zend_function *method;
-		HashTable *held;
+	list = zend_hash_find(holders, key);
+	if (!list) {
+		return true;
+	}
+	ZEND_HASH_PACKED_FOREACH_PTR(Z_PTR_P(list), holder) {
+		zend_function *method = zend_hash_str_find_ptr(&holder->function_table, SHARP_EXTERN_HOLDER,
+			sizeof(SHARP_EXTERN_HOLDER) - 1);
+		HashTable *held = method ? method->common.attributes : holder->attributes;
 		zend_attribute *attribute;
 
-		if (opline->opcode != ZEND_DECLARE_ANON_CLASS) {
-			continue;
-		}
-		holder = zend_hash_find_ptr(CG(class_table), Z_STR_P(RT_CONSTANT(opline, opline->op1)));
-		if (!holder) {
-			continue;
-		}
-		method = zend_hash_str_find_ptr(&holder->function_table, SHARP_EXTERN_HOLDER, sizeof(SHARP_EXTERN_HOLDER) - 1);
-		held = method ? method->common.attributes : holder->attributes;
 		if (held) {
 			ZEND_HASH_PACKED_FOREACH_PTR(held, attribute) {
 				zend_hash_next_index_insert_ptr(attributes, attribute);
 			} ZEND_HASH_FOREACH_END();
 		}
-	}
-	destroy_op_array(op_array);
-	efree_size(op_array, sizeof(zend_op_array));
+	} ZEND_HASH_FOREACH_END();
 
 	return true;
 }
@@ -21214,6 +21540,7 @@ static PHP_MINIT_FUNCTION(sharp)
 	}
 
 	zend_add_system_entropy("sharp", "SHARP_BUILD_ID", SHARP_BUILD_ID, sizeof(SHARP_BUILD_ID) - 1);
+	sharp_hash_bytes(SHARP_BUILD_ID, sizeof(SHARP_BUILD_ID) - 1, sharp_engine_hash);
 
 	sharp_type_arguments_key = zend_string_init_interned("\0<sharp>\0types", sizeof("\0<sharp>\0types") - 1, true);
 	sharp_statics_key = zend_string_init_interned("\0<sharp>\0statics", sizeof("\0<sharp>\0statics") - 1, true);
@@ -21233,6 +21560,7 @@ static PHP_MINIT_FUNCTION(sharp)
 	sharp_next_compile_file = zend_compile_file;
 	zend_compile_file = sharp_compile_file;
 	zend_compiled_revision = sharp_compiled_revision;
+	zend_accel_stored_script = sharp_stored_script;
 
 	return SUCCESS;
 }
@@ -21276,7 +21604,7 @@ static PHP_RINIT_FUNCTION(sharp)
 	zend_hash_init(&SHARP_G(listener_tables), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(event_listeners), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(class_attributes), 0, NULL, sharp_free_attribute_table, false);
-	SHARP_G(extern_key) = NULL;
+	zend_hash_init(&SHARP_G(extern_holders), 0, NULL, sharp_free_extern_file, false);
 	/* Each entry points at a live Sharp\Listening, which removes it when it stops, and holds no reference. */
 	zend_hash_init(&SHARP_G(scoped_listeners), 0, NULL, NULL, false);
 	SHARP_G(next_scoped_listener) = 0;
@@ -21342,6 +21670,7 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	zend_hash_destroy(&SHARP_G(listener_tables));
 	zend_hash_destroy(&SHARP_G(event_listeners));
 	zend_hash_destroy(&SHARP_G(class_attributes));
+	zend_hash_destroy(&SHARP_G(extern_holders));
 	/* A handle whose destructor didn't run, as after a fatal error, is freed after this, with no table to leave. */
 	sharp_listening *listening;
 	ZEND_HASH_FOREACH_PTR(&SHARP_G(scoped_listeners), listening) {

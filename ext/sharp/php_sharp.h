@@ -37,6 +37,11 @@ HashTable *sharp_equality_operators(void);
  * an exception thrown when they can't be read. */
 HashTable *sharp_class_attributes(zend_class_entry *ce);
 
+/* A compiled file's tree, as `mago compile` first writes it, compiled to the code the engine loads, for the file called `name`
+ * in the project. */
+ZEND_API zend_string *sharp_compile_code(const char *compiled, size_t length, const char *name, size_t name_length,
+	zend_long optimization_level);
+
 /* The same of a method or a function. */
 HashTable *sharp_function_attributes(zend_function *function);
 

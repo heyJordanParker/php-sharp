@@ -24,6 +24,7 @@ zend_persistent_script *zend_file_cache_script_load(zend_file_handle *file_handl
 zend_persistent_script *zend_file_cache_script_load_ex(zend_file_handle *file_handle, bool validate_only);
 void zend_file_cache_invalidate(zend_string *full_path);
 ZEND_API zend_string *zend_file_cache_script_to_string(zend_persistent_script *script);
-ZEND_API zend_persistent_script *zend_file_cache_script_from_string(const zend_string *bytes);
+ZEND_API zend_persistent_script *zend_file_cache_script_from_string(const char *bytes, size_t length,
+	zend_string *full_path, const zend_string *name, accel_time_t timestamp, bool in_process_memory);
 
 #endif /* ZEND_FILE_CACHE_H */

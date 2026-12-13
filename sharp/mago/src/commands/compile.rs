@@ -71,7 +71,10 @@ use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
+use mago_extension::Engine;
+use mago_extension::Value;
 use mago_extension::WorkerError;
+use mago_extension::backstop;
 use mago_extension::hosts::Reads;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
@@ -1343,6 +1346,7 @@ fn host_writes<'a, 'objects: 'a>(
     sources: &'a BTreeMap<String, Found>,
 ) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
     move |file: &File, bytes: Vec<u8>| {
+        let bytes = with_code(file, bytes, root)?;
         let wrote = match in_hosts_generation(generation, &hosts.current, root, sources, file)? {
             Some(compiled) => hosts.write(&compiled, &bytes)?,
             None => false,
@@ -2021,6 +2025,55 @@ fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdict
     let output = outputs.get(&output_name(root, path));
 
     output.filter(|_| is_unchanged(path, output, verdicts)).map(|(_, hash)| *hash)
+}
+
+/// How much CPU time the engine may spend compiling one file's tree to code before it is interrupted.
+const CODE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The engine that compiles each file's tree to the code the engine loads, which runs in an interpreter of each thread
+/// that writes a compiled file, with no script and no setting.
+fn code_engine() -> Result<&'static Engine, DatabaseError> {
+    static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+
+    ENGINE
+        .get_or_init(|| Engine::new(Vec::new(), Vec::new(), Vec::new()).map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|error| failed_to_compile(Path::new(""), error))
+}
+
+fn failed_to_compile(path: &Path, error: &str) -> DatabaseError {
+    DatabaseError::IOError {
+        action: IOAction::WriteFile,
+        path: path.to_path_buf(),
+        error: std::io::Error::other(format!("the engine could not compile it to code: {error}")),
+    }
+}
+
+/// The compiled file `bytes` of `file`, with the tree [`unit::encode`] wrote in it compiled to the code the engine loads,
+/// as the engine's `compile` gives it, or `bytes` as they are when they hold code already, as a compiled file the compile
+/// kept does. The code names the file by its name in the project, so a project run from another folder runs as it is
+/// there.
+///
+/// # Errors
+///
+/// Returns the error of an engine that can't compile the tree.
+fn with_code(file: &File, bytes: Vec<u8>, root: &Path) -> Result<Vec<u8>, DatabaseError> {
+    let Some(tree) = unit::tree(&bytes) else {
+        return Ok(bytes);
+    };
+    let path = source_path(root, file);
+    let engine = code_engine()?;
+    let arguments = [Value::String(tree.to_vec()), Value::String(file.name.to_vec())];
+    let code = engine
+        .call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+            Err("a compile asks nothing".to_owned())
+        })
+        .map_err(|error| failed_to_compile(&path, &error.to_string()))?;
+    let Value::String(code) = code else {
+        return Err(failed_to_compile(&path, "it gave no code"));
+    };
+
+    unit::with_code(&bytes, &code).ok_or_else(|| failed_to_compile(&path, "its compiled file holds no tree"))
 }
 
 /// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them.
@@ -3314,6 +3367,7 @@ fn compiled(
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
     let write = |file: &File, bytes: Vec<u8>| {
+        let bytes = with_code(file, bytes, &root)?;
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
             (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
             _ => false,

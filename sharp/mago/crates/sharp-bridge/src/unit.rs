@@ -104,6 +104,10 @@ pub struct sharp_unit_header {
     /// A `SHARP_AST_STMT_LIST`.
     pub root: u32,
     pub texts_size: u32,
+    /// The size of the code the engine compiled the tree to, which follows the texts. Zero in the file [`encode`]
+    /// writes, which holds the tree for the engine to compile, and in a file whose code the engine compiled, the tree's
+    /// sections are empty.
+    pub code_size: u32,
     /// How many [`sharp_input_path`] entries follow the header.
     pub input_count: u32,
     /// The size of the texts of those entries' paths, the file's last section.
@@ -169,7 +173,7 @@ pub struct sharp_input {
 }
 
 const _: () = {
-    assert!(size_of::<sharp_unit_header>() == 120, "the header is 120 bytes");
+    assert!(size_of::<sharp_unit_header>() == 128, "the header is 128 bytes");
     assert!(offset_of!(sharp_unit_header, abi) == 8, "abi is at 8");
     assert!(offset_of!(sharp_unit_header, key) == 24, "key is at 24");
     assert!(offset_of!(sharp_unit_header, source_hash) == 40, "source_hash is at 40");
@@ -178,10 +182,11 @@ const _: () = {
     assert!(offset_of!(sharp_unit_header, children_count) == 68, "children_count is at 68");
     assert!(offset_of!(sharp_unit_header, root) == 72, "root is at 72");
     assert!(offset_of!(sharp_unit_header, texts_size) == 76, "texts_size is at 76");
-    assert!(offset_of!(sharp_unit_header, input_count) == 80, "input_count is at 80");
-    assert!(offset_of!(sharp_unit_header, input_texts_size) == 84, "input_texts_size is at 84");
-    assert!(offset_of!(sharp_unit_header, sections_hash) == 88, "sections_hash is at 88");
-    assert!(offset_of!(sharp_unit_header, declarations_hash) == 104, "declarations_hash is at 104");
+    assert!(offset_of!(sharp_unit_header, code_size) == 80, "code_size is at 80");
+    assert!(offset_of!(sharp_unit_header, input_count) == 84, "input_count is at 84");
+    assert!(offset_of!(sharp_unit_header, input_texts_size) == 88, "input_texts_size is at 88");
+    assert!(offset_of!(sharp_unit_header, sections_hash) == 92, "sections_hash is at 92");
+    assert!(offset_of!(sharp_unit_header, declarations_hash) == 108, "declarations_hash is at 108");
     assert!(size_of::<sharp_input_path>() == 16, "an input path is 16 bytes");
     assert!(offset_of!(sharp_input_path, by_declarations) == 8, "an input path's by_declarations is at 8");
     assert!(size_of::<sharp_generation_header>() == 76, "the generation's header is 76 bytes");
@@ -273,6 +278,8 @@ pub struct Header {
     pub source_hash: [u8; 16],
     pub source_size: u64,
     pub declarations_hash: [u8; 16],
+    /// Whether the file holds the tree the engine compiles to its code, as [`encode`] writes it, and no code yet.
+    pub holds_tree: bool,
 }
 
 /// What a generation's header names: the build ID of the checker that wrote it, the standard library its files
@@ -392,6 +399,7 @@ pub fn encode(
         children_count: size("children", unit.children.len()),
         root: unit.root,
         texts_size: size("texts", unit.texts.len()),
+        code_size: 0,
         input_count: 0,
         input_texts_size: 0,
         sections_hash: [0; 16],
@@ -424,6 +432,32 @@ pub fn with_inputs(bytes: &[u8], declarations_hash: [u8; 16], inputs: &[NamedInp
     header.declarations_hash = declarations_hash;
 
     Some(assembled(header, code, inputs))
+}
+
+/// The bytes of the compiled file `bytes`, which holds the tree [`encode`] wrote, with the tree replaced by `code`, the
+/// code the engine compiled it to, or none when `bytes` is no file this bridge reads or holds no tree.
+#[must_use]
+pub fn with_code(bytes: &[u8], code: &[u8]) -> Option<Vec<u8>> {
+    let held = header(bytes).ok()?;
+    if !held.holds_tree {
+        return None;
+    }
+    let inputs = input_paths(bytes)?;
+    let mut header = decode_header(&bytes[..size_of::<sharp_unit_header>()]);
+    header.node_count = 0;
+    header.children_count = 0;
+    header.root = 0;
+    header.texts_size = 0;
+    header.code_size = size("code", code.len());
+
+    Some(assembled(header, code, &inputs))
+}
+
+/// The tree the compiled file `bytes` holds, its sections as [`encode`] wrote them, for the engine to compile, or none
+/// when `bytes` is no file this bridge reads or holds no tree.
+#[must_use]
+pub fn tree(bytes: &[u8]) -> Option<&[u8]> {
+    header(bytes).ok()?.holds_tree.then_some(bytes)
 }
 
 /// The file whose header is `header`, whose tree and texts are `code`, and whose inputs are `inputs`: the header, the
@@ -526,6 +560,7 @@ fn decode_header(fixed: &[u8]) -> sharp_unit_header {
         children_count: word(offset_of!(sharp_unit_header, children_count)),
         root: word(offset_of!(sharp_unit_header, root)),
         texts_size: word(offset_of!(sharp_unit_header, texts_size)),
+        code_size: word(offset_of!(sharp_unit_header, code_size)),
         input_count: word(offset_of!(sharp_unit_header, input_count)),
         input_texts_size: word(offset_of!(sharp_unit_header, input_texts_size)),
         sections_hash: hash(offset_of!(sharp_unit_header, sections_hash)),
@@ -542,6 +577,7 @@ impl Header {
             source_hash: header.source_hash,
             source_size: header.source_size,
             declarations_hash: header.declarations_hash,
+            holds_tree: header.node_count != 0,
         }
     }
 }
@@ -1059,11 +1095,12 @@ fn length(header: &sharp_unit_header) -> u64 {
         + u64::from(header.input_texts_size)
 }
 
-/// The length of the tree and the texts of the file `header` describes.
+/// The length of the tree, the texts and the code of the file `header` describes.
 fn code_length(header: &sharp_unit_header) -> u64 {
     size_of::<sharp_node>() as u64 * u64::from(header.node_count)
         + size_of::<u32>() as u64 * u64::from(header.children_count)
         + u64::from(header.texts_size)
+        + u64::from(header.code_size)
 }
 
 /// A section's size, which the header stores in 32 bits.
@@ -1082,6 +1119,7 @@ fn header_bytes(header: &sharp_unit_header) -> [u8; size_of::<sharp_unit_header>
     put(&mut bytes, offset_of!(sharp_unit_header, children_count), &header.children_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, root), &header.root.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, texts_size), &header.texts_size.to_le_bytes());
+    put(&mut bytes, offset_of!(sharp_unit_header, code_size), &header.code_size.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, input_count), &header.input_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, input_texts_size), &header.input_texts_size.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, sections_hash), &header.sections_hash);

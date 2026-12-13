@@ -114,9 +114,43 @@ static ZEND_FUNCTION(class_count)
 	RETURN_LONG(zend_hash_num_elements(EG(class_table)));
 }
 
+extern zend_string *sharp_compile_code(const char *compiled, size_t length, const char *name, size_t name_length,
+	zend_long optimization_level);
+extern zend_result zend_optimizer_startup(void);
+
+/* opcache.optimization_level's default, which the code mago compile writes is optimized to, as opcache optimizes the
+ * scripts it caches. */
+#define ENGINE_OPTIMIZATION_LEVEL 0x7FFEBFFF
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_compile, 0, 2, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, compiled, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/* The code of the PHP# file called `name` in its project, compiled from `compiled`, the file mago compile wrote with the
+ * tree of the file in it, as the engine loads it. */
+static ZEND_FUNCTION(compile)
+{
+	zend_string *compiled, *name, *code;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(compiled)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	code = sharp_compile_code(ZSTR_VAL(compiled), ZSTR_LEN(compiled), ZSTR_VAL(name), ZSTR_LEN(name),
+		ENGINE_OPTIMIZATION_LEVEL);
+	if (!code) {
+		zend_throw_exception_ex(spl_ce_RuntimeException, 0, "%s doesn't compile to the engine's code", ZSTR_VAL(name));
+		RETURN_THROWS();
+	}
+	RETURN_STR(code);
+}
+
 static const zend_function_entry engine_functions[] = {
 	ZEND_NS_FE("Mago\\Engine", ask, arginfo_ask)
 	ZEND_NS_FE("Mago\\Engine", class_count, arginfo_class_count)
+	ZEND_NS_FE("Mago\\Engine", compile, arginfo_compile)
 	ZEND_FE_END
 };
 
@@ -307,7 +341,7 @@ int engine_start(void)
 	engine_observe_files();
 	engine_process_variables = php_import_environment_variables;
 	php_import_environment_variables = engine_import_variables;
-	if (php_embed_init(0, NULL) == FAILURE) {
+	if (php_embed_init(0, NULL) == FAILURE || zend_optimizer_startup() == FAILURE) {
 		return -1;
 	}
 

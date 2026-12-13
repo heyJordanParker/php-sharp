@@ -323,6 +323,10 @@ typedef struct {
   // A `SHARP_AST_STMT_LIST`.
   uint32_t root;
   uint32_t texts_size;
+  // The size of the code the engine compiled the tree to, which follows the texts. Zero in the file [`encode`]
+  // writes, which holds the tree for the engine to compile, and in a file whose code the engine compiled, the tree's
+  // sections are empty.
+  uint32_t code_size;
   // How many [`sharp_input_path`] entries follow the header.
   uint32_t input_count;
   // The size of the texts of those entries' paths, the file's last section.
