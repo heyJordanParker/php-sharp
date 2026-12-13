@@ -2035,6 +2035,55 @@ static zend_persistent_script *opcache_compile_file(zend_file_handle *file_handl
 	return new_persistent_script;
 }
 
+/* The file compiled and persisted into memory this process owns, as the file cache stores a script, and given as the
+ * bytes the file cache would write, with no file, no shared memory and no setting of opcache's read: the persisted script
+ * is process memory the compile's arena owns. NULL when the file does not compile or the JIT is on. */
+ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle)
+{
+	zend_persistent_script *script;
+	zend_op_array *op_array, *orig_active_op_array = CG(active_op_array);
+	uint32_t orig_functions_count = EG(function_table)->nNumUsed;
+	uint32_t orig_class_count = EG(class_table)->nNumUsed;
+	uint32_t orig_compiler_options = CG(compiler_options);
+
+	CG(compiler_options) |= ZEND_COMPILE_HANDLE_OP_ARRAY | ZEND_COMPILE_DELAYED_BINDING
+		| ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION | ZEND_COMPILE_IGNORE_OTHER_FILES | ZEND_COMPILE_IGNORE_OBSERVER
+		| ZEND_COMPILE_WITH_FILE_CACHE | ZEND_COMPILE_IGNORE_INTERNAL_CLASSES;
+	op_array = zend_compile_file(file_handle, ZEND_INCLUDE);
+	CG(compiler_options) = orig_compiler_options;
+	CG(active_op_array) = orig_active_op_array;
+	if (!op_array) {
+		return NULL;
+	}
+
+	script = create_persistent_script();
+	script->script.main_op_array = *op_array;
+	zend_accel_move_user_functions(CG(function_table), CG(function_table)->nNumUsed - orig_functions_count, &script->script);
+	zend_accel_move_user_classes(CG(class_table), CG(class_table)->nNumUsed - orig_class_count, &script->script);
+	zend_accel_build_delayed_early_binding_list(script);
+	efree(op_array);
+	script->script.filename = zend_string_copy(file_handle->opened_path ? file_handle->opened_path : file_handle->filename);
+	zend_string_hash_val(script->script.filename);
+
+	CG(compiler_options) |= ZEND_COMPILE_WITH_FILE_CACHE;
+	zend_optimize_script(&script->script, ZCG(accel_directives).optimization_level, ZCG(accel_directives).opt_debug_level);
+	zend_accel_finalize_delayed_early_binding_list(script);
+	CG(compiler_options) = orig_compiler_options;
+
+	script = zend_accel_script_persist_private(script);
+
+	return zend_file_cache_script_to_string(script);
+}
+
+/* The main op array of the script zend_accel_compile_to_string gave, its functions and classes declared as opcache
+ * declares a script it restores from the file cache. NULL when the bytes are not such a string. */
+ZEND_API zend_op_array *zend_accel_load_from_string(const zend_string *bytes)
+{
+	zend_persistent_script *script = zend_file_cache_script_from_string(bytes);
+
+	return script ? zend_accel_load_script(script, 1) : NULL;
+}
+
 static zend_op_array *file_cache_compile_file(zend_file_handle *file_handle, int type)
 {
 	zend_persistent_script *persistent_script;

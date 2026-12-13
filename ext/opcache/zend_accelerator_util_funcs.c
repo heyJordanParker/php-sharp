@@ -372,7 +372,7 @@ zend_op_array* zend_accel_load_script(zend_persistent_script *persistent_script,
 	*op_array = persistent_script->script.main_op_array;
 
 	if (EXPECTED(from_shared_memory)) {
-		if (ZCSG(map_ptr_last) > CG(map_ptr_last)) {
+		if (accel_shared_globals && ZCSG(map_ptr_last) > CG(map_ptr_last)) {
 			zend_map_ptr_extend(ZCSG(map_ptr_last));
 		}
 
