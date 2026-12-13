@@ -143,9 +143,14 @@ fn in_generation(path: &Path) -> (&Path, &Path) {
 /// The bytes of the file at `path` in a generation of a `.sharp` folder, as [`compiled`] or [`newest_generation`]
 /// give such a path, read as the engine reads them, or none when the generation holds no such file.
 pub fn generation_file(path: &Path) -> Option<Vec<u8>> {
+    generation_file_with_code(path).map(without_code)
+}
+
+/// [`generation_file`] with the engine's code as the compile wrote it, for a test of what the code holds.
+pub fn generation_file_with_code(path: &Path) -> Option<Vec<u8>> {
     let (generation, relative) = in_generation(path);
 
-    sharp::generation_file(generation, relative).unwrap().map(without_code)
+    sharp::generation_file(generation, relative).unwrap()
 }
 
 /// The bytes of a compiled file with the engine's code set to zero, which two compiles of one file give in different

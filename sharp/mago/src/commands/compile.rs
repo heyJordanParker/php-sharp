@@ -2027,8 +2027,21 @@ fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdict
 /// How much CPU time the engine may spend compiling one file's tree to code before it is interrupted.
 const CODE_DEADLINE: Duration = Duration::from_secs(60);
 
+/// The threads that compile each file's tree to code, apart from the threads that run an extension host's worker: a
+/// thread runs one interpreter, so a compile on a worker's thread would stop its interpreter, and its worker with it.
+fn code_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("mago-code-{index}"))
+            .build()
+            .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
+    })
+}
+
 /// The engine that compiles each file's tree to the code the engine loads, which runs in an interpreter of each thread
-/// that writes a compiled file, with no script and no setting.
+/// of [`code_pool`], with no script and no setting.
 fn code_engine() -> Result<&'static Engine, DatabaseError> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 
@@ -2082,9 +2095,11 @@ fn is_standard_library_package(root: &Path) -> bool {
 pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<u8>, DatabaseError> {
     let engine = code_engine()?;
     let arguments = [Value::String(tree.to_vec()), Value::String(name.to_vec())];
-    let code = engine
-        .call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
-            Err("a compile asks nothing".to_owned())
+    let code = code_pool()
+        .install(|| {
+            engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+                Err("a compile asks nothing".to_owned())
+            })
         })
         .map_err(|error| failed_to_compile(path, &error.to_string()))?;
     let Value::String(code) = code else {
@@ -5217,7 +5232,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         files
     }
 
-    /// Each file of the newest generation of the hosts' `folder`, by its path in the generation, with its bytes.
+    /// Each file of the newest generation of the hosts' `folder`, by its path in the generation, with its bytes, a compiled
+    /// file's engine code set to zero, which two compiles of one file write in different bytes.
     fn held_files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let newest = unit::newest_generation(folder);
         let objects = Objects::at(folder.join(sharp::OBJECTS));
@@ -5225,7 +5241,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         generation_files(&objects, &newest, read_ref(&newest))
             .unwrap()
             .into_iter()
-            .map(|(path, (id, _))| (PathBuf::from(String::from_utf8(path).unwrap()), objects.read_blob(id).unwrap()))
+            .map(|(path, (id, _))| {
+                let bytes = objects.read_blob(id).unwrap();
+
+                (PathBuf::from(String::from_utf8(path).unwrap()), unit::with_code_zeroed(&bytes).unwrap_or(bytes))
+            })
             .collect()
     }
 
