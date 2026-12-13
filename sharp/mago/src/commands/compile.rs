@@ -5261,6 +5261,21 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(written_under(&folder, mago_compile), BTreeSet::new(), "the compile after the whole analyze");
     }
 
+    /// `sharp build` keeps the extension hosts' run in `.sharp/hosted.json`, as `mago compile` does, and `mago analyze`
+    /// keeps none.
+    #[test]
+    fn a_whole_analyze_keeps_the_hosts_run_only_when_asked() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        let hosted = root.join(unit::COMPILED_FOLDER).join(HOSTED);
+
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+        assert!(!hosted.exists(), "the analyze that keeps nothing");
+
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true).unwrap();
+        assert!(hosted.exists(), "the analyze that keeps the hosts' run");
+    }
+
     /// Spec section 27: the hosts' folder is a cache of its own, current by its own record, so a run whose hosts'
     /// folder lost its record, as a cleared cache leaves it, compiles the hosts' folder alone and writes nothing under
     /// a `.sharp` folder whose record holds.
