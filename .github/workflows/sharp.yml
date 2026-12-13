@@ -1092,13 +1092,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          base="$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')"
-          found="$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$base&per_page=100" --jq '.[].sha' \
+          base="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')"
+          found="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits?sha=$base&per_page=100" --jq '.[].sha' \
             | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
                    FILENAME == ARGV[2] { if (($2 in green) && !($1 in counted)) counted[$1] = $2; next }
                    $1 in counted { print $1, counted[$1]; exit }' \
-              <(gh run list --event push --status success --limit 200 --json databaseId --jq '.[].databaseId') \
-              <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=speed-request&per_page=100" \
+              <(sharp/bin/network gh run list --event push --status success --limit 200 --json databaseId --jq '.[].databaseId') \
+              <(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=speed-request&per_page=100" \
                 --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.head_sha) \(.workflow_run.id)"') -)"
           if [[ -z $found ]]; then
             echo "No green push run of $GITHUB_SHA's merge base $base with master, or of its 99 ancestors, kept a speed-request artifact, so there is no baseline."
