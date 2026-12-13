@@ -25,6 +25,32 @@
 #include "zend_shared_alloc.h"
 
 /* Generated on an Octa-ALPHA 300MHz CPU & 2.5GB RAM monster */
+/* PHP# departs from php-src here: its servers compile on several threads of one process, so a thread finds an entry
+ * lock-free while another, holding the shared memory lock, adds or changes one, and the script the entry names was
+ * written just before. The writer finishes everything it wrote before it stores the pointer a reader follows, with a
+ * release store, and every lock-free read of such a pointer loads with acquire, so a reader that finds the entry sees
+ * the script, its strings and the strings' interned flags in full. */
+static zend_always_inline void *accel_hash_load(void *const *pointer)
+{
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	return __atomic_load_n(pointer, __ATOMIC_ACQUIRE);
+#else
+	void *value = *(void *const volatile *)pointer;
+	ZEND_ATOMIC_FENCE_ACQUIRE();
+	return value;
+#endif
+}
+
+static zend_always_inline void accel_hash_publish(void **pointer, void *value)
+{
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	__atomic_store_n(pointer, value, __ATOMIC_RELEASE);
+#else
+	ZEND_ATOMIC_FENCE_RELEASE();
+	*(void *volatile *)pointer = value;
+#endif
+}
+
 static const uint32_t prime_numbers[] =
 	{5, 11, 19, 53, 107, 223, 463, 983, 1979, 3907, 7963, 16229, 32531, 65407, 130987, 262237, 524521, 1048793 };
 static const uint32_t num_prime_numbers = sizeof(prime_numbers) / sizeof(uint32_t);
@@ -99,17 +125,17 @@ zend_accel_hash_entry* zend_accel_hash_update(zend_accel_hash *accel_hash, zend_
 
 			if (entry->indirect) {
 				if (indirect_bucket) {
-					entry->data = indirect_bucket;
+					accel_hash_publish(&entry->data, indirect_bucket);
 				} else {
-					((zend_accel_hash_entry*)entry->data)->data = data;
+					accel_hash_publish(&((zend_accel_hash_entry*)entry->data)->data, data);
 				}
 			} else {
 				if (indirect_bucket) {
 					accel_hash->num_direct_entries--;
-					entry->data = indirect_bucket;
 					entry->indirect = 1;
+					accel_hash_publish(&entry->data, indirect_bucket);
 				} else {
-					entry->data = data;
+					accel_hash_publish(&entry->data, data);
 				}
 			}
 			return entry;
@@ -134,7 +160,7 @@ zend_accel_hash_entry* zend_accel_hash_update(zend_accel_hash *accel_hash, zend_
 	entry->hash_value = hash_value;
 	entry->key = key;
 	entry->next = accel_hash->hash_table[index];
-	accel_hash->hash_table[index] = entry;
+	accel_hash_publish((void **) &accel_hash->hash_table[index], entry);
 	return entry;
 }
 
@@ -150,25 +176,25 @@ static zend_always_inline void* zend_accel_hash_find_ex(zend_accel_hash *accel_h
 #endif
 	index = hash_value % accel_hash->max_num_entries;
 
-	entry = accel_hash->hash_table[index];
+	entry = accel_hash_load((void *const *) &accel_hash->hash_table[index]);
 	while (entry) {
 		if (entry->hash_value == hash_value
 		 && zend_string_equals(entry->key, key)) {
 			if (entry->indirect) {
 				if (data) {
-					return ((zend_accel_hash_entry*)entry->data)->data;
+					return accel_hash_load(&((zend_accel_hash_entry*)accel_hash_load(&entry->data))->data);
 				} else {
-					return entry->data;
+					return accel_hash_load(&entry->data);
 				}
 			} else {
 				if (data) {
-					return entry->data;
+					return accel_hash_load(&entry->data);
 				} else {
 					return entry;
 				}
 			}
 		}
-		entry = entry->next;
+		entry = accel_hash_load((void *const *) &entry->next);
 	}
 	return NULL;
 }
@@ -209,9 +235,9 @@ int zend_accel_hash_unlink(zend_accel_hash *accel_hash, zend_string *key)
 				accel_hash->num_direct_entries--;
 			}
 			if (last_entry) {
-				last_entry->next = entry->next;
+				accel_hash_publish((void **) &last_entry->next, entry->next);
 			} else {
-				accel_hash->hash_table[index] = entry->next;
+				accel_hash_publish((void **) &accel_hash->hash_table[index], entry->next);
 			}
 			return SUCCESS;
 		}
