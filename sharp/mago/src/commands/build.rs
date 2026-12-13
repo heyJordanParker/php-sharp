@@ -82,7 +82,8 @@ impl BuildCommand {
             return Ok(outcome);
         }
 
-        let guard = GuardCommand { path, stdin_input, baseline_reporting, ends_without_rules: true, ..GuardCommand::default() };
+        let guard =
+            GuardCommand { path, stdin_input, baseline_reporting, ends_without_rules: true, ..GuardCommand::default() };
         let outcome = guard.execute(configuration, color_choice)?;
         if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
             tracing::info!("{summary}");

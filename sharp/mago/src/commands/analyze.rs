@@ -342,7 +342,8 @@ impl AnalyzeCommand {
             (external_analyzer, None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs && substitutions.is_empty();
-            let (external_analyzer, outcome, loaded) = compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
+            let (external_analyzer, outcome, loaded) =
+                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
             if let Some(refused) = outcome.report_library_refusal() {
                 return Ok(refused);
             }
