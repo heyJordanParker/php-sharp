@@ -444,8 +444,13 @@ strip = 'none'
 # 437 CPU-seconds where it took 565, at 2 Cargo jobs on the same Mac. It held 6.2 GiB on 2026-11-23, in 740
 # CPU-seconds at 6 jobs, and stayed within 3.3% of that through one-line edits in mago-analyzer, mago-codex,
 # mago-syntax, mago-linter and mago-sharp-lean, since sharp/bin/build-mago deletes every unit no build named (#730).
+#
+# It splits no debug info (macOS's default is unpacked, which keeps every compilation's object files in deps for the
+# debugger, and Linux's is off), so a fresh build of the workspace holds 4.55 GiB where it held 6.07 on the Mac Studio,
+# and `deps` has 59 object files where it had 1,921. A panic's backtrace names its frames and drops their file and line.
 [profile.dev]
 debug = 'line-tables-only'
+split-debuginfo = 'off'
 opt-level = 0
 lto = 'off'
 panic = 'unwind'
