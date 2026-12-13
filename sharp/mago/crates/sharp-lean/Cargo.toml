@@ -17,7 +17,7 @@ mago-hash = { workspace = true }
 mago-analyzer = { workspace = true }
 mago-codex = { workspace = true }
 mago-database = { workspace = true }
-mago-extension = { workspace = true }
+mago-extension-api = { workspace = true }
 mago-names = { workspace = true }
 mago-reporting = { workspace = true }
 mago-sharp-bridge = { workspace = true }

@@ -54,7 +54,9 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
     reviewFailed ||
     pull.comments.some((comment) => comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `)) ||
     (passed && treeFailedInStaging(pull.headRefOid, pull.comments, folder))
-  return pull.state === 'OPEN' && pull.mergeable !== 'CONFLICTING' && passed && !failedInStaging
+  // A pull request the maintainer closed unmerged is refused too: on 12-13 08:0xZ #2551, closed with a green head that
+  // reproduced nothing, was pushed to and reopened, and its run repeated a pull request's whole CI for the next attempt.
+  return pull.state !== 'MERGED' && pull.mergeable !== 'CONFLICTING' && passed && !failedInStaging
     ? pull.number
     : undefined
 }

@@ -8,10 +8,10 @@ use std::time::Instant;
 use mago_analyzer::external::ExternalAnalyzer;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
-use mago_extension::Host;
 use mago_extension::Hosts;
-use mago_extension::WorkerError;
 use mago_extension::hosts::Reads;
+use mago_extension_api::ExtensionHost;
+use mago_extension_api::WorkerError;
 use mago_linter::external::ExternalLintError;
 use mago_linter::external::ExternalLinter;
 use mago_php_version::PHPVersion;
@@ -19,21 +19,23 @@ use mago_php_version::PHPVersion;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
 
-/// The hosts this process runs for one configuration, while a linter or an analyzer holds them.
-type Running = Option<(BTreeMap<String, ExtensionHostConfiguration>, Weak<Hosts>)>;
+/// The hosts this process runs for each configuration, while a linter or an analyzer holds them.
+type Running = Vec<(BTreeMap<String, ExtensionHostConfiguration>, Weak<Hosts>)>;
 
-static RUNNING: Mutex<Running> = Mutex::new(None);
+static RUNNING: Mutex<Running> = Mutex::new(Vec::new());
 
 /// What the hosts running for `extension_hosts` read from outside the engine since they started, or none when no hosts
 /// run for that configuration.
 pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>) -> Option<Reads> {
     let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let (configuration, hosts) = running.as_ref()?;
-    if configuration != extension_hosts {
-        return None;
-    }
+    let (_, hosts) = running.iter().find(|(configuration, _)| configuration == extension_hosts)?;
 
     Some(hosts.upgrade()?.reads())
+}
+
+/// Each host of `hosts`, as the analyzer and the linter call it.
+fn boxed(hosts: &Arc<Hosts>) -> Vec<Box<dyn ExtensionHost>> {
+    hosts.hosts().into_iter().map(|host| Box::new(host) as Box<dyn ExtensionHost>).collect()
 }
 
 /// Each enabled host of `extension_hosts`, or none when no host is enabled, with mago's SDK in the cache folder
@@ -43,26 +45,26 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
 fn hosts(
     extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>,
     environment: &Environment,
-) -> Result<Option<Vec<Host>>, WorkerError> {
+) -> Result<Option<Vec<Box<dyn ExtensionHost>>>, WorkerError> {
     let enabled: Vec<_> = extension_hosts.iter().filter(|(_, host)| host.enabled).collect();
     let Some((_, first)) = enabled.first() else {
         return Ok(None);
     };
 
     let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((configuration, hosts)) = running.as_ref()
-        && configuration == extension_hosts
+    running.retain(|(_, hosts)| hosts.strong_count() > 0);
+    if let Some((_, hosts)) = running.iter().find(|(configuration, _)| configuration == extension_hosts)
         && let Some(hosts) = hosts.upgrade()
     {
-        return Ok(Some(hosts.hosts()));
+        return Ok(Some(boxed(&hosts)));
     }
 
     let cache = mago_sharp_lean::cache_root(environment).map_err(WorkerError::Sdk)?.join("sdk");
     let files = enabled.iter().map(|(name, host)| host.host_file(name)).collect();
     let hosts = Hosts::new(files, first.directory().to_path_buf(), &cache)?;
-    *running = Some((extension_hosts.clone(), Arc::downgrade(&hosts)));
+    running.push((extension_hosts.clone(), Arc::downgrade(&hosts)));
 
-    Ok(Some(hosts.hosts()))
+    Ok(Some(boxed(&hosts)))
 }
 
 /// Starts every enabled extension host, with mago's SDK in the cache folder `environment` names, and validates its

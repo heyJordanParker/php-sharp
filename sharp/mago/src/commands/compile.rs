@@ -71,11 +71,11 @@ use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
-use mago_extension::Engine;
-use mago_extension::Value;
-use mago_extension::WorkerError;
+use mago_engine::Engine;
 use mago_extension::backstop;
 use mago_extension::hosts::Reads;
+use mago_extension_api::Value;
+use mago_extension_api::WorkerError;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
 use mago_hash::HashSet;
@@ -5532,7 +5532,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         let (_, cold) = run();
         append_newline(&root, "app/Order.sharp");
-        let (analyzed, _) = run();
+        let (analyzed, lowered) = run();
 
         let cold = cold.expect("the first compile lowers what the hosts reach");
         assert!(
@@ -5544,6 +5544,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             analyzed,
             Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
             "the edit analyzes the edited file alone"
+        );
+        assert_eq!(
+            lowered,
+            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            "the edit lowers the edited file alone"
         );
     }
 

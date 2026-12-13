@@ -18,9 +18,9 @@ use std::time::Duration;
 use mago_database::DatabaseConfiguration;
 use mago_database::GlobSettings;
 use mago_database::process;
-use mago_extension::Host;
 use mago_extension::HostFile;
 use mago_extension::Hosts;
+use mago_extension_api::ExtensionHost;
 
 /// The deadline and the backstop of a host whose test checks neither: a day, longer than any CI job runs, so a loaded
 /// machine never reaches it, where `Duration::MAX` would overflow the engine's clock.
@@ -116,7 +116,12 @@ pub fn require_php_sdk(repository: &std::path::Path) {
 /// The extension host `acme` whose worker `file` registers, as mago runs it from the repository: in each thread's
 /// interpreter of the engine linked into the test binary, with its `deadline` of CPU time, its `backstop` of wall time,
 /// and `environment`.
-pub fn host(file: &Path, deadline: Duration, backstop: Duration, environment: &[(&str, &str)]) -> Host {
+pub fn host(
+    file: &Path,
+    deadline: Duration,
+    backstop: Duration,
+    environment: &[(&str, &str)],
+) -> Box<dyn ExtensionHost> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     let file = HostFile {
         name: "acme".to_owned(),
@@ -128,7 +133,9 @@ pub fn host(file: &Path, deadline: Duration, backstop: Duration, environment: &[
     };
     let sdk = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk");
 
-    Hosts::new(vec![file], repository.to_path_buf(), &sdk).expect("the extension host starts").hosts().remove(0)
+    Box::new(
+        Hosts::new(vec![file], repository.to_path_buf(), &sdk).expect("the extension host starts").hosts().remove(0),
+    )
 }
 
 pub fn database_configuration(
