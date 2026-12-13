@@ -24,7 +24,7 @@ use mago_codex::ttype::template::variance::Variance;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::File;
 use mago_database::file::FileId;
-use mago_extension::ValueReader;
+use mago_extension_api::ValueReader;
 use mago_names::display_sharp_member;
 use mago_names::short_name;
 use mago_reporting::Annotation;

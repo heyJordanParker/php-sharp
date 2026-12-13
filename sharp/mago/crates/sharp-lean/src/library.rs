@@ -25,7 +25,7 @@ use mago_database::clock::SystemClock;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::lock;
-use mago_extension::ProcessGroup;
+use mago_extension_api::ProcessGroup;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -242,7 +242,7 @@ pub(crate) fn output_before_deadline(command: &mut Command, input: &[u8]) -> io:
         group.leader().stdin.take().ok_or_else(|| io::Error::other("a law checker process has no input stream"))?;
     let input = input.to_vec();
     let writer = thread::spawn(move || {
-        mago_extension::process_group::block_sigpipe(&stdin);
+        mago_extension_api::process_group::block_sigpipe(&stdin);
         stdin.write_all(&input)
     });
     let output = wait_before_deadline(&mut group, deadline(), &SystemClock, processor_time, ProcessGroup::end)?;

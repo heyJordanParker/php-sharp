@@ -9,16 +9,16 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::matcher::ExclusionMatcher;
-use mago_extension::Value;
-use mago_extension::ValueWriter;
+use mago_extension_api::Value;
+use mago_extension_api::ValueWriter;
 
-use crate::external::AnalyzerTransport;
 use crate::external::Backend;
 use crate::external::DeclarationRefinement;
 use crate::external::ExternalAnalyzerError;
 use crate::external::error::protocol;
 use crate::external::metadata;
 use crate::external::protocol;
+use mago_extension_api::ExtensionHost;
 
 const BOOTSTRAP_GROUP: u64 = 0x434F_4445_5343_414E;
 /// The values of a request besides its hooks and files: its header, its two flags, and its two counts.
@@ -244,7 +244,7 @@ pub(super) fn dispatch<T>(
     mut files: Vec<CodebaseScanFile>,
 ) -> Result<Vec<DeclarationRefinement>, ExternalAnalyzerError>
 where
-    T: AnalyzerTransport,
+    T: ExtensionHost,
 {
     files.sort_unstable_by(|left, right| left.file.name.cmp(&right.file.name));
     let mut refinements = Vec::new();
@@ -267,7 +267,7 @@ where
             request_fields,
             "Broadcasting filtered codebase-scan snapshots."
         );
-        let responses = backend.transport.broadcast_sequence(BOOTSTRAP_GROUP, &[request])?;
+        let responses = backend.transport.broadcast_sequence(Some(BOOTSTRAP_GROUP), &[request])?;
         let selected_files = selected
             .iter()
             .map(|(file, _)| (file.file.name.as_ref(), file.file.as_ref()))
