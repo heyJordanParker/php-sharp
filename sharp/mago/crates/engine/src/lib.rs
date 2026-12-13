@@ -298,15 +298,18 @@ impl Engine {
         settings: Vec<(CString, CString)>,
     ) -> Result<Self, EngineError> {
         static STARTED: OnceLock<bool> = OnceLock::new();
-        // SAFETY: the engine starts once per process, here, with the folder of the standard library's code that holds the
-        // engine's build, which lies beside mago's executable as a toolchain's sysroot does beside its binary.
         if !*STARTED.get_or_init(|| {
+            // The folder of the standard library's code that holds the engine's build lies beside mago's executable, as a
+            // toolchain's sysroot does beside its binary.
             let library_code = std::env::current_exe()
                 .ok()
                 .and_then(|executable| executable.parent().map(|folder| folder.join("library-code")))
                 .and_then(|folder| CString::new(folder.into_os_string().into_encoded_bytes()).ok());
+            let folder = library_code.as_ref().map_or(std::ptr::null(), |folder| folder.as_ptr());
 
-            unsafe { engine_start(library_code.as_ref().map_or(std::ptr::null(), |folder| folder.as_ptr())) == 0 }
+            // SAFETY: the engine starts once per process, here, and `folder` is null or a NUL-terminated path that lives
+            // through the call.
+            unsafe { engine_start(folder) == 0 }
         }) {
             return Err(EngineError::Start);
         }
