@@ -1235,7 +1235,7 @@ static void zend_file_cache_unserialize_hash(HashTable               *ht,
 {
 	ht->pDestructor = dtor;
 	if (HT_FLAGS(ht) & HASH_FLAG_UNINITIALIZED) {
-		if (EXPECTED(!file_cache_only)) {
+		if (EXPECTED(!file_cache_only && accel_shared_globals)) {
 			HT_SET_DATA_ADDR(ht, &ZCSG(uninitialized_bucket));
 		} else {
 			HT_SET_DATA_ADDR(ht, &uninitialized_bucket);
@@ -1891,6 +1891,102 @@ static void zend_file_cache_unserialize(zend_persistent_script  *script,
 }
 
 static zend_persistent_script file_cache_validate_success_script;
+
+/* The bytes zend_file_cache_script_store writes for a script that zend_accel_script_persist_private persisted: the
+ * metainfo, the script's memory and its strings, in one string, with no file and no opcache state. NULL when the JIT is
+ * on, since its code is not stored. */
+ZEND_API zend_string *zend_file_cache_script_to_string(zend_persistent_script *script)
+{
+	zend_file_cache_metainfo info;
+	void *mem, *buf;
+	zend_string *bytes;
+
+#ifdef HAVE_JIT
+	if (JIT_G(on)) {
+		return NULL;
+	}
+#endif
+
+#if defined(__AVX__) || defined(__SSE2__)
+	/* Align to 64-byte boundary */
+	mem = emalloc(script->size + 64);
+	buf = (void*)(((uintptr_t)mem + 63L) & ~63L);
+#else
+	mem = buf = emalloc(script->size);
+#endif
+
+	ZCG(mem) = zend_string_alloc(4096 - (_ZSTR_HEADER_SIZE + 1), 0);
+
+	zend_shared_alloc_init_xlat_table();
+	script->corrupted = true; /* used to check if script restored to SHM or process memory */
+	zend_file_cache_serialize(script, &info, buf);
+	script->corrupted = false;
+	zend_shared_alloc_destroy_xlat_table();
+
+	zend_string *const s = (zend_string*)ZCG(mem);
+
+	info.checksum = zend_adler32(ADLER32_INIT, buf, script->size);
+	info.checksum = zend_adler32(info.checksum, (unsigned char*)ZSTR_VAL(s), info.str_size);
+
+	bytes = zend_string_alloc(sizeof(info) + script->size + info.str_size, 0);
+	memcpy(ZSTR_VAL(bytes), &info, sizeof(info));
+	memcpy(ZSTR_VAL(bytes) + sizeof(info), buf, script->size);
+	memcpy(ZSTR_VAL(bytes) + sizeof(info) + script->size, ZSTR_VAL(s), info.str_size);
+	ZSTR_VAL(bytes)[ZSTR_LEN(bytes)] = '\0';
+
+	zend_string_release_ex(s, 0);
+	efree(mem);
+
+	return bytes;
+}
+
+/* The script zend_file_cache_script_to_string wrote, in memory the compile's arena owns, as
+ * zend_file_cache_script_load_ex restores a script into process memory. NULL when the bytes are not such a string. */
+ZEND_API zend_persistent_script *zend_file_cache_script_from_string(const zend_string *bytes)
+{
+	zend_file_cache_metainfo info;
+	void *mem, *checkpoint;
+	zend_persistent_script *script;
+	bool ok = true;
+
+	if (ZSTR_LEN(bytes) < sizeof(info)) {
+		return NULL;
+	}
+	memcpy(&info, ZSTR_VAL(bytes), sizeof(info));
+	if (memcmp(info.magic, "OPCACHE", 8) != 0
+			|| ZSTR_LEN(bytes) != sizeof(info) + info.mem_size + info.str_size
+			|| info.script_offset > info.mem_size) {
+		return NULL;
+	}
+
+	checkpoint = zend_arena_checkpoint(CG(arena));
+#if defined(__AVX__) || defined(__SSE2__)
+	/* Align to 64-byte boundary */
+	mem = zend_arena_alloc(&CG(arena), info.mem_size + info.str_size + 64);
+	mem = (void*)(((uintptr_t)mem + 63L) & ~63L);
+#else
+	mem = zend_arena_alloc(&CG(arena), info.mem_size + info.str_size);
+#endif
+	memcpy(mem, ZSTR_VAL(bytes) + sizeof(info), info.mem_size + info.str_size);
+
+	ZCG(mem) = ((char*)mem + info.mem_size);
+	script = (zend_persistent_script*)((char*)mem + info.script_offset);
+	script->corrupted = true; /* used to check if script restored to SHM or process memory */
+
+	zend_try {
+		zend_file_cache_unserialize(script, mem);
+	} zend_catch {
+		ok = false;
+	} zend_end_try();
+	if (!ok) {
+		zend_arena_release(&CG(arena), checkpoint);
+		return NULL;
+	}
+
+	script->corrupted = false;
+
+	return script;
+}
 
 zend_persistent_script *zend_file_cache_script_load(zend_file_handle *file_handle)
 {
