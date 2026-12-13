@@ -16,7 +16,7 @@ A `/implement` that names the issue you're already building means a new comment 
 
 Name a public member the brief left unnamed with `/naming`. A private helper and a test fixture keep the plain name you first wrote, with no naming review.
 
-A design call the brief left open is the maintainer's. Report the code facts that leave it open, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts, a tool or measurement in place of the one named, a check or variant beyond its criteria, and a file beyond its list. Send the maintainer one message per batch, when it is finished or blocked, never a run result, a progress line or a restated plan. Post every finding and report on the issue itself, never to an inbox or another tracker.
+A design call the brief left open is the maintainer's. Report the code facts that leave it open, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts and a file beyond its list. A measurement the brief names that can't be met as written is replaced by the nearest one that can, reported with its spread, as a speed brief's cuts are picked from the builder's own profile. Send the maintainer one message per batch, when it is finished or blocked, never a run result, a progress line or a restated plan. Post every finding and report on the issue itself, never to an inbox or another tracker.
 
 ## 2. Build it test first
 
