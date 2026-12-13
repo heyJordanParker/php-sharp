@@ -1327,6 +1327,35 @@ fn a_good_compile_reaches_every_worker_within_two_seconds() {
     assert_eq!(after, vec!["Hello from the next build"; workers]);
 }
 
+/// A host that keeps opcache's file cache starts php-http with every worker storing the scripts it compiles there at
+/// once, and each start serves its requests.
+#[test]
+fn a_start_with_opcache_s_file_cache_on_serves_its_requests() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
+    for start in 0..100 {
+        let root = std::env::temp_dir().join(format!("php-http-file-cache-{}-{start}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ini")).expect("the INI folder");
+        std::fs::create_dir_all(root.join("cache")).expect("the file cache folder");
+        std::fs::write(
+            root.join("ini/opcache.ini"),
+            format!(
+                "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_cache_only=0\nopcache.jit=disable\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("the INI file");
+        let ini = root.join("ini");
+
+        let server = Server::serving(front, &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))]);
+        let replies: Vec<u16> = (0..10).map(|_| server.get("/?do=show", &[]).status).collect();
+
+        assert_eq!(replies, vec![200; 10], "start {start}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[test]
 fn each_request_s_context_holds_only_its_own_values() {
     let server = Server::start();
