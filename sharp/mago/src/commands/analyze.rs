@@ -90,6 +90,7 @@ use crate::commands::compile::hosts_key;
 use crate::commands::compile::is_package_file;
 use crate::commands::compile::release_hosts_folders;
 use crate::commands::compile::restored_server;
+use crate::commands::compile::restored_unchanged;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
@@ -357,9 +358,14 @@ impl AnalyzeCommand {
             }
             // A run over the whole project that reads the files as the compile reads them takes its analysis from the
             // one the last compile left, so it rechecks only what changed since.
-            Loaded::Nothing if scope.is_none() && !self.stdin_input && !self.no_stubs && substitutions.is_empty() => {
+            loaded @ (Loaded::Nothing | Loaded::Unchanged(_))
+                if scope.is_none() && !self.stdin_input && !self.no_stubs && substitutions.is_empty() =>
+            {
                 let load = Phase::start("load");
-                let mut server = restored_server(&configuration, &orchestrator, None)?;
+                let mut server = match loaded {
+                    Loaded::Unchanged(unchanged) => restored_unchanged(&configuration, &orchestrator, *unchanged)?,
+                    _ => restored_server(&configuration, &orchestrator, None)?,
+                };
                 if self.scan_only {
                     server = server.scan_only();
                 }
@@ -482,7 +488,11 @@ impl AnalyzeCommand {
                 (server, issues)
             }
         };
-        issues.extend(server.law_refusals()?);
+        // A whole project's compile ran the law checks, whose refusals its outcome holds below, so only a run with no
+        // compile of its own checks the laws here.
+        if compiled.is_none() {
+            issues.extend(server.law_refusals()?);
+        }
         let report = Phase::start("report");
         // Each issue that refused a file of the compile and that the analysis did not report, as a law left unproven.
         let refused: Vec<Issue> = match &compiled {

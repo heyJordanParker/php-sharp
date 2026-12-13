@@ -2647,16 +2647,51 @@ pub(crate) fn restored_server(
         server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
     let stamps = unit::Stamps::new(&root);
     stamps.load(server.database().files());
-    let folders = CanonicalFolders::default();
     if let Some(record) = recorded.record
         && every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps)
-        && let Some(tree) = stored_analysis(&compiled_folder)
     {
-        let store = objects(&compiled_folder);
-        server.restore(&store, tree, &analysis_key(configuration, record.marker), hosts, &folders)?;
+        restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?;
     }
 
     Ok(server)
+}
+
+/// The [`restored_server`] of a compile that had nothing to do, over the listing that compile made, whose record held
+/// every input it checked, so the run lists no file again and checks no input again.
+///
+/// # Errors
+///
+/// Returns the error of loading the project, of reading the library's codex, or of restoring the analysis.
+pub(crate) fn restored_unchanged(
+    configuration: &Configuration,
+    orchestrator: &Orchestrator<'_>,
+    unchanged: Unchanged,
+) -> Result<Server, Error> {
+    let Unchanged { listing, record } = unchanged;
+    let workspace = configuration.source.workspace.as_path();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+    let mut server =
+        server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
+    restore_kept(&mut server, configuration, &root.join(unit::COMPILED_FOLDER), &record, None)?;
+
+    Ok(server)
+}
+
+/// Gives `server` the analysis the compile of `record` kept in `compiled_folder`, when it kept one: with the part of the
+/// extension hosts whose key is `hosts`, or without it.
+fn restore_kept(
+    server: &mut Server,
+    configuration: &Configuration,
+    compiled_folder: &Path,
+    record: &Record,
+    hosts: Option<&[u8]>,
+) -> Result<(), Error> {
+    if let Some(tree) = stored_analysis(compiled_folder) {
+        let store = objects(compiled_folder);
+        server.restore(&store, tree, &analysis_key(configuration, record.marker), hosts, &CanonicalFolders::default())?;
+    }
+
+    Ok(())
 }
 
 /// The analysis of the project with the extension hosts `started`, which runs after the compile into both folders and
@@ -2817,6 +2852,16 @@ pub(crate) enum Loaded {
     /// hosts, as [`hosted`] runs it. Its database holds each package's `.sharp` file as a file of the project, which
     /// the compile checks too, and it reports in every file but those, whose refusals the compile's outcome holds.
     Analysis(Box<Server>, IssueCollection),
+    /// The listing of the project and the record, when the compile had nothing to do, so the run's load takes the one
+    /// listing the compile's check made, each file's hash taken from the record, in place of listing the project again.
+    Unchanged(Box<Unchanged>),
+}
+
+/// What a compile with nothing to do hands the analysis after it: the project's listing, with each file's hash the
+/// record holds, and the record.
+pub(crate) struct Unchanged {
+    listing: Listing,
+    record: Record,
 }
 
 /// The record the `.sharp` folder keeps once [`compiled`] is done, as the run holds it in place of reading it again:
@@ -3035,12 +3080,16 @@ fn compiled(
             None => (None, database),
         };
 
+        let outcome = std::mem::take(&mut record.outcome);
+        let marker = record.marker;
+        let loaded = last.map_or(Loaded::Nothing, |record| Loaded::Unchanged(Box::new(Unchanged { listing, record })));
+
         return Ok((
-            std::mem::take(&mut record.outcome),
+            outcome,
             database,
-            Loaded::Nothing,
+            loaded,
             (!refused_library && hosts_errors.is_none()).then(start).flatten(),
-            Some(Kept { marker: record.marker, analysis, hosts_errors }),
+            Some(Kept { marker, analysis, hosts_errors }),
         ));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
