@@ -1115,6 +1115,21 @@ function runFront(string $class, object $context): void {}
 function runScoped(\Closure $body): mixed {}
 
 /**
+ * A new fiber that runs `$body`, started, so it has run until its first suspend or its end. The standard library's
+ * `Promise.run` starts an `async` method's body on it.
+ */
+function fiberStart(\Closure $body): object {}
+
+/** Parks the running fiber until `fiberResume` resumes it. The standard library's `Promise.await` calls it. */
+function fiberSuspend(): void {}
+
+/** The running fiber, or null outside one. */
+function fiberCurrent(): ?object {}
+
+/** Resumes a fiber `fiberSuspend` parked. */
+function fiberResume(object $fiber): void {}
+
+/**
  * What `emit` runs: hands `$event` and one function per listener of it to the app's dispatcher, the service named
  * `$dispatcher`, or holds it while a `Database.transaction` is open. The standard library's `Jobs` runs it for the event
  * it stored, which `emit` can't name statically.

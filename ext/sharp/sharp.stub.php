@@ -258,6 +258,14 @@ function runFront(string $class, object $context): void {}
 
 function runScoped(\Closure $body): mixed {}
 
+function fiberStart(\Closure $body): object {}
+
+function fiberSuspend(): void {}
+
+function fiberCurrent(): ?object {}
+
+function fiberResume(object $fiber): void {}
+
 function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}

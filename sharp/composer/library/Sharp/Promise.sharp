@@ -1,85 +1,94 @@
 namespace Sharp;
 
+import Sharp.Internal;
+
+extern Internal.fiberStart uses none;
+extern Internal.fiberSuspend uses none;
+extern Internal.fiberCurrent uses none;
+extern Internal.fiberResume uses none;
+
 // Spec section 34: the value an `async` method gives, which is settled when the method returns or throws, and which
-// `await` waits on. Only an `async` call and `Promise.all`, `race` and `any` make one.
+// `await` waits on. Only an `async` call and `Promise.all`, `race` and `any` make one. A promise keeps the fibers
+// parked on it as objects, since a PHP# class can't keep a callback that captures, spec section 29.
 public final class Promise<T>
 {
     private bool settled = false;
-    private T? value = null;
-    private Throwable? failure = null;
-    private List<Function<void()>> waiting = [];
+    private List<T> values = [];
+    private List<Throwable> failures = [];
+    private List<Object> parked = [];
 
     private Promise() {}
 
     // Starts `body` on a fiber, which runs until its first `await` of a promise that is still pending, and gives the
     // promise of what `body` returns or throws.
-    public static Promise<T> run<T>(Function<T()> body)
+    public static Promise<TValue> run<TValue>(Function<TValue()> body)
     {
-        const promise = new Promise<T>();
-        const fiber = new Fiber(() => {
+        const promise = new Promise<TValue>();
+        Internal.fiberStart(() => {
             try {
-                promise.resolve(body());
+                promise.settle([body()], []);
             } catch (Throwable error) {
-                promise.reject(error);
+                promise.settle([], [error]);
             }
         });
-        fiber.start();
 
         return promise;
     }
 
     // The value of `promise`, or the failure it was rejected with. A pending promise parks the fiber that awaits it until
     // the promise settles.
-    public static T await<T>(Promise<T> promise)
+    public static TValue await<TValue>(Promise<TValue> promise)
     {
         if (!promise.settled) {
-            const parked = Fiber.getCurrent() ?? throw new LogicException("`await` runs inside an `async` method.");
-            promise.waiting.add(() => parked.resume());
-            Fiber.suspend();
+            promise.parked.add(Internal.fiberCurrent() ?? throw new LogicException("`await` runs inside an `async` method."));
+            Internal.fiberSuspend();
         }
-        if (promise.failure is Throwable error) {
-            throw error;
+        if (promise.failures.isNotEmpty()) {
+            throw promise.failures[0];
         }
 
-        return promise.value as T;
+        return promise.values[0];
     }
 
     // Settles with every value in the order of `promises`, or rejects with the first rejection.
-    public static Promise<List<T>> all<T>(List<Promise<T>> promises)
+    public static Promise<List<TValue>> all<TValue>(List<Promise<TValue>> promises)
     {
-        const result = new Promise<List<T>>();
+        const gate = new Promise<bool>();
         if (promises.isEmpty()) {
-            result.resolve([]);
+            gate.settle([true], []);
         }
         for (const promise of promises) {
-            promise.whenSettled(() => {
-                if (result.settled) {
+            Internal.fiberStart(() => {
+                try {
+                    Promise.await<TValue>(promise);
+                } catch (Throwable error) {
+                    gate.settleOnce([], [error]);
+
                     return;
                 }
-                if (promise.failure is Throwable error) {
-                    result.reject(error);
-                } else if (promises.all((Promise<T> each) => each.settled)) {
-                    result.resolve(promises.map((Promise<T> each) => each.value as T));
+                if (promises.all((Promise<TValue> each) => each.settled)) {
+                    gate.settleOnce([true], []);
                 }
             });
         }
 
-        return result;
+        return Promise.run<List<TValue>>(() => {
+            Promise.await<bool>(gate);
+
+            return promises.map((Promise<TValue> each) => each.values[0]);
+        });
     }
 
     // Settles as the first of `promises` does.
-    public static Promise<T> race<T>(List<Promise<T>> promises)
+    public static Promise<TValue> race<TValue>(List<Promise<TValue>> promises)
     {
-        const result = new Promise<T>();
+        const result = new Promise<TValue>();
         for (const promise of promises) {
-            promise.whenSettled(() => {
-                if (result.settled) {
-                    return;
-                }
-                if (promise.failure is Throwable error) {
-                    result.reject(error);
-                } else {
-                    result.resolve(promise.value as T);
+            Internal.fiberStart(() => {
+                try {
+                    result.settleOnce([Promise.await<TValue>(promise)], []);
+                } catch (Throwable error) {
+                    result.settleOnce([], [error]);
                 }
             });
         }
@@ -88,18 +97,17 @@ public final class Promise<T>
     }
 
     // Settles with the first value of `promises`, or rejects with an `AggregateError` of every failure when all reject.
-    public static Promise<T> any<T>(List<Promise<T>> promises)
+    public static Promise<TValue> any<TValue>(List<Promise<TValue>> promises)
     {
-        const result = new Promise<T>();
+        const result = new Promise<TValue>();
         for (const promise of promises) {
-            promise.whenSettled(() => {
-                if (result.settled) {
-                    return;
-                }
-                if (promise.failure == null) {
-                    result.resolve(promise.value as T);
-                } else if (promises.all((Promise<T> each) => each.settled)) {
-                    result.reject(new AggregateError(promises.map((Promise<T> each) => each.failure as Throwable)));
+            Internal.fiberStart(() => {
+                try {
+                    result.settleOnce([Promise.await<TValue>(promise)], []);
+                } catch (Throwable error) {
+                    if (promises.all((Promise<TValue> each) => each.settled)) {
+                        result.settleOnce([], [new AggregateError(promises.map((Promise<TValue> each) => each.failures[0]))]);
+                    }
                 }
             });
         }
@@ -107,34 +115,22 @@ public final class Promise<T>
         return result;
     }
 
-    private void resolve(T settledValue)
+    private void settleOnce(List<T> settledValues, List<Throwable> settledFailures)
     {
-        this.settle(settledValue, null);
-    }
-
-    private void reject(Throwable error)
-    {
-        this.settle(null, error);
-    }
-
-    private void settle(T? settledValue, Throwable? error)
-    {
-        this.value = settledValue;
-        this.failure = error;
-        this.settled = true;
-        const waiters = this.waiting;
-        this.waiting = [];
-        for (const waiter of waiters) {
-            waiter();
+        if (!this.settled) {
+            this.settle(settledValues, settledFailures);
         }
     }
 
-    private void whenSettled(Function<void()> then)
+    private void settle(List<T> settledValues, List<Throwable> settledFailures)
     {
-        if (this.settled) {
-            then();
-        } else {
-            this.waiting.add(then);
+        this.values = settledValues;
+        this.failures = settledFailures;
+        this.settled = true;
+        const waiters = this.parked;
+        this.parked = [];
+        for (const waiter of waiters) {
+            Internal.fiberResume(waiter);
         }
     }
 }
