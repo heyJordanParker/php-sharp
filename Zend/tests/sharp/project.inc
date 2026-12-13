@@ -209,15 +209,6 @@ function unit_layout(string $struct): array
     return $layout;
 }
 
-// Writes the hash of the sections of the compiled file at $path of the project at $root, every byte after its header,
-// into the header's sections_hash, as mago writes it, so the engine reads a tree a test changed past that check.
-function rehash_sections(string $root, string $path): void
-{
-    $header = unit_layout('sharp_unit_header');
-    $bytes = zend_test_sharp_generation_read($root, $path);
-    overwrite($root, $path, $header['sections_hash'], hash('xxh128', substr($bytes, $header['size']), true));
-}
-
 // The paths load in one process of their own, without opcache, so a class an earlier load declared or cached is not
 // in the way.
 function refusal(array|string $paths, array $settings = []): void

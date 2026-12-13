@@ -1979,9 +1979,22 @@ ZEND_API zend_string *zend_file_cache_script_to_string(zend_persistent_script *s
 		return NULL;
 	}
 	slots = emalloc(sizeof(uint32_t) * (info.mem_size / sizeof(void*)));
-	for (size_t offset = 0; offset + sizeof(void*) <= info.mem_size; offset += sizeof(void*)) {
-		if (*(void**)((char*)base + offset) == (void*)restored->script.filename) {
-			slots[count++] = (uint32_t)offset;
+	{
+		const zend_string *filename = restored->script.filename;
+		const char *end = (const char*)base + info.mem_size;
+
+		/* Each place that names the filename, by what it holds: the compile gives `__FILE__` a string of its own beside the
+		 * one that names each op array. A word that points at a string of the filename's bytes inside the script's memory
+		 * is such a place. */
+		for (size_t offset = 0; offset + sizeof(void*) <= info.mem_size; offset += sizeof(void*)) {
+			const char *candidate = *(const char**)((char*)base + offset);
+
+			if (candidate >= (const char*)base && candidate < end && (uintptr_t)candidate % sizeof(void*) == 0
+					&& (size_t)(end - candidate) >= _ZSTR_STRUCT_SIZE(ZSTR_LEN(filename))
+					&& ZSTR_LEN((const zend_string*)candidate) == ZSTR_LEN(filename)
+					&& memcmp(ZSTR_VAL((const zend_string*)candidate), ZSTR_VAL(filename), ZSTR_LEN(filename)) == 0) {
+				slots[count++] = (uint32_t)offset;
+			}
 		}
 	}
 	zend_arena_release(&CG(arena), checkpoint);

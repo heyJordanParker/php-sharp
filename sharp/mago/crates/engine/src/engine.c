@@ -116,7 +116,6 @@ static ZEND_FUNCTION(class_count)
 
 extern zend_string *sharp_compile_code(const char *compiled, size_t length, const char *name, size_t name_length,
 	zend_long optimization_level);
-extern zend_result zend_optimizer_startup(void);
 
 /* opcache.optimization_level's default, which the code mago compile writes is optimized to, as opcache optimizes the
  * scripts it caches. */
@@ -341,7 +340,7 @@ int engine_start(void)
 	engine_observe_files();
 	engine_process_variables = php_import_environment_variables;
 	php_import_environment_variables = engine_import_variables;
-	if (php_embed_init(0, NULL) == FAILURE || zend_optimizer_startup() == FAILURE) {
+	if (php_embed_init(0, NULL) == FAILURE) {
 		return -1;
 	}
 

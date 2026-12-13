@@ -2100,7 +2100,9 @@ ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle
 	zend_accel_move_user_classes(CG(class_table), CG(class_table)->nNumUsed - orig_class_count, &script->script);
 	zend_accel_build_delayed_early_binding_list(script);
 	efree(op_array);
-	script->script.filename = zend_string_copy(file_handle->opened_path ? file_handle->opened_path : file_handle->filename);
+	/* The one string the compile gives `__FILE__`, each op array and each class, which persists once, so the places that name
+	 * it are the places a load renames. */
+	script->script.filename = zend_string_copy(script->script.main_op_array.filename);
 	zend_string_hash_val(script->script.filename);
 	script->ping_auto_globals_mask = ping_auto_globals_mask;
 
@@ -2130,7 +2132,6 @@ ZEND_API zend_op_array *zend_accel_load_from_string(const char *bytes, size_t le
 	if (script->ping_auto_globals_mask) {
 		zend_accel_set_auto_globals(script->ping_auto_globals_mask);
 	}
-
 	return zend_accel_load_script(script, 1);
 }
 

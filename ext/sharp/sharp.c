@@ -16784,7 +16784,6 @@ static int sharp_parse_externs(void)
 ZEND_API zend_string *sharp_compile_code(const char *compiled, size_t length, const char *name, size_t name_length,
 	zend_long optimization_level)
 {
-	static char empty[ZEND_MMAP_AHEAD];
 	const sharp_unit_header *header;
 	const sharp_node *root;
 	sharp_unit unit;
@@ -16815,18 +16814,15 @@ ZEND_API zend_string *sharp_compile_code(const char *compiled, size_t length, co
 	}
 	root = &unit.nodes[unit.root];
 
-	/* The file's name ends in a NUL, so no string of the file's code equals it, and a compile that names the file in a
-	 * message or a class's name writes the name alone. */
-	placeholder = zend_string_alloc(name_length + 1, 0);
-	memcpy(ZSTR_VAL(placeholder), name, name_length);
-	ZSTR_VAL(placeholder)[name_length] = '\0';
-	ZSTR_VAL(placeholder)[name_length + 1] = '\0';
+	/* PHP compiles a file whose name ends in `.sharp` as PHP# code, so the compile names the file as the project does, and
+	 * a load names it as it is there. */
+	placeholder = zend_string_init(name, name_length, 0);
 	sharp_compiling_unit = &unit;
 	sharp_compiling_keys = &keys;
 	sharp_compiling_externs = 0;
 
 	zend_stream_init_filename_ex(&handle, placeholder);
-	handle.buf = empty;
+	handle.buf = ecalloc(1, ZEND_MMAP_AHEAD);
 	handle.len = 0;
 	main = zend_accel_compile_to_string(&handle, sharp_parse_unit, optimization_level);
 	zend_destroy_file_handle(&handle);
@@ -16835,7 +16831,7 @@ ZEND_API zend_string *sharp_compile_code(const char *compiled, size_t length, co
 
 		if (child != UINT32_MAX && unit.nodes[child].kind == SHARP_AST_SHARP_EXTERN) {
 			zend_stream_init_filename_ex(&handle, placeholder);
-			handle.buf = empty;
+			handle.buf = ecalloc(1, ZEND_MMAP_AHEAD);
 			handle.len = 0;
 			externs = zend_accel_compile_to_string(&handle, sharp_parse_externs, 0);
 			zend_destroy_file_handle(&handle);

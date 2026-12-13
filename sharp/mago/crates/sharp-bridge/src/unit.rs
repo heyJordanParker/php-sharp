@@ -1,9 +1,11 @@
 //! The `.sharpc` compiled file the engine runs.
 //!
-//! A file is a header, then the paths of the inputs it read, the tree, the texts, and the texts of those paths, each
-//! section starting where the one before it ends. It names its inputs and holds no stamp of them: a generation's
-//! [`GENERATION_INPUTS`] file stamps each input once. `ext/sharp` reads a file by casting its bytes, so every field and
-//! section is aligned for its type, padding is zero, and the file is little-endian.
+//! A file is a header, then the paths of the inputs it read, the tree, the texts, the code, and the texts of those paths,
+//! each section starting where the one before it ends. [`encode`] writes the tree and the texts, and no code, for the
+//! engine to compile, and [`with_code`] replaces them by the code it gave, which is the file the engine runs. It names
+//! its inputs and holds no stamp of them: a generation's [`GENERATION_INPUTS`] file stamps each input once. `ext/sharp`
+//! reads a file by casting its bytes, so every field and section is aligned for its type, padding is zero, and the file
+//! is little-endian.
 
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
 
