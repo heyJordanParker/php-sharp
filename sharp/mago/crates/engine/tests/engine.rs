@@ -7,11 +7,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use mago_engine::Answer;
-use mago_engine::Clock;
 use mago_engine::Engine;
 use mago_engine::EngineError;
 use mago_engine::Frame;
-use mago_engine::Value;
+use mago_extension_api::Clock;
+use mago_extension_api::Value;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use mago_allocator::prelude::*;
 use mago_collector::Collector;
 use mago_database::file::File;
+use mago_extension_api::ExtensionHost;
 use mago_names::ResolvedNames;
 use mago_php_version::PHPVersion;
 use mago_reporting::IssueCollection;
@@ -22,7 +23,6 @@ use mago_syntax::cst::Program;
 use crate::context::LintContext;
 use crate::external::ExternalLintError;
 use crate::external::ExternalLinter;
-use crate::external::LinterTransport;
 use crate::registry::RuleRegistry;
 use crate::rule::AnyRule;
 use crate::scope::Scope;
@@ -93,7 +93,7 @@ impl<'arena> Linter<'arena> {
         program: &'ast Program<'arena>,
         resolved_names: &'ast ResolvedNames<'arena>,
     ) -> IssueCollection {
-        match self.lint_internal::<mago_extension::Host>(source_file, program, resolved_names, None) {
+        match self.lint_internal::<std::boxed::Box<dyn ExtensionHost>>(source_file, program, resolved_names, None) {
             Ok(issues) => issues,
             Err(_) => unreachable!("linting without external rules cannot fail"),
         }
@@ -124,7 +124,7 @@ impl<'arena> Linter<'arena> {
         external: Option<&ExternalLinter<T>>,
     ) -> Result<IssueCollection, ExternalLintError>
     where
-        T: LinterTransport,
+        T: ExtensionHost,
     {
         let collector = Collector::new(self.arena, source_file);
 

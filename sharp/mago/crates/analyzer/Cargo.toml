@@ -39,7 +39,7 @@ mago-algebra = { workspace = true }
 mago-php-version = { workspace = true }
 mago-phpdoc-syntax = { workspace = true }
 mago-collector = { workspace = true }
-mago-extension = { workspace = true }
+mago-extension-api = { workspace = true }
 foldhash = { workspace = true }
 mago-hash = { workspace = true }
 tracing = { workspace = true }

@@ -8,10 +8,10 @@ use std::time::Instant;
 use mago_analyzer::external::ExternalAnalyzer;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
-use mago_extension::Host;
 use mago_extension::Hosts;
-use mago_extension::WorkerError;
 use mago_extension::hosts::Reads;
+use mago_extension_api::ExtensionHost;
+use mago_extension_api::WorkerError;
 use mago_linter::external::ExternalLintError;
 use mago_linter::external::ExternalLinter;
 use mago_php_version::PHPVersion;
@@ -36,6 +36,11 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
     Some(hosts.upgrade()?.reads())
 }
 
+/// Each host of `hosts`, as the analyzer and the linter call it.
+fn boxed(hosts: &Arc<Hosts>) -> Vec<Box<dyn ExtensionHost>> {
+    hosts.hosts().into_iter().map(|host| Box::new(host) as Box<dyn ExtensionHost>).collect()
+}
+
 /// Each enabled host of `extension_hosts`, or none when no host is enabled, with mago's SDK in the cache folder
 /// `environment` names. A linter and an analyzer of one configuration share its hosts, since each thread runs one
 /// interpreter, so the hosts start once while either holds them, and stop, running their worker reducers, once neither
@@ -43,7 +48,7 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
 fn hosts(
     extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>,
     environment: &Environment,
-) -> Result<Option<Vec<Host>>, WorkerError> {
+) -> Result<Option<Vec<Box<dyn ExtensionHost>>>, WorkerError> {
     let enabled: Vec<_> = extension_hosts.iter().filter(|(_, host)| host.enabled).collect();
     let Some((_, first)) = enabled.first() else {
         return Ok(None);
@@ -54,7 +59,7 @@ fn hosts(
         && configuration == extension_hosts
         && let Some(hosts) = hosts.upgrade()
     {
-        return Ok(Some(hosts.hosts()));
+        return Ok(Some(boxed(&hosts)));
     }
 
     let cache = mago_sharp_lean::cache_root(environment).map_err(WorkerError::Sdk)?.join("sdk");
@@ -62,7 +67,7 @@ fn hosts(
     let hosts = Hosts::new(files, first.directory().to_path_buf(), &cache)?;
     *running = Some((extension_hosts.clone(), Arc::downgrade(&hosts)));
 
-    Ok(Some(hosts.hosts()))
+    Ok(Some(boxed(&hosts)))
 }
 
 /// Starts every enabled extension host, with mago's SDK in the cache folder `environment` names, and validates its

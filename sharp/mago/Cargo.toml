@@ -192,6 +192,7 @@ mago-guard = { path = "crates/guard" }
 mago-orchestrator = { path = "crates/orchestrator" }
 mago-server = { path = "crates/server" }
 mago-extension = { path = "crates/extension" }
+mago-extension-api = { path = "crates/extension-api" }
 mago-sharp-bridge = { path = "crates/sharp-bridge" }
 mago-converter = { path = "crates/converter" }
 mago-sharp-lean = { path = "crates/sharp-lean" }
@@ -296,6 +297,7 @@ mago-sharp-bridge = { workspace = true }
 mago-converter = { workspace = true }
 mago-sharp-lean = { workspace = true }
 mago-extension = { workspace = true }
+mago-extension-api = { workspace = true }
 mago-build-id = { workspace = true }
 serde = { workspace = true }
 clap = { workspace = true }
