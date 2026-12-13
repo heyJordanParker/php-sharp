@@ -1278,6 +1278,45 @@ static ZEND_FUNCTION(zend_test_sharp_generation_write)
 	}
 }
 
+static ZEND_FUNCTION(zend_test_sharp_script_store)
+{
+	zend_string *path, *bytes;
+	zend_file_handle file_handle;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(path)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_stream_init_filename_ex(&file_handle, path);
+	bytes = zend_accel_compile_to_string(&file_handle);
+	zend_destroy_file_handle(&file_handle);
+	if (!bytes) {
+		zend_throw_error(NULL, "%s could not be compiled to stored bytes", ZSTR_VAL(path));
+		RETURN_THROWS();
+	}
+	RETURN_STR(bytes);
+}
+
+static ZEND_FUNCTION(zend_test_sharp_script_run)
+{
+	zend_string *bytes;
+	zend_op_array *op_array;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(bytes)
+	ZEND_PARSE_PARAMETERS_END();
+
+	op_array = zend_accel_load_from_string(bytes);
+	if (!op_array) {
+		zend_throw_error(NULL, "The bytes are not a stored script");
+		RETURN_THROWS();
+	}
+	zend_execute(op_array, return_value);
+	zend_destroy_static_vars(op_array);
+	destroy_op_array(op_array);
+	efree_size(op_array, sizeof(zend_op_array));
+}
+
 static ZEND_FUNCTION(zend_new_singleton_array)
 {
 	ZEND_PARSE_PARAMETERS_NONE();
