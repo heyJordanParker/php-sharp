@@ -394,7 +394,7 @@ strip = 'none'
 # The mago two CI jobs build and check as the one users get: mago.yml's checks, which also analyzes the standard
 # library with it, and release-build. plain-php runs both jobs' binaries. No local script builds it, and none may: a
 # worktree keeps the one dev build below, and a second profile compiles every crate a second time. It is release with
-# thin local LTO, which `lto = false` means, in place of release's fat LTO, and with incremental builds. Release sets 1
+# no LTO, which `lto = 'off'` means, in place of release's fat LTO, and with incremental builds. Release sets 1
 # codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It keeps
 # release's debug-assertions and overflow-checks off, so it prints what release prints: with them on, mago logs at
 # DEBUG and its collector reports a missing-code error that release never prints. Its .sharp output is byte-identical
@@ -407,7 +407,12 @@ strip = 'none'
 #   dev                                          16.5 s + 6.0 s + 50.8 s + 381.0 s =  454.3 s
 #   thin local LTO, 16 units                    279.0 s + 2.8 s +  9.2 s + 145.6 s =  436.6 s
 #   thin local LTO, 16 units, incremental       134.3 s + 2.0 s +  8.5 s + 109.8 s =  254.5 s
-#   thin local LTO, 256 units, incremental       14.7 s + 2.4 s +  9.2 s + 122.8 s =  149.1 s, this profile
+#   thin local LTO, 256 units, incremental       14.7 s + 2.4 s +  9.2 s + 122.8 s =  149.1 s
+#
+# On the Mac Studio's arm64 Linux image at 6 jobs, from an empty test-run folder, the thin local LTO pass that
+# `lto = false` runs over each crate's 256 units took 18.1 of mago-analyzer's 44.0 s, and `lto = 'off'` took the
+# workspace's build from 142.4 s and 752.8 CPU-seconds to 121.7 s and 570.9, and the edit's count from 8,296,650,388 to
+# 10,885,234,001 instructions (#2447).
 #
 # Every CI job builds it from an empty folder, and a local worktree keeps its folder, so it builds incrementally there.
 #
@@ -416,7 +421,7 @@ strip = 'none'
 # would change every crate's hash and start new incremental folders.
 [profile.test-run]
 inherits = 'release'
-lto = false
+lto = 'off'
 incremental = true
 codegen-units = 256
 strip = 'none'
