@@ -464,6 +464,21 @@ pub fn tree(bytes: &[u8]) -> Option<&[u8]> {
     header(bytes).ok()?.holds_tree.then_some(bytes)
 }
 
+/// Where the code the engine compiled to lies in the compiled file `bytes`, or none when `bytes` is no file this bridge
+/// reads or holds no code.
+///
+/// The engine's code of one file differs between two compiles in bytes no one reads, the padding of the structures it
+/// stores, so a check that two compiles agree sets this range aside.
+#[must_use]
+pub fn code_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    header(bytes).ok()?;
+    let header = decode_header(&bytes[..size_of::<sharp_unit_header>()]);
+    let start = size_of::<sharp_unit_header>() + header.input_count as usize * size_of::<sharp_input_path>();
+    let end = start + header.code_size as usize;
+
+    (header.code_size != 0).then_some(start..end)
+}
+
 /// The file whose header is `header`, whose tree and texts are `code`, and whose inputs are `inputs`: the header, the
 /// inputs' entries, `code`, then the texts of the inputs' paths.
 fn assembled(mut header: sharp_unit_header, code: &[u8], inputs: &[NamedInput]) -> Vec<u8> {

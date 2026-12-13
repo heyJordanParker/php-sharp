@@ -2059,18 +2059,29 @@ fn with_code(file: &File, bytes: Vec<u8>, root: &Path) -> Result<Vec<u8>, Databa
         return Ok(bytes);
     };
     let path = source_path(root, file);
+    let code = compile_code(&path, tree, &file.name)?;
+
+    unit::with_code(&bytes, &code).ok_or_else(|| failed_to_compile(&path, "its compiled file holds no tree"))
+}
+
+/// The code the engine loads for the file called `name` in its project, whose tree is `tree`, and which is at `path`.
+///
+/// # Errors
+///
+/// Returns the error of an engine that can't compile the tree.
+pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<u8>, DatabaseError> {
     let engine = code_engine()?;
-    let arguments = [Value::String(tree.to_vec()), Value::String(file.name.to_vec())];
+    let arguments = [Value::String(tree.to_vec()), Value::String(name.to_vec())];
     let code = engine
         .call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
             Err("a compile asks nothing".to_owned())
         })
-        .map_err(|error| failed_to_compile(&path, &error.to_string()))?;
+        .map_err(|error| failed_to_compile(path, &error.to_string()))?;
     let Value::String(code) = code else {
-        return Err(failed_to_compile(&path, "it gave no code"));
+        return Err(failed_to_compile(path, "it gave no code"));
     };
 
-    unit::with_code(&bytes, &code).ok_or_else(|| failed_to_compile(&path, "its compiled file holds no tree"))
+    Ok(code)
 }
 
 /// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them.
@@ -3364,7 +3375,9 @@ fn compiled(
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
     let write = |file: &File, bytes: Vec<u8>| {
-        let bytes = with_code(file, bytes, &root)?;
+        // The standard library's compiled files keep their trees, since the code is of one engine build: `mago library-code`
+        // writes it for the build of the engine it runs on.
+        let bytes = if file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
             (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
             _ => false,

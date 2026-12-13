@@ -56,6 +56,7 @@ use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::source_lean_files;
 use crate::common::compiling::unwritable_cache;
+use crate::common::compiling::without_code;
 use crate::common::compiling::write;
 
 /// Each generation names the standard library the project installs: the native fingerprint its package's
@@ -3660,7 +3661,7 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
 
 /// The modification time of the compiled file of `name`, which every compile that runs writes anew.
 fn compiled_bytes(root: &Path, name: &str) -> Vec<u8> {
-    generation_file(&compiled(root, name)).unwrap()
+    without_code(generation_file(&compiled(root, name)).unwrap())
 }
 
 /// A compile with nothing to do analyzes nothing and writes nothing, and exits and prints as the compile before it did.

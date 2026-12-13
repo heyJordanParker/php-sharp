@@ -78,6 +78,7 @@ use crate::commands::generate_key::GenerateKeyCommand;
 use crate::commands::guard::GuardCommand;
 use crate::commands::init::InitCommand;
 use crate::commands::inspect_baseline::InspectBaselineCommand;
+use crate::commands::library_code::LibraryCodeCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
@@ -103,6 +104,7 @@ pub mod generate_key;
 pub mod guard;
 pub mod init;
 pub mod inspect_baseline;
+pub mod library_code;
 pub mod lint;
 pub mod list_files;
 pub mod machine;
@@ -262,6 +264,16 @@ pub enum MagoCommand {
     /// **Usage**: `mago publish`
     #[command(name = "publish")]
     Publish(PublishCommand),
+
+    /// Write the code of the standard library for the engine this mago holds.
+    ///
+    /// Compiles the trees of the standard library's compiled files, which every platform's checker reads, to the
+    /// code of one engine build, and writes it under a folder named by that build. The engine of the build loads
+    /// the code from beside itself.
+    ///
+    /// **Usage**: `mago library-code <folder>`
+    #[command(name = "library-code")]
+    LibraryCode(LibraryCodeCommand),
 
     /// Raise plain PHP class files into PHP#, in place.
     ///

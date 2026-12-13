@@ -139,6 +139,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable scoped_listeners;
 	zend_ulong next_scoped_listener;
 	char *compile_command;
+	/* The folder that holds the standard library's code for each engine build, as `mago library-code` writes it. */
+	char *library_code;
 	/* Undefined until the request runs its compile command, then the checker report the command printed, or null. */
 	zval compile_command_report;
 	/* NULL, or why the request's compile command failed: how it ended and the last lines it wrote to stderr. */
@@ -232,6 +234,7 @@ ZEND_DECLARE_MODULE_GLOBALS(sharp)
 
 PHP_INI_BEGIN()
 	STD_PHP_INI_ENTRY("sharp.compile_command", "", PHP_INI_SYSTEM, OnUpdateString, compile_command, zend_sharp_globals, sharp_globals)
+	STD_PHP_INI_ENTRY("sharp.library_code", PHP_LIBDIR "/php-sharp/library-code", PHP_INI_SYSTEM, OnUpdateString, library_code, zend_sharp_globals, sharp_globals)
 	PHP_INI_ENTRY("sharp.effect_report", "", PHP_INI_SYSTEM, NULL)
 PHP_INI_END()
 
@@ -439,6 +442,9 @@ typedef struct {
 	/* The code section of a file that passed sharp_check: what follows the engine's build hash, and its length. */
 	const char *code;
 	size_t code_length;
+	/* The code of a compiled file that holds a tree, which is the standard library's: it is read from the folder of the
+	 * engine's build, by the file's key, and `code` points into it. NULL for a file that holds its code. */
+	zend_string *library_code;
 	/* Whether it comes from a generation whose every input the process found current, so no input is checked again. */
 	bool trusted;
 	/* Whether it comes from a generation with no inputs list this engine reads, which is refused as out of date. */
@@ -1487,6 +1493,53 @@ static bool sharp_tree_fits(const sharp_unit_header *header, const sharp_unit *u
 	return tree;
 }
 
+/* The code of the standard library's compiled file whose key is `key` for the engine of this build, which `mago
+ * library-code` wrote under sharp.library_code, in a folder named by the build's hash and a file named by the key, or NULL
+ * when the folder holds none. */
+static zend_string *sharp_read_library_code(const uint8_t key[16])
+{
+	static const char digits[] = "0123456789abcdef";
+	char build[2 * SHARP_CODE_PREFIX + 1], name[2 * 16 + 1];
+	zend_string *path, *bytes;
+	zend_stat_t status;
+	ssize_t length;
+	int fd;
+
+	if (!SHARP_G(library_code) || !SHARP_G(library_code)[0]) {
+		return NULL;
+	}
+	for (int i = 0; i < SHARP_CODE_PREFIX; i++) {
+		build[2 * i] = digits[sharp_build_hash()[i] >> 4];
+		build[2 * i + 1] = digits[sharp_build_hash()[i] & 15];
+	}
+	build[2 * SHARP_CODE_PREFIX] = '\0';
+	for (int i = 0; i < 16; i++) {
+		name[2 * i] = digits[key[i] >> 4];
+		name[2 * i + 1] = digits[key[i] & 15];
+	}
+	name[2 * 16] = '\0';
+	path = zend_strpprintf(0, "%s/%s/%s", SHARP_G(library_code), build, name);
+	fd = open(ZSTR_VAL(path), O_RDONLY | O_CLOEXEC);
+	zend_string_release(path);
+	if (fd < 0) {
+		return NULL;
+	}
+	if (zend_fstat(fd, &status) != 0 || status.st_size <= 0) {
+		close(fd);
+		return NULL;
+	}
+	bytes = zend_string_alloc((size_t) status.st_size, 0);
+	length = read(fd, ZSTR_VAL(bytes), (size_t) status.st_size);
+	close(fd);
+	if (length != status.st_size) {
+		zend_string_release(bytes);
+		return NULL;
+	}
+	ZSTR_VAL(bytes)[length] = '\0';
+
+	return bytes;
+}
+
 static sharp_state sharp_check(sharp_compiled *compiled, const char *source, size_t source_length)
 {
 	const char *bytes;
@@ -1503,19 +1556,40 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 			|| memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) != 0) {
 		return SHARP_OTHER_ENGINE;
 	}
-	if (header->node_count != 0 || header->children_count != 0 || header->texts_size != 0
-			|| header->code_size < SHARP_CODE_PREFIX
-			|| sizeof(sharp_unit_header)
-			+ sizeof(sharp_input_path) * (uint64_t) header->input_count
-			+ header->code_size
-			+ header->input_texts_size != ZSTR_LEN(compiled->bytes)) {
-		return SHARP_NOT_COMPILED;
-	}
-
 	inputs = (const sharp_input_path *) (bytes + sizeof(sharp_unit_header));
 	input_texts = bytes + ZSTR_LEN(compiled->bytes) - header->input_texts_size;
-	compiled->code = (const char *) (inputs + header->input_count);
-	compiled->code_length = header->code_size;
+	if (header->node_count != 0) {
+		/* The standard library's file holds its tree, since one tree serves every platform, and its code is the engine
+		 * build's, which is read from beside the engine. A build whose folder holds none can't run the file. */
+		if (header->code_size != 0
+				|| sizeof(sharp_unit_header)
+				+ sizeof(sharp_input_path) * (uint64_t) header->input_count
+				+ sizeof(sharp_node) * (uint64_t) header->node_count
+				+ sizeof(uint32_t) * (uint64_t) header->children_count
+				+ header->texts_size
+				+ header->input_texts_size != ZSTR_LEN(compiled->bytes)) {
+			return SHARP_NOT_COMPILED;
+		}
+		if (!compiled->library_code) {
+			compiled->library_code = sharp_read_library_code(header->key);
+		}
+		if (!compiled->library_code || ZSTR_LEN(compiled->library_code) < SHARP_CODE_PREFIX) {
+			return SHARP_OTHER_ENGINE;
+		}
+		compiled->code = ZSTR_VAL(compiled->library_code);
+		compiled->code_length = ZSTR_LEN(compiled->library_code);
+	} else {
+		if (header->children_count != 0 || header->texts_size != 0
+				|| header->code_size < SHARP_CODE_PREFIX
+				|| sizeof(sharp_unit_header)
+				+ sizeof(sharp_input_path) * (uint64_t) header->input_count
+				+ header->code_size
+				+ header->input_texts_size != ZSTR_LEN(compiled->bytes)) {
+			return SHARP_NOT_COMPILED;
+		}
+		compiled->code = (const char *) (inputs + header->input_count);
+		compiled->code_length = header->code_size;
+	}
 	if (memcmp(compiled->code, sharp_build_hash(), SHARP_CODE_PREFIX) != 0) {
 		return SHARP_OTHER_ENGINE;
 	}
@@ -1617,6 +1691,9 @@ static void sharp_release(sharp_compiled *compiled)
 	}
 	if (compiled->library_version) {
 		zend_string_release(compiled->library_version);
+	}
+	if (compiled->library_code) {
+		zend_string_release(compiled->library_code);
 	}
 }
 

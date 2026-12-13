@@ -1954,6 +1954,8 @@ ZEND_API zend_string *zend_file_cache_script_to_string(zend_persistent_script *s
 	zend_persistent_script *restored;
 	uint32_t count = 0, *slots;
 
+	/* The padding of the header is part of the bytes, so it is the same bytes for the same script. */
+	memset(&info, 0, sizeof(info));
 #if defined(__AVX__) || defined(__SSE2__)
 	/* Align to 64-byte boundary */
 	mem = emalloc(script->size + 64);

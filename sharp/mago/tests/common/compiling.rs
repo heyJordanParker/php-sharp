@@ -11,6 +11,7 @@ use mago_objects::Kind;
 use mago_objects::Objects;
 use mago_objects::read_ref;
 use mago_objects::write_ref;
+use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
 pub const ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int total(int extra)\n    {\n        return extra + 1;\n    }\n}\n";
@@ -147,6 +148,16 @@ pub fn generation_file(path: &Path) -> Option<Vec<u8>> {
     sharp::generation_file(generation, relative).unwrap()
 }
 
+/// The bytes of a compiled file with the engine's code set to zero, which differs between two compiles of one file in the
+/// padding of the structures it stores, and any other bytes as they are.
+pub fn without_code(mut bytes: Vec<u8>) -> Vec<u8> {
+    if let Some(code) = unit::code_range(&bytes) {
+        bytes[code].fill(0);
+    }
+
+    bytes
+}
+
 /// Every file of the generation whose ref is `generation`, by its path under it, with its bytes, in path order.
 pub fn generation_files(generation: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let objects = Objects::at(generation.parent().unwrap().parent().unwrap().join(sharp::OBJECTS));
@@ -156,7 +167,7 @@ pub fn generation_files(generation: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         for (name, kind, id) in objects.read_tree(tree).unwrap().iter() {
             let path = folder.join(String::from_utf8_lossy(name).as_ref());
             match kind {
-                Kind::Blob => files.push((path, objects.read_blob(id).unwrap())),
+                Kind::Blob => files.push((path, without_code(objects.read_blob(id).unwrap()))),
                 Kind::Tree => trees.push((path, id)),
             }
         }
