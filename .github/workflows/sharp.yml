@@ -10,8 +10,13 @@ on:
     branches:
       - master
   # ASAN alone, dispatched on master's tip by release.yml's PUBLISH at most once a day, or by hand, as a fix of a red
-  # ASAN run shows it green.
+  # ASAN run shows it green. A dispatch that names a release runs RELEASE_START alone, on that release's image.
   workflow_dispatch:
+    inputs:
+      release:
+        description: The version of a release, as 0.13.414, whose amd64 image RELEASE_START starts php-http from
+        required: false
+        default: ''
 permissions:
   contents: read
 # Each pull request's run is in a group of its own, as GitHub's documented per-pull-request concurrency is, where a
@@ -1166,7 +1171,7 @@ jobs:
   # the stores a PHP# mark passes through, and leave out the upstream tests, whose baseline lists a build without ASan.
   # A failed run opens the red-master issue, as CI_PASSED does for a push.
   ASAN:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.release == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -1225,6 +1230,37 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
+  # php-http of a release's amd64 -dev image, the build users run with its Zend allocator on, which ASAN's run turns off,
+  # starts 10 times on 3 CPUs over an app of 1,000 services, which the release's Composer package compiles with mago,
+  # and serves 10 requests from each start, as sapi/http/release/release-image.sh does. The runner is a real x86_64 host, so
+  # this is the platform where the image's php-http aborted with `zend_mm_heap corrupted` at start (#2547). The -dev
+  # image holds no Composer, so the runner's is mounted in.
+  RELEASE_START:
+    if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /sapi/http/release/
+            /sharp/bin/
+      - *log-in-to-ghcr
+      - name: The runner's CPU
+        run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: php-http of the release's image starts 10 times on 3 CPUs and serves each start's requests
+        run: |
+          composer=$(readlink -f "$(command -v composer)")
+          docker run --rm --platform linux/amd64 --volume "$PWD/sapi/http/release:/tests:ro" \
+            --volume "$composer:/usr/local/bin/composer:ro" "ghcr.io/heyjordanparker/php-sharp:$RELEASE-dev" \
+            sh /tests/release-image.sh "$RELEASE" 0-2
   # The checks that keep the release pipeline on pinned code, which sharp/bin/check workflows runs: an action that is not
   # ours runs only at a full commit SHA, so a moved tag can't change what runs, no Dockerfile under sharp/docker names a
   # `# syntax=` frontend, which BuildKit pulls from Docker Hub with no login (#86), and actionlint, at the version
