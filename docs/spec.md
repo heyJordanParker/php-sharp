@@ -7210,6 +7210,30 @@ typeof(Card).tag();                                 // "card", from [Key("card")
 typeof(JourneyStatus).tag();                        // null: the machine is no variant
 ```
 
+**`variants()` gives the variants of a family** (section 10), each the class `withTag` gives for its `[Key]`, in the order of their names, which is the order `parse` and `Json.encode` read them in. It gives an empty list for a class that is no family. It is pure.
+
+<!-- example class-variants: statements
+import Sharp.Key;
+import Sharp.Tag;
+[Tag("type")]
+public sealed interface Tender { }
+[Key("card")]
+public struct Card : Tender { public Card(public string last4 { get; }) { } }
+[Key("bank")]
+public struct Bank : Tender { public Bank(public string iban { get; }) { } }
+public class Example
+{
+    public void run()
+    {
+        …
+    }
+}
+-->
+```csharp
+typeof(Tender).variants();                          // [typeof(Bank), typeof(Card)]: bank before card
+typeof(Card).variants();                            // []: a struct that is no family
+```
+
 **`parse(value)` builds a `T` from a stored value, as `T`'s `parse` reads it (section 10),** lists, maps and scalars already read, and gives a `Result<T, ParseError>` whose one `ParseError` lists every bad part. It builds an object, which has no effect (section 29), so it runs only pure readers and has only its own text read's effects: `T`'s own `parse`, each declared variant's for a family, and the readers of the classes a type that is no class holds, so `typeof(int).parse(5)` and `typeof(List<Saved>).parse(rows)` are pure, and so is `parse` through a `Class<Object>`. `parse` builds only a class whose construction is pure: a PHP# class, struct or family whose constructors and every class it extends are PHP#'s, or a plain PHP class whose constructor's `extern` line says `uses none`. Where the checker knows the class, through `typeof(X)` or the type argument a call gives, building any other is a compile error at that call: "`Connection`'s constructor has the effect `Database`, so `parse` can't build it.", with "Build it with `new`." as the help. Through a class value whose class it doesn't know, `parse` builds no such class and gives a `ParseError`:
 
 <!-- example class-decode: statements
