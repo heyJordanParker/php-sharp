@@ -110,7 +110,7 @@ foreach ($plain as $path => $contents) {
     file_put_contents("$root/$path", $contents);
 }
 file_put_contents("$root/mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n");
-exec(escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check --colors never --workspace ' . escapeshellarg($root) . ' build 2>&1', $output, $status);
+exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --colors never --workspace ' . escapeshellarg($root) . ' analyze 2>&1', $output, $status);
 echo "mago analyze exits $status\n";
 
 // Each reach mago refuses, by its file and line, as the engine's Error reads: no backticks and no closing period.
