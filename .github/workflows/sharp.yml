@@ -1035,6 +1035,117 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
+  # What a server request costs, in the instructions php-http retires answering one, against what the newest green push
+  # run of a commit master holds counted, as benchmark/runtime.sh --built explains: a request on v0.13.262 retired 42,434
+  # instructions and on v0.13.366 74,826, and no check counted it (#2505). It serves benchmark/runtime/Plaintext.sharp on
+  # the engine and library of this commit, BUILD_LINUX's and MAGO_CHECKS's, so it builds nothing, and it runs beside
+  # SPEED, after the jobs LINUX waits on, so the staging chain is no longer. It runs only in a staging run, as SPEED
+  # does, and is no check of CI_PASSED. What it counted is the run's speed-request artifact, which a landed push run's
+  # leaves as the baseline of every change after it.
+  SPEED_REQUEST:
+    if: github.event_name == 'push'
+    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      packages: read
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      SHARP_IMAGE: test
+    steps:
+      # As SPEED's checkout, with the plaintext test's project and the script that counts it.
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/docker/run
+            /sharp/docker/Dockerfile
+            /sharp/docker/tools/Dockerfile
+            /sharp/docker/lean-imports
+            /sharp/docker/closure.lean
+            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
+            /sharp/mago/Cargo.toml
+            /sharp/composer/
+            /benchmark/runtime.sh
+            /benchmark/runtime/
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - *log-in-to-ghcr
+      - *download-build-linux
+      - name: Unpack BUILD_LINUX's engine and mago
+        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
+      - *download-test-run-mago
+      # The load generator runtime.sh pins, which the job's host downloads, since the sharp/docker image has no curl.
+      - name: Download the load generator
+        run: sharp/bin/network curl -sSfL -o sharp/build/oha https://github.com/hatoo/oha/releases/download/v1.17.0/oha-linux-amd64 && chmod +x sharp/build/oha
+      # As sharp/bin/check's speed_baseline finds the speed artifact: the newest green push run of the merge base's 100
+      # newest commits that kept a speed-request artifact. The first run after this job lands has none, and compares none.
+      - id: baseline
+        name: Download what the commit before counted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')"
+          found="$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$base&per_page=100" --jq '.[].sha' \
+            | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
+                   FILENAME == ARGV[2] { if (($2 in green) && !($1 in counted)) counted[$1] = $2; next }
+                   $1 in counted { print $1, counted[$1]; exit }' \
+              <(gh run list --event push --status success --limit 200 --json databaseId --jq '.[].databaseId') \
+              <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=speed-request&per_page=100" \
+                --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.head_sha) \(.workflow_run.id)"') -)"
+          if [[ -z $found ]]; then
+            echo "No green push run of $GITHUB_SHA's merge base $base with master, or of its 99 ancestors, kept a speed-request artifact, so there is no baseline."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          read -r commit run <<< "$found"
+          gh run download "$run" --name speed-request --dir sharp/build/request-baseline
+          echo "The baseline is run $run's, of commit $commit."
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - name: Count a request's instructions
+        env:
+          FOUND: ${{ steps.baseline.outputs.found }}
+        run: |
+          baseline=()
+          if [[ $FOUND == true ]]; then
+            baseline=(--baseline /src/sharp/build/request-baseline/request.json)
+          fi
+          mkdir -p sharp/build/request
+          sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/runtime.sh --built /src/sharp/build/linux-x86_64/install \
+            /src/sharp/build/linux-x86_64/mago/test-run/mago /src/sharp/build/oha "${baseline[@]}" \
+            --write /src/sharp/build/request/request.json
+      - name: Read each rise the count printed
+        id: rises
+        run: |
+          echo "count=$(jq '.rises | length' sharp/build/request/request.json)" >> "$GITHUB_OUTPUT"
+          jq -r '.rises[] | "- " + .' sharp/build/request/request.json >> "$GITHUB_STEP_SUMMARY"
+      # As .github/actions/red-master-issue explains. One issue a commit, since its title names the commit.
+      - name: Open an issue for the rise
+        if: steps.rises.outputs.count != '0'
+        uses: ./.github/actions/red-master-issue
+        with:
+          title: SPEED counted a request's instructions rise on staging's ${{ github.sha }}
+          range: ${{ needs.CHANGES.outputs.base && format('{0}..{1}', needs.CHANGES.outputs.base, github.sha) || '' }}
+      - name: Upload what the run counted, a push run's the baseline of the changes after it
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-request
+          path: sharp/build/request/request.json
+          if-no-files-found: ignore
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+
   # The engine built with AddressSanitizer, so a memory error of the engine fails a test, on master's tip
   # once a day that a release ships, as release.yml's PUBLISH dispatches it.
   # sharp/bin/build-mago --engine --debug builds the engine the suites run on, with php-http and its tests, as
