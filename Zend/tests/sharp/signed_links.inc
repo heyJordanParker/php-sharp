@@ -23,8 +23,8 @@ module
 }
 
 SHARP,
-        'app/Pages/Routes/FileRoute.sharp' => <<<'SHARP'
-namespace App.Pages.Routes;
+        'app/Web/Routes/FileRoute.sharp' => <<<'SHARP'
+namespace App.Web.Routes;
 
 public struct FileRoute
 {
@@ -35,10 +35,10 @@ public struct FileRoute
 }
 
 SHARP,
-        'app/Pages/Paths.sharp' => <<<'SHARP'
-namespace App.Pages;
+        'app/Web/Paths.sharp' => <<<'SHARP'
+namespace App.Web;
 
-import App.Pages.Routes.FileRoute;
+import App.Web.Routes.FileRoute;
 import Sharp.Net.RoutePath;
 
 public static class Paths
@@ -47,19 +47,18 @@ public static class Paths
 }
 
 SHARP,
-        'app/Web.sharp' => <<<'SHARP'
-namespace App;
+        'app/Web/Front.sharp' => <<<'SHARP'
+namespace App.Web;
 
-import App.Pages.Paths;
-import App.Pages.Routes.FileRoute;
+import App.Web.Routes.FileRoute;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
 import Sharp.Net.SignedLinks;
 
-public class Web
+public class Front
 {
-    public Web(private SignedLinks links) {}
+    public Front(private SignedLinks links) {}
 
     public void main(HttpContext context)
     {

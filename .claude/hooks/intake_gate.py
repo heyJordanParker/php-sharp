@@ -401,6 +401,25 @@ def require_shippable(head: str) -> None:
     if re.match(r"(feat|fix|perf)\b", pr.get("title", "")) and not re.search(r"^## Changelog", pr.get("body") or "", re.M):
         deny(f"#{out} is a change users run ({pr.get('title', '').split(':')[0]}) with no `## Changelog` section, so "
              "its merge releases nothing. Send it back with a Brief update before REVIEW (loop.md section 5's criterion).")
+    require_breaking_title(out, pr.get("title", ""))
+
+
+def require_breaking_title(number: str, title: str) -> None:
+    """Refuses REVIEW of a pull request that adds an analyzer issue code under a title with no `!`, as
+    cargo-semver-checks refuses a release whose version bump is smaller than its API change. A new code is a new compile
+    error, so code the last release compiled can stop compiling, and queue.yml gives a title without `!` a patch, which
+    Composer's `^0.13` installs: PR #2610's `project-shape` shipped in v0.13.451 and broke every project outside app/
+    (#2613), REVIEWed twice."""
+    if "!" in title.split(":", 1)[0]:
+        return
+    patches = subprocess.run(["gh", "api", "--paginate", f"repos/heyJordanParker/php-sharp/pulls/{number}/files", "--jq",
+                              '.[] | select(.filename == "sharp/mago/crates/analyzer/src/code.rs") | .patch'],
+                             capture_output=True, text=True, timeout=30).stdout
+    added = re.findall(r"^\+\s+([A-Z]\w*),\s*$", patches, re.M)
+    if added:
+        deny(f"#{number} adds the issue code {', '.join(added)}, a new compile error that code the last release compiled "
+             f"can now hit, under the title `{title}`. Retitle it with `!` before its colon, `feat!: …`, so queue.yml releases "
+             "the next minor version, then REVIEW (loop.md section 8).")
 
 
 def is_update(comment: dict) -> bool:

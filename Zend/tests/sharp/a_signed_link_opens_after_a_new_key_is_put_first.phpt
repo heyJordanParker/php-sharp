@@ -9,9 +9,9 @@ require __DIR__ . '/signed_links.inc';
 $root = signed_links_project('signed-links-rotation', <<<'SHARP'
 namespace App.Console;
 
-import App.Pages.Routes.FileRoute;
-import App.Web;
-import App.Pages.Paths;
+import App.Web.Routes.FileRoute;
+import App.Web.Front;
+import App.Web.Paths;
 import Sharp.IO.Console;
 import Sharp.Net.SignedLinks;
 import Sharp.System.Environment;
@@ -28,7 +28,7 @@ public class Probe
 
     public void main()
     {
-        const server = new TestServer<Web>();
+        const server = new TestServer<Front>();
         const link = this.links.path(Paths.file, new FileRoute(7), Duration.ofMinutes(5));
         this.environment.setVariable(
             "SHARP_KEYS",
