@@ -19,19 +19,16 @@ use mago_php_version::PHPVersion;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
 
-/// The hosts this process runs for one configuration, while a linter or an analyzer holds them.
-type Running = Option<(BTreeMap<String, ExtensionHostConfiguration>, Weak<Hosts>)>;
+/// The hosts this process runs for each configuration, while a linter or an analyzer holds them.
+type Running = Vec<(BTreeMap<String, ExtensionHostConfiguration>, Weak<Hosts>)>;
 
-static RUNNING: Mutex<Running> = Mutex::new(None);
+static RUNNING: Mutex<Running> = Mutex::new(Vec::new());
 
 /// What the hosts running for `extension_hosts` read from outside the engine since they started, or none when no hosts
 /// run for that configuration.
 pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>) -> Option<Reads> {
     let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let (configuration, hosts) = running.as_ref()?;
-    if configuration != extension_hosts {
-        return None;
-    }
+    let (_, hosts) = running.iter().find(|(configuration, _)| configuration == extension_hosts)?;
 
     Some(hosts.upgrade()?.reads())
 }
@@ -55,8 +52,8 @@ fn hosts(
     };
 
     let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((configuration, hosts)) = running.as_ref()
-        && configuration == extension_hosts
+    running.retain(|(_, hosts)| hosts.strong_count() > 0);
+    if let Some((_, hosts)) = running.iter().find(|(configuration, _)| configuration == extension_hosts)
         && let Some(hosts) = hosts.upgrade()
     {
         return Ok(Some(boxed(&hosts)));
@@ -65,7 +62,7 @@ fn hosts(
     let cache = mago_sharp_lean::cache_root(environment).map_err(WorkerError::Sdk)?.join("sdk");
     let files = enabled.iter().map(|(name, host)| host.host_file(name)).collect();
     let hosts = Hosts::new(files, first.directory().to_path_buf(), &cache)?;
-    *running = Some((extension_hosts.clone(), Arc::downgrade(&hosts)));
+    running.push((extension_hosts.clone(), Arc::downgrade(&hosts)));
 
     Ok(Some(boxed(&hosts)))
 }
