@@ -71,8 +71,8 @@ use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
-use mago_extension::WorkerError;
 use mago_extension::hosts::Reads;
+use mago_extension_api::WorkerError;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
 use mago_hash::HashSet;
@@ -1275,8 +1275,12 @@ fn write_hosts(
         hosts.write(&current.join(LISTENERS), &bytes)?;
     }
     hosts.write(&current.join(REPORT), &refusal_report(database.read_only(), refused)?)?;
-    for (name, bytes) in compiled_files.parts(BUILD_ID, configuration_hash(configuration))? {
-        hosts.write(&current.join(COMPILED_FILES).join(name), &bytes)?;
+    for part in compiled_files.parts(BUILD_ID, configuration_hash(configuration))? {
+        let path = current.join(COMPILED_FILES).join(&part.name);
+        if part.held.is_some_and(|held| hosts.keeps(&path, ObjectId::from_bytes(held))) {
+            continue;
+        }
+        hosts.write(&path, &part.bytes()?)?;
     }
     hosts.record_inputs(compiled_files.inputs());
     let changed = hosts.changes();
@@ -1322,7 +1326,7 @@ fn held_record(folder: &Path, configuration: &Configuration) -> CompiledFiles {
     else {
         return CompiledFiles::default();
     };
-    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut parts: Vec<(String, Vec<u8>, [u8; 32])> = Vec::new();
     let mut trees = vec![(String::new(), tree)];
     while let Some((prefix, tree)) = trees.pop() {
         let Ok(entries) = objects.read_tree(tree) else {
@@ -1333,7 +1337,7 @@ fn held_record(folder: &Path, configuration: &Configuration) -> CompiledFiles {
             match kind {
                 Kind::Tree => trees.push((format!("{path}/"), id)),
                 Kind::Blob => match objects.read_blob(id) {
-                    Ok(bytes) => parts.push((path, bytes)),
+                    Ok(bytes) => parts.push((path, bytes, *id.as_bytes())),
                     Err(_) => return CompiledFiles::default(),
                 },
             }
@@ -1341,7 +1345,7 @@ fn held_record(folder: &Path, configuration: &Configuration) -> CompiledFiles {
     }
 
     CompiledFiles::from_parts(
-        parts.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+        parts.iter().map(|(name, bytes, id)| (name.as_str(), bytes.as_slice(), Some(*id))),
         BUILD_ID,
         configuration_hash(configuration),
     )
@@ -2170,6 +2174,22 @@ impl<'objects> Generation<'objects> {
         }
 
         Ok(!unchanged)
+    }
+
+    /// Keeps the newest generation's file at `path`, in the generation, when it is the blob `id`, with no hash of its
+    /// bytes. Returns whether it kept it.
+    fn keeps(&self, path: &Path, id: ObjectId) -> bool {
+        let relative = self.relative(path);
+        let Some((held, number)) = self.held.get(relative) else {
+            return false;
+        };
+        if *held != id {
+            return false;
+        }
+        self.seen[*number].store(true, Ordering::Relaxed);
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
+
+        true
     }
 
     /// Keeps the newest generation's compiled file at `path` under the newest generation, in the generation, whose

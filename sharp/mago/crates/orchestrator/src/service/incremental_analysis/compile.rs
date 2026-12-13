@@ -413,17 +413,19 @@ struct CompiledFile {
 
 /// A [`CompiledFile`] of [`CompiledFiles`] with the bytes it was decoded from, none for one a compile made or changed. The
 /// record stores each file as one byte string, the bincode of the compiled file, so a compile that keeps a file whose bytes
-/// still hold writes them as they are and encodes only the files it made.
+/// still hold writes them as they are and encodes only the files it made. `held` is the ID of the part of the store the
+/// record was read from that holds those bytes, so a record written back to that store keeps the part with no hash of it.
 #[derive(Debug, Clone)]
 struct StoredFile {
     file: CompiledFile,
     bytes: Option<Vec<u8>>,
+    held: Option<[u8; 32]>,
 }
 
 impl StoredFile {
     /// A compiled file a compile made, whose bytes the record encodes when it is written.
     fn made(file: CompiledFile) -> Self {
-        Self { file, bytes: None }
+        Self { file, bytes: None, held: None }
     }
 }
 
@@ -432,58 +434,6 @@ impl std::ops::Deref for StoredFile {
 
     fn deref(&self) -> &CompiledFile {
         &self.file
-    }
-}
-
-impl Serialize for StoredFile {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match &self.bytes {
-            Some(bytes) => serializer.serialize_bytes(bytes),
-            None => serializer.serialize_bytes(
-                &bincode::serde::encode_to_vec(&self.file, bincode::config::standard())
-                    .map_err(serde::ser::Error::custom)?,
-            ),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for StoredFile {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct Bytes;
-
-        impl serde::de::Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("the bytes of a compiled file")
-            }
-
-            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes.to_vec())
-            }
-
-            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes)
-            }
-        }
-
-        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
-        let (file, _) =
-            bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).map_err(serde::de::Error::custom)?;
-
-        Ok(Self { file, bytes: Some(bytes) })
     }
 }
 
@@ -571,25 +521,26 @@ impl CompiledFiles {
     ///
     /// Returns [`OrchestratorError`] when the files do not encode.
     pub fn encode(&self, checker: [u8; 16], configuration: [u8; 16]) -> Result<Vec<u8>, OrchestratorError> {
-        bincode::serde::encode_to_vec(self.parts(checker, configuration)?, bincode::config::standard()).map_err(
-            |error| OrchestratorError::General(format!("The record of the compiled files does not encode: {error}.")),
-        )
+        let parts = self.parts(checker, configuration)?;
+        let bodies = parts.iter().map(RecordPart::bytes).collect::<Result<Vec<_>, _>>()?;
+        let listed: Vec<(&str, RawBytes<'_>)> =
+            parts.iter().zip(&bodies).map(|(part, body)| (part.name.as_str(), RawBytes(body))).collect();
+
+        bincode::serde::encode_to_vec(listed, bincode::config::standard()).map_err(|error| {
+            OrchestratorError::General(format!("The record of the compiled files does not encode: {error}."))
+        })
     }
 
     /// The record as a tree, each part by its path: the header, with `checker`, the build ID of the checker that compiled
     /// the files, the hash of the `configuration` they were compiled with, the refusals and what every file reads, then
     /// the stamped paths in chunks of [`PATHS_PER_PART`], and one part for each file, under its name. A save changes the
     /// parts of the files it recompiled and the chunks of the paths it stamped, and every other part is the same bytes
-    /// as before.
+    /// as before, which [`RecordPart::held`] names for a part the record was read with.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when a part does not encode.
-    pub fn parts(
-        &self,
-        checker: [u8; 16],
-        configuration: [u8; 16],
-    ) -> Result<Vec<(String, Vec<u8>)>, OrchestratorError> {
+    pub fn parts(&self, checker: [u8; 16], configuration: [u8; 16]) -> Result<Vec<RecordPart<'_>>, OrchestratorError> {
         let config = bincode::config::standard();
         let failed = |error: bincode::error::EncodeError| {
             OrchestratorError::General(format!("The record of the compiled files does not encode: {error}."))
@@ -603,19 +554,15 @@ impl CompiledFiles {
         };
         let mut header_bytes = compiled_with(checker, configuration);
         header_bytes.extend(bincode::serde::encode_to_vec(&header, config).map_err(failed)?);
-        let mut parts = vec![(RECORD_HEADER.to_owned(), header_bytes)];
+        let mut parts = vec![RecordPart::made(RECORD_HEADER.to_owned(), header_bytes)];
         for (index, chunk) in self.paths.chunks(PATHS_PER_PART).enumerate() {
-            parts.push((format!("paths/{index:08}"), bincode::serde::encode_to_vec(chunk, config).map_err(failed)?));
+            parts.push(RecordPart::made(
+                format!("paths/{index:08}"),
+                bincode::serde::encode_to_vec(chunk, config).map_err(failed)?,
+            ));
         }
         for (name, stored) in &self.files {
-            let bytes = match &stored.bytes {
-                Some(bytes) => bytes.clone(),
-                None => bincode::serde::encode_to_vec(&stored.file, config).map_err(failed)?,
-            };
-            parts.push((
-                format!("files/{}", String::from_utf8_lossy(name)),
-                bincode::serde::encode_to_vec((name, bytes), config).map_err(failed)?,
-            ));
+            parts.push(RecordPart { name: file_part_name(name), held: stored.held, body: PartBody::File(stored) });
         }
 
         Ok(parts)
@@ -657,6 +604,7 @@ impl CompiledFiles {
         {
             for stored in self.files.values_mut() {
                 stored.bytes = None;
+                stored.held = None;
             }
         }
     }
@@ -739,33 +687,33 @@ impl CompiledFiles {
     /// another `configuration` compiled them or they hold no record, so every file compiles again.
     #[must_use]
     pub fn decode(bytes: &[u8], checker: [u8; 16], configuration: [u8; 16]) -> Self {
-        let parts: Vec<(String, Vec<u8>)> = bincode::serde::decode_from_slice(bytes, bincode::config::standard())
+        let parts: Vec<(&str, &[u8])> = bincode::serde::borrow_decode_from_slice(bytes, bincode::config::standard())
             .map(|(parts, _)| parts)
             .unwrap_or_default();
 
-        Self::from_parts(parts.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())), checker, configuration)
+        Self::from_parts(parts.into_iter().map(|(name, bytes)| (name, bytes, None)), checker, configuration)
     }
 
-    /// The files `parts` hold, as [`Self::parts`] wrote them, or none when a checker build other than `checker` or
-    /// another `configuration` compiled them, a part is missing or damaged, or they hold no record, so every file
-    /// compiles again.
+    /// The files `parts` hold, each with its name, its bytes and the ID of the part of the store it was read from, as
+    /// [`Self::parts`] wrote them, or none when a checker build other than `checker` or another `configuration` compiled
+    /// them, a part is missing or damaged, or they hold no record, so every file compiles again.
     #[must_use]
     pub fn from_parts<'part>(
-        parts: impl IntoIterator<Item = (&'part str, &'part [u8])>,
+        parts: impl IntoIterator<Item = (&'part str, &'part [u8], Option<[u8; 32]>)>,
         checker: [u8; 16],
         configuration: [u8; 16],
     ) -> Self {
         let config = bincode::config::standard();
         let mut header = None;
         let mut chunks: BTreeMap<&str, &[u8]> = BTreeMap::new();
-        let mut files: Vec<&[u8]> = Vec::new();
-        for (name, bytes) in parts {
+        let mut files: Vec<(&str, &[u8], Option<[u8; 32]>)> = Vec::new();
+        for (name, bytes, held) in parts {
             if name == RECORD_HEADER {
                 header = Some(bytes);
             } else if name.starts_with("paths/") {
                 chunks.insert(name, bytes);
-            } else if name.starts_with("files/") {
-                files.push(bytes);
+            } else if let Some(file) = name.strip_prefix(FILE_PARTS) {
+                files.push((file, bytes, held));
             }
         }
         let Some(header) =
@@ -794,18 +742,114 @@ impl CompiledFiles {
             library: header.library,
             key_inputs: header.key_inputs,
         };
-        for bytes in files {
-            let Ok(((name, stored), _)) = bincode::serde::decode_from_slice::<(Vec<u8>, Vec<u8>), _>(bytes, config)
-            else {
+        for (name, bytes, held) in files {
+            let Ok((file, _)) = bincode::serde::decode_from_slice::<CompiledFile, _>(bytes, config) else {
                 return Self::default();
             };
-            let Ok((file, _)) = bincode::serde::decode_from_slice::<CompiledFile, _>(&stored, config) else {
-                return Self::default();
-            };
-            record.files.insert(name, StoredFile { file, bytes: Some(stored) });
+            let bytes = held.is_none().then(|| bytes.to_vec());
+            record.files.insert(file_of_part_name(name), StoredFile { file, bytes, held });
         }
 
         record
+    }
+}
+
+/// One part of the record as a tree, as [`CompiledFiles::parts`] gives it: the part's path under the record, the ID of the
+/// part of the store the record was read from that holds the same bytes, when it holds them, and the bytes.
+pub struct RecordPart<'record> {
+    /// The part's path under the record.
+    pub name: String,
+    /// The ID of the part the record was read from, when the part is the same bytes, so a store that holds it keeps it as
+    /// it is.
+    pub held: Option<[u8; 32]>,
+    body: PartBody<'record>,
+}
+
+enum PartBody<'record> {
+    Made(Vec<u8>),
+    File(&'record StoredFile),
+}
+
+impl<'record> RecordPart<'record> {
+    fn made(name: String, bytes: Vec<u8>) -> Self {
+        Self { name, held: None, body: PartBody::Made(bytes) }
+    }
+
+    /// The part's bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the part does not encode.
+    pub fn bytes(&self) -> Result<Cow<'_, [u8]>, OrchestratorError> {
+        let failed = |error: bincode::error::EncodeError| {
+            OrchestratorError::General(format!("The record of the compiled files does not encode: {error}."))
+        };
+        let config = bincode::config::standard();
+        match &self.body {
+            PartBody::Made(bytes) => Ok(Cow::Borrowed(bytes)),
+            PartBody::File(stored) => match &stored.bytes {
+                Some(bytes) => Ok(Cow::Borrowed(bytes)),
+                None => Ok(Cow::Owned(bincode::serde::encode_to_vec(&stored.file, config).map_err(failed)?)),
+            },
+        }
+    }
+}
+
+/// The path under the record of the parts of the files, each by its name.
+const FILE_PARTS: &str = "files/";
+
+/// The path of the part of the file named `name`: [`FILE_PARTS`] and the name itself, with each byte that is no part of a
+/// UTF-8 character and each `%` as `%` and its two hexadecimal digits, so a part's path names the file whatever bytes its
+/// name holds.
+fn file_part_name(name: &[u8]) -> String {
+    let mut part = String::from(FILE_PARTS);
+    for chunk in name.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            match character {
+                '%' => part.push_str("%25"),
+                other => part.push(other),
+            }
+        }
+        for byte in chunk.invalid() {
+            part.push_str(&format!("%{byte:02X}"));
+        }
+    }
+
+    part
+}
+
+/// The name of the file whose part is `name` under [`FILE_PARTS`], as [`file_part_name`] wrote it.
+fn file_of_part_name(name: &str) -> Vec<u8> {
+    let bytes = name.as_bytes();
+    let mut file = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = if bytes[at] == b'%' {
+            bytes.get(at + 1..at + 3).and_then(|digits| u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok())
+        } else {
+            None
+        };
+        if let Some(byte) = escaped {
+            file.push(byte);
+            at += 3;
+        } else {
+            file.push(bytes[at]);
+            at += 1;
+        }
+    }
+
+    file
+}
+
+/// Bytes the record writes as one byte string, not as a list of numbers.
+struct RawBytes<'bytes>(&'bytes [u8]);
+
+impl Serialize for RawBytes<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_bytes(self.0)
     }
 }
 
@@ -2079,7 +2123,7 @@ impl IncrementalAnalysisService {
                     });
                 }
                 let declarations_hash = read_by_declarations.get(&file.id).copied().unwrap_or_default();
-                if let Some((bytes, StoredFile { file: mut record, bytes: stored })) = kept {
+                if let Some((bytes, StoredFile { file: mut record, bytes: stored, held: held_part })) = kept {
                     if let Some(issues) = issues {
                         let refusal = CompiledFile { inputs: Vec::new(), ..record };
                         return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(refusal), issues)));
@@ -2093,20 +2137,30 @@ impl IncrementalAnalysisService {
                             }
                             None => false,
                         });
-                        let stored = stored.filter(|_| record.inputs.len() == inputs);
+                        let unchanged = record.inputs.len() == inputs;
+                        let stored = stored.filter(|_| unchanged);
+                        let held_part = held_part.filter(|_| unchanged);
 
                         return Ok((
                             file,
                             Compilation::Kept,
-                            Some(Record::Accepted(StoredFile { file: record, bytes: stored })),
+                            Some(Record::Accepted(StoredFile { file: record, bytes: stored, held: held_part })),
                         ));
                     };
                     let inputs = named(&paths);
                     let held = named_hash(declarations_hash, &inputs);
                     let (unchanged, key) = (held == record.named, record.key);
-                    let next = CompiledFile { named: held, inputs: own_inputs(&paths), ..record };
+                    let own = own_inputs(&paths);
+                    let same = unchanged && own == record.inputs;
+                    let next = CompiledFile { named: held, inputs: own, ..record };
                     if unchanged {
-                        return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
+                        let kept = if same {
+                            StoredFile { file: next, bytes: stored, held: held_part }
+                        } else {
+                            StoredFile::made(next)
+                        };
+
+                        return Ok((file, Compilation::Kept, Some(Record::Accepted(kept))));
                     }
                     let bytes = match bytes {
                         Some(bytes) => bytes,

@@ -1962,7 +1962,8 @@ fn a_compile_after_no_change_checks_no_law_again_and_keeps_each_refusal() {
 }
 
 /// A record the compile keeps is a tree of parts, one for each file and a few for the stamped paths, so a compile after
-/// an edit of one file changes the part of that file and no other part: the files it kept keep their bytes.
+/// an edit of one file changes the part of that file and no other part, and names the part it was read from for each file
+/// it kept, so a store that holds that part keeps it with no hash of its bytes.
 #[test]
 fn a_compile_after_an_edit_changes_the_record_s_part_of_the_edited_file_alone() {
     let files = |extra: &str| {
@@ -1975,6 +1976,14 @@ fn a_compile_after_an_edit_changes_the_record_s_part_of_the_edited_file_alone() 
     let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
         Ok(refusals(&translations, errored))
     };
+    let named = |record: &CompiledFiles| -> BTreeMap<String, Vec<u8>> {
+        record
+            .parts(CHECKER, [0; 16])
+            .expect("the record's parts encode")
+            .iter()
+            .map(|part| (part.name.clone(), part.bytes().expect("the part encodes").into_owned()))
+            .collect()
+    };
     let mut service = analyzed(&files("extra + 1"));
     let (first, last, _) = compile_keeping_checked(
         &mut service,
@@ -1984,18 +1993,29 @@ fn a_compile_after_an_edit_changes_the_record_s_part_of_the_edited_file_alone() 
         |_| false,
         check,
     );
-    let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
-    let before: BTreeMap<String, Vec<u8>> =
-        last.parts(CHECKER, [0; 16]).expect("the record's parts encode").into_iter().collect();
+    let before = named(&last);
+    let last = CompiledFiles::from_parts(
+        before.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice(), Some([7; 32]))),
+        CHECKER,
+        [0; 16],
+    );
     let mut service = analyzed(&files("extra + 2"));
 
     let (_, next, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
 
-    let after: BTreeMap<String, Vec<u8>> =
-        next.parts(CHECKER, [0; 16]).expect("the record's parts encode").into_iter().collect();
+    let after = named(&next);
     let changed: Vec<&String> =
         after.iter().filter(|(name, bytes)| before.get(*name) != Some(*bytes)).map(|(name, _)| name).collect();
     assert_eq!(changed, ["files/app/Order.sharp"], "the parts of the record an edit of one file changes");
+    let held: Vec<String> = next
+        .parts(CHECKER, [0; 16])
+        .expect("the record's parts encode")
+        .into_iter()
+        .filter(|part| part.held.is_some())
+        .map(|part| part.name)
+        .filter(|name| name.starts_with("files/"))
+        .collect();
+    assert_eq!(held, ["files/app/Bag.sharp", "files/app/Shelf.sharp"], "the files whose part the record keeps");
 }
 
 /// A compile after an edit of a file no law reaches reads none of the standard library codex's translations, which
