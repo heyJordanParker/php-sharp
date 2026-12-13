@@ -2564,11 +2564,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let running = started.clone();
     let (server, issues) = hosted(configuration, color_choice, started, loaded, kept, &folders)?;
     let database = server.database().read_only();
-    let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
-    let errors = issues.into_iter().filter(|issue| {
-        issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
-    });
-    let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
+    let errors = hosts_errors(configuration, &database, issues, &outcome)?;
     if let (Some(marker), Some(reads)) = (marker, host_reads(hosts.extension_hosts())) {
         keep_hosts_run(configuration, marker, key, &reads, &errors, &database)?;
     }
@@ -2929,9 +2925,34 @@ pub(crate) fn compile_with_hosts(
     if !(analysis && hosts.enabled) || outcome.refused_library {
         return Ok((started, outcome, loaded));
     }
+    let marker = kept.as_ref().map(|kept| kept.marker);
     let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, kept, &folders)?;
+    if let (Some(marker), Some(reads)) = (marker, host_reads(hosts.extension_hosts())) {
+        let database = server.database().read_only();
+        let errors = hosts_errors(configuration, &database, issues.iter().cloned(), &outcome)?;
+        keep_hosts_run(configuration, marker, hosts_key(configuration), &reads, &errors, &database)?;
+    }
 
     Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
+}
+
+/// The errors the extension hosts' analysis reported in the project's PHP# files that `outcome`'s own analysis did not.
+///
+/// # Errors
+///
+/// Returns the error of reading the project's hidden-issue settings.
+fn hosts_errors(
+    configuration: &Configuration,
+    database: &ReadDatabase,
+    issues: impl IntoIterator<Item = Issue>,
+    outcome: &Outcome,
+) -> Result<IssueCollection, Error> {
+    let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
+    let errors = issues.into_iter().filter(|issue| {
+        issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
+    });
+
+    Ok(Hidden::new(configuration)?.shown(IssueCollection::from(errors), database))
 }
 
 /// Compiles the project with `configuration`, which enables no extension host, into its `.sharp` folder, as [`compile`]
