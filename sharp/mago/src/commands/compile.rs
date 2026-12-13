@@ -225,16 +225,18 @@ const MARKED_EVERY: Duration = Duration::from_hours(1);
 /// The file in a project's hosts' folder that names the project's root, which [`delete_stores_of_gone_projects`] reads.
 const ROOT: &str = "root";
 
-/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment, marked used when it is
-/// there, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. It makes nothing: a writer makes the folder with
+/// The hosts' folder of the project at `root` under `configuration`, in the cache of `configuration`'s environment,
+/// marked used when it is there, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. The folder is named by the
+/// project's root and the [`configuration_hash`], so two configurations of one project keep a compile and a lock each,
+/// and two runs of one configuration share both. It makes nothing: a writer makes the folder with
 /// [`make_hosts_folder`], so a run that only reads leaves none behind.
 ///
 /// # Errors
 ///
 /// Returns the error of finding mago's cache.
 pub(crate) fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
-    let project: String =
-        unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let key = [root.as_os_str().as_encoded_bytes(), &configuration_hash(configuration)].concat();
+    let project: String = unit::source_hash(&key).iter().map(|byte| format!("{byte:02x}")).collect();
     let folder = mago_sharp_lean::cache_root(&configuration.environment)
         .map_err(|error| OrchestratorError::General(error.to_string()))?
         .join(HOSTS)
@@ -5314,6 +5316,38 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let scratch = hosts_folder(&scratch_root, &scratch_configuration);
 
         assert_eq!((seeded.1, seeded.2), (scratch.1, scratch.2));
+    }
+
+    /// Two configurations of one project keep a hosts' compile each: a compile with the first, after the second's
+    /// compile, writes nothing into the first's hosts' folder, where one shared folder would be compiled again for each.
+    #[test]
+    fn two_configurations_of_one_project_keep_separate_hosts_compiles() {
+        require_php_sdk();
+        let (_directory, root, first) = boxed_project();
+        write(
+            &root,
+            "second.toml",
+            "php-version = \"8.3\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
+        );
+        let second = Configuration::load(
+            CliOverrides {
+                workspace: Some(root.clone()),
+                config: Some(root.join("second.toml")),
+                no_version_check: true,
+                ..Default::default()
+            },
+            test_environment(),
+        )
+        .unwrap();
+        compile(&first, ColorChoice::Never).unwrap();
+        compile(&second, ColorChoice::Never).unwrap();
+        let folder = HostsCompile::new(&first).unwrap().folder;
+
+        let written = written_under(&folder, || {
+            compile(&first, ColorChoice::Never).unwrap();
+        });
+
+        assert_eq!(written, BTreeSet::new(), "the first configuration's compile after the second's");
     }
 
     /// An edit compile decides from the hosts' folder's record alone whether the folder holds a current compiled file of
