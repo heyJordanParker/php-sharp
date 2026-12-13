@@ -15,7 +15,6 @@ public effect abstract class Database
     public const int ATTEMPTS = 5;
 
     private bool open = false;
-    private List<string> locks = [];
 
     // Every row.
     public abstract List<Map<string, Any?>> query(string sql, List<Any?> parameters = []);
@@ -33,8 +32,7 @@ public effect abstract class Database
     // the database refuses the transaction because another one changed what it read, the whole body runs again, up to
     // `ATTEMPTS` times. Each `emit` of the body reaches the app's dispatcher once the transaction commits, and never
     // when it rolls back, and an exception a listener throws then leaves `transaction` with the transaction committed.
-    // A `transaction` inside a body runs in the open one, and a lock `releaseLock` was given inside it is released when
-    // the outermost transaction commits or rolls back.
+    // A `transaction` inside a body runs in the open one.
     public T transaction<T>(Function<T() uses Database, Events> body)
     {
         if (this.open) {
@@ -48,7 +46,6 @@ public effect abstract class Database
                 const result = body();
                 this.commit();
                 this.open = false;
-                this.releaseLocks();
                 Internal.releaseEmits();
 
                 return result;
@@ -59,7 +56,6 @@ public effect abstract class Database
                 this.open = false;
                 Internal.dropEmits();
                 this.rollback();
-                this.releaseLocks();
                 if (!this.conflicted(failure)) {
                     throw failure;
                 }
@@ -93,29 +89,6 @@ public effect abstract class Database
         }
 
         throw new UnexpectedValueException("Database.page: the count of the query is no int");
-    }
-
-    // Releases the MySQL lock `GET_LOCK` took under `name` on this connection, spec section 15: when the outermost
-    // `transaction` commits or rolls back, so what the lock guards is committed before another connection takes it, or at
-    // once when no transaction is open.
-    public void releaseLock(string name)
-    {
-        if (this.open) {
-            this.locks.add(name);
-
-            return;
-        }
-        this.scalar("SELECT RELEASE_LOCK(?)", [name]);
-    }
-
-    // Releases each lock `releaseLock` kept for the transaction that ended.
-    private void releaseLocks()
-    {
-        const held = this.locks;
-        this.locks = [];
-        for (const name of held) {
-            this.scalar("SELECT RELEASE_LOCK(?)", [name]);
-        }
     }
 
     // Begins a serializable transaction.
