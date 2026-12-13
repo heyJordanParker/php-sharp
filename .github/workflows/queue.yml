@@ -59,9 +59,9 @@ jobs:
       # waits. A run has landed once its LAND job ended, which moved master, or was skipped, as the run failed: the next
       # batch's run then starts, as GitHub's merge queue starts the next group once a group's required checks pass
       # (#1023). A batch whose run passed and whose LAND left master where it was held a pull request that got a push
-      # while the batch was on staging, as sharp.yml's LAND explains, so it failed nothing, and the next batch takes
-      # every ready pull request at its head, as GitHub's merge queue rebuilds a group without a pushed pull request
-      # (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
+      # while the batch was on staging, or a master that moved under it, as sharp.yml's LAND explains, so it failed
+      # nothing, and the next batch takes every ready pull request at its head, as GitHub's merge queue rebuilds a group
+      # without a pushed pull request (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
       # out, with a comment, until its head moves: #1900 failed alone at one head four times as master moved (#1947).
       # One that held more marks each of its pull requests failed in a batch at its head, and each marked one that is
       # still ready is then a batch alone, the oldest first, after a blocking/ one and ahead of every other, so one
@@ -259,7 +259,7 @@ jobs:
                 fi
               done < failed-batch.tsv
               if (($(jq '[.[].jobs[] | select(.name == "LAND" and .conclusion == "success")] | length' jobs.json) > 0)); then
-                echo "$run passed, and its LAND left master where it was, since a pull request of its batch got a push, so this batch takes every ready pull request."
+                echo "$run passed, and its LAND left master where it was, since a pull request of its batch got a push or master moved, so this batch takes every ready pull request."
               elif [[ $(sharp/bin/queue-lost-runner jobs.json annotations) == lost ]] && ! $retried; then
                 while read -r number head _; do
                   gh pr comment "$number" --body "$run failed only because a runner stopped answering, so the queue sends this pull request's batch to staging once more, at $head.

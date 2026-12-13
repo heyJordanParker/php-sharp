@@ -501,6 +501,47 @@ queue_lost_runner() {
     fi
   done
 }
+# LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
+# master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
+# whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
+# batch was cut, which fails LAND.
+land_master() {
+  local base staged moved origin work other printed
+  work="$TMPDIR/land-work"
+  git init -q "$work"
+  git -C "$work" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m base
+  base="$(git -C "$work" rev-parse HEAD)"
+  git -C "$work" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m staged
+  staged="$(git -C "$work" rev-parse HEAD)"
+  for origin in moved landed refused; do
+    git init -q --bare "$TMPDIR/land-$origin.git"
+    git -C "$work" push -q "$TMPDIR/land-$origin.git" "$base:refs/heads/master"
+  done
+  other="$TMPDIR/land-other"
+  git clone -q "$TMPDIR/land-moved.git" "$other"
+  git -C "$other" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m moved
+  git -C "$other" push -q origin HEAD:refs/heads/master
+  moved="$(git -C "$other" rev-parse HEAD)"
+  printf '#!/bin/sh\nexit 1\n' > "$TMPDIR/land-refused.git/hooks/pre-receive"
+  chmod +x "$TMPDIR/land-refused.git/hooks/pre-receive"
+  git -C "$work" remote add origin "$TMPDIR/land-moved.git"
+  if ! printed="$(cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" 2>&1)" \
+    || [[ "$(git -C "$TMPDIR/land-moved.git" rev-parse master)" != "$moved" ]]; then
+    echo "sharp/bin/land-master failed, or moved master, where master had moved: $printed" >&2
+    return 1
+  fi
+  git -C "$work" remote set-url origin "$TMPDIR/land-landed.git"
+  if ! printed="$(cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" 2>&1)" \
+    || [[ "$(git -C "$TMPDIR/land-landed.git" rev-parse master)" != "$staged" ]]; then
+    echo "sharp/bin/land-master left master where it was, though master was where the batch was cut: $printed" >&2
+    return 1
+  fi
+  git -C "$work" remote set-url origin "$TMPDIR/land-refused.git"
+  if (cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" > /dev/null 2>&1); then
+    echo "sharp/bin/land-master ended LAND without a failure, though origin refused the push with master where the batch was cut." >&2
+    return 1
+  fi
+}
 # sharp/bin/network runs a command again when its output shows the network failed it, and keeps its standard output
 # apart, so a caller reads the counted try's: PUBLISH's read of the release's tree got gh's "Server Error (HTTP 502)"
 # on run 46074219253, wrote the error into its output and left v0.8.55 a draft (#1111). The command here counts its
@@ -880,6 +921,7 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
+  step land_master
   step network_retries
   step network_reads
   step release_notes
