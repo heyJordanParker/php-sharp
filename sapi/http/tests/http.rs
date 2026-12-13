@@ -54,8 +54,22 @@ impl Server {
     /// connections: the address of the `Now listening on:` line, which comes within 30 s, the time a debug engine takes
     /// to start, after only what the apps it starts write to standard output.
     fn serving(front: &Path, variables: &[(&str, &str)]) -> Self {
+        Self::serving_on(front, variables, None)
+    }
+
+    /// php-http as `serving` starts it, pinned to the CPUs `cpus` lists as `taskset -c` writes them, which sets how many
+    /// workers it starts, or on every CPU for `None`.
+    fn serving_on(front: &Path, variables: &[(&str, &str)], cpus: Option<&str>) -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
-        let child = Command::new(binary)
+        let mut command = match cpus {
+            Some(cpus) => {
+                let mut pinned = Command::new("taskset");
+                pinned.args(["-c", cpus]).arg(binary);
+                pinned
+            }
+            None => Command::new(binary),
+        };
+        let child = command
             .arg(front)
             .args(["--listen", "127.0.0.1:0"])
             .envs(variables.iter().copied())
@@ -914,12 +928,16 @@ fn a_request_after_one_that_included_a_php_file_declaring_a_class_answers_200() 
     }
 }
 
-/// The classes of the app below, each one extending Base and holding the one before it, so a worker that builds the app
-/// loads and links all of them from their compiled files, as every other worker does at the same moment.
-const LINKED_CLASSES: usize = 120;
+/// The services of the app below. Each has an interface with a default body and an enum of its own, so the app is three
+/// thousand classes, and each worker that builds it loads and links every one from its compiled file.
+const SERVICES: usize = 1000;
 
-/// An app of `LINKED_CLASSES` services that each extend one base class, which implements one interface, and take the
-/// service before them as a constructor argument, and a front controller that answers the count of them.
+/// The services each hub takes as constructor arguments.
+const SERVICES_PER_HUB: usize = 25;
+
+/// An app of `SERVICES` services that each extend one base class and implement an interface of their own, whose default
+/// body a plain PHP trait holds once compiled, and use an enum of their own, held by hubs that the front controller
+/// takes, and a front controller that answers the count of services.
 fn linked_project(name: &str) -> Project {
     let mut files = vec![
         (
@@ -931,38 +949,59 @@ fn linked_project(name: &str) -> Project {
             "namespace App;\n\ninternal abstract class Base : Weighted\n{\n    public virtual int weight() => 0;\n}\n"
                 .to_owned(),
         ),
-        (
-            "app/Service0.sharp".to_owned(),
-            "namespace App;\n\ninternal class Service0 : Base\n{\n    public Service0() {}\n\n    \
-             public override int weight() => 1;\n}\n"
-                .to_owned(),
-        ),
     ];
-    for index in 1..LINKED_CLASSES {
+    let mut module = "namespace App;\n\nmodule\n{\n".to_owned();
+    for index in 0..SERVICES {
+        files.push((
+            format!("app/Rank{index}.sharp"),
+            format!("namespace App;\n\ninternal interface Rank{index}\n{{\n    int rank() => {index};\n}}\n"),
+        ));
+        files.push((
+            format!("app/Tone{index}.sharp"),
+            format!("namespace App;\n\ninternal enum Tone{index}\n{{\n    case Warm;\n    case Cool;\n}}\n"),
+        ));
         files.push((
             format!("app/Service{index}.sharp"),
             format!(
-                "namespace App;\n\ninternal class Service{index} : Base\n{{\n    \
-                 public Service{index}(private Service{} before) {{}}\n\n    \
-                 public override int weight() => 1 + this.before.weight();\n}}\n",
-                index - 1
+                "namespace App;\n\ninternal class Service{index} : Base, Rank{index}\n{{\n    \
+                 public Service{index}() {{}}\n\n    \
+                 public Tone{index} tone() => Tone{index}.Warm;\n\n    \
+                 public override int weight() => this.tone() == Tone{index}.Warm ? 1 : 0;\n}}\n"
             ),
         ));
-    }
-    let mut module = "namespace App;\n\nmodule\n{\n".to_owned();
-    for index in 0..LINKED_CLASSES {
         module.push_str(&format!("    transient Service{index} = Service{index};\n"));
+    }
+    let hubs = SERVICES / SERVICES_PER_HUB;
+    for hub in 0..hubs {
+        let first = hub * SERVICES_PER_HUB;
+        let parameters: Vec<String> = (first..first + SERVICES_PER_HUB)
+            .map(|index| format!("        private Service{index} service{index},\n"))
+            .collect();
+        let sum: Vec<String> =
+            (first..first + SERVICES_PER_HUB).map(|index| format!("this.service{index}.weight()")).collect();
+        files.push((
+            format!("app/Hub{hub}.sharp"),
+            format!(
+                "namespace App;\n\ninternal class Hub{hub}\n{{\n    public Hub{hub}(\n{}    ) {{}}\n\n    \
+                 public int weight() => {};\n}}\n",
+                parameters.concat(),
+                sum.join(" + ")
+            ),
+        ));
+        module.push_str(&format!("    transient Hub{hub} = Hub{hub};\n"));
     }
     module.push_str("}\n");
     files.push(("app/Module.sharp".to_owned(), module));
+    let parameters: Vec<String> = (0..hubs).map(|hub| format!("        private Hub{hub} hub{hub},\n")).collect();
+    let sum: Vec<String> = (0..hubs).map(|hub| format!("this.hub{hub}.weight()")).collect();
     files.push((
         "app/Index.sharp".to_owned(),
         format!(
-            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
-             public Index(private Service{} last) {{}}\n\n    \
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    public Index(\n{}    ) {{}}\n\n    \
              public void main(HttpContext context)\n    {{\n        \
-             context.response.write(`${{this.last.weight()}}`);\n    }}\n}}\n",
-            LINKED_CLASSES - 1
+             context.response.write(`${{{}}}`);\n    }}\n}}\n",
+            parameters.concat(),
+            sum.join(" + ")
         ),
     ));
     let files: Vec<(&str, &str)> = files.iter().map(|(path, source)| (path.as_str(), source.as_str())).collect();
@@ -971,19 +1010,19 @@ fn linked_project(name: &str) -> Project {
 }
 
 /// Each worker loads and links the app's classes from their compiled files as it starts, all of them at the same time,
-/// so no worker's link may write what another worker's heap holds. php-http starts 10 times, and each start serves 10
-/// requests.
+/// so no worker's link may write what another worker's heap holds. php-http runs on 3 CPUs, so it starts 3 workers, as
+/// it does on the production host that aborted, and starts 10 times, and each start serves 10 requests.
 #[test]
 fn workers_that_link_the_apps_classes_at_once_serve_every_request() {
     let project = linked_project("link-at-once");
 
     for start in 0..10 {
-        let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+        let server = Server::serving_on(&project.root.join("app/Index.sharp"), &[], Some("0-2"));
         for request in 0..10 {
             let reply = server.get("/", &[]);
             assert_eq!(
                 (reply.status, reply.body.as_str()),
-                (200, LINKED_CLASSES.to_string().as_str()),
+                (200, SERVICES.to_string().as_str()),
                 "start {start}, request {request}: {reply:?}"
             );
         }
