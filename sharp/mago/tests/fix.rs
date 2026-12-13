@@ -99,4 +99,3 @@ fn respects_tool_exclusions() {
     );
     assert_eq!(std::fs::read_to_string(directory.path().join("src/source_excluded.php")).unwrap(), BEFORE);
 }
-

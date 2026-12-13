@@ -485,7 +485,6 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-
 /// Converts dialoguer interaction errors into CLI errors.
 ///
 /// This enables the `?` operator to automatically convert [`DialoguerError`]

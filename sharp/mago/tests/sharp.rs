@@ -329,7 +329,6 @@ fn analyze_finishes_on_deeply_nested_files() {
     assert!(!stdout.lines().any(|line| line.starts_with("src/Lib/Deep.php:")), "{stdout}{stderr}");
 }
 
-
 /// The parts of psr/log a logger's call reaches: `NullLogger`, whose `info` its parent takes from `LoggerTrait`.
 const PSR_LOG: [(&str, &str); 6] = [
     ("vendor/psr/log/composer.json", "{\n    \"name\": \"psr/log\"\n}\n"),
@@ -1263,7 +1262,8 @@ fn format_check_fails_on_a_sharp_file_not_in_the_one_style_and_passes_on_one_in_
 
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("error: src/Demo/Report.sharp would change: run sharp format."),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("error: src/Demo/Report.sharp would change: run sharp format."),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -2018,7 +2018,20 @@ fn build_lists_only_the_flags_a_user_needs() {
     for kept in ["--staged", "--stdin-input", "--watch", "--reporting-format"] {
         assert!(flags.iter().any(|flag| flag == kept), "{kept} is missing: {flags:?}");
     }
-    for deleted in ["--scan-only", "--only", "--no-stubs", "--skip-ignores", "--list-codes", "--substitute", "--baseline", "--generate-baseline", "--semantics", "--pedantic", "--stats", "--fix"] {
+    for deleted in [
+        "--scan-only",
+        "--only",
+        "--no-stubs",
+        "--skip-ignores",
+        "--list-codes",
+        "--substitute",
+        "--baseline",
+        "--generate-baseline",
+        "--semantics",
+        "--pedantic",
+        "--stats",
+        "--fix",
+    ] {
         assert!(!flags.iter().any(|flag| flag == deleted), "{deleted} is listed: {flags:?}");
     }
 }
@@ -2030,7 +2043,18 @@ fn format_lists_only_the_flags_a_user_needs() {
     for kept in ["--verify-no-changes", "--stdin-input", "--staged"] {
         assert!(flags.iter().any(|flag| flag == kept), "{kept} is missing: {flags:?}");
     }
-    for deleted in ["--check", "--dry-run", "--no-guard", "--no-analyze", "--no-lint", "--no-fmt", "--max-passes", "--potentially-unsafe", "--ignore-baseline", "--fail-on-remaining"] {
+    for deleted in [
+        "--check",
+        "--dry-run",
+        "--no-guard",
+        "--no-analyze",
+        "--no-lint",
+        "--no-fmt",
+        "--max-passes",
+        "--potentially-unsafe",
+        "--ignore-baseline",
+        "--fail-on-remaining",
+    ] {
         assert!(!flags.iter().any(|flag| flag == deleted), "{deleted} is listed: {flags:?}");
     }
 }
@@ -2044,10 +2068,16 @@ fn lint_workspace(call: &str) -> tempfile::TempDir {
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("mago.toml"), "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n").unwrap();
     std::fs::write(root.join("composer.json"), LIBRARY).unwrap();
-    std::fs::write(root.join("app/A.sharp"), "namespace App;\n\npublic class A\n{\n    public static int one() => 1;\n}\n").unwrap();
+    std::fs::write(
+        root.join("app/A.sharp"),
+        "namespace App;\n\npublic class A\n{\n    public static int one() => 1;\n}\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join("src/b.php"),
-        format!("<?php\n\ndeclare(strict_types=1);\n\nfunction read(string $f): string|false\n{{\n    return {call};\n}}\n"),
+        format!(
+            "<?php\n\ndeclare(strict_types=1);\n\nfunction read(string $f): string|false\n{{\n    return {call};\n}}\n"
+        ),
     )
     .unwrap();
     directory
