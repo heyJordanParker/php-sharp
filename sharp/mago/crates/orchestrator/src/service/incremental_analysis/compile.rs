@@ -803,6 +803,13 @@ const FILE_PARTS: &str = "files/";
 /// name holds.
 fn file_part_name(name: &[u8]) -> String {
     let mut part = String::from(FILE_PARTS);
+    if let Ok(plain) = std::str::from_utf8(name)
+        && !plain.contains('%')
+    {
+        part.push_str(plain);
+
+        return part;
+    }
     for chunk in name.utf8_chunks() {
         for character in chunk.valid().chars() {
             match character {
@@ -821,6 +828,9 @@ fn file_part_name(name: &[u8]) -> String {
 /// The name of the file whose part is `name` under [`FILE_PARTS`], as [`file_part_name`] wrote it.
 fn file_of_part_name(name: &str) -> Vec<u8> {
     let bytes = name.as_bytes();
+    if !name.contains('%') {
+        return bytes.to_vec();
+    }
     let mut file = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {

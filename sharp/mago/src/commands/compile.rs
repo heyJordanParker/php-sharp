@@ -82,6 +82,7 @@ use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_objects::Batch;
+use mago_objects::Blob;
 use mago_objects::Kind;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
@@ -1326,7 +1327,7 @@ fn held_record(folder: &Path, configuration: &Configuration) -> CompiledFiles {
     else {
         return CompiledFiles::default();
     };
-    let mut parts: Vec<(String, Vec<u8>, [u8; 32])> = Vec::new();
+    let mut parts: Vec<(String, Blob, [u8; 32])> = Vec::new();
     let mut trees = vec![(String::new(), tree)];
     while let Some((prefix, tree)) = trees.pop() {
         let Ok(entries) = objects.read_tree(tree) else {
@@ -1336,7 +1337,7 @@ fn held_record(folder: &Path, configuration: &Configuration) -> CompiledFiles {
             let path = format!("{prefix}{}", String::from_utf8_lossy(name));
             match kind {
                 Kind::Tree => trees.push((format!("{path}/"), id)),
-                Kind::Blob => match objects.read_blob(id) {
+                Kind::Blob => match objects.blob(id) {
                     Ok(bytes) => parts.push((path, bytes, *id.as_bytes())),
                     Err(_) => return CompiledFiles::default(),
                 },
@@ -1345,7 +1346,7 @@ fn held_record(folder: &Path, configuration: &Configuration) -> CompiledFiles {
     }
 
     CompiledFiles::from_parts(
-        parts.iter().map(|(name, bytes, id)| (name.as_str(), bytes.as_slice(), Some(*id))),
+        parts.iter().map(|(name, bytes, id)| (name.as_str(), &**bytes, Some(*id))),
         BUILD_ID,
         configuration_hash(configuration),
     )
@@ -1815,7 +1816,7 @@ fn write_hosts_reach(
     );
     // What the folder's last compile kept of each file, so a file whose key it holds keeps its compiled file and only a
     // changed or new file is lowered again.
-    let last = held_record(folder, configuration);
+    let last = generation_of_hosts.record(configuration);
     // A file whose errors the lowering does not survive is refused, whatever panic message its lowering printed, and the
     // compile of the whole project reports it.
     let printing = std::panic::take_hook();
@@ -2160,12 +2161,17 @@ impl<'objects> Generation<'objects> {
     /// Returns the error of writing the blob.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
         let relative = self.relative(path);
-        let id = ObjectId::of_blob(bytes);
         let held = self.held.get(relative);
         if let Some((_, number)) = held {
             self.seen[*number].store(true, Ordering::Relaxed);
         }
-        let unchanged = held.is_some_and(|(held, _)| *held == id);
+        let same = held.is_some_and(|(held, _)| self.objects.blob(*held).is_ok_and(|blob| *blob == *bytes));
+        let id = if same {
+            held.map_or_else(|| ObjectId::of_blob(bytes), |(held, _)| *held)
+        } else {
+            ObjectId::of_blob(bytes)
+        };
+        let unchanged = same || held.is_some_and(|(held, _)| *held == id);
         if unchanged {
             self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
         } else {
@@ -2174,6 +2180,29 @@ impl<'objects> Generation<'objects> {
         }
 
         Ok(!unchanged)
+    }
+
+    /// The record of the compiled files the newest generation holds under its [`COMPILED_FILES`], as `configuration`'s
+    /// compile reads it, or an empty one when it holds none, with the files this generation already listed.
+    fn record(&self, configuration: &Configuration) -> CompiledFiles {
+        let prefix = format!("{COMPILED_FILES}/");
+        let mut parts: Vec<(&str, Blob, [u8; 32])> = Vec::new();
+        for (path, (id, _)) in &self.held {
+            let Some(name) = path.strip_prefix(prefix.as_bytes()).and_then(|name| std::str::from_utf8(name).ok())
+            else {
+                continue;
+            };
+            match self.objects.blob(*id) {
+                Ok(bytes) => parts.push((name, bytes, *id.as_bytes())),
+                Err(_) => return CompiledFiles::default(),
+            }
+        }
+
+        CompiledFiles::from_parts(
+            parts.iter().map(|(name, bytes, id)| (*name, &**bytes, Some(*id))),
+            BUILD_ID,
+            configuration_hash(configuration),
+        )
     }
 
     /// Keeps the newest generation's file at `path`, in the generation, when it is the blob `id`, with no hash of its

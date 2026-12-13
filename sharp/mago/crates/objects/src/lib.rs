@@ -277,8 +277,8 @@ impl Pack {
         Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
     }
 
-    /// The kind and content of the object `id`, when the pack holds it.
-    fn read(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
+    /// The kind of the object `id` and where its content is in the pack's mapping, when the pack holds it.
+    fn locate(&self, id: ObjectId) -> io::Result<Option<(Kind, std::ops::Range<usize>)>> {
         let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
             return Ok(None);
         };
@@ -287,9 +287,14 @@ impl Pack {
         let entry = self.map.get(offset..).ok_or_else(invalid)?;
         let (kind, size, header_length) = parse_entry_header(entry).ok_or_else(invalid)?;
         let size = usize::try_from(size).map_err(|_| invalid())?;
-        let content = entry.get(header_length..header_length + size).ok_or_else(invalid)?;
+        entry.get(header_length..header_length + size).ok_or_else(invalid)?;
 
-        Ok(Some((kind, content.to_vec())))
+        Ok(Some((kind, offset + header_length..offset + header_length + size)))
+    }
+
+    /// The kind and content of the object `id`, when the pack holds it.
+    fn read(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
+        Ok(self.locate(id)?.map(|(kind, content)| (kind, self.map[content].to_vec())))
     }
 }
 
@@ -346,6 +351,27 @@ fn parse_entry_header(bytes: &[u8]) -> Option<(Kind, u64, usize)> {
     Some((kind, size, length))
 }
 
+/// The bytes of a blob, which [`Objects::blob`] reads from a pack's mapping where they are, as `&[u8]` through `Deref`.
+#[derive(Debug)]
+pub struct Blob(BlobBytes);
+
+#[derive(Debug)]
+enum BlobBytes {
+    Packed { packs: Arc<[Pack]>, pack: usize, content: std::ops::Range<usize> },
+    Loose(Vec<u8>),
+}
+
+impl std::ops::Deref for Blob {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            BlobBytes::Packed { packs, pack, content } => &packs[*pack].map[content.clone()],
+            BlobBytes::Loose(bytes) => bytes,
+        }
+    }
+}
+
 /// A store of objects in a folder, as `.git/objects` holds them.
 ///
 /// Each loose object is in a file of the fan-out folder its ID's first two digits name, named by the rest of its ID, and
@@ -395,6 +421,28 @@ impl Objects {
     /// Returns the error of reading the object, and [`io::ErrorKind::InvalidData`] when it is no blob.
     pub fn read_blob(&self, id: ObjectId) -> io::Result<Vec<u8>> {
         self.read(Kind::Blob, id)
+    }
+
+    /// The blob `id`, read from its pack's mapping with no copy of its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the object, and [`io::ErrorKind::InvalidData`] when it is no blob.
+    pub fn blob(&self, id: ObjectId) -> io::Result<Blob> {
+        let packs = self.packs()?;
+        for (index, pack) in packs.iter().enumerate() {
+            if let Some((kind, content)) = pack.locate(id)? {
+                if kind != Kind::Blob {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("object {id} of the store is no Blob"),
+                    ));
+                }
+                return Ok(Blob(BlobBytes::Packed { packs: Arc::clone(&packs), pack: index, content }));
+            }
+        }
+
+        self.read_blob(id).map(|bytes| Blob(BlobBytes::Loose(bytes)))
     }
 
     /// The tree `id`.
@@ -926,6 +974,21 @@ mod tests {
         assert_ne!(first, objects.write_blob(b"other bytes").unwrap());
         assert_eq!(objects.read_blob(first).unwrap(), b"bytes");
         objects.read_tree(first).unwrap_err();
+    }
+
+    #[test]
+    fn a_blob_of_a_pack_or_of_a_loose_file_reads_back_through_its_view() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let loose = objects.write_blob(b"loose bytes").unwrap();
+        let batch = objects.batch().unwrap();
+        let packed = batch.write_blob(b"packed bytes").unwrap();
+        let tree = batch.write_tree(&Tree::new()).unwrap();
+        batch.finish().unwrap();
+
+        assert_eq!(&*objects.blob(loose).unwrap(), b"loose bytes");
+        assert_eq!(&*objects.blob(packed).unwrap(), b"packed bytes");
+        objects.blob(tree).unwrap_err();
     }
 
     #[test]
