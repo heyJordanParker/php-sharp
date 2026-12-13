@@ -891,7 +891,10 @@ def state(session):
         held = unowned_f.result()
         speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
-        context = f"{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        # The report's table already shows every TARGETS and TREND line, so only the status and critical path above them
+        # follow it: with both copies the context passed 9,000 characters on 12-13 and showed as a preview only.
+        status = measured.split("\nTARGETS", 1)[0]
+        context = f"{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
