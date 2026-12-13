@@ -1525,6 +1525,16 @@ static void zend_file_cache_unserialize_op_array(zend_op_array           *op_arr
 				zval *literal = RT_CONSTANT(opline, opline->op1);
 				UNSERIALIZE_ATTRIBUTES(Z_PTR_P(literal));
 			}
+			if (opline->opcode == ZEND_INIT_FCALL && Z_EXTRA_P(RT_CONSTANT(opline, opline->op2)) != 0) {
+				/* PHP# departs from php-src here: the engine that wrote this script, mago's, has other internal
+				 * functions than the engine that loads it, so the offset of the function in the function table, which
+				 * the compile stored in the literal, is the offset it has here. */
+				zval *function = zend_hash_find(EG(function_table), Z_STR_P(RT_CONSTANT(opline, opline->op2)));
+
+				ZEND_ASSERT(function != NULL && Z_TYPE_P(function) == IS_PTR);
+				Z_EXTRA_P(RT_CONSTANT(opline, opline->op2)) =
+					(Bucket *) ((uintptr_t) function - XtOffsetOf(Bucket, val)) - EG(function_table)->arData;
+			}
 			zend_deserialize_opcode_handler(opline);
 			opline++;
 		}

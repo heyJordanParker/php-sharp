@@ -9,6 +9,8 @@ require __DIR__ . '/project.inc';
 const WHERE = <<<'SHARP'
 namespace Moved;
 
+extern RuntimeException uses none;
+
 public class Where
 {
     public static Position here() => Position.current();

@@ -102,29 +102,45 @@ void zend_vm_dtor(void)
 	}
 }
 
+/* PHP# departs from php-src here: its servers serialize scripts on several threads of one process, so the table is
+ * built whole, then published with one compare-and-swap, and a thread that finds it reads all of it. */
 static void init_opcode_serialiser(void)
 {
 	int i;
 	zval tmp;
+	HashTable *table = malloc(sizeof(HashTable));
+	HashTable *expected = NULL;
 
-	zend_handlers_table = malloc(sizeof(HashTable));
-	zend_hash_init(zend_handlers_table, zend_handlers_count, NULL, NULL, 1);
-	zend_hash_real_init(zend_handlers_table, 0);
+	zend_hash_init(table, zend_handlers_count, NULL, NULL, 1);
+	zend_hash_real_init(table, 0);
 	Z_TYPE_INFO(tmp) = IS_LONG;
 	for (i = 0; i < zend_handlers_count; i++) {
 		Z_LVAL(tmp) = i;
-		zend_hash_index_add(zend_handlers_table, (zend_long)(uintptr_t)zend_opcode_handlers[i], &tmp);
+		zend_hash_index_add(table, (zend_long)(uintptr_t)zend_opcode_handlers[i], &tmp);
 	}
+	if (!__atomic_compare_exchange_n(&zend_handlers_table, &expected, table, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		zend_hash_destroy(table);
+		free(table);
+	}
+}
+
+static HashTable *get_opcode_serialiser_table(void)
+{
+	HashTable *table = __atomic_load_n(&zend_handlers_table, __ATOMIC_ACQUIRE);
+
+	if (!table) {
+		init_opcode_serialiser();
+		table = __atomic_load_n(&zend_handlers_table, __ATOMIC_ACQUIRE);
+	}
+
+	return table;
 }
 
 ZEND_API void ZEND_FASTCALL zend_serialize_opcode_handler(zend_op *op)
 {
 	zval *zv;
 
-	if (!zend_handlers_table) {
-		init_opcode_serialiser();
-	}
-	zv = zend_hash_index_find(zend_handlers_table, (zend_long)(uintptr_t)op->handler);
+	zv = zend_hash_index_find(get_opcode_serialiser_table(), (zend_long)(uintptr_t)op->handler);
 	ZEND_ASSERT(zv != NULL);
 	op->handler = (zend_vm_opcode_handler_t)(uintptr_t)Z_LVAL_P(zv);
 }
@@ -139,10 +155,7 @@ ZEND_API const void* ZEND_FASTCALL zend_get_opcode_handler_func(const zend_op *o
 #if ZEND_VM_KIND == ZEND_VM_KIND_HYBRID || ZEND_VM_KIND == ZEND_VM_KIND_TAILCALL
 	zval *zv;
 
-	if (!zend_handlers_table) {
-		init_opcode_serialiser();
-	}
-	zv = zend_hash_index_find(zend_handlers_table, (zend_long)(uintptr_t)op->handler);
+	zv = zend_hash_index_find(get_opcode_serialiser_table(), (zend_long)(uintptr_t)op->handler);
 	ZEND_ASSERT(zv != NULL);
 	return zend_opcode_handler_funcs[Z_LVAL_P(zv)];
 #elif ZEND_VM_KIND == ZEND_VM_KIND_CALL
