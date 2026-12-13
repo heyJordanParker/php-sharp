@@ -28,16 +28,19 @@ FROM ${BASE_IMAGE} AS base
 # what SPEED measures. time is GNU time, which gives sharp/bin/record the peak memory the kernel counted of each command
 # it records. zstd packs and extracts the third-party crates' package (#2041). rsync resets benchmark/speed.php's copy
 # of the frozen project, which each lane counts in this image (#2114). jq reads the saved run sharp/bin/check workflows
-# compares in its step ci_cost_package_builds (#2199). This layer comes first and changes least, so the test image's
+# compares in its step ci_cost_package_builds (#2199). gcc, as cc, and libc6-dev compile and link the C file the
+# bridge's unit test checks the generated header with. This layer comes first and changes least, so the test image's
 # layers are the Debian base, this one, then the Lean modules.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \
       composer \
       curl \
+      gcc \
       git \
       jq \
       libedit2 \
+      libc6-dev \
       libicu76 \
       liblzma5 \
       libsodium23 \
@@ -58,7 +61,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The image the Linux test jobs run in: the base layer and the Lean modules a law proof reads, in ELAN_HOME, where mago
-# finds them. It has no compiler, no headers, no Rust and no Go, which only the build jobs run.
+# finds them. It has no C++ compiler, no cmake, no library headers, no Rust and no Go, which only the build jobs run.
 FROM base AS test
 ENV ELAN_HOME=/opt/elan
 COPY --from=lean /opt/elan/ /opt/elan/
