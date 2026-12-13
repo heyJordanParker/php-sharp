@@ -12,9 +12,12 @@ $bytes = zend_test_sharp_generation_read($root, $compiled);
 $listed = zend_test_sharp_generation_read($root, 'generation.inputs');
 $header = unit_layout('sharp_unit_header');
 ['code' => $code_size, 'inputs' => $inputs] = unpack('Vcode/Vinputs', $bytes, $header['code_size']);
-// The code starts with the hash of the engine's build, then the count of the file's `extern` lines, which this file has
-// none of, then the length of the stored script and the stored script, which starts with the magic of opcache's file cache.
-$code = $header['size'] + 16 * $inputs;
+['nodes' => $nodes, 'children' => $children, 'texts' => $texts] = unpack(
+    'Vnodes/Vchildren/Vroot/Vtexts', $bytes, $header['node_count']);
+// The code follows the file's tree and its texts. It starts with the hash of the engine's build, then the count of the
+// file's `extern` lines, which this file has none of, then the length of the stored script and the stored script, which
+// starts with the magic of opcache's file cache.
+$code = $header['size'] + 16 * $inputs + 56 * $nodes + 4 * $children + $texts;
 $engine = 16;
 $script = $code + $engine + 4 + 4;
 echo $code_size > $engine + 8 && substr($bytes, $script, 8) === "OPCACHE\0" ? '' : "the file's code is not laid out as the cases expect\n";
