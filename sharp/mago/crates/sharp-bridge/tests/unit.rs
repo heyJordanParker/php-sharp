@@ -57,8 +57,6 @@ use mago_sharp_bridge::unit::generation_header;
 use mago_sharp_bridge::unit::generation_inputs;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::input_paths;
-use mago_sharp_bridge::unit::tree;
-use mago_sharp_bridge::unit::with_code;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::is_stale;
 use mago_sharp_bridge::unit::key;
@@ -68,6 +66,8 @@ use mago_sharp_bridge::unit::sharp_input;
 use mago_sharp_bridge::unit::sharp_input_path;
 use mago_sharp_bridge::unit::sharp_unit_header;
 use mago_sharp_bridge::unit::source_hash;
+use mago_sharp_bridge::unit::tree;
+use mago_sharp_bridge::unit::with_code;
 use mago_sharp_bridge::unit::with_inputs;
 use mago_word::word;
 use xxhash_rust::xxh3::xxh3_128;
@@ -335,7 +335,10 @@ fn the_engine_compiles_the_tree_of_a_compiled_file_to_code_that_replaces_it() {
     assert_eq!(decoded.code, code);
     assert_eq!((decoded.header.node_count, decoded.header.children_count, decoded.header.texts_size), (0, 0, 0));
     assert_eq!(decoded.header.code_size as usize, code.len());
-    assert_eq!((held.key, held.source_hash, held.declarations_hash), (KEY, source_hash(SOURCE.as_bytes()), DECLARATIONS));
+    assert_eq!(
+        (held.key, held.source_hash, held.declarations_hash),
+        (KEY, source_hash(SOURCE.as_bytes()), DECLARATIONS)
+    );
     assert_eq!(input_paths(&compiled), Some(named()), "the file keeps the paths of its inputs");
     assert_eq!(with_code(&compiled, b"other code"), None, "a file that holds code takes none");
 }
