@@ -714,7 +714,7 @@ jobs:
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" sharp/build/speed/test-run
       # The artifact keeps no file mode.
       - name: Make the binary executable
-        run: chmod +x sharp/build/speed/test-run/sharp
+        run: chmod +x sharp/build/speed/test-run/sharp sharp/build/speed/test-run/mago
       # Here, since the sharp/docker image has no gh.
       - name: Download what master's newest green push run counted
         env:

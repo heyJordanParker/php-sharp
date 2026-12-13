@@ -191,7 +191,7 @@ function measure_generated(string $mago, string $root): array
         $started = microtime(true);
         $project = "{$root}/{$kind}";
         run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project], getcwd());
-        run_mago($mago, ['build'], "{$project}/vendor/" . STANDARD_LIBRARY);
+        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY);
         $log = run_mago($mago, ['build'], $project);
         $laws = laws($log);
         if ($laws === []) {
@@ -237,7 +237,7 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     remove_tree("{$project}/.sharp");
     install_this_library($project);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    run_mago($mago, ['build'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+    run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
 
     $started = microtime(true);
     $log = run_mago($mago, ['build'], $project, $environment);
