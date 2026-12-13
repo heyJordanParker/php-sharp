@@ -6109,7 +6109,7 @@ public class Layout
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess` and `Environment`.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage` and `MailAddress`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
-- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page` and `Cache`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
 - `Sharp.Security` holds `Hash`, `Hmac`, `Secret` and `Hashed`.
@@ -8791,6 +8791,8 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Clock`, in `Sharp.Time`, replaces `time()`, and its `now()` gives an `Instant`.
 - `Random`, in `Sharp`, replaces `random_int`.
 - `Cache`, in `Sharp.Data`, replaces the APCu functions.
+  - `Cache.set` and `Cache.getOrCreate` take `tags` after `expiresAfter`, as ASP.NET Core's `HybridCache` does, and `Cache.removeByTag(tag)` removes every entry set with the tag, and no error when the tag has none. An entry set again takes the tags of its last `set`.
+- `Locks`, in `Sharp.Data`, keeps named locks in the app's database as Laravel's database lock store does: the table `sharp_locks`, made on first use, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported.
 - `Mail`, in `Sharp.Net`, replaces `mail()`.
 - `Dns`, in `Sharp.Net`, replaces `dns_get_record()` and `gethostbyname()`.
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
