@@ -38,6 +38,21 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
     printf '%s\n' "$build" >&2
     exit 1
   fi
+  # A tree whose Dockerfile or Lean imports changed built or pulled a new image, so the images of its older hashes, the
+  # dangling images the benchmark scripts' fixed-tag builds leave behind, and the build cache no later build needs go,
+  # as GitHub's hosted runner deletes a job's workspace when the job ends: the Studio filled from about 300 GB free to
+  # 58 GB with them (#2609). An image a tree needs again is pulled or built, as above. A run that finds its image does
+  # none of this.
+  current="$(docker image inspect --format '{{.Id}}' "$image")"
+  used="$(docker ps --all --format '{{.Image}}')"
+  while read -r id old; do
+    if [[ $current == "sha256:$id"* ]] || grep -Fxq -e "$old" -e "$id" <<< "$used"; then
+      continue
+    fi
+    docker rmi "$old" > /dev/null || echo "sharp/docker/run: kept $old, which docker would not delete." >&2
+  done < <(docker image ls "$name" --filter until=24h --format '{{.ID}} {{.Repository}}:{{.Tag}}')
+  docker image prune --force > /dev/null
+  docker builder prune --force --filter until=24h > /dev/null
 fi
 docker tag "$image" "$name"
 # The time the image is ready, on its own line, so a run's log splits the pull or build above from the command below
