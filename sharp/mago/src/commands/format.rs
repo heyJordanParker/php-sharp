@@ -88,7 +88,7 @@ pub struct FormatCommand {
     pub dry_run: bool,
 
     /// Fail when a source file is not formatted, printing `error: <file> would change: run sharp format.` for each.
-    #[arg(long, conflicts_with_all = ["stdin_input", "staged"])]
+    #[arg(long, conflicts_with_all = ["stdin_input_path", "staged"])]
     pub verify_no_changes: bool,
 
     /// Format the unsaved content of a file read from standard input, as the file at this path, and write it to

@@ -10,7 +10,6 @@ use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
-use crate::commands::compile::CompileCommand;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
@@ -18,8 +17,8 @@ use crate::config::Configuration;
 use crate::enum_variants;
 use crate::error::Error;
 
-/// Checks and compiles the project: the analyzer, the linter and the guard, then the compile into `.sharp`, stopping at
-/// the first stage that reports an error.
+/// Checks and compiles the project: the analyzer, which compiles a whole project into `.sharp` from its one analysis,
+/// then the linter and the guard, stopping at the first stage that reports an error.
 #[derive(Parser, Debug, Default)]
 #[command(name = "build", about = "Check and compile the project")]
 pub struct BuildCommand {
@@ -80,11 +79,7 @@ impl BuildCommand {
         }
 
         let guard = GuardCommand { path, stdin_input, baseline_reporting, ..GuardCommand::default() };
-        let outcome = guard.execute(configuration.clone(), color_choice)?;
-        if outcome.exit_code != ExitCode::SUCCESS || self.staged || stdin_input {
-            return Ok(outcome);
-        }
-
-        CompileCommand::default().execute(configuration, color_choice)
+        let outcome = guard.execute(configuration, color_choice)?;
+        Ok(outcome)
     }
 }
