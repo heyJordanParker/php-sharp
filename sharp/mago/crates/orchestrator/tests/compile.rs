@@ -1961,6 +1961,43 @@ fn a_compile_after_no_change_checks_no_law_again_and_keeps_each_refusal() {
     assert_eq!(checked.into_inner()[1], 0, "the second compile checks a law again");
 }
 
+/// A record the compile keeps is a tree of parts, one for each file and a few for the stamped paths, so a compile after
+/// an edit of one file changes the part of that file and no other part: the files it kept keep their bytes.
+#[test]
+fn a_compile_after_an_edit_changes_the_record_s_part_of_the_edited_file_alone() {
+    let files = |extra: &str| {
+        project(&[
+            ("app/Bag.sharp", "namespace App;\n\npublic class Bag\n{\n    public int count() => 1;\n}\n"),
+            ("app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int size() => 2;\n}\n"),
+            ("app/Order.sharp", &ORDER.replace("extra + 1", extra)),
+        ])
+    };
+    let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
+        Ok(refusals(&translations, errored))
+    };
+    let mut service = analyzed(&files("extra + 1"));
+    let (first, last, _) = compile_keeping_checked(
+        &mut service,
+        CompiledFiles::default(),
+        &BTreeMap::new(),
+        empty_stamp,
+        |_| false,
+        check,
+    );
+    let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+    let before: BTreeMap<String, Vec<u8>> =
+        last.parts(CHECKER, [0; 16]).expect("the record's parts encode").into_iter().collect();
+    let mut service = analyzed(&files("extra + 2"));
+
+    let (_, next, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
+
+    let after: BTreeMap<String, Vec<u8>> =
+        next.parts(CHECKER, [0; 16]).expect("the record's parts encode").into_iter().collect();
+    let changed: Vec<&String> =
+        after.iter().filter(|(name, bytes)| before.get(*name) != Some(*bytes)).map(|(name, _)| name).collect();
+    assert_eq!(changed, ["files/app/Order.sharp"], "the parts of the record an edit of one file changes");
+}
+
 /// A compile after an edit of a file no law reaches reads none of the standard library codex's translations, which
 /// only a law checked again takes, so it compiles and keeps each refusal from a codex whose translations are damaged,
 /// and a compile after an edit of a file a law reaches returns the damaged-codex error.
