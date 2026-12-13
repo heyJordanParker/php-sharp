@@ -17011,7 +17011,7 @@ static HashTable *sharp_extern_holders(zend_string *source)
 			zend_class_entry *holder;
 			const char *key = "";
 			uint32_t length = 0;
-			zval *list;
+			HashTable *list;
 
 			if (opline->opcode != ZEND_DECLARE_ANON_CLASS) {
 				continue;
@@ -17023,16 +17023,14 @@ static HashTable *sharp_extern_holders(zend_string *source)
 			if (!holder) {
 				continue;
 			}
-			list = zend_hash_str_find(holders, key, length);
+			list = zend_hash_str_find_ptr(holders, key, length);
 			if (!list) {
-				HashTable *created;
-
-				ALLOC_HASHTABLE(created);
-				zend_hash_init(created, 1, NULL, NULL, false);
-				zend_hash_real_init_packed(created);
-				list = zend_hash_str_add_new_ptr(holders, key, length, created);
+				ALLOC_HASHTABLE(list);
+				zend_hash_init(list, 1, NULL, NULL, false);
+				zend_hash_real_init_packed(list);
+				zend_hash_str_add_new_ptr(holders, key, length, list);
 			}
-			zend_hash_next_index_insert_ptr(Z_PTR_P(list), holder);
+			zend_hash_next_index_insert_ptr(list, holder);
 		}
 		destroy_op_array(op_array);
 		efree_size(op_array, sizeof(zend_op_array));

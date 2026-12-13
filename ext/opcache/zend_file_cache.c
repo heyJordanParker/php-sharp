@@ -20,6 +20,7 @@
 #include "zend_virtual_cwd.h"
 #include "zend_compile.h"
 #include "zend_vm.h"
+#include "zend_observer.h"
 #include "zend_interfaces.h"
 #include "zend_attributes.h"
 #include "zend_system_id.h"
@@ -1540,6 +1541,25 @@ static void zend_file_cache_unserialize_op_array(zend_op_array           *op_arr
 					(Bucket *) ((uintptr_t) function - XtOffsetOf(Bucket, val)) - EG(function_table)->arData;
 			}
 			zend_deserialize_opcode_handler(opline);
+			switch (opline->opcode) {
+				case ZEND_DO_ICALL:
+				case ZEND_DO_UCALL:
+				case ZEND_DO_FCALL_BY_NAME:
+				case ZEND_DO_FCALL:
+				case ZEND_RETURN:
+				case ZEND_RETURN_BY_REF:
+				case ZEND_GENERATOR_RETURN:
+				case ZEND_INCLUDE_OR_EVAL:
+				case ZEND_CALL_TRAMPOLINE:
+				case ZEND_FRAMELESS_ICALL_0:
+				case ZEND_FRAMELESS_ICALL_1:
+				case ZEND_FRAMELESS_ICALL_2:
+				case ZEND_FRAMELESS_ICALL_3:
+					/* PHP# departs from php-src here: mago compiles with observers on, so each of these opcodes holds the
+					 * handler that calls them, and a run without observers takes the handler that doesn't. */
+					zend_vm_set_opcode_handler(opline);
+					break;
+			}
 			opline++;
 		}
 

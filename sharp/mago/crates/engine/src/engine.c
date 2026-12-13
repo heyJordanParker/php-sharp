@@ -199,6 +199,9 @@ static void engine_ini_defaults(HashTable *configuration)
 	if (engine_library_code) {
 		engine_ini_default(configuration, ZEND_STRL("sharp.library_code"), engine_library_code);
 	}
+	/* The engine observes calls, so each op array it compiles holds the temporary, the extension handles and the
+	 * handlers a run that observes calls needs, and a run that doesn't leaves them unused. The report goes nowhere. */
+	engine_ini_default(configuration, ZEND_STRL("sharp.effect_report"), "/dev/null");
 	engine_ini_default(configuration, ZEND_STRL("hard_timeout"), "0");
 	engine_ini_default(configuration, ZEND_STRL("memory_limit"), "-1");
 }
