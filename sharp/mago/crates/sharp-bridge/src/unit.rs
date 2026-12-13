@@ -464,19 +464,25 @@ pub fn tree(bytes: &[u8]) -> Option<&[u8]> {
     header(bytes).ok()?.holds_tree.then_some(bytes)
 }
 
-/// Where the code the engine compiled to lies in the compiled file `bytes`, or none when `bytes` is no file this bridge
-/// reads or holds no code.
+/// The compiled file `bytes` with its engine code set to zero and its `sections_hash` stored anew, so it is a file this
+/// bridge reads, or none when `bytes` is no file this bridge reads or holds no code.
 ///
-/// The engine's code of one file differs between two compiles in bytes no one reads, the padding of the structures it
-/// stores, so a check that two compiles agree sets this range aside.
+/// The engine's code of one file differs between two processes in the words of its structures the compile left
+/// uninitialized, which hold what the process's memory held, so two compiles of one file agree on this file alone.
 #[must_use]
-pub fn code_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+pub fn with_code_zeroed(bytes: &[u8]) -> Option<Vec<u8>> {
     header(bytes).ok()?;
     let header = decode_header(&bytes[..size_of::<sharp_unit_header>()]);
+    if header.code_size == 0 {
+        return None;
+    }
     let start = size_of::<sharp_unit_header>() + header.input_count as usize * size_of::<sharp_input_path>();
-    let end = start + header.code_size as usize;
+    let mut zeroed = bytes.to_vec();
+    zeroed[start..start + header.code_size as usize].fill(0);
+    let sections_hash = sections_hash(&zeroed);
+    put(&mut zeroed, offset_of!(sharp_unit_header, sections_hash), &sections_hash);
 
-    (header.code_size != 0).then_some(start..end)
+    Some(zeroed)
 }
 
 /// The file whose header is `header`, whose tree and texts are `code`, and whose inputs are `inputs`: the header, the

@@ -2135,6 +2135,27 @@ ZEND_API zend_op_array *zend_accel_load_from_string(const char *bytes, size_t le
 	return zend_accel_load_script(script, 1);
 }
 
+/* The script of the bytes an extension stores for the file, restored as the second level cache restores one, which the
+ * caller owns no more: `stored` is released. NULL when it stores none. */
+static zend_persistent_script *accel_restore_stored_script(zend_file_handle *file_handle, zend_string *stored,
+	zend_long revision, bool in_process_memory)
+{
+	zend_persistent_script *script;
+
+	if (!stored) {
+		return NULL;
+	}
+#ifdef HAVE_JIT
+	/* A script restored from bytes holds no JIT code, so it stays out of shared memory, as the file cache does. */
+	in_process_memory = in_process_memory || JIT_G(on);
+#endif
+	script = zend_file_cache_script_from_string(ZSTR_VAL(stored), ZSTR_LEN(stored), file_handle->opened_path,
+		file_handle->opened_path, (accel_time_t) revision, in_process_memory);
+	zend_string_release(stored);
+
+	return script;
+}
+
 static zend_op_array *file_cache_compile_file(zend_file_handle *file_handle, int type)
 {
 	zend_persistent_script *persistent_script;
@@ -2163,6 +2184,17 @@ static zend_op_array *file_cache_compile_file(zend_file_handle *file_handle, int
 	HANDLE_BLOCK_INTERRUPTIONS();
 	SHM_UNPROTECT();
 	persistent_script = zend_file_cache_script_load(file_handle);
+	if (!persistent_script && zend_accel_stored_script) {
+		zend_string *stored = NULL;
+		zend_long revision = 0;
+
+		if (zend_accel_stored_script(file_handle, &stored, &revision) && !stored) {
+			SHM_PROTECT();
+			HANDLE_UNBLOCK_INTERRUPTIONS();
+			return NULL;
+		}
+		persistent_script = accel_restore_stored_script(file_handle, stored, revision, true);
+	}
 	SHM_PROTECT();
 	HANDLE_UNBLOCK_INTERRUPTIONS();
 	if (persistent_script) {
@@ -2244,6 +2276,25 @@ static int check_persistent_script_access(zend_persistent_script *persistent_scr
 }
 
 /* zend_compile() replacement */
+/* Opens a file handle of a name, which gives its opened path, as every lookup by the real path needs. False, with the
+ * failed open reported, when the file can't be opened. */
+static bool accel_open_to_resolve_path(zend_file_handle *file_handle, int type)
+{
+	if (file_handle->type == ZEND_HANDLE_FILENAME
+	 && accelerator_orig_zend_stream_open_function(file_handle) == FAILURE) {
+		if (!EG(exception)) {
+			if (type == ZEND_REQUIRE) {
+				zend_message_dispatcher(ZMSG_FAILED_REQUIRE_FOPEN, ZSTR_VAL(file_handle->filename));
+			} else {
+				zend_message_dispatcher(ZMSG_FAILED_INCLUDE_FOPEN, ZSTR_VAL(file_handle->filename));
+			}
+		}
+		return false;
+	}
+
+	return true;
+}
+
 zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 {
 	zend_persistent_script *persistent_script = NULL;
@@ -2311,17 +2362,9 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 			zend_accel_hash_entry *bucket;
 
 			/* open file to resolve the path */
-		    if (file_handle->type == ZEND_HANDLE_FILENAME
-		     && accelerator_orig_zend_stream_open_function(file_handle) == FAILURE) {
-				if (!EG(exception)) {
-					if (type == ZEND_REQUIRE) {
-						zend_message_dispatcher(ZMSG_FAILED_REQUIRE_FOPEN, ZSTR_VAL(file_handle->filename));
-					} else {
-						zend_message_dispatcher(ZMSG_FAILED_INCLUDE_FOPEN, ZSTR_VAL(file_handle->filename));
-					}
-				}
+			if (!accel_open_to_resolve_path(file_handle, type)) {
 				return NULL;
-		    }
+			}
 
 			if (file_handle->opened_path) {
 				bucket = zend_accel_hash_find_entry(&ZCSG(hash), file_handle->opened_path);
@@ -2391,7 +2434,13 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 		}
 	}
 
-	/* Check the scripts an extension stores for its files, which restore as the second level cache's do */
+	/* Check the scripts an extension stores for its files, which restore as the second level cache's do. A script found by
+	 * its key has opened no path, and an edited file's script, whose timestamp check failed, is stored again. */
+	if (!persistent_script && zend_accel_stored_script && !file_handle->opened_path && !accel_open_to_resolve_path(file_handle, type)) {
+		SHM_PROTECT();
+		HANDLE_UNBLOCK_INTERRUPTIONS();
+		return NULL;
+	}
 	if (!persistent_script && zend_accel_stored_script && file_handle->opened_path) {
 		zend_string *stored = NULL;
 		zend_long revision = 0;
@@ -2407,16 +2456,7 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 			HANDLE_UNBLOCK_INTERRUPTIONS();
 			return NULL;
 		}
-		if (stored) {
-			bool in_process_memory = false;
-#ifdef HAVE_JIT
-			/* A script restored from bytes holds no JIT code, so it stays out of shared memory, as the file cache does. */
-			in_process_memory = JIT_G(on);
-#endif
-			persistent_script = zend_file_cache_script_from_string(ZSTR_VAL(stored), ZSTR_LEN(stored),
-				file_handle->opened_path, file_handle->opened_path, (accel_time_t) revision, in_process_memory);
-			zend_string_release(stored);
-		}
+		persistent_script = accel_restore_stored_script(file_handle, stored, revision, false);
 	}
 
 	/* Check the second level cache */

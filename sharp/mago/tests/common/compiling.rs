@@ -145,17 +145,13 @@ fn in_generation(path: &Path) -> (&Path, &Path) {
 pub fn generation_file(path: &Path) -> Option<Vec<u8>> {
     let (generation, relative) = in_generation(path);
 
-    sharp::generation_file(generation, relative).unwrap()
+    sharp::generation_file(generation, relative).unwrap().map(without_code)
 }
 
-/// The bytes of a compiled file with the engine's code set to zero, which differs between two compiles of one file in the
-/// padding of the structures it stores, and any other bytes as they are.
-pub fn without_code(mut bytes: Vec<u8>) -> Vec<u8> {
-    if let Some(code) = unit::code_range(&bytes) {
-        bytes[code].fill(0);
-    }
-
-    bytes
+/// The bytes of a compiled file with the engine's code set to zero, which two compiles of one file give in different
+/// bytes, and any other bytes as they are.
+pub fn without_code(bytes: Vec<u8>) -> Vec<u8> {
+    unit::with_code_zeroed(&bytes).unwrap_or(bytes)
 }
 
 /// Every file of the generation whose ref is `generation`, by its path under it, with its bytes, in path order.

@@ -2064,6 +2064,16 @@ fn with_code(file: &File, bytes: Vec<u8>, root: &Path) -> Result<Vec<u8>, Databa
     unit::with_code(&bytes, &code).ok_or_else(|| failed_to_compile(&path, "its compiled file holds no tree"))
 }
 
+/// Whether the project at `root` is the standard library's own package, whose compile keeps the trees of its files.
+fn is_standard_library_package(root: &Path) -> bool {
+    std::fs::read(root.join("composer.json"))
+        .ok()
+        .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+        .is_some_and(|manifest| {
+            manifest.get("name").and_then(serde_json::Value::as_str) == Some(STANDARD_LIBRARY_PACKAGE)
+        })
+}
+
 /// The code the engine loads for the file called `name` in its project, whose tree is `tree`, and which is at `path`.
 ///
 /// # Errors
@@ -3374,10 +3384,11 @@ fn compiled(
     // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
+    let keeps_trees = is_standard_library_package(&root);
     let write = |file: &File, bytes: Vec<u8>| {
-        // The standard library's compiled files keep their trees, since the code is of one engine build: `mago library-code`
-        // writes it for the build of the engine it runs on.
-        let bytes = if file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
+        // The standard library's own compile keeps trees, since the code is of one engine build: `mago library-code`
+        // writes it for the build of the engine it runs on. A library file a project compiles itself has its code.
+        let bytes = if keeps_trees && file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
             (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
             _ => false,
