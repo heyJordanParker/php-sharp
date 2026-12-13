@@ -633,7 +633,7 @@ fn method(method: &[u8]) -> Cow<'static, CStr> {
         b"OPTIONS" => c"OPTIONS",
         b"CONNECT" => c"CONNECT",
         b"TRACE" => c"TRACE",
-        _ => return Cow::Owned(text(&String::from_utf8_lossy(method))),
+        _ => return Cow::Owned(text(std::str::from_utf8(method).unwrap_or_default())),
     })
 }
 
@@ -1101,6 +1101,9 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     let (Some(method), Some(target), Some(version)) = (request.method, request.path, request.version) else {
         return Parsed::Malformed;
     };
+    if std::str::from_utf8(target.as_bytes()).is_err() {
+        return Parsed::Malformed;
+    }
     head.method = range(method.as_bytes());
     head.target = range(target.as_bytes());
     head.length = length;
@@ -1113,6 +1116,9 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     let mut hosts = 0;
     head.continues = false;
     for header in request.headers.iter() {
+        if std::str::from_utf8(header.value).is_err() {
+            return Parsed::Malformed;
+        }
         head.fields.push((range(header.name.as_bytes()), range(header.value)));
         let name = header.name.as_bytes();
         if name.eq_ignore_ascii_case(b"host") {
