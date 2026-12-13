@@ -2161,6 +2161,17 @@ fn a_malformed_request_gets_400_and_the_connection_closes() {
     assert!(closed(&mut reader), "the connection stays open");
 }
 
+#[test]
+fn a_request_with_a_header_that_is_not_utf8_is_refused_with_400() {
+    let server = Server::start();
+    let mut reader = send(&server, b"GET /?do=show HTTP/1.1\r\nHost: localhost\r\nX-Name: bad\xFF\r\n\r\n");
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!((reply.status, reply.body.as_str()), (400, ""));
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
 /// RFC 9112 section 3.2: an HTTP/1.1 request with no `Host` field, or with two, gets 400, and its connection closes.
 #[test]
 fn an_http_1_1_request_without_one_host_gets_400() {

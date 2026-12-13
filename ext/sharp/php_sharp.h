@@ -520,6 +520,15 @@ ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_argumen
  * builds a Map of one type for every request builds the type once. */
 ZEND_API zend_object *sharp_map_of_type(HashTable *entries, const sharp_type *arguments);
 
+/* object_init_with_constructor for arguments the caller made of the types the constructor spells: no check runs on
+ * them, so a string it passes as text is valid UTF-8, a `Bytes` place holds a `Bytes` built by sharp_bytes_of, and a
+ * `List` place holds a list. */
+ZEND_API zend_result sharp_object_init_proven(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments, HashTable *named);
+/* Whether the call of `function` is the one sharp_object_init_proven makes. It is true once for each such call. */
+ZEND_API bool sharp_arguments_proven(const zend_function *function);
+/* Replaces the string `value` holds by the `Bytes` that holds it, every byte kept. */
+ZEND_API void sharp_bytes_of(zval *value);
+
 /* Spec section 27: builds the class `name` names as sharp_run_program does, in a scope of its own that it closes, and
  * calls nothing on it, so each singleton the class reaches is built before the program first runs. Returns false when
  * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */

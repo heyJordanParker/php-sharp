@@ -49,54 +49,26 @@ use crate::translate::Translation;
 use crate::translate::names;
 use crate::translate::proof::Proof;
 
-/// The steps the theorems a runner elaborates close their cases with.
-#[derive(Debug, Clone, Copy)]
-enum Form {
-    /// Lean's search, which `Sharp/Lean/Proof.lean` writes, as the text of each law's theorem holds it.
-    Search,
-    /// The fixed steps of [`steps`], for laws without a body, which need only the runtime library.
-    Steps,
-    /// The fixed steps where a law has them, and Lean's search for each law without them and each law they leave
-    /// unproven, in the same runner, which imports `Sharp/Lean/Proof.lean`: the fixed steps of a law with a body use
-    /// its `sharp_call%` and its rewrites.
-    StepsThenSearch,
-}
-
-impl Form {
-    /// The steps a runner of this form proves with, as the laws phase logs it.
-    fn steps(self) -> &'static str {
-        match self {
-            Form::Search => "Lean's search",
-            Form::Steps => "the fixed steps",
-            Form::StepsThenSearch => "the fixed steps, then Lean's search",
-        }
-    }
-}
-
 /// The log line of the law `name` that ended `outcome` after `spent`, its time, the thousand heartbeats Lean counted for
-/// it and the form of its last runner: how its proof was judged, its cases, its enum splits and whether it has a body,
+/// it: how its proof was judged, its cases, its enum splits and whether it has a body,
 /// then the shape of its claim, as [`claim_shape`](crate::translate::proof::claim_shape) writes it, so the laws that
 /// cost the most are grouped by what they state.
-fn ended_line(name: &str, outcome: &str, spent: (Duration, u64, Form), proof: &Proof) -> String {
-    let (took, heartbeats, form) = spent;
+fn ended_line(name: &str, outcome: &str, spent: (Duration, u64), proof: &Proof) -> String {
+    let (took, heartbeats) = spent;
     let shape = if proof.shape.is_empty() { String::new() } else { format!(" Its claim is {}.", proof.shape) };
 
     format!(
         "The law {name} ended {outcome} after {:.2} s and {heartbeats} thousand heartbeats of the provers' time. It was \
-         judged by {}, with {} cases, {} enum splits and {}.{shape}",
+         judged by the fixed steps, then Lean's search, with {} cases, {} enum splits and {}.{shape}",
         took.as_secs_f64(),
-        form.steps(),
         proof.cases.len(),
         proof.split.matches(" <;> ").count(),
         if proof.opening.is_none() { "a body" } else { "no body" },
     )
 }
 
-/// The module of the steps a law's theorem in the [`Form::Search`] form is written in.
+/// The module of the steps a law's theorem is written in.
 const PROOF_STEPS: &str = "Sharp.Lean.Proof";
-
-/// The module of the runtime library that states a law, all a theorem in the [`Form::Steps`] form needs.
-const LAW_STATEMENT: &str = "Sharp.Lean.Law";
 
 /// The rewrites of the fixed steps' first pass, beside the definitions the law uses: `sharp_step`, the simp set of
 /// `Sharp/Lean/Steps.lean` whose lemmas `Sharp/Lean/Law.lean` tags, so the library builds its index once, and the
@@ -624,7 +596,7 @@ fn by_law<'work>(
 
 /// What proving the laws of the stale files reads: the runtime library, the threads a runner proves them on, every
 /// declaration and law of the translations, each translation by its file, the generated modules by name, and each
-/// law's theorem in the [`Form::Steps`] form by its statement.
+/// law's theorem by its statement.
 struct Proofs<'proofs> {
     library: &'proofs Path,
     threads: usize,
@@ -666,13 +638,10 @@ impl Proofs<'_> {
         Some((breaking.text.as_str(), modules))
     }
 
-    /// Proves the laws of `work`, and gives how each law's proof ended, in the order of `work`. When a law or one it
-    /// calls has a body, one runner proves them all, each with its fixed steps, and with Lean's search when they leave
-    /// it unproven or it has none, as an invariant of a machine. Otherwise the runner imports only
-    /// the runtime library and proves them with the fixed steps, and each law they leave unproven, apart from one a
-    /// generated module refuses or one that calls a law that cannot be proven, which ends the same either way, then
-    /// proves with Lean's search in a runner after it, so its proof ends as that search ends it. It logs how long each
-    /// law took in the runners and the heartbeats Lean counted for it, the most first.
+    /// Proves the laws of `work`, and gives how each law's proof ended, in the order of `work`. One runner proves them
+    /// all, each with its fixed steps, and with Lean's search when they leave it unproven or it has none, so Lean and
+    /// the runtime library are imported once. It logs how long each law took in the runner and the heartbeats Lean
+    /// counted for it, the most first.
     fn prove<'work>(&self, work: Vec<(&'work Translation, Vec<&'work Law>)>) -> io::Result<Vec<Proven<'work>>> {
         let order: HashMap<&str, usize> = work
             .iter()
@@ -680,38 +649,13 @@ impl Proofs<'_> {
             .enumerate()
             .map(|(position, law)| (law.statement.as_str(), position))
             .collect();
-        let searched = work
-            .iter()
-            .flat_map(|(_, laws)| laws)
-            .flat_map(|law| self.laws.closure(law))
-            .any(|position| self.laws.ordered[position].1.proof.opening.is_none());
         let work = by_law(work.iter().flat_map(|(translation, laws)| laws.iter().map(|law| (*translation, *law))));
         let mut stopped: Vec<(String, Stop)> = Vec::new();
-        let mut spent: HashMap<&str, (Duration, u64, Form)> = HashMap::default();
-        let mut ended = Vec::new();
-        if searched {
-            ended.extend(self.run(work, Form::StepsThenSearch, &mut stopped, &mut spent)?);
-        } else {
-            let mut unproven = Vec::new();
-            for (translation, law, outcome) in self.run(work, Form::Steps, &mut stopped, &mut spent)? {
-                let settled = matches!(outcome, Ok(Judgment::Proved) | Err(_)) || self.unproven_call(law).is_some();
-                if settled {
-                    ended.push((translation, law, outcome));
-                } else {
-                    tracing::debug!("The fixed steps did not prove law {}: {outcome:?}", law.name);
-                    unproven.push((translation, law));
-                }
-            }
-            tracing::debug!(
-                "{} laws end with the fixed steps, and {} go on to Lean's search.",
-                ended.len(),
-                unproven.len()
-            );
-            ended.extend(self.run(by_law(unproven), Form::Search, &mut stopped, &mut spent)?);
-        }
+        let mut spent: HashMap<&str, (Duration, u64)> = HashMap::default();
+        let mut ended = self.run(work, &mut stopped, &mut spent)?;
         ended.sort_by_key(|(_, law, _)| order[law.statement.as_str()]);
-        let mut slowest: Vec<(&str, (Duration, u64, Form))> = spent.into_iter().collect();
-        slowest.sort_unstable_by(|(law, (_, heartbeats, _)), (other, (_, other_heartbeats, _))| {
+        let mut slowest: Vec<(&str, (Duration, u64))> = spent.into_iter().collect();
+        slowest.sort_unstable_by(|(law, (_, heartbeats)), (other, (_, other_heartbeats))| {
             other_heartbeats.cmp(heartbeats).then_with(|| law.cmp(other))
         });
         let outcomes: HashMap<&str, &'static str> = ended
@@ -728,24 +672,18 @@ impl Proofs<'_> {
                 (law.statement.as_str(), outcome)
             })
             .collect();
-        for (law, (took, heartbeats, form)) in slowest {
+        for (law, (took, heartbeats)) in slowest {
             let proof = &self.laws.ordered[self.laws.position[law]].1.proof;
             tracing::debug!(
                 "{}",
-                ended_line(
-                    &names::unescaped(law),
-                    outcomes.get(law).unwrap_or(&"unjudged"),
-                    (took, heartbeats, form),
-                    proof
-                )
+                ended_line(&names::unescaped(law), outcomes.get(law).unwrap_or(&"unjudged"), (took, heartbeats), proof)
             );
         }
 
         Ok(ended)
     }
 
-    /// Proves the laws of `work` with their theorems in the `form` form, in one runner after another, and gives how
-    /// each law's proof ended. Each entry's laws are elaborated with the theorem of each law they call, transitively,
+    /// Proves the laws of `work` in one runner after another, and gives how each law's proof ended. Each entry's laws are elaborated with the theorem of each law they call, transitively,
     /// before them. A law that calls a law that cannot be proven is not proven. A generated module Lean does not
     /// elaborate refuses each law of the check that reaches it, and the next runner checks the entry's other laws
     /// without it. Each law's time and heartbeats in the runners join its own in `spent`, and each runner logs how long
@@ -753,9 +691,8 @@ impl Proofs<'_> {
     fn run<'work>(
         &self,
         work: Vec<(&'work Translation, Vec<&'work Law>)>,
-        form: Form,
         stopped: &mut Vec<(String, Stop)>,
-        spent: &mut HashMap<&'work str, (Duration, u64, Form)>,
+        spent: &mut HashMap<&'work str, (Duration, u64)>,
     ) -> io::Result<Vec<Proven<'work>>> {
         let mut ended: Vec<Proven<'work>> = Vec::new();
         let mut pending = work;
@@ -763,14 +700,13 @@ impl Proofs<'_> {
             // One runner answers the checks of every file at once, so Lean and the runtime library are imported once per
             // run.
             let (blocked, checks): (Vec<_>, Vec<_>) =
-                pending.iter().map(|(translation, laws)| self.check(translation, laws, form)).unzip();
+                pending.iter().map(|(translation, laws)| self.check(translation, laws)).unzip();
             let modules = self.reached_modules(&checks);
             let running = Instant::now();
             let answers = runner::check(self.library, &modules, &checks, self.threads, HEARTBEATS, stopped)?;
             tracing::debug!(
-                "A runner proved {} laws with {} in {:.2} s.",
+                "A runner proved {} laws with the fixed steps, then Lean's search, in {:.2} s.",
                 checks.iter().flat_map(|check| &check.theorems).filter(|theorem| theorem.judged).count(),
-                form.steps(),
                 running.elapsed().as_secs_f64(),
             );
             let mut left = Vec::new();
@@ -786,11 +722,10 @@ impl Proofs<'_> {
                             check.theorems.iter().filter(|theorem| theorem.judged).map(|theorem| theorem.statement);
                         for (statement, judged) in order.zip(answered) {
                             if let Some(&law) = laws.iter().find(|law| law.statement == statement) {
-                                let (took, heartbeats, last) =
-                                    spent.entry(law.statement.as_str()).or_insert((Duration::ZERO, 0, form));
+                                let (took, heartbeats) =
+                                    spent.entry(law.statement.as_str()).or_insert((Duration::ZERO, 0));
                                 *took += judged.took;
                                 *heartbeats += u64::from(judged.heartbeats);
-                                *last = form;
                                 ended.push((translation, law, Ok(judged.judgment)));
                             }
                         }
@@ -856,10 +791,10 @@ impl Proofs<'_> {
     }
 
     /// How `laws`, of `translation`, are judged without the runner, each by its index in `laws` and through a law it
-    /// calls that cannot be proven, and the check the runner judges the others with, their theorems in the `form` form.
+    /// calls that cannot be proven, and the check the runner judges the others with, their theorems.
     /// The check reaches the file's own generated module even when no theorem is left to elaborate, so a module Lean
     /// rejects refuses the file's laws.
-    fn check(&self, translation: &Translation, laws: &[&Law], form: Form) -> (Vec<(usize, Judgment)>, Check<'_>) {
+    fn check(&self, translation: &Translation, laws: &[&Law]) -> (Vec<(usize, Judgment)>, Check<'_>) {
         let ordered = self.laws;
         let mut theorems: Vec<usize> = Vec::new();
         let mut judgments: Vec<(usize, Judgment)> = Vec::new();
@@ -891,13 +826,7 @@ impl Proofs<'_> {
         }
         modules.sort();
         modules.dedup();
-        modules.push(
-            match form {
-                Form::Search | Form::StepsThenSearch => PROOF_STEPS,
-                Form::Steps => LAW_STATEMENT,
-            }
-            .to_owned(),
-        );
+        modules.push(PROOF_STEPS.to_owned());
         let theorems: Vec<Theorem<'_>> = theorems
             .iter()
             .map(|position| {
@@ -905,12 +834,7 @@ impl Proofs<'_> {
                 Theorem {
                     statement: &law.statement,
                     text: &law.proof.text,
-                    steps: match form {
-                        Form::Search => None,
-                        Form::Steps | Form::StepsThenSearch => {
-                            self.scripts.get(law.statement.as_str()).map(String::as_str)
-                        }
-                    },
+                    steps: self.scripts.get(law.statement.as_str()).map(String::as_str),
                     judged: judged.contains(law.statement.as_str()),
                     search: searches.get(law.statement.as_str()).copied(),
                 }
@@ -1096,8 +1020,8 @@ mod tests {
         searched.proof.shape = "forall over List<int> with >".to_owned();
 
         assert_eq!(
-            ended_line(&searched.name, "unproven", (Duration::from_millis(1500), 12, Form::Search), &searched.proof),
-            "The law addKeepsCurrency ended unproven after 1.50 s and 12 thousand heartbeats of the provers' time. It was judged by Lean's search, with 0 cases, 0 enum splits and a body. Its claim is forall over List<int> with >."
+            ended_line(&searched.name, "unproven", (Duration::from_millis(1500), 12), &searched.proof),
+            "The law addKeepsCurrency ended unproven after 1.50 s and 12 thousand heartbeats of the provers' time. It was judged by the fixed steps, then Lean's search, with 0 cases, 0 enum splits and a body. Its claim is forall over List<int> with >."
         );
     }
 
