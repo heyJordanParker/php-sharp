@@ -18,6 +18,7 @@ use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::input_paths;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
+use mago_sharp_bridge::unit::source_hash;
 use serde_json::json;
 
 use crate::common;
@@ -4063,6 +4064,32 @@ fn compile_reports_a_sharp_folder_that_appeared_inside_a_package() {
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains("Delete vendor/acme/money/.sharp."), "{}", printed(&output));
+}
+
+/// A source written in the tick of the record's marker may change again without a change to its status, as Git's
+/// racy-clean rule finds, so the compile reads it again: a rewrite of the same size that leaves the modification time
+/// the record holds, a time not older than the marker, is read and compiled.
+#[test]
+fn compile_reads_a_source_rewritten_at_the_same_size_within_the_records_racy_window() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let source = root.join("app/Order.sharp");
+    let set_modified = |modified: std::time::SystemTime| {
+        std::fs::File::options().write(true).open(&source).unwrap().set_modified(modified).unwrap();
+    };
+    let racy = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    set_modified(racy);
+    compile_succeeds(root);
+    let rewritten = ORDER.replace("extra + 1", "extra + 2");
+    assert_eq!(rewritten.len(), ORDER.len());
+
+    write(root, "app/Order.sharp", &rewritten);
+    set_modified(racy);
+    assert_eq!(std::fs::metadata(&source).unwrap().modified().unwrap(), racy);
+    compile_succeeds(root);
+
+    let header = header(&generation_file(&compiled(root, "app/Order.sharp")).unwrap()).unwrap();
+    assert_eq!(header.source_hash, source_hash(rewritten.as_bytes()));
 }
 
 /// A refusal whose issue points into the installed standard library, as a law that reaches the plain PHP function a
