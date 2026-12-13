@@ -274,7 +274,7 @@ static zend_always_inline bool sharp_type_equals(const sharp_type *a, const shar
 }
 
 /* The interned type argument list code spells as `text`, or NULL when it spells none. */
-const sharp_type *sharp_type_list(const char *text, size_t length);
+ZEND_API const sharp_type *sharp_type_list(const char *text, size_t length);
 
 /* The type parameters an open type argument list writes. A class's is `$` and its index, `$0` for the first, which
  * stands for this's type argument at that index. A method's own is `#` and its index, which stands for the method's
@@ -516,6 +516,9 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context);
  * `K, V`, or none when NULL, as Sharp\Map::from builds it. NULL after the throw that refuses an entry or the type
  * arguments. */
 ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_arguments);
+/* sharp_map_of with the type arguments `arguments`, a list the process keeps, as sharp_type_list gives one: a server that
+ * builds a Map of one type for every request builds the type once. */
+ZEND_API zend_object *sharp_map_of_type(HashTable *entries, const sharp_type *arguments);
 
 /* Spec section 27: builds the class `name` names as sharp_run_program does, in a scope of its own that it closes, and
  * calls nothing on it, so each singleton the class reaches is built before the program first runs. Returns false when

@@ -79,6 +79,8 @@ static __thread zend_string *front_class;
 static __thread struct {
   zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file;
   zend_function *main;
+  /* The type arguments of the Maps request_of builds, which the process keeps, so no request parses their text. */
+  const sharp_type *headers_type, *form_type;
 } kept;
 
 /* The front controller and the project's autoloader, which every worker loads once. */
@@ -853,9 +855,7 @@ static bool request_of(const http_request *r, zval *request) {
     zend_symtable_update(Z_ARRVAL(fields), name, &value);
     zend_string_release(name);
   }
-  zend_string *types = zend_string_init(ZEND_STRL("string, string"), false);
-  zend_object *headers = sharp_map_of(Z_ARRVAL(fields), types);
-  zend_string_release(types);
+  zend_object *headers = sharp_map_of_type(Z_ARRVAL(fields), kept.headers_type);
   zval_ptr_dtor(&fields);
   if (headers == NULL) {
     zval_ptr_dtor(&arguments[0]);
@@ -886,9 +886,7 @@ static bool request_of(const http_request *r, zval *request) {
   }
   zval form_fields;
   upload_refusal = form_of(&form_fields, &arguments[6]);
-  zend_string *form_types = zend_string_init(ZEND_STRL("int|string, Any?"), false);
-  zend_object *form = sharp_map_of(Z_ARRVAL(form_fields), form_types);
-  zend_string_release(form_types);
+  zend_object *form = sharp_map_of_type(Z_ARRVAL(form_fields), kept.form_type);
   zval_ptr_dtor(&form_fields);
   if (form == NULL) {
     for (size_t i = 0; i < 4; i++) {
@@ -1147,6 +1145,8 @@ static void keep_classes(void) {
   kept.writer = class_named(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"));
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
   kept.form_file = class_named(ZEND_STRL("Sharp\\Net\\FormFile"));
+  kept.headers_type = sharp_type_list(ZEND_STRL("string, string"));
+  kept.form_type = sharp_type_list(ZEND_STRL("int|string, Any?"));
 }
 
 /* Drops the headers a PHP request's shutdown sent through http_send_headers, which no HTTP response carries. */
