@@ -4,7 +4,7 @@ set -euo pipefail
 # Prints the callgrind instruction count of each loop of sharp/bench/Loops.sharp, in no JIT, the function JIT and the
 # tracing JIT: the count of a run of 1M turns less the count of a run of none, so startup and the code a row runs
 # before its loop count for nothing. It runs in the php-sharp-linux image with the tree mounted, on the Linux build
-# sharp/bin/build --linux made, or with --release on the release build sharp/bin/build --linux --release made, which
+# sharp/bin/build --linux made, or with --release on the release engine sharp/bin/build --linux --release made, which
 # the speed gate measures, with valgrind installed in the throwaway container.
 
 usage() {
@@ -59,11 +59,11 @@ build_dir="$root/sharp/build/linux-$(uname -m)"
 # mago doesn't depend on the engine's build, so both builds' rows compile with the one in the debug build's folder.
 mago_dir="$build_dir/mago"
 built="sharp/bin/build --linux"
+php="$build_dir/sapi/cli/php"
 if $release; then
-  build_dir+=-release
+  php="$build_dir-engine/install/bin/php"
   built+=" --release"
 fi
-php="$build_dir/sapi/cli/php"
 if [[ ! -x "$php" ]]; then
   echo "$php is missing. Run $built first." >&2
   exit 1
