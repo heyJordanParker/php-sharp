@@ -9,7 +9,7 @@ declare(strict_types=1);
  * - c2ks: c2k whose host also registers a codebase-scan hook and an after-analysis hook that reads every file's analysis.
  * - c2kr: c2k whose host also reports each method body an earlier file in path order wrote, a whole-codebase rule, in
  *   two forms: mago.toml's host gathers each file's bodies in an after-file hook and reports from its worker reducer,
- *   and mago-walked.toml's host walks every file in an after-analysis hook. `mago --config mago-walked.toml analyze`
+ *   and mago-walked.toml's host walks every file in an after-analysis hook. `sharp --config mago-walked.toml analyze`
  *   runs the second.
  * - laws: the law corpus, each file of benchmark/laws under app/, with no host: one file per law shape a project hit.
  *

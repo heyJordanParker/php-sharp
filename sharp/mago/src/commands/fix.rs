@@ -73,14 +73,14 @@ pub struct FixCommand {
 }
 
 impl FixCommand {
-    /// The fixes of `sharp format`: every tool's, after the formatter ran.
-    pub fn after_format(path: Vec<PathBuf>) -> Self {
+    /// `sharp format`: every safe fix, then the formatter, until a pass changes nothing.
+    pub fn every_tool(path: Vec<PathBuf>) -> Self {
         Self {
             path,
             no_guard: false,
             no_analyze: false,
             no_lint: false,
-            no_fmt: true,
+            no_fmt: false,
             potentially_unsafe: false,
             r#unsafe: false,
             ignore_baseline: false,

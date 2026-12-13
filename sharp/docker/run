@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 volumes=(--volume "$root:/src")
 # A git worktree's .git is a file that names its folder in the main checkout's .git by absolute path, so that .git is
-# mounted at the same path, and git, sharp/bin/spec and mago compile find the repository in the container as outside it.
+# mounted at the same path, and git, sharp/bin/spec and sharp build find the repository in the container as outside it.
 if [[ -f "$root/.git" ]]; then
   common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"
   volumes+=(--volume "$common:$common")
@@ -84,7 +84,7 @@ done
 # the build's 814.9 unit-seconds on run 46230394752 (#1259), and with strip only in [profile.dev], 144 crates, 151.3 of
 # 638.7 on run 47262266097 (#1638). Each binary drops its symbol table too, as the release profile's strip = 'symbols'
 # does, since no suite reads it: without line tables a panic names its file and line from its location in .rodata, and
-# no step sets RUST_BACKTRACE. The table was 94.5 of mago's 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
+# no step sets RUST_BACKTRACE. The table was 94.5 of sharp's 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
 # mago-engine links the debug engine's libphp.so, so each binary carries the engine once in place of its 17 MB of code
 # (#1742), and finds it at the install's lib, where every job that runs one unpacks it: a build script's rpath reaches
 # its own package's binaries alone. The rpath is the target's rustflags and not [build]'s, since a target's come before

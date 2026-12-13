@@ -3,7 +3,7 @@
 // Checks every csharp, ts, sharphtml and php block of README.md, docs/spec.md and the decision records in docs/decisions/
 // against its annotations, as
 // docs/architecture/spec-examples.md describes, and fails when the examples that fail differ from sharp/baseline/spec.
-// sharp/bin/test --spec runs it on the built engine, with sharp/bin/test's mago in TEST_MAGO_EXECUTABLE.
+// sharp/bin/test --spec runs it on the built engine, with sharp/bin/test's sharp in TEST_MAGO_EXECUTABLE.
 // With --shard <i>/<n>, it checks only every n-th example from the i-th, and compares only their entries in the list,
 // so n jobs check every example once. The first shard also compares the entries that name no example.
 //
@@ -41,14 +41,14 @@ const RUN_MARKER = '<!-- run ';
 const REFUSAL = 'not supported yet';
 // The checker's refusal of a construct no rule names, which says nothing about the rule a line states.
 const GENERIC_REFUSAL = '~^This .+ is not part of PHP#\.$~';
-// The codes of the errors that say mago could not read the line: the parser's and the lexer's.
+// The codes of the errors that say sharp could not read the line: the parser's and the lexer's.
 const UNREADABLE_CODES = ['parse', 'syntax'];
 // The primary annotation message of a parse error the parser writes to name a PHP# rule, such as "A PHP# parameter
 // needs a type, as in `int extra`.". Any other error of UNREADABLE_CODES says the line could not be read, whatever its
 // message, so a new kind of parse error never satisfies a `compile error` line.
 const RULE_MARKER = 'Written here.';
 const RUNTIME = ['value', 'throws', 'message'];
-// The errors mago reports at a construct's first line for the whole construct, by code, or by message when the code is
+// The errors sharp reports at a construct's first line for the whole construct, by code, or by message when the code is
 // the generic `semantics`. Only these move to the `compile error` line inside the construct. A new one joins in a PR of its own.
 const MOVES = ['match-not-exhaustive', 'rejected-nullable-parameter', 'A `match` needs a `default` arm.'];
 const SECTION = '§\d+(?:\.\d+)*|README|decision-\d{3}';
@@ -819,7 +819,7 @@ function runs(array $block, array $read, int $i): bool
 
 /**
  * Whether line $j sits inside the brackets line $i opens, a `{` that starts the next line included. An error in MOVES
- * that mago reports at a construct's first line, such as a `match` that lacks an arm, belongs to a `compile error` line
+ * that sharp reports at a construct's first line, such as a `match` that lacks an arm, belongs to a `compile error` line
  * inside it.
  */
 function encloses(array $read, int $i, int $j): bool
@@ -967,7 +967,7 @@ function run_all(array $commands, string $work): array
     return $results;
 }
 
-/** @return list<array{name: string, line: int, message: string, code: string, rule: bool}> the errors of a mago compile's JSON report, with lines counted from 0 as mago counts them, each with whether it carries the RULE_MARKER */
+/** @return list<array{name: string, line: int, message: string, code: string, rule: bool}> the errors of a sharp build's JSON report, with lines counted from 0 as sharp counts them, each with whether it carries the RULE_MARKER */
 function compile_errors(string $stdout): array
 {
     $start = strpos($stdout, '{');
@@ -1179,7 +1179,7 @@ function check_compile(array $example, array $reads, array $files, array $varian
         $unreadable = $parse && !$error['rule'];
         // A refusal says the feature is missing or names no rule, and a missing class says the setup is: none is the rule
         // the line states. A missing class the marked line names itself is the line's own error, as `on OrderPayed` names
-        // no event. mago quotes the missing name last.
+        // no event. sharp quotes the missing name last.
         $missing = str_contains($error['message'], REFUSAL) || preg_match(GENERIC_REFUSAL, $error['message']) === 1
             || $error['code'] === 'non-existent-class-like'
             && !($kind === 'error' && preg_match('~.*`(?:[^`]*[\\\\.])?(\w+)`~s', $error['message'], $m) && preg_match('~\b' . $m[1] . '\b~', $read[$i]['bare']));
@@ -1331,7 +1331,7 @@ function check(string $root, int $shard = 1, int $shards = 1): int
  * Checks SELF_TEST. Each of its examples shows one rule that check_compile, check_run or the annotation reader applies,
  * and the `<!-- expect <id>` comment after it lists every problem the check must report for it, one per line, or none.
  * There a location reads `line <n>`, counted from the example's first fence, so a row above can grow, and `…` matches
- * any text, so a message a later mago words differently keeps the row.
+ * any text, so a message a later sharp words differently keeps the row.
  */
 function self_test(string $root): int
 {
@@ -1455,7 +1455,7 @@ function measure(string $root, string $work, array $examples): array
 {
     $mago = getenv('TEST_MAGO_EXECUTABLE');
     if ($mago === false || !is_executable($mago)) {
-        fail('TEST_MAGO_EXECUTABLE names no mago. Run sharp/bin/test --spec, which provides it.');
+        fail('TEST_MAGO_EXECUTABLE names no sharp. Run sharp/bin/test --spec, which provides it.');
     }
     // The process ID keeps two runs on one machine out of each other's projects, as compile_project's does: a second
     // run that shared the first's folder deleted its files, and six examples failed on "listeners.php is damaged". A
@@ -1474,7 +1474,7 @@ function measure(string $root, string $work, array $examples): array
         }
     }
     $harness = harness_files($root);
-    $compile = static fn (string $folder): array => [[$mago, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'compile'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
+    $compile = static fn (string $folder): array => [[$mago, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'build'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
     $run = static function (string $project, string $folder): array {
         if (!is_dir($folder)) {
             mkdir($folder, 0777, true);
@@ -1580,7 +1580,7 @@ function measure(string $root, string $work, array $examples): array
         foreach ($variants as $v => [$files, $variant]) {
             [$stdout, $stderr, $status] = $compiled["$work/$id/$v"] ?? ['', '', 0];
             if ($status > 1) {
-                $problems[] = "mago compile stopped with status $status: " . trim(substr($stderr, -600));
+                $problems[] = "sharp build stopped with status $status: " . trim(substr($stderr, -600));
                 continue;
             }
             array_push($problems, ...check_compile($example, $reads[$id], $files, $variant, compile_errors($stdout)));

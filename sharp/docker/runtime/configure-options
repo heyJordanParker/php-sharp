@@ -57,7 +57,7 @@ echo --with-sqlite3=/usr
 echo --with-curl
 echo --with-iconv
 echo --with-openssl
-# PHP#: readline runs on libedit, since GNU readline is GPL, which mago can't link
+# PHP#: readline runs on libedit, since GNU readline is GPL, which sharp can't link
 echo --with-libedit
 echo --with-zlib
 
@@ -68,7 +68,7 @@ echo --enable-phpdbg-readline
 # in PHP 7.4+, the pecl/pear installers are officially deprecated (requiring an explicit "--with-pear")
 echo --with-pear
 
-# Debian's library folder for the build's architecture. sharp/bin/build-mago builds mago's engine with these options on
+# Debian's library folder for the build's architecture. sharp/bin/build-mago builds sharp's engine with these options on
 # macOS too, where configure finds each library itself.
 if command -v dpkg-architecture > /dev/null; then
 	# An assignment of its own, so a failure stops the script.
@@ -76,7 +76,7 @@ if command -v dpkg-architecture > /dev/null; then
 	echo --with-libdir="lib/$multiarch"
 fi
 
-# PHP#: the embed SAPI builds as a static library, which mago and php-http link
+# PHP#: the embed SAPI builds as a static library, which sharp and php-http link
 # https://github.com/docker-library/php/pull/939#issuecomment-730501748
 echo --enable-embed=static
 

@@ -17,22 +17,8 @@ use crate::common::compiling::newest_generation;
 
 const REPORT: &str = include_str!("fixtures/sharp/Report.sharp");
 
-/// A PHP class whose property read on a possibly `null` value gets the analyzer's `?->` fix.
-const BOX: &str = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Lib;\n\nfinal class Box\n{\n    public int $value = 0;\n\n    public static function maybe(): ?self\n    {\n        return null;\n    }\n}\n";
-
 /// A PHP file the linter reports for its missing `declare(strict_types=1);` and the formatter rewrites.
 const MESSY: &str = "<?php\n\nnamespace Lib;\n\nfunction  one( ): int {return 1;}\n";
-
-/// A plain PHP file no linter rule reports.
-const CLEAN: &str = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Lib;\n\nfunction one(): int\n{\n    return 1;\n}\n";
-
-/// A plain PHP file that breaks one linter rule at the error level, `no-eval`, so `mago lint` fails on it.
-const EVALUATES: &str =
-    "<?php\n\ndeclare(strict_types=1);\n\nnamespace Lib;\n\nfunction one(): void\n{\n    eval('1;');\n}\n";
-
-/// What `mago lint` prints for the workspace's PHP# file when the command line names it.
-const LINT_SKIPS_REPORT: &str =
-    "skipped src/Demo/Report.sharp: `mago lint` checks plain PHP, and `mago analyze` checks PHP# code.";
 
 fn valid_report() -> String {
     REPORT.replace("let label = \"one\";", "let label = 1;")
@@ -70,7 +56,7 @@ fn analyze_reports_only_the_scope_error_for_a_local_used_after_its_block_closes(
         "namespace Demo;\n\nclass Report\n{\n    public static int total()\n    {\n        {\n            let inner = 1;\n        }\n        return inner;\n    }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     let errors: Vec<&str> = stdout.lines().filter(|line| line.starts_with("src/Demo/Report.sharp:")).collect();
@@ -96,7 +82,7 @@ fn analyze_reports_only_the_parse_error_on_its_line() {
         "namespace Demo;\n\nclass Total : Base\n{\n    public Total(int row) : parent(row) { }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(
@@ -104,37 +90,6 @@ fn analyze_reports_only_the_parse_error_on_its_line() {
         [["5:28 parse"], ["5:27 parse"]],
         "{stdout}"
     );
-}
-
-/// A parse error is an error in every mode: a scan that analyzes no file reports each file's parse error in its
-/// structured output and fails, as a whole analysis does, so a tool that reads the codebase from a scan sees that the
-/// file is broken.
-#[test]
-fn analyze_scan_only_reports_a_parse_error_and_fails() {
-    let directory = workspace(&valid_report());
-    write(
-        directory.path(),
-        "src/Lib/Broken.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Broken\n{\n    public function size(): int\n    {\n        return 1\n    }\n}\n",
-    );
-
-    let output = run(directory.path(), "analyze", &["--scan-only", "--reporting-format", "json"]);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!("{error}: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
-    });
-    let parse_errors: Vec<(&str, &str)> = report["issues"]
-        .as_array()
-        .expect("an issue list")
-        .iter()
-        .filter(|issue| issue["code"] == "parse")
-        .map(|issue| {
-            let file = issue["annotations"][0]["span"]["file_id"]["name"].as_str().expect("a file");
-            (issue["level"].as_str().expect("a level"), file)
-        })
-        .collect();
-
-    assert_eq!(parse_errors, [("Error", "src/Lib/Broken.php")], "{report:#}");
-    assert!(!output.status.success(), "{report:#}");
 }
 
 /// The issues `mago analyze --reporting-format emacs` printed for `file`, as `line:column code`.
@@ -190,7 +145,7 @@ fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
         "<?php\n\nnamespace App\\Shop;\n\nfinal class Basket\n{\n    public function total(): int\n    {\n        return $this->count();\n    }\n\n    public function count(): int\n    {\n        return 1;\n    }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let too_wide = |file: &str| -> Vec<String> {
         let mut issues: Vec<String> =
@@ -227,7 +182,7 @@ fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
     }
 
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/shop\",\n    \"type\": \"library\"\n}\n");
-    let library = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let library = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let library = String::from_utf8_lossy(&library.stdout);
     assert!(!library.contains("too-wide-member"), "{library}");
 }
@@ -257,7 +212,7 @@ fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
     );
     write(directory.path(), "src/App/Payments/Hooks.sharp", hooks);
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(issues_in(&stdout, "src/App/Payments/Hooks.sharp"), ["10:17 too-wide-member"], "{stdout}");
@@ -276,7 +231,7 @@ fn analyze_reports_only_the_refusal_on_each_refused_line() {
     )
     .unwrap();
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(
@@ -329,7 +284,7 @@ fn analyze_names_the_member_a_bare_call_meant_on_a_line_without_a_refusal() {
         "namespace Demo;\n\nclass Report\n{\n    public static int total() => 1;\n\n    public static int run() => total();\n\n    public static int line() => total(__LINE__);\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(issues_in(&stdout, "src/Demo/Report.sharp"), ["9:39 parse", "7:32 non-existent-function"], "{stdout}");
@@ -365,7 +320,7 @@ fn analyze_finishes_on_deeply_nested_files() {
     )
     .unwrap();
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -374,55 +329,6 @@ fn analyze_finishes_on_deeply_nested_files() {
     assert!(!stdout.lines().any(|line| line.starts_with("src/Lib/Deep.php:")), "{stdout}{stderr}");
 }
 
-#[test]
-fn analyze_fix_runs_on_php_files_beside_a_valid_sharp_file() {
-    let directory = workspace(&valid_report());
-    let reader = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Lib;\n\nfunction read(): ?int\n{\n    $box = Box::maybe();\n    return $box->value;\n}\n";
-    std::fs::write(directory.path().join("src/Lib/Box.php"), BOX).unwrap();
-    std::fs::write(directory.path().join("src/Lib/read.php"), reader).unwrap();
-
-    let output = run(directory.path(), "analyze", &["--fix", "--dry-run"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(!stderr.contains("does not support PHP# files yet"), "{stdout}{stderr}");
-    assert!(stdout.contains("$box?->value"), "{stdout}{stderr}");
-    assert_eq!(std::fs::read_to_string(directory.path().join("src/Lib/read.php")).unwrap(), reader);
-}
-
-/// A PHP# class whose ternary's condition is always `true`, so the analyzer's `redundant-condition` fix keeps its
-/// `then` branch, a fix the analyzer marks potentially unsafe.
-const ALWAYS_TRUE: &str = "namespace App.Shop;\n\npublic class Pick\n{\n    public static int first()\n    {\n        const on = true;\n        return on ? 1 : 2;\n    }\n}\n";
-
-/// `ALWAYS_TRUE` once the `redundant-condition` fix keeps the `then` branch.
-const ALWAYS_TRUE_FIXED: &str = "namespace App.Shop;\n\npublic class Pick\n{\n    public static int first()\n    {\n        const on = true;\n        return 1;\n    }\n}\n";
-
-/// A project whose `app/Shop/Pick.sharp` is `ALWAYS_TRUE`, with `mago.toml`'s lines after its source paths.
-fn fix_workspace(settings: &str) -> tempfile::TempDir {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "mago.toml", &format!("php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n{settings}"));
-    write(root, "composer.json", LIBRARY);
-    write(root, "app/Shop/Pick.sharp", ALWAYS_TRUE);
-    directory
-}
-
-/// `mago analyze --fix` applies a fix to a PHP# file, parsed as PHP#, and the fixed file compiles.
-#[test]
-fn analyze_fix_applies_a_fix_to_a_sharp_file() {
-    let directory = fix_workspace("");
-    let root = directory.path();
-
-    let output = run(root, "analyze", &["--fix", "--potentially-unsafe"]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(std::fs::read_to_string(root.join("app/Shop/Pick.sharp")).unwrap(), ALWAYS_TRUE_FIXED, "{printed}");
-
-    let compiled = run(root, "compile", &[]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&compiled.stdout), String::from_utf8_lossy(&compiled.stderr));
-
-    assert!(compiled.status.success(), "{printed}");
-}
 
 /// The parts of psr/log a logger's call reaches: `NullLogger`, whose `info` its parent takes from `LoggerTrait`.
 const PSR_LOG: [(&str, &str); 6] = [
@@ -498,8 +404,8 @@ fn fix_declarations(declarations: Option<&str>, arguments: &[&str]) -> FixedDecl
         write(root, "app/Stubs/Externs.sharp", declarations);
     }
 
-    let fixed = run(root, "fix", arguments);
-    let compiled = run(root, "compile", &[]);
+    let fixed = run(root, "format", arguments);
+    let compiled = run(root, "build", &[]);
 
     FixedDeclarations {
         text: std::fs::read_to_string(root.join("app/Stubs/Externs.sharp")).unwrap_or_default(),
@@ -510,11 +416,11 @@ fn fix_declarations(declarations: Option<&str>, arguments: &[&str]) -> FixedDecl
 }
 
 /// `mago fix` writes the `extern` line of each class a `missing-extern` refusal names, with its import, into the first
-/// PSR-4 folder's declarations file, which it creates, so no refusal remains for `--fail-on-remaining`, and the project
+/// PSR-4 folder's declarations file, which it creates, so no refusal remains, and the project
 /// then compiles.
 #[test]
 fn fix_writes_the_missing_extern_lines_into_a_new_declarations_file() {
-    let FixedDeclarations { text, fixed, compiles, printed } = fix_declarations(None, &["--fail-on-remaining"]);
+    let FixedDeclarations { text, fixed, compiles, printed } = fix_declarations(None, &[]);
 
     assert_eq!(
         text,
@@ -565,8 +471,8 @@ fn machine_prints_a_machine_s_graph_as_a_mermaid_state_diagram() {
         "namespace Shop;\n\npublic machine OrderStatus\n{\n    case Draft\n    {\n        public OrderStatus.Paid pay(int cents) => OrderStatus.Paid(cents);\n        public OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;\n    }\n    case Paid(int cents)\n    {\n        public OrderStatus.Shipped ship() => OrderStatus.Shipped;\n    }\n    final case Shipped;\n    final case Cancelled;\n\n    public static OrderStatus.Draft open() => OrderStatus.Draft;\n}\n",
     );
 
-    let output = run(directory.path(), "machine", &["Shop.OrderStatus"]);
-    let missing = run(directory.path(), "machine", &["Shop.Order"]);
+    let output = run(directory.path(), "debug", &["machine", "Shop.OrderStatus"]);
+    let missing = run(directory.path(), "debug", &["machine", "Shop.Order"]);
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -619,7 +525,7 @@ fn effects_refuses_a_line_whose_calls_ran_an_effect_it_does_not_list_and_suggest
         "{\"Acme\\\\Formatter::format\": {\"calls\": 4, \"ran\": {}}, \"Acme\\\\Reader::read\": {\"calls\": 1, \"ran\": {\"file_get_contents\": 1}}, \"Acme\\\\Ticker::tick\": {\"calls\": 3, \"ran\": {\"time\": 3}}}\n",
     ));
 
-    let output = run(directory.path(), "effects", &["effects.json"]);
+    let output = run(directory.path(), "debug", &["effects", "effects.json"]);
 
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -640,8 +546,8 @@ fn effects_passes_a_report_whose_lines_list_every_effect_their_calls_ran() {
         "{\"Acme\\\\Reader::read\": {\"calls\": 2, \"ran\": {\"file_get_contents\": 2, \"strlen\": 1}}}\n",
     );
 
-    let output = run(directory.path(), "effects", &["effects.json"]);
-    let missing = run(directory.path(), "effects", &["missing.json"]);
+    let output = run(directory.path(), "debug", &["effects", "effects.json"]);
+    let missing = run(directory.path(), "debug", &["effects", "missing.json"]);
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
@@ -659,7 +565,7 @@ fn install_library(root: &Path) {
     let package = root.join("vendor/heyjordanparker/php-sharp-composer");
     write_library(&package);
     write(&package, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"library\"]\n");
-    let output = run(&package, "compile", &[]);
+    let output = run(&package, "build", &[]);
     assert!(
         output.status.success(),
         "{}{}",
@@ -705,7 +611,7 @@ fn workspace_with_library(page: &str, install: fn(&Path)) -> tempfile::TempDir {
 /// Every line `mago analyze` reports in the project's `src/App/Page.sharp`.
 fn page_errors(page: &str) -> Vec<String> {
     let directory = library_workspace(page);
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
 
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -729,7 +635,7 @@ fn view_errors(name: &str, view: &str) -> Vec<String> {
         "@import App.Order;\n<tr><td>@this.order.number</td></tr>\n\n@code {\n    [Parameter] public Order order { get; init; }\n}\n",
     );
     write(directory.path(), &format!("src/App/{name}"), view);
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
 
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -874,7 +780,7 @@ fn compile_inlines_a_vendored_library_form_into_a_project_caller() {
         "namespace App;\n\npublic class Page\n{\n    public string title(string name) => name.capitalized();\n}\n",
     );
 
-    let output = run(directory.path(), "compile", &[]);
+    let output = run(directory.path(), "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert!(output.status.success(), "{printed}");
@@ -894,7 +800,7 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
         include_str!("../../composer/library/Sharp/Text/StringMembers.sharp"),
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
@@ -988,7 +894,7 @@ fn a_tested_list_passes_where_a_non_empty_list_is_required() {
         "namespace App;\n\nimport Lib.CheckedType;\nimport Lib.Lists;\n\nextern CheckedType uses none;\nextern Lists uses none;\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(
@@ -1024,7 +930,7 @@ fn a_member_read_through_data_is_no_string_fixed_at_compile_time() {
         "namespace App;\n\npublic class Order\n{\n    public Order(public string status { get; }) { }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(
@@ -1053,7 +959,7 @@ fn analyze_reports_a_type_class_of_the_standard_library_in_a_project_file() {
         "src/App/Bool.sharp",
         "namespace Sharp;\n\npublic static class Bool\n{\n    public static bool truthy() => true;\n}\n",
     );
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let errors = |file: &str| -> Vec<String> {
         String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -1081,7 +987,7 @@ fn only_the_standard_library_is_checked_against_the_engine_s_php_version() {
         "<?php\n\nfunction last_of(array $items): mixed\n{\n    return array_last($items);\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let unavailable: Vec<&str> = stdout.lines().filter(|line| line.contains("unavailable-function")).collect();
 
@@ -1097,7 +1003,7 @@ fn a_list_index_write_without_the_standard_library_is_refused() {
         "namespace Demo;\n\nclass Report\n{\n    public static void reset(List<int> sizes)\n    {\n        sizes[0] = 1;\n        sizes[1] += 2;\n        ++sizes[2];\n    }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let refused: Vec<&str> = stdout.lines().filter(|line| line.contains("non-existent-method")).collect();
 
@@ -1128,7 +1034,7 @@ fn compile_accepts_a_struct_that_renames_an_import_to_keep_the_short_name_free()
         "namespace App;\n\nimport Cache.Key as CacheKey;\n\npublic struct Entry\n{\n    public Entry(\n        [Key(\"cache_key\")] public CacheKey key { get; },\n    ) { }\n}\n",
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert!(output.status.success(), "{printed}");
@@ -1153,7 +1059,7 @@ fn analyze_reports_a_sharp_attribute_on_a_target_its_flags_leave_out() {
         "namespace App;\n\n[Wraps]\npublic class Clock\n{\n    [Wraps]\n    public string year() => \"2026\";\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(issues_in(&stdout, "src/App/Clock.sharp"), ["3:2 invalid-attribute-target"], "{stdout}");
@@ -1170,7 +1076,7 @@ fn analyze_reports_a_php_attribute_on_a_target_or_a_repeat_its_flags_leave_out()
         "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\nuse Attribute;\n\n#[Attribute(Attribute::TARGET_METHOD)]\nfinal class Wraps\n{\n}\n\n#[Wraps]\nfinal class Clock\n{\n    #[Wraps]\n    #[Wraps]\n    public function year(): string\n    {\n        return '2026';\n    }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(
@@ -1192,7 +1098,7 @@ fn analyze_reports_a_bare_call_of_a_php_function_in_a_sharp_file_and_not_in_a_ph
         "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\nfinal class Clock\n{\n    public static function year(): string\n    {\n        return date('Y');\n    }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(issues_in(&stdout, "src/App/Page.sharp"), ["5:29 non-existent-function"], "{stdout}");
@@ -1238,7 +1144,7 @@ fn compile_accepts_each_form_that_replaces_a_php_function() {
         );
     }
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     let refused: Vec<String> = SYNTAX_FORMS
         .into_iter()
@@ -1262,7 +1168,7 @@ fn analyze_skips_the_code_after_a_throw_in_a_php_file() {
         "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\nfinal class Clock\n{\n    public static function never(): int\n    {\n        throw new \\LogicException('never');\n        return 'text';\n    }\n}\n",
     );
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(issues_in(&stdout, "src/App/Clock.php"), ["12:9 unevaluated-code"], "{stdout}");
@@ -1304,7 +1210,7 @@ fn run_in_messy_workspace(directory: &tempfile::TempDir, command: &str, argument
 
 #[test]
 fn fix_formats_the_php_file_and_skips_the_sharp_file() {
-    let (output, messy) = run_beside_messy_php("fix", &[]);
+    let (output, messy) = run_beside_messy_php("format", &[]);
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(messy.contains("function one(): int"), "{messy}");
@@ -1320,7 +1226,7 @@ fn format_staged_fails_with_git_s_reason_when_git_refuses_to_re_stage() {
     }
     std::fs::write(directory.path().join(".git/index.lock"), "").unwrap();
 
-    let (output, _) = run_in_messy_workspace(&directory, "fmt", &["--staged"]);
+    let (output, _) = run_in_messy_workspace(&directory, "format", &["--staged"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(!output.status.success(), "{stderr}");
@@ -1332,65 +1238,6 @@ fn format_staged_fails_with_git_s_reason_when_git_refuses_to_re_stage() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn lint_and_guard_never_read_a_discovered_sharp_file() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let directory = workspace(&valid_report());
-    let report = directory.path().join("src/Demo/Report.sharp");
-    std::fs::set_permissions(&report, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&report).is_ok() {
-        return;
-    }
-
-    for (command, arguments) in [("lint", &[][..]), ("guard", &[][..])] {
-        let output = run(directory.path(), command, arguments);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        assert!(output.status.success(), "{command}: {stderr}");
-        assert!(!stderr.contains("Report.sharp"), "{command}: {stderr}");
-        assert!(!stderr.contains("ERROR"), "{command}: {stderr}");
-    }
-}
-
-/// A `mago lint` run that names a PHP# file lints the plain PHP files it names, warns that it skipped the PHP# one, and
-/// exits by the PHP files alone, as ESLint warns about a file it was named and ignores.
-#[test]
-fn lint_skips_a_named_sharp_file_with_a_warning_and_exits_by_the_php_files() {
-    let directory = workspace(REPORT);
-    std::fs::write(directory.path().join("src/Lib/clean.php"), CLEAN).unwrap();
-    std::fs::write(directory.path().join("src/Lib/evaluates.php"), EVALUATES).unwrap();
-
-    for (named, succeeds, issue) in [
-        (&["--reporting-format", "emacs", "src/Demo/Report.sharp", "src/Lib/clean.php"][..], true, None),
-        (
-            &["--reporting-format", "emacs", "src/Demo/Report.sharp", "src/Lib/evaluates.php"][..],
-            false,
-            Some("src/Lib/evaluates.php:9:5:error - no-eval:"),
-        ),
-        (&["--reporting-format", "emacs", "src/Demo/Report.sharp"][..], true, None),
-        (&["--fix", "src/Demo/Report.sharp"][..], true, None),
-    ] {
-        let output = run(directory.path(), "lint", named);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        assert_eq!(output.status.code(), Some(if succeeds { 0 } else { 1 }), "{named:?}: {stdout}{stderr}");
-        assert!(stderr.contains(LINT_SKIPS_REPORT), "{named:?}: {stderr}");
-        assert!(!stderr.contains("does not support PHP# files"), "{named:?}: {stderr}");
-        assert_eq!(
-            stdout.lines().filter(|line| line.starts_with("src/")).collect::<Vec<_>>().len(),
-            usize::from(issue.is_some()),
-            "{named:?}: {stdout}"
-        );
-        if let Some(issue) = issue {
-            assert!(stdout.lines().any(|line| line.starts_with(issue)), "{named:?}: {stdout}");
-        }
-        assert_eq!(report(directory.path()), REPORT, "{named:?} changed the PHP# file");
-    }
-}
-
 /// A PHP# class whose members sit at 6 spaces, which the one style of `mago fmt` puts at 4.
 const MISLAID: &str = "namespace Demo;\n\npublic class Report\n{\n      public int total() => 1;\n}\n";
 
@@ -1398,36 +1245,34 @@ const MISLAID: &str = "namespace Demo;\n\npublic class Report\n{\n      public i
 const LAID: &str = "namespace Demo;\n\npublic class Report\n{\n    public int total() => 1;\n}\n";
 
 #[test]
-fn format_writes_a_sharp_file_in_the_one_style_and_guard_refuses_it() {
+fn format_writes_a_sharp_file_in_the_one_style() {
     let directory = workspace(MISLAID);
 
-    let output = run(directory.path(), "fmt", &["src/Demo/Report.sharp"]);
+    let output = run(directory.path(), "format", &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(output.status.success(), "fmt: {stderr}");
     assert_eq!(report(directory.path()), LAID);
-
-    let output = run(directory.path(), "guard", &["src/Demo/Report.sharp"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(!output.status.success(), "guard succeeded: {stderr}");
-    assert!(stderr.contains("`mago guard` does not support PHP# files yet: src/Demo/Report.sharp"), "guard: {stderr}");
-    assert_eq!(report(directory.path()), LAID, "guard changed the file");
 }
 
 #[test]
 fn format_check_fails_on_a_sharp_file_not_in_the_one_style_and_passes_on_one_in_it() {
     let directory = workspace(MISLAID);
 
-    let output = run(directory.path(), "fmt", &["--check"]);
+    let output = run(directory.path(), "format", &["--verify-no-changes"]);
 
-    assert!(!output.status.success(), "fmt --check passed: {}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(report(directory.path()), MISLAID, "fmt --check changed the file");
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("error: src/Demo/Report.sharp would change: run sharp format."),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(report(directory.path()), MISLAID, "format --verify-no-changes changed the file");
 
     let directory = workspace(LAID);
-    let output = run(directory.path(), "fmt", &["--check"]);
+    let output = run(directory.path(), "format", &["--verify-no-changes"]);
 
-    assert!(output.status.success(), "fmt --check failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "format --verify-no-changes failed: {}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// A PHP# class whose method returns a string where it declares `int`, with `comment` on the line before.
@@ -1482,7 +1327,7 @@ fn a_mago_ignore_or_mago_expect_comment_hides_nothing_in_a_php_or_a_sharp_file()
             (&sharp, "src/Demo/Broken.sharp:8:16:error - invalid-return-statement:"),
             (&sure, "src/Demo/Sure.sharp:8:13:warning - redundant-condition:"),
         ] {
-            let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+            let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
             let stdout = String::from_utf8_lossy(&output.stdout);
             let reports: Vec<&str> = stdout.lines().filter(|line| line.starts_with("src/Demo/")).collect();
 
@@ -1527,7 +1372,7 @@ fn extern_workspace(stripe: &str) -> tempfile::TempDir {
 fn analyze_reports_only_the_second_extern_of_a_class() {
     let directory = extern_workspace(&stripe_stub("extern StripeClient uses none;\n"));
 
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(!output.status.success(), "{stdout}");
@@ -1564,7 +1409,7 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
     );
     write(root, "app/Posts/Saving.sharp", &saving);
 
-    let output = run(root, "analyze", &["--reporting-format", "emacs"]);
+    let output = run(root, "build", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(
@@ -1577,7 +1422,7 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
     );
 
     write(root, "app/Posts/Saving.sharp", &saving.replace(refused, ""));
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert!(output.status.success(), "{printed}");
@@ -1603,7 +1448,7 @@ fn compile_refuses_a_file_with_a_statement_that_never_runs() {
         ),
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
@@ -1627,7 +1472,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         ),
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
@@ -1648,7 +1493,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
     );
 
     // In an `else`, the statement the help names takes the braces PHP# writes around every body, as their help says.
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
@@ -1662,7 +1507,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         ),
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(0), "{printed}");
@@ -1698,7 +1543,7 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
         "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Reads\n{\n    public static string line(string text) => text + Pdf.PDF_EOL;\n\n    internal static Any? errors() => Pdf.PDF_ERRORS;\n\n    public static int dpi() => Pdf.DEFAULT_DPI;\n}\n",
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(0), "{printed}");
@@ -1720,7 +1565,7 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
             ),
         );
 
-        let output = run(root, "compile", &[]);
+        let output = run(root, "build", &[]);
         let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
         assert_eq!(output.status.code(), Some(status), "{read}: {printed}");
@@ -1741,7 +1586,7 @@ fn compile_proves_a_law_that_reads_a_field_of_a_case() {
         "namespace App.Shared;\n\npublic enum Payment\n{\n    case Paid(int cents);\n    case Pending;\n\n    law paidKeepsCents(int cents) => Payment.Paid(cents).cents == cents;\n}\n",
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(0), "{printed}");
@@ -1762,7 +1607,7 @@ fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
         "namespace Store;\n\nclass Product\n{\n    public List<string> tags\n    {\n        get => field;\n        set\n        {\n            field = [];\n            for (const tag of value) {\n                field.add(tag);\n            }\n        }\n    } = [];\n}\n",
     );
 
-    let output = run(root, "compile", &[]);
+    let output = run(root, "build", &[]);
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(0), "{printed}");
@@ -1773,7 +1618,7 @@ fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
 fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions() {
     let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), "");
 
-    for command in ["compile", "analyze"] {
+    for command in ["build", "build"] {
         let output = process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
                 .args(["--no-version-check", "--colors", "never", command])
@@ -1798,7 +1643,7 @@ fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions(
 fn compile_and_analyze_stop_on_a_mago_reporting_format_that_names_no_format() {
     let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), "");
 
-    for command in ["compile", "analyze"] {
+    for command in ["build", "build"] {
         let output = process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
                 .args(["--no-version-check", "--colors", "never", command])
@@ -1825,7 +1670,7 @@ fn analyze_refuses_a_pin_to_the_next_major_and_names_the_pin_of_this_binary() {
 
     let output = process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--colors", "never", "analyze"])
+            .args(["--colors", "never", "build"])
             .env("MAGO_LOG", "info")
             .current_dir(directory.path()),
     )
@@ -1897,7 +1742,7 @@ fn write_moved_project(root: &Path) {
 }
 
 fn analyzes_clean(workspace: &Path) {
-    let output = run(workspace, "analyze", &[]);
+    let output = run(workspace, "build", &[]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -2027,7 +1872,7 @@ fn two_moves_leave_each_import_line_whole_in_either_order() {
 
             assert!(output.status.success(), "{order:?}: {}", String::from_utf8_lossy(&output.stderr));
         }
-        let compiled = run(root, "compile", &[]);
+        let compiled = run(root, "build", &[]);
 
         assert_eq!(
             std::fs::read_to_string(root.join("src/App/Y.sharp")).unwrap(),
@@ -2073,7 +1918,7 @@ const BEHAVIOR_ORDER: &str =
     "namespace App.Shop;\n\npublic class Order\n{\n    public string label(Behavior behavior) => behavior.name();\n}\n";
 
 fn compiles_clean(root: &Path) {
-    let compiled = run(root, "compile", &[]);
+    let compiled = run(root, "build", &[]);
 
     assert!(
         compiled.status.success(),

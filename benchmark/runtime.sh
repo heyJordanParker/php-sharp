@@ -5,7 +5,7 @@
 #
 # The plaintext test: php-http, in <image>, serves benchmark/runtime/Plaintext.sharp, which answers `Hello, World!`.
 # The project requires the image's own release of heyjordanparker/php-sharp-composer and heyjordanparker/mago-sharp,
-# installed and compiled with that release's `mago compile` inside <image>-dev, which carries the same engine. One oha
+# installed and compiled with that release's `sharp build` inside <image>-dev, which carries the same engine. One oha
 # container on the server's network namespace warms it with 1,000 requests on one connection, then sends 100,000 on 64,
 # in each of 3 rounds. A round's CPU a request is the server container's cgroup `usage_usec` after the 100,000 minus
 # before, over the requests it served. The server takes the docker host's first half of CPUs and oha the second, so the
@@ -23,9 +23,9 @@
 #   runtime <image> instructions_per_request=<n> spread=<percent>% cpu_us_per_request=<median> requests_per_second=<median>
 #
 # With --built, the same count comes from the engine a run just built, in place of a release's image, so a commit's
-# change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <mago> <oha>
+# change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <sharp> <oha>
 # [--baseline <file>] [--write <file>]`, inside the sharp/docker image, which carries valgrind, Composer and PHP. <install>
-# is the engine's install folder, whose bin/php-http it serves with, <mago> the test-run mago that compiles the project,
+# is the engine's install folder, whose bin/php-http it serves with, <sharp> the test-run sharp that compiles the project,
 # which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
 # runs under cachegrind on the first CPU and oha on the second, and a request's count is the median of 3 pairs of runs
 # answering 3,200 and 200 requests, over 3,000, as above. The engine is the debug one the suites run on, so the count
@@ -75,7 +75,7 @@ if [ "${1:-}" = --built ]; then
         cd "$work"
         composer config --json repositories.library "{\"type\":\"path\",\"url\":\"$here/../sharp/composer\",\"options\":{\"symlink\":false}}"
         composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
-        "$mago" --no-version-check compile >&2
+        "$mago" --no-version-check build >&2
     )
     # The instructions php-http retires under cachegrind on the first CPU, answering $1 requests on one connection.
     instructions() {
@@ -169,7 +169,7 @@ printf 'FROM debian:stable-slim\nCOPY oha /oha\n' | docker build -q -t "$server-
 docker create --name "$server-compile" -w /app "$image-dev" sh -c "
     php -r 'copy(\"https://getcomposer.org/download/latest-stable/composer.phar\", \"/tmp/composer.phar\");' &&
     php /tmp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version heyjordanparker/mago-sharp:$version &&
-    vendor/bin/mago compile" >/dev/null
+    vendor/bin/sharp build" >/dev/null
 docker cp -q "$here/runtime/." "$server-compile:/app"
 docker start -a "$server-compile" >&2
 docker cp -q "$server-compile:/app/." "$work/project"

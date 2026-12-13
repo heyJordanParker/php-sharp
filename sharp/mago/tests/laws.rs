@@ -2315,7 +2315,7 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
 
     let analyzed = process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -2340,23 +2340,6 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
         "{}",
         printed(&compiled)
     );
-}
-
-/// A law refusal is a result of analysis, and `mago analyze --scan-only` analyzes no method body, so it refuses no law,
-/// where it once refused each law that reaches a method for having no body it could read.
-#[test]
-fn analyze_scan_only_refuses_no_law() {
-    let directory = lawful_project(&[(
-        "app/Level.sharp",
-        "namespace App;\n\npublic final class Level\n{\n    public Level(public int rank { get; }) { }\n\n    public bool meets(Level other) => this.rank >= other.rank;\n\n    law meetsItself(Level a) => a.meets(a);\n}\n",
-    )]);
-
-    for arguments in [&["--scan-only"][..], &[]] {
-        let analyzed = analyze(directory.path(), arguments);
-
-        assert_eq!(analyzed.status.code(), Some(0), "{arguments:?}: {}", printed(&analyzed));
-        assert!(printed(&analyzed).contains("No issues found."), "{arguments:?}: {}", printed(&analyzed));
-    }
 }
 
 /// `mago analyze` translates each PHP# file a law reaches, a package's in `includes` too, as `mago compile` does, so a

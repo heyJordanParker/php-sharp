@@ -1,37 +1,63 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
 
+use mago_reporting::ReportingFormat;
+
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::reporting::ReportingArgs;
+use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::compile::CompileCommand;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
+use crate::enum_variants;
 use crate::error::Error;
 
 /// Checks and compiles the project: the analyzer, the linter and the guard, then the compile into `.sharp`, stopping at
-/// the first one that reports an error.
+/// the first stage that reports an error.
 #[derive(Parser, Debug, Default)]
 #[command(name = "build", about = "Check and compile the project")]
 pub struct BuildCommand {
-    /// Check and compile again each time a file changes.
-    #[arg(long, default_value_t = false)]
+    /// Check the files staged in git, for a pre-commit hook.
+    #[arg(long, conflicts_with_all = ["stdin_input", "watch"])]
+    pub staged: bool,
+
+    /// Check the unsaved content of a file read from standard input, as the file at this path, for an editor.
+    #[arg(long, value_name = "PATH", conflicts_with = "watch")]
+    pub stdin_input: Option<PathBuf>,
+
+    /// Check and compile again each time a file changes, and keep the compile server running.
+    #[arg(long)]
     pub watch: bool,
 
-    #[clap(flatten)]
-    pub reporting: ReportingArgs,
+    /// Choose the output format for issue reports.
+    #[arg(
+        long,
+        default_value_t = default_reporting_format(),
+        ignore_case = true,
+        value_parser = enum_variants!(ReportingFormat)
+    )]
+    pub reporting_format: ReportingFormat,
 }
 
 impl BuildCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
-        let baseline_reporting =
-            BaselineReportingArgs { reporting: self.reporting, ..BaselineReportingArgs::default() };
+        let baseline_reporting = BaselineReportingArgs {
+            reporting: ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() },
+            ..BaselineReportingArgs::default()
+        };
+        let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().collect();
+        let stdin_input = self.stdin_input.is_some();
 
         let analyze = AnalyzeCommand {
+            path: path.clone(),
+            staged: self.staged,
+            stdin_input,
             watch: self.watch,
             baseline_reporting: baseline_reporting.clone(),
             ..AnalyzeCommand::default()
@@ -41,15 +67,21 @@ impl BuildCommand {
             return Ok(outcome);
         }
 
-        let outcome = LintCommand { baseline_reporting: baseline_reporting.clone(), ..LintCommand::default() }
-            .execute(configuration.clone(), color_choice)?;
+        let lint = LintCommand {
+            path: path.clone(),
+            staged: self.staged,
+            stdin_input,
+            baseline_reporting: baseline_reporting.clone(),
+            ..LintCommand::default()
+        };
+        let outcome = lint.execute(configuration.clone(), color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
 
-        let outcome = GuardCommand { baseline_reporting, ..GuardCommand::default() }
-            .execute(configuration.clone(), color_choice)?;
-        if outcome.exit_code != ExitCode::SUCCESS {
+        let guard = GuardCommand { path, stdin_input, baseline_reporting, ..GuardCommand::default() };
+        let outcome = guard.execute(configuration.clone(), color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS || self.staged || stdin_input {
             return Ok(outcome);
         }
 

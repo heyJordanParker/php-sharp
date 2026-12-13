@@ -45,7 +45,7 @@ pub fn write(root: &Path, name: &str, contents: &str) {
 pub fn command(root: &Path, colors: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
-        .args(["--no-version-check", "--colors", colors, "compile"])
+        .args(["--no-version-check", "--colors", colors, "build"])
         .env("MAGO_LOG", "info")
         .env("MAGO_REPORTING_FORMAT", "medium")
         .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -280,7 +280,7 @@ pub fn issue_lines(output: &Output) -> Vec<String> {
 pub fn analyze(root: &Path, paths: &[&str]) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--no-version-check", "--colors", "never", "build"])
             .args(paths)
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))

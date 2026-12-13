@@ -71,8 +71,7 @@ use crate::utils::git::update_staged_file;
 #[derive(Parser, Debug, Default)]
 #[command(
     name = "format",
-    aliases = ["fmt"],
-    about = "Format source files to match defined style rules",
+    about = "Apply every safe fix, then format the project",
     long_about = r#"
 The `format` command applies consistent formatting to source files based on the rules defined in the configuration file.
 
@@ -80,61 +79,31 @@ This command helps maintain a consistent codebase style, improving readability a
 "#
 )]
 pub struct FormatCommand {
-    /// Format specific files or directories, overriding the source configuration.
-    #[arg()]
+    /// The files or folders to format in place of the source configuration. The fixes run on every source.
+    #[arg(skip)]
     pub path: Vec<PathBuf>,
 
-    /// Perform a dry run, printing a diff without modifying files.
-    ///
-    /// This will calculate and print a diff of any changes that would be made.
-    /// No files will be modified on disk.
-    #[arg(long, short = 'd', conflicts_with_all = ["verify_no_changes", "stdin_input"], alias = "diff")]
+    /// Print the diff of each change instead of writing it.
+    #[arg(skip)]
     pub dry_run: bool,
 
-    /// Fail when a source file is not formatted.
-    ///
-    /// This flag is ideal for CI environments. The command exits with a
-    /// success code (`0`) if all files are formatted, and a failure code (`1`)
-    /// if any file would change, printing one `error: <file> would change: run sharp format.` line for each.
-    #[arg(long, conflicts_with_all = ["dry_run", "stdin_input"])]
+    /// Fail when a source file is not formatted, printing `error: <file> would change: run sharp format.` for each.
+    #[arg(long, conflicts_with_all = ["stdin_input", "staged"])]
     pub verify_no_changes: bool,
 
-    /// Read input from STDIN, format it, and write to STDOUT.
-    ///
-    /// This flag allows you to pipe PHP code directly into the formatter.
-    ///
-    /// When using this option, the formatter reads from standard input,
-    /// formats the code according to the configuration, and outputs the
-    /// formatted code to standard output. This is useful for integrating
-    /// with other tools or for quick formatting tasks without modifying files.
-    #[arg(long, short = 'i', conflicts_with_all = ["dry_run", "verify_no_changes", "path", "staged"])]
+    /// Format the unsaved content of a file read from standard input, as the file at this path, and write it to
+    /// standard output, for an editor.
+    #[arg(long = "stdin-input", value_name = "PATH", conflicts_with = "staged")]
+    pub stdin_input_path: Option<PathBuf>,
+
+    #[arg(skip)]
     pub stdin_input: bool,
 
-    /// Logical filepath of the buffer being read from STDIN.
-    ///
-    /// When provided alongside `--stdin-input`, the formatter treats the
-    /// piped content as if it lived at this path. The path is used to:
-    ///
-    /// - Honor `source.excludes` and `formatter.excludes` from `mago.toml`.
-    ///   If the path matches an exclude pattern, the input is written back
-    ///   to STDOUT unchanged.
-    /// - Improve diagnostic messages by referencing the real filepath.
-    ///
-    /// Editor integrations should pass the buffer path here (for example,
-    /// Zed's `{buffer_path}` substitution).
-    #[arg(long, requires = "stdin_input", value_name = "PATH")]
+    #[arg(skip)]
     pub stdin_filepath: Option<PathBuf>,
 
-    /// Format files that are staged in git.
-    ///
-    /// This flag is designed for git pre-commit hooks. It will:
-    /// 1. Find all PHP files currently staged for commit
-    /// 2. Format those staged files in memory
-    /// 3. Update the staged files so the formatted version is committed
-    ///
-    /// Fails if:
-    /// - Not in a git repository
-    #[arg(long, short = 's', conflicts_with_all = ["dry_run", "verify_no_changes", "stdin_input", "path"])]
+    /// Format the files staged in git and stage the formatted versions, for a pre-commit hook.
+    #[arg(long)]
     pub staged: bool,
 }
 
@@ -170,16 +139,17 @@ impl FormatCommand {
     /// - **Dry run** (`--dry-run`): Prints diffs without modifying files
     /// - **STDIN** (`--stdin-input`): Formats input from stdin to stdout
     /// - **Staged** (`--staged`): Formats staged files and re-stages them
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
-        let fixes = !(self.verify_no_changes || self.dry_run || self.stdin_input || self.staged);
-        let path = self.path.clone();
-        let mut outcome = self.format(configuration.clone(), color_choice)?;
-        if fixes && outcome.exit_code == ExitCode::SUCCESS {
-            let fixed = FixCommand::after_format(path).execute(configuration, color_choice)?;
-            outcome.exit_code = fixed;
+    pub fn execute(mut self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        if let Some(path) = self.stdin_input_path.take() {
+            self.stdin_input = true;
+            self.stdin_filepath = Some(path);
         }
 
-        Ok(outcome)
+        if self.verify_no_changes || self.stdin_input || self.staged {
+            return self.format(configuration, color_choice);
+        }
+
+        FixCommand::every_tool(self.path).execute(configuration, color_choice).map(CommandOutcome::from)
     }
 
     pub fn format(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {

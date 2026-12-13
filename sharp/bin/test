@@ -16,10 +16,10 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each part's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/test ]] || exec "$root/sharp/bin/record" sharp/bin/test -- "$0" "$@"
 linux=false
-# --no-build runs on the mago and the test binaries an earlier sharp/bin/build-mago made, as CI's suites run on their
+# --no-build runs on the sharp and the test binaries an earlier sharp/bin/build-mago made, as CI's suites run on their
 # build job's.
 build=true
-# --test-run runs the PHP# suite, its checks and the examples on the mago of the test-run profile, test-run/mago, which
+# --test-run runs the PHP# suite, its checks and the examples on the sharp of the test-run profile, test-run/sharp, which
 # behaves as the release users run, as CI's LINUX runs the one MAGO_CHECKS built. Without it they run the dev build's.
 test_run=false
 census=false
@@ -63,7 +63,7 @@ fi
 if $upstream && { $census || $spec || $differential || $phpunit; }; then
   usage
 fi
-# --mago with any of the suite's options runs mago's workspace tests and the PHP# suite in one pool, as the Mac's job
+# --mago with any of the suite's options runs sharp's workspace tests and the PHP# suite in one pool, as the Mac's job
 # runs them.
 suite=true
 if $mago && ! $census && ! $spec && ! $differential && ! $phpunit; then
@@ -80,8 +80,8 @@ if $bless && { ((${#tests[@]} == 0)) || $mago || $upstream || $examples; }; then
   usage
 fi
 named=("${tests[@]}")
-# A run of every test is five parts, each of which a run of its own runs alone, on the same units: mago's
-# workspace tests in part_slices slices, the PHP# suite with its checks and the proof of mago convert, and the code
+# A run of every test is five parts, each of which a run of its own runs alone, on the same units: sharp's
+# workspace tests in part_slices slices, the PHP# suite with its checks and the proof of sharp convert, and the code
 # examples in part_slices slices. On the Mac each ran within 5 minutes when #816 replayed
 # the pools of four runs: 199 to 240 s for a slice of the workspace tests, 182 to 250 s for the suite, and 155 to 212 s
 # for a slice of the examples.
@@ -108,7 +108,7 @@ jobs="$("$root/sharp/bin/jobs")"
 # first stops every unit still running, with its tests, which would go on writing in the folder.
 TMPDIR="$(mktemp -d)"
 export TMPDIR
-# Each `mago` a test starts runs on one thread, so a run's load is its test threads. A test about threads passes
+# Each `sharp` a test starts runs on one thread, so a run's load is its test threads. A test about threads passes
 # --threads, which wins over MAGO_THREADS.
 export MAGO_THREADS=1
 declare -A running=()
@@ -118,7 +118,7 @@ trap 'for group in "${!running[@]}"; do kill -KILL -- "-$group" 2> /dev/null || 
 failed=()
 
 # The seconds sharp/baseline/seconds lists for each slow test, by its path, which the slices of --shard balance by:
-# a .phpt test's path, the whole-project proof of mago convert, and a Mago test's binary source file and name.
+# a .phpt test's path, the whole-project proof of sharp convert, and a Mago test's binary source file and name.
 declare -A seconds=()
 proof=sharp/mago/crates/converter/tests/project.sh
 read_seconds() {
@@ -185,7 +185,7 @@ part() {
   fi
 }
 
-# On macOS a run builds one engine, the debug one CI's Mac job builds, runs every suite on and links mago with, in
+# On macOS a run builds one engine, the debug one CI's Mac job builds, runs every suite on and links sharp with, in
 # sharp/build/<os>-<arch> beside its php and phpdbg, so no other engine build empties that folder (#851). The sharp/docker
 # image's run tests the engine sharp/bin/build built there.
 if [[ $os == darwin ]]; then
@@ -649,7 +649,7 @@ finish() {
 # of its slice by skipping the others by exact name, which both libtest and libtest-mimic's harnesses take as often as
 # needed.
 if $mago; then
-  # The tests run a PHP SDK worker from sharp/mago's vendor folder, and lake, which mago compile proves laws with:
+  # The tests run a PHP SDK worker from sharp/mago's vendor folder, and lake, which sharp build proves laws with:
   # installing the pinned Lean first keeps the tests that run lake at once from each installing it. On Linux the tests
   # run in the sharp/docker image, which carries it in its ELAN_HOME, as sharp/docker/Dockerfile explains, so no run
   # downloads it.
@@ -843,7 +843,7 @@ if $mago; then
     done
   fi
   if ((started == 0)); then
-    echo "mago's workspace tests ran no test: no binary lists a test this run selects." >&2
+    echo "sharp's workspace tests ran no test: no binary lists a test this run selects." >&2
     failed+=("mago's workspace tests")
   fi
 fi
@@ -864,7 +864,7 @@ suite_tests() {
   find "$@" \( -name '*.phpt' -o -path '*Zend/tests/sharp/Tests/*.sharp' \)
 }
 
-# The whole-project proof of mago convert runs after the PHP# suite, on this build's engine, with the fixture's
+# The whole-project proof of sharp convert runs after the PHP# suite, on this build's engine, with the fixture's
 # refinement worker on the php the PATH holds: in the run of the whole suite, and in the one slice the slices give it.
 run_proof=false
 if $upstream; then
@@ -1198,7 +1198,7 @@ mode_results() {
   fi
 }
 
-# The upstream tests run on the engine alone, so they need no mago and no PHP# fixtures.
+# The upstream tests run on the engine alone, so they need no sharp and no PHP# fixtures.
 if $upstream; then
   baseline=sharp/baseline/linux
   results="$build_dir/upstream-results"
@@ -1219,7 +1219,7 @@ if $upstream; then
   finish
 fi
 
-# The PHP# suite, its checks and the examples run mago alone, which a run of the workspace's tests built with them. A run
+# The PHP# suite, its checks and the examples run sharp alone, which a run of the workspace's tests built with them. A run
 # of 4 .phpt files built every test binary for 2h31m on 11-25, and held the build folder's lock from another lane's
 # cargo test for 61 minutes (#847).
 if $build && $test_run; then
@@ -1229,9 +1229,9 @@ elif $build && ! $mago; then
   part "sharp/bin/build-mago --bin"
   "$root/sharp/bin/build-mago" --bin --quiet
 fi
-mago_executable="$build_dir/mago/debug/mago"
+mago_executable="$build_dir/mago/debug/sharp"
 if $test_run; then
-  mago_executable="$build_dir/mago/test-run/mago"
+  mago_executable="$build_dir/mago/test-run/sharp"
 fi
 if [[ ! -x $mago_executable ]]; then
   echo "$mago_executable is missing. Run sharp/bin/build-mago first." >&2
@@ -1240,7 +1240,7 @@ fi
 
 # sharp/bin/spec's examples, one for each id its markers name, as its blocks() reads them, run in slices of 10, each on
 # one slot: sharp/bin/spec runs as many compiles at once as sharp/bin/jobs prints, which CARGO_BUILD_JOBS=1 makes 1.
-# Each example is its own mago compile of 7.8 s on the Mac, run 45389050052, so slices of 100 ran 694 to 766 s each
+# Each example is its own sharp build of 7.8 s on the Mac, run 45389050052, so slices of 100 ran 694 to 766 s each
 # and the Mac's test step ended minutes after every other unit had (#784). A slice weighs the seconds
 # sharp/baseline/seconds lists under its `sharp/bin/spec --shard <i>/<n>`, from that run's record of each example, or,
 # once an added example changes the slices, 8 s for each example it holds. The first slice also compares the list's
@@ -1312,7 +1312,7 @@ if $examples; then
 fi
 
 # Zend/tests/sharp is a project shaped like an application: the tests load their PHP# fixtures through Composer's
-# autoloader and the PHP# package's, from the packages its composer.lock pins, and mago compile checks the project with
+# autoloader and the PHP# package's, from the packages its composer.lock pins, and sharp build checks the project with
 # its vendor folder. The PHP# package is a copy of sharp/composer, as an application installs it, since a compile
 # refuses a link outside the project. Composer keeps the copy an earlier run installed while the lock is unchanged, so
 # a copy that differs from sharp/composer in a file git tracks there, in the codex of the library's .sharp folder, or in
@@ -1372,10 +1372,10 @@ if ! composer install --no-interaction --no-progress --quiet --working-dir="$roo
 fi
 
 # The compile runs alone, before the pool, so it takes every slot of the run: on one thread, as MAGO_THREADS gives each
-# test's mago, 11 of the Mac's 12 slots waited for it.
-part "mago compile, built from sharp/mago"
-if ! "$mago_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" compile; then
-  echo "mago compile refused a PHP# test fixture, and the engine runs only compiled files." >&2
+# test's sharp, 11 of the Mac's 12 slots waited for it.
+part "sharp build, built from sharp/mago"
+if ! "$mago_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" build; then
+  echo "sharp build refused a PHP# test fixture, and the engine runs only compiled files." >&2
   exit 1
 fi
 
@@ -1393,7 +1393,7 @@ if [[ $os == linux ]]; then
   add_mode "with the tracing JIT" -d opcache.enable_cli=1 -d opcache.jit=tracing -d opcache.jit_buffer_size=32M \
     -d opcache.jit_hot_func=1 -d opcache.jit_hot_loop=1 -d opcache.jit_hot_return=1 -d opcache.jit_hot_side_exit=1
 fi
-# The PHP# suite's part: its tests in each mode, the checks this run adds to them, and the proof of mago convert.
+# The PHP# suite's part: its tests in each mode, the checks this run adds to them, and the proof of sharp convert.
 suite_options=()
 for check in census differential phpunit; do
   if ${!check}; then
@@ -1449,7 +1449,7 @@ check_differential() {
       if [[ $linted == "No syntax errors detected in $file"$'\n' ]]; then
         echo "COMPILES ${file#"$root"/}"
       else
-        printf 'FAIL %s: mago compile accepts it and php -l does not.\n%s' "${file#"$root"/}" "$linted"
+        printf 'FAIL %s: sharp build accepts it and php -l does not.\n%s' "${file#"$root"/}" "$linted"
         mismatch=true
       fi
       linted=''
@@ -1461,12 +1461,12 @@ check_differential() {
     mismatch=true
   fi
   if $mismatch; then
-    failed+=("every file mago compile accepted against php -l")
+    failed+=("every file sharp build accepted against php -l")
   fi
 }
 
 if $differential; then
-  add_unit 1 "every file mago compile accepted against php -l, through its .sharpc file" '' "$root" check_differential
+  add_unit 1 "every file sharp build accepted against php -l, through its .sharpc file" '' "$root" check_differential
   ready_unit "$unit"
 fi
 
@@ -1480,7 +1480,7 @@ check_phpunit() {
   rm -rf "$project/vendor" "$project/.sharp"
   if ! composer install --no-interaction --no-progress --quiet --working-dir="$project" \
     || ! composer run-script --no-interaction post-autoload-dump --working-dir="$project" \
-    || ! PATH="$(dirname "$php"):$PATH" "$mago_executable" --no-version-check --colors never --workspace "$project" compile; then
+    || ! PATH="$(dirname "$php"):$PATH" "$mago_executable" --no-version-check --colors never --workspace "$project" build; then
     failed+=("the PHPUnit fixture's install, post-autoload-dump and compile")
     return
   fi
@@ -1499,8 +1499,8 @@ fi
 
 if $run_proof; then
   mkdir "$TMPDIR/convert" "$TMPDIR/convert/project"
-  add_unit "${seconds[$proof]:-1}" "mago convert on sharp/mago/crates/converter/tests/project" \
-    "the whole-project proof of mago convert" "$root" "$proof" "$TMPDIR/convert/project"
+  add_unit "${seconds[$proof]:-1}" "sharp convert on sharp/mago/crates/converter/tests/project" \
+    "the whole-project proof of sharp convert" "$root" "$proof" "$TMPDIR/convert/project"
   ready_unit "$unit"
 fi
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds sharp/mago as `cargo test --workspace` builds it, mago and every test binary in the dev profile, into
-# sharp/build/<os>-<arch>/mago, with the toolchain the repository's rust-toolchain.toml pins, and the binary is the mago the
-# tests run, sharp/build/<os>-<arch>/mago/debug/mago. `--bin` builds that mago with one test, mago's tests/suite.rs, for
+# Builds sharp/mago as `cargo test --workspace` builds it, sharp and every test binary in the dev profile, into
+# sharp/build/<os>-<arch>/mago, with the toolchain the repository's rust-toolchain.toml pins, and the binary is the sharp the
+# tests run, sharp/build/<os>-<arch>/mago/debug/sharp. `--bin` builds that sharp with one test, sharp's tests/publish.rs, for
 # a run of no workspace test, as sharp/bin/test runs a .phpt file. A build with a test resolves every feature the
 # workspace's tests do, so each unit it builds is one of the workspace build's: `cargo build --bin sharp` resolved
 # features without the tests' dev-dependencies, and compiled 129 of its 393 units apart from it (#847).
@@ -12,14 +12,14 @@ set -euo pipefail
 # such as --quiet. Each crate's integration test takes the crate's name without mago-, so `--test syntax` builds
 # mago-syntax's test binary alone, from the units the workspace's build holds. Every build selects the whole workspace,
 # since a cargo run that selects fewer packages resolves their features apart from it and compiles the crates they
-# share again under new hashes (#908). It builds the PHP# engine mago links first. `--engine` builds the engine alone,
+# share again under new hashes (#908). It builds the PHP# engine sharp links first. `--engine` builds the engine alone,
 # which a CI job runs first, and a cargo check or clippy never needs. `--engine --debug` builds it as the PHP# suite
 # runs it, with --enable-debug-assertions and zend_test, in sharp/build/<os>-<arch> beside the suite's php and phpdbg, so the Mac
-# job builds one engine, which mago links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
-# libphp.so php-http links (#955). `--test-run` builds the mago of the test-run
-# profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/mago, for
-# sharp/bin/check and samply. `--profiling` builds the mago dhat measures, with line tables, in a profile of its own,
-# into profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
+# job builds one engine, which sharp links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
+# libphp.so php-http links (#955). `--test-run` builds the sharp of the test-run
+# profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/sharp, for
+# sharp/bin/check and samply. `--profiling` builds the sharp dhat measures, with line tables, in a profile of its own,
+# into profiling/sharp, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
 # new incremental folders in test-run's (#1323). `--crate <package>` builds and runs the package's integration test, as
 # `--test` names it, then the package's clippy, so a builder's loop on one crate is in the build record and keeps its
 # units.
@@ -219,18 +219,18 @@ publish_packages() {
   package_build_notice "$kind" "$started_wall" "$started_cpu"
 }
 
-# The PHP# engine mago links, which runs the extension hosts inside mago, one interpreter per analysis thread. It builds
-# with the options sharp/docker/runtime/configure-options prints, the runtime image's, so a host runs inside mago with
+# The PHP# engine sharp links, which runs the extension hosts inside sharp, one interpreter per analysis thread. It builds
+# with the options sharp/docker/runtime/configure-options prints, the runtime image's, so a host runs inside sharp with
 # the extensions an app runs with, and the image ships this engine's install as it is. One option changes: the embed
-# SAPI builds as a static library, which mago links into its own binary, but for Linux's debug engine, whose libphp.so
+# SAPI builds as a static library, which sharp links into its own binary, but for Linux's debug engine, whose libphp.so
 # php-http links, and whose shared build compiles the same objects, since the CLI and phpdbg keep libtool's static
 # objects on. A debug engine installs in its build folder, where the suites run it in place. Any other engine's prefix is
 # /usr/local, as in the image, installed with INSTALL_ROOT into $engine/root, and $engine/install is its /usr/local
 # folder. Its readers outside the image treat that folder as a sysroot: they read php-config's --prefix and put the
 # folder in its place in each path php-config prints. It compiles with the image's flags, as the image's extensions do,
-# and its bin/php links from the packed libphp.a and the libraries system-libs names, as mago and php-http link, so it
+# and its bin/php links from the packed libphp.a and the libraries system-libs names, as sharp and php-http link, so it
 # needs only what they need from the system.
-# MAGO_ENGINE names an engine built elsewhere, as a CI job builds one with --engine first, which mago links as it is.
+# MAGO_ENGINE names an engine built elsewhere, as a CI job builds one with --engine first, which sharp links as it is.
 build_engine() {
   local program module object flag
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -273,7 +273,7 @@ build_engine() {
     image_cflags="-fstack-protector-strong -fpic -fpie -O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64"
     options+=("CFLAGS=$image_cflags" "CPPFLAGS=$image_cflags" "LDFLAGS=-Wl,-O1 -pie")
   fi
-  # Empties the engine's folder but the mago build that sharp/build/<os>-<arch> holds beside a debug engine.
+  # Empties the engine's folder but the sharp build that sharp/build/<os>-<arch> holds beside a debug engine.
   clear_engine() {
     if [[ -d $engine ]]; then
       find "$engine" -mindepth 1 -maxdepth 1 ! -name mago -exec rm -rf {} +
@@ -287,18 +287,18 @@ build_engine() {
     # The readline extension runs on the system's libedit, which every Mac has. It ships no pkg-config file, so its
     # flags go to configure directly.
     export EDIT_CFLAGS="-I$sdk/usr/include" EDIT_LIBS=-ledit
-    # The system's iconv, which every Mac has, so mago depends on no Homebrew iconv.
+    # The system's iconv, which every Mac has, so sharp depends on no Homebrew iconv.
     options=("${options[@]/#--with-iconv/--with-iconv=$sdk/usr}")
   fi
 
-  # mago links every library the engine's extensions need from a static archive, so it runs on a machine that has only
+  # sharp links every library the engine's extensions need from a static archive, so it runs on a machine that has only
   # the system's own libraries. The engine finds each through pkg-config's static flags, which name what each archive
   # needs in turn. Curl and libzip build here from their releases on every platform: a packaged curl's archive needs
   # HTTP/2, IDN, SSH, LDAP and Kerberos archives besides, and no package ships libzip's archive on both. Curl takes
   # OpenSSL alone, and libzip zlib and OpenSSL alone. Oniguruma builds here on every platform, at 6.9.10, whose callbacks
   # state their parameters, so it compiles as C23, as GCC 15 compiles by default: Debian ships no archive of it, and
   # Homebrew's declares the macOS Homebrew built it for. On a Mac, ICU, OpenSSL and libsodium build here too, as each
-  # Homebrew archive declares its build machine's macOS, so every object mago links declares the deployment target
+  # Homebrew archive declares its build machine's macOS, so every object sharp links declares the deployment target
   # (#1169, #1178), and so does SQLite, in place of the system's (#1203). OpenSSL builds first, since curl and libzip
   # build against it.
   # Each release's archive is in sharp/engine-deps, as its project publishes it, so a build fetches no library's source:
@@ -322,7 +322,7 @@ build_engine() {
   # targets on a Mac and the system it was built on on Linux, as debian13, so a new version or recipe is a new name. Every file a package holds names the install folder as
   # @@PREFIX@@, which its install writes back as this tree's $deps/install, as Homebrew relocates a bottle's
   # @@HOMEBREW_PREFIX@@. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes each package it built, a prerelease
-  # never marked latest, so mago's self-update never offers it. The Mac job's checkout empties sharp/build, so each run
+  # never marked latest, so sharp's self-update never offers it. The Mac job's checkout empties sharp/build, so each run
   # built all seven from source, 86 to 137 s of its 213 to 289 s engine step (#1023), and BUILD_MAGO_ENGINE's three
   # took 41.7 s of its 204.8 s build step on staging run 47075372745 (#1568). A package is published only after a clean
   # copy of the checkout installs it, as brew test-bot pours a bottle into a clean prefix before it uploads it, so the
@@ -504,7 +504,7 @@ build_engine() {
 
   if [[ "$(uname -s)" == Darwin ]]; then
     # PHP's configure keeps only the -l and -L flags of a library's pkg-config flags, so the frameworks curl's archive
-    # needs reach configure's check that libcurl links through LIBS. mago's own link names none of them: system-libs
+    # needs reach configure's check that libcurl links through LIBS. sharp's own link names none of them: system-libs
     # leaves them out, and mago-engine's engine.c loads the two functions curl calls on their first call (#832).
     LIBS="$($PKG_CONFIG --libs-only-other libcurl)"
     export LIBS
@@ -864,7 +864,7 @@ build_engine() {
 
   # make builds only what the libphp link names, each .lo with its .o, and ext/sharp's libsharp.a among them, never the
   # link itself or a binary: libtool's static libphp.a holds no object, since it takes ext/sharp's libsharp.a for one
-  # and drops the rest, and nothing of mago runs the engine's CLI, phpdbg, CGI or phar.phar. Making that archive took 16
+  # and drops the rest, and nothing of sharp runs the engine's CLI, phpdbg, CGI or phar.phar. Making that archive took 16
   # of the 24 minutes of this step on run 44770028227, on a commit whose only changed object was the build id's.
   # The cargo build of ext/sharp's Rust library, which make runs, reads CARGO_BUILD_JOBS as its jobs.
   # shellcheck disable=SC2016 # The variables are make's, which make expands.
@@ -1008,9 +1008,9 @@ build_engine() {
     "$record" "make install-sapi" -- make -C "$engine" install-sapi >/dev/null
   fi
 
-  # So the archive mago links holds those objects, and the static archive of each library the link names, so the linker
+  # So the archive sharp links holds those objects, and the static archive of each library the link names, so the linker
   # finds every symbol in one archive whatever order they need each other in. libsharp.a stays out: it bundles a Rust
-  # standard library of its own, so mago links ext/sharp's crate as a Rust library instead, beside its own code.
+  # standard library of its own, so sharp links ext/sharp's crate as a Rust library instead, beside its own code.
   # system-libs names the libraries left to the system, one rustc link-lib per line, which the engine crate links. The
   # archive is current while no object is newer than it, so a build of an unchanged tree packs nothing.
   library="$install/lib"
@@ -1055,7 +1055,7 @@ build_engine() {
     for ((index = 0; index < ${#libs[@]}; index++)); do
       flag=${libs[index]}
       case "$flag" in
-        # A framework stays out of mago's link, which loads each framework it calls on first use (#832).
+        # A framework stays out of sharp's link, which loads each framework it calls on first use (#832).
         -framework) index=$((index + 1)); continue ;;
         # -l:<file> names the archive's own file, as OpenSSL 3.5's libcrypto names jitterentropy's.
         -l:*) name='' file=${flag#-l:} ;;
@@ -1164,7 +1164,7 @@ if [[ $mode == engine ]]; then
   exit 0
 fi
 
-# Every test that runs a PHP SDK worker needs sharp/mago's Composer dependencies, so a build of mago installs them, as
+# Every test that runs a PHP SDK worker needs sharp/mago's Composer dependencies, so a build of sharp installs them, as
 # the engine's install above runs only when one of its inputs is newer: when vendor/autoload.php is missing, or
 # composer.lock is newer than it (#1177).
 autoload="$root/sharp/mago/vendor/autoload.php"
@@ -1234,7 +1234,7 @@ messages_to_file() {
 crates_command() {
   case $1 in
     tests) profile=debug command=(build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build) ;;
-    bin) profile=debug command=(build --workspace --test suite) ;;
+    bin) profile=debug command=(build --workspace --test publish) ;;
     test-run) profile=test-run command=(build --profile test-run --bin sharp) ;;
   esac
 }
@@ -1402,7 +1402,7 @@ case $mode in
     # compiles each workspace crate as rustc does and runs the lints the workspace's [lints] tables and clippy.toml
     # name, and cargo's build.warnings = "deny" fails the build on any lint once every crate is built (#977). The test
     # build compiles every target a clippy of --all-targets reaches. mago-allocator's rayon and mago-prelude's build are
-    # the gated features whose code the tests leave off, so it turns them on. mago's dhat-heap swaps the allocator, and
+    # the gated features whose code the tests leave off, so it turns them on. sharp's dhat-heap swaps the allocator, and
     # no CI build turns it on.
     third_party_crates tests
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
@@ -1411,7 +1411,7 @@ case $mode in
     ;;
   bin)
     third_party_crates bin
-    cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
+    cargo_in_target test --workspace --no-run --test publish "$@" > "$messages.part.$$"
     ;;
   test-run)
     third_party_crates test-run
@@ -1440,9 +1440,9 @@ case $mode in
 esac
 mv "$messages.part.$$" "$messages"
 
-# PHP# compiles the standard library once, as a release does: the mago this run built compiles sharp/composer, the
+# PHP# compiles the standard library once, as a release does: the sharp this run built compiles sharp/composer, the
 # library's own package, into sharp/composer/.sharp, with the library's codex, which every project's compile reads in
-# place of the library's sources. The copies of the package sharp/bin/test and the mago tests install carry the folder.
+# place of the library's sources. The copies of the package sharp/bin/test and the sharp tests install carry the folder.
 case $mode in
   tests | bin | test-run)
     built="$target/debug/sharp"
@@ -1450,7 +1450,7 @@ case $mode in
       built="$target/test-run/sharp"
     fi
     (cd "$root/sharp/composer" \
-      && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
+      && "$record" "sharp build of the standard library" -- "$built" --no-version-check --threads "$jobs" build)
     ;;
 esac
 
@@ -1467,7 +1467,7 @@ esac
 # inside the folder of the crate hash it builds. The speed lane's test-run folder held 206 session folders for 36 crates,
 # 19 GiB, on 2026-11-28. A day, since a week kept what cargo-sweep's 1-day dry run found no build had used: 7.25 GB of
 # the laws lane's target, 6.56 GB of debug and 0.69 GB of test-run, on 2026-12-02 (#1433). A profile folder in use stays. Cargo holds the flock on the folder's .cargo-lock while it builds
-# there, and releases it before it runs the test binaries, which run from the folder, as each mago the tests start
+# there, and releases it before it runs the test binaries, which run from the folder, as each sharp the tests start
 # does. So the prune skips the folder while it can't take that flock without waiting, or while a process runs from the
 # build. Each sharp/docker/run is its own container with its own processes, so a prune there can't see a test binary
 # another container runs from the same folder: run one sharp/docker/run at a time per checkout.

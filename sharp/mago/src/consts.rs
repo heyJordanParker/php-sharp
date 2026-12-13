@@ -5,12 +5,6 @@ use tracing::error;
 
 use mago_php_version::PHPVersion;
 
-/// Targets for which official pre-built binaries are provided.
-///
-/// This list must match the build matrix in `.github/workflows/release.yml`.
-pub const SUPPORTED_TARGETS: &[&str] =
-    &["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
-
 /// The current version of mago.
 pub const VERSION: &str = env!("MAGO_RELEASE");
 
@@ -28,18 +22,6 @@ pub fn version_pin() -> String {
 fn pin_for(major: &str, minor: &str) -> String {
     if major == "0" { format!("{major}.{minor}") } else { major.to_owned() }
 }
-
-/// The target triple for the current build.
-pub const TARGET: &str = env!("TARGET");
-
-/// The name of the binary.
-pub const BIN: &str = env!("CARGO_PKG_NAME");
-
-/// The extension for the archive file for the current platform.
-#[cfg(target_os = "windows")]
-pub const ARCHIVE_EXTENSION: &str = "zip";
-#[cfg(not(target_os = "windows"))]
-pub const ARCHIVE_EXTENSION: &str = "tar.gz";
 
 /// The extension for PHP files.
 pub const PHP_EXTENSION: &str = "php";
