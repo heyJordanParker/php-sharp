@@ -250,7 +250,7 @@ fn checked(shared: &mut Shared, folder: &Path, converted: &Converted) -> String 
         let code = issue.code.as_deref().unwrap_or_default();
         let line = issue.primary_span().map_or(0, |span| file.line_number(span.start.offset) + 1);
         let shown = format!("at line {line} of its PHP#: {} {code}: {}\n", issue.level, issue.message);
-        if code != "redundant-docblock-type" && !lines.contains(&shown) {
+        if code != "redundant-docblock-type" && code != "project-shape" && !lines.contains(&shown) {
             lines.push(shown);
         }
     }

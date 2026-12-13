@@ -163,10 +163,14 @@ impl Hidden {
         Ok(Self { ignored, baseline })
     }
 
-    /// `issues` of the files of `database` without each host rule's issue an `ignore` entry or the baseline hides.
+    /// `issues` of the files of `database` without each host rule's issue an `ignore` entry or the baseline hides, and
+    /// without a project-shape issue.
     fn shown(&self, issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
         let (host, language): (Vec<_>, Vec<_>) =
             issues.into_iter().partition(|issue| issue.code.as_deref().is_some_and(|code| code.contains('/')));
+        // A converted file stays where its plain PHP was, so spec section 35's project shape is no refusal of a conversion.
+        let language: Vec<_> =
+            language.into_iter().filter(|issue| issue.code.as_deref() != Some("project-shape")).collect();
         let mut host = IssueCollection::from(host);
         host.filter_out_ignored(&self.ignored, |file_id| {
             database.get_ref(&file_id).ok().map(|file| String::from_utf8_lossy(&file.name).into_owned())

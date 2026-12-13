@@ -5,7 +5,9 @@ import Sharp.System.ExitCode;
 
 public class Commands
 {
-    public Commands(private Console console) { }
+    public Commands(
+        private Console console,
+    ) {}
 
     public ExitCode main()
     {

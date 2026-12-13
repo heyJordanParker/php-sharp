@@ -9,9 +9,8 @@ public static class HomeRoutes
 {
     public static void map(HttpContext context)
     {
-        new Routes(context).get(
-            new RoutePath<HomeRoute>("/"),
-            (HttpContext c, HomeRoute route) => HttpResponse.html(new HomePage(title: "{{name}}")),
-        );
+        new Routes(context).get(new RoutePath<HomeRoute>("/"), (HttpContext c, HomeRoute route) => HttpResponse.html(
+            new HomePage(title: "{{name}}"),
+        ));
     }
 }
