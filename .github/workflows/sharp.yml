@@ -1043,7 +1043,7 @@ jobs:
   # does, and is no check of CI_PASSED. What it counted is the run's speed-request artifact, which a landed push run's
   # leaves as the baseline of every change after it.
   SPEED_REQUEST:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
