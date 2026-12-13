@@ -310,7 +310,7 @@ struct LoweredUnit {
 ///
 /// Each list it keeps is in order, so two compiles of one tree by one checker build encode the same bytes on any
 /// number of threads.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CompiledFiles {
     files: BTreeMap<Vec<u8>, StoredFile>,
     /// Each `.sharp` file the last compile refused, by its name, so the next compile refuses it again without lowering
@@ -324,6 +324,7 @@ pub struct CompiledFiles {
     every_file: Vec<PathId>,
     /// The standard library the files compiled against, which each compiled file's header names, so a change to it
     /// builds the inputs of every file again.
+    #[serde(with = "RecordedLibrary")]
     library: Library,
     /// The inputs every file's key reads beside its own, as the compile that wrote these computed the keys against.
     key_inputs: KeyInputs,
@@ -565,60 +566,19 @@ fn form_read(forms: &Fingerprints<'_>, name: Word) -> Read {
 }
 
 impl CompiledFiles {
-    /// The bytes [`Self::decode`] reads back: each of [`Self::parts`], by its name.
+    /// The bytes [`Self::decode`] reads back: `checker`, the build ID of the checker that compiled the files, the hash of
+    /// the `configuration` they were compiled with, then the files.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when the files do not encode.
     pub fn encode(&self, checker: [u8; 16], configuration: [u8; 16]) -> Result<Vec<u8>, OrchestratorError> {
-        bincode::serde::encode_to_vec(self.parts(checker, configuration)?, bincode::config::standard()).map_err(
-            |error| OrchestratorError::General(format!("The record of the compiled files does not encode: {error}.")),
-        )
-    }
-
-    /// The record as a tree, each part by its path: the header, with `checker`, the build ID of the checker that compiled
-    /// the files, the hash of the `configuration` they were compiled with, the refusals and what every file reads, then
-    /// the stamped paths in chunks of [`PATHS_PER_PART`], and one part for each file, under its name. A save changes the
-    /// parts of the files it recompiled and the chunks of the paths it stamped, and every other part is the same bytes
-    /// as before.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OrchestratorError`] when a part does not encode.
-    pub fn parts(
-        &self,
-        checker: [u8; 16],
-        configuration: [u8; 16],
-    ) -> Result<Vec<(String, Vec<u8>)>, OrchestratorError> {
-        let config = bincode::config::standard();
-        let failed = |error: bincode::error::EncodeError| {
+        let mut bytes = compiled_with(checker, configuration);
+        bytes.extend(bincode::serde::encode_to_vec(self, bincode::config::standard()).map_err(|error| {
             OrchestratorError::General(format!("The record of the compiled files does not encode: {error}."))
-        };
-        let header = RecordHeader {
-            refused: self.refused.clone(),
-            paths: self.paths.len(),
-            every_file: self.every_file.clone(),
-            library: self.library.clone(),
-            key_inputs: self.key_inputs,
-        };
-        let mut header_bytes = compiled_with(checker, configuration);
-        header_bytes.extend(bincode::serde::encode_to_vec(&header, config).map_err(failed)?);
-        let mut parts = vec![(RECORD_HEADER.to_owned(), header_bytes)];
-        for (index, chunk) in self.paths.chunks(PATHS_PER_PART).enumerate() {
-            parts.push((format!("paths/{index:08}"), bincode::serde::encode_to_vec(chunk, config).map_err(failed)?));
-        }
-        for (name, stored) in &self.files {
-            let bytes = match &stored.bytes {
-                Some(bytes) => bytes.clone(),
-                None => bincode::serde::encode_to_vec(&stored.file, config).map_err(failed)?,
-            };
-            parts.push((
-                format!("files/{}", String::from_utf8_lossy(name)),
-                bincode::serde::encode_to_vec((name, bytes), config).map_err(failed)?,
-            ));
-        }
+        })?);
 
-        Ok(parts)
+        Ok(bytes)
     }
 
     /// Makes [`Self::paths`] each path a file of [`Self::files`] or [`Self::every_file`] names, by the compile's id in
@@ -735,95 +695,16 @@ impl CompiledFiles {
         self.refused.retain(|name, _| !files.contains(&FileId::new(name)));
     }
 
-    /// The files `bytes` hold, as [`Self::encode`] wrote them, or none when a checker build other than `checker` or
-    /// another `configuration` compiled them or they hold no record, so every file compiles again.
+    /// The files `bytes` hold, or none when a checker build other than `checker` or another `configuration` compiled
+    /// them or they hold no record, so every file compiles again.
     #[must_use]
     pub fn decode(bytes: &[u8], checker: [u8; 16], configuration: [u8; 16]) -> Self {
-        let parts: Vec<(String, Vec<u8>)> = bincode::serde::decode_from_slice(bytes, bincode::config::standard())
-            .map(|(parts, _)| parts)
-            .unwrap_or_default();
-
-        Self::from_parts(parts.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())), checker, configuration)
+        bytes
+            .strip_prefix(compiled_with(checker, configuration).as_slice())
+            .and_then(|record| bincode::serde::decode_from_slice(record, bincode::config::standard()).ok())
+            .map(|(files, _)| files)
+            .unwrap_or_default()
     }
-
-    /// The files `parts` hold, as [`Self::parts`] wrote them, or none when a checker build other than `checker` or
-    /// another `configuration` compiled them, a part is missing or damaged, or they hold no record, so every file
-    /// compiles again.
-    #[must_use]
-    pub fn from_parts<'part>(
-        parts: impl IntoIterator<Item = (&'part str, &'part [u8])>,
-        checker: [u8; 16],
-        configuration: [u8; 16],
-    ) -> Self {
-        let config = bincode::config::standard();
-        let mut header = None;
-        let mut chunks: BTreeMap<&str, &[u8]> = BTreeMap::new();
-        let mut files: Vec<&[u8]> = Vec::new();
-        for (name, bytes) in parts {
-            if name == RECORD_HEADER {
-                header = Some(bytes);
-            } else if name.starts_with("paths/") {
-                chunks.insert(name, bytes);
-            } else if name.starts_with("files/") {
-                files.push(bytes);
-            }
-        }
-        let Some(header) =
-            header.and_then(|bytes| bytes.strip_prefix(compiled_with(checker, configuration).as_slice()))
-        else {
-            return Self::default();
-        };
-        let Ok((header, _)) = bincode::serde::decode_from_slice::<RecordHeader, _>(header, config) else {
-            return Self::default();
-        };
-        let mut paths = Vec::with_capacity(header.paths);
-        for bytes in chunks.into_values() {
-            let Ok((chunk, _)) = bincode::serde::decode_from_slice::<Vec<RecordedPath>, _>(bytes, config) else {
-                return Self::default();
-            };
-            paths.extend(chunk);
-        }
-        if paths.len() != header.paths {
-            return Self::default();
-        }
-        let mut record = Self {
-            files: BTreeMap::new(),
-            refused: header.refused,
-            paths,
-            every_file: header.every_file,
-            library: header.library,
-            key_inputs: header.key_inputs,
-        };
-        for bytes in files {
-            let Ok(((name, stored), _)) = bincode::serde::decode_from_slice::<(Vec<u8>, Vec<u8>), _>(bytes, config)
-            else {
-                return Self::default();
-            };
-            let Ok((file, _)) = bincode::serde::decode_from_slice::<CompiledFile, _>(&stored, config) else {
-                return Self::default();
-            };
-            record.files.insert(name, StoredFile { file, bytes: Some(stored) });
-        }
-
-        record
-    }
-}
-
-/// The part of a record [`CompiledFiles::parts`] writes first, which names what the other parts need to read.
-const RECORD_HEADER: &str = "header";
-
-/// How many stamped paths one `paths/` part of a record holds.
-const PATHS_PER_PART: usize = 128;
-
-/// What [`CompiledFiles`] keeps beside its files and paths, as its header part holds it.
-#[derive(Serialize, Deserialize)]
-struct RecordHeader {
-    refused: BTreeMap<Vec<u8>, RefusedFile>,
-    paths: usize,
-    every_file: Vec<PathId>,
-    #[serde(with = "RecordedLibrary")]
-    library: Library,
-    key_inputs: KeyInputs,
 }
 
 /// What the record of the compiled files starts with: the build ID `checker` and the hash of the `configuration`.
