@@ -7080,8 +7080,8 @@ fn a_map_literal_is_checked_against_a_plain_php_array_shape_key_by_key() {
     assert_eq!(
         package_errors(&[
             ("src/Lib/Template.php", template),
-            ("src/Shop/Part.sharp", part),
-            ("src/Shop/Compose.sharp", compose)
+            ("app/Shop/Part.sharp", part),
+            ("app/Shop/Compose.sharp", compose)
         ]),
         [
             "`array{'code': string, 'raw': bool}` has no key `'cod'`.",
@@ -9217,9 +9217,9 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
 
     assert_eq!(
         package_errors(&[
-            ("src/Shop/OrderStatus.sharp", status),
-            ("src/Shop/Order.sharp", order),
-            ("src/Shop/Checks.sharp", checks),
+            ("app/Shop/OrderStatus.sharp", status),
+            ("app/Shop/Order.sharp", order),
+            ("app/Shop/Checks.sharp", checks),
             ("library/Kit/Checks.sharp", library),
             (
                 "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
@@ -9351,7 +9351,7 @@ const NORMALIZATION_FORM: (&str, &str) = (
 #[test]
 fn a_reflection_name_compared_with_a_literal_is_no_selection() {
     let tags = "namespace App;\n\npublic class Tags\n{\n    private string plan = \"free\";\n\n    public static string defaultTag() => \"div\";\n\n    public bool run(string plan)\n    {\n        const type = typeof(Tags);\n        const method = type.methods().first(method => method.name == \"defaultTag\");\n        const field = type.fields().first(field => field.name == \"plan\");\n        const property = type.properties().first(property => property.name != \"plan\");\n        return method != null && field != null && property != null && plan == \"plan\";\n    }\n}\n";
-    let mut files = vec![("src/App/Tags.sharp", tags)];
+    let mut files = vec![("app/App/Tags.sharp", tags)];
     files.extend(REFLECTION);
 
     assert_eq!(
@@ -9415,8 +9415,8 @@ fn a_bytes_crosses_into_plain_php_as_a_string() {
     assert_eq!(
         package_errors(&[
             ("src/Lib/Stream.php", stream),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Copier.sharp", copier),
+            ("app/Stubs/Library.sharp", stubs),
+            ("app/Shop/Copier.sharp", copier),
         ]),
         [
             "`Bytes offset` does not cross to `Stream.seek`'s `offset`, which the library declares `int`.",
@@ -9438,8 +9438,8 @@ fn an_extern_callable_parameter_takes_a_function_value_and_an_extern_default_fit
     assert_eq!(
         package_errors(&[
             ("src/Lib/Hooks.php", hooks),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Saving.sharp", saving),
+            ("app/Stubs/Library.sharp", stubs),
+            ("app/Shop/Saving.sharp", saving),
         ]),
         [
             "Default value for parameter `priority` is not assignable to its declared type.",
@@ -9460,8 +9460,8 @@ fn an_extern_empty_list_default_fits_a_list_parameter_only() {
     assert_eq!(
         package_errors(&[
             ("src/Lib/Db.php", db),
-            ("src/Stubs/Library.sharp", stubs),
-            ("src/Shop/Reports.sharp", reports)
+            ("app/Stubs/Library.sharp", stubs),
+            ("app/Shop/Reports.sharp", reports)
         ]),
         [
             "`[]` is an empty List. An empty Map is written `[:]`.",

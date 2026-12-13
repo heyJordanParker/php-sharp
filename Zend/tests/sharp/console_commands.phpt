@@ -6,11 +6,11 @@ require __DIR__ . '/program.inc';
 
 $demo = static fn (string $name) => file_get_contents(__DIR__ . "/Demo/$name.sharp");
 $root = program_project('console-commands', 'vendor', [
-    'composer.json' => '{"type": "project", "autoload": {"psr-4": {"Demo\\\\": "Demo/"}}}' . "\n",
-    'mago.toml' => "[source]\npaths = [\"Demo\"]\nincludes = [\"vendor\"]\n",
-    'Demo/OrdersCommands.sharp' => $demo('OrdersCommands'),
-    'Demo/OrderPruner.sharp' => $demo('OrderPruner'),
-    'Demo/PruneOptions.sharp' => $demo('PruneOptions'),
+    'composer.json' => '{"type": "project", "autoload": {"psr-4": {"Demo\\\\": "app/", "App\\\\Console\\\\": "app/Console/"}}}' . "\n",
+    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
+    'app/OrdersCommands.sharp' => $demo('OrdersCommands'),
+    'app/OrderPruner.sharp' => $demo('OrderPruner'),
+    'app/PruneOptions.sharp' => $demo('PruneOptions'),
 ]);
 
 // Runs the program with each command line as PHP runs a script, and prints what it wrote to stdout and stderr apart, and its status.
@@ -26,7 +26,7 @@ foreach ([
     '',
 ] as $arguments) {
     $php = escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' ' . getenv('TEST_PHP_EXTRA_ARGS');
-    exec('cd ' . escapeshellarg($root) . " && $php Demo/OrdersCommands.sharp $arguments 2>stderr.txt", $output, $status);
+    exec('cd ' . escapeshellarg($root) . " && $php app/OrdersCommands.sharp $arguments 2>stderr.txt", $output, $status);
     $errors = trim(file_get_contents("$root/stderr.txt"));
     echo "php OrdersCommands.sharp $arguments: exit $status\n";
     foreach ($output as $line) {
