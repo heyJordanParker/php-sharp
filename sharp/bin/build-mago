@@ -5,7 +5,7 @@ set -euo pipefail
 # sharp/build/<os>-<arch>/mago, with the toolchain the repository's rust-toolchain.toml pins, and the binary is the mago the
 # tests run, sharp/build/<os>-<arch>/mago/debug/mago. `--bin` builds that mago with one test, mago's tests/suite.rs, for
 # a run of no workspace test, as sharp/bin/test runs a .phpt file. A build with a test resolves every feature the
-# workspace's tests do, so each unit it builds is one of the workspace build's: `cargo build --bin mago` resolved
+# workspace's tests do, so each unit it builds is one of the workspace build's: `cargo build --bin sharp` resolved
 # features without the tests' dev-dependencies, and compiled 129 of its 393 units apart from it (#847).
 # Every script that builds sharp/mago builds it here, with the jobs sharp/bin/jobs prints, so one place keeps the build
 # folder the size of one fresh build of each kind, as the prune below explains (#730). Every argument goes to cargo,
@@ -1235,7 +1235,7 @@ crates_command() {
   case $1 in
     tests) profile=debug command=(build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build) ;;
     bin) profile=debug command=(build --workspace --test suite) ;;
-    test-run) profile=test-run command=(build --profile test-run --bin mago) ;;
+    test-run) profile=test-run command=(build --profile test-run --bin sharp) ;;
   esac
 }
 third_party_crates() {
@@ -1415,13 +1415,13 @@ case $mode in
     ;;
   test-run)
     third_party_crates test-run
-    cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
+    cargo_in_target build --profile test-run --bin sharp "$@" > "$messages.part.$$"
     ;;
   profiling)
     # The profiling build lints what it compiles, as the test build does, since --features dhat-heap compiles the
     # allocator and profiler lines no test build compiles (#1758).
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
-      cargo_in_target build --profile profiling --bin mago "$@" > "$messages.part.$$"
+      cargo_in_target build --profile profiling --bin sharp "$@" > "$messages.part.$$"
     ;;
   crate)
     # The crate's tests, then its clippy, whose messages print nothing but JSON. Both run, and the build fails when
@@ -1445,9 +1445,9 @@ mv "$messages.part.$$" "$messages"
 # place of the library's sources. The copies of the package sharp/bin/test and the mago tests install carry the folder.
 case $mode in
   tests | bin | test-run)
-    built="$target/debug/mago"
+    built="$target/debug/sharp"
     if [[ $mode == test-run ]]; then
-      built="$target/test-run/mago"
+      built="$target/test-run/sharp"
     fi
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)

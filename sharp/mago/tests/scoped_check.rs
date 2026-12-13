@@ -40,7 +40,7 @@ fn workspace(repository: &Path, source: &str) -> tempfile::TempDir {
 }
 
 fn command(workspace: &Path, arguments: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
         .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "json"])
         .args(arguments)

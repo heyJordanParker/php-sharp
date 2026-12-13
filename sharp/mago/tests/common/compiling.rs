@@ -43,7 +43,7 @@ pub fn write(root: &Path, name: &str, contents: &str) {
 /// `mago compile` in `root`, which prints its issues in the medium format wherever it runs: mago would pick another
 /// one under GitHub Actions or GitLab CI.
 pub fn command(root: &Path, colors: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
         .args(["--no-version-check", "--colors", colors, "compile"])
         .env("MAGO_LOG", "info")
@@ -279,7 +279,7 @@ pub fn issue_lines(output: &Output) -> Vec<String> {
 /// `mago analyze` of `paths` in `root`, of the whole project when it names none, with every issue on one line.
 pub fn analyze(root: &Path, paths: &[&str]) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "analyze"])
             .args(paths)
             .env("MAGO_REPORTING_FORMAT", "medium")

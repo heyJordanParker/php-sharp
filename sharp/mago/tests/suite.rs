@@ -124,7 +124,7 @@ fn run(bin: &Path, dir: &Path) -> Result<(), String> {
 fn main() {
     let args = libtest_mimic::Arguments::from_args();
     let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cases");
-    let bin = Path::new(env!("CARGO_BIN_EXE_mago"));
+    let bin = Path::new(env!("CARGO_BIN_EXE_sharp"));
 
     let mut dirs: Vec<_> = std::fs::read_dir(&cases_dir)
         .unwrap_or_else(|e| panic!("cannot read cases dir {}: {e}", cases_dir.display()))

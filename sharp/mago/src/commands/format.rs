@@ -9,7 +9,7 @@
 //! The formatter supports three distinct modes:
 //!
 //! - **In-place Formatting** (default): Modifies files directly on disk
-//! - **Check Mode** (`--check`): Validates formatting without making changes (CI-friendly)
+//! - **Check Mode** (`--verify-no-changes`): Validates formatting without making changes (CI-friendly)
 //! - **Dry Run** (`--dry-run`): Shows what would change via diff without modifying files
 //! - **STDIN Mode** (`--stdin-input`): Reads from stdin, writes formatted code to stdout
 //!
@@ -53,6 +53,7 @@ use mago_orchestrator::service::format::FileFormatStatus;
 use mago_orchestrator::service::format::FormatResult;
 
 use crate::EXIT_CODE_ERROR;
+use crate::commands::fix::FixCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -87,16 +88,16 @@ pub struct FormatCommand {
     ///
     /// This will calculate and print a diff of any changes that would be made.
     /// No files will be modified on disk.
-    #[arg(long, short = 'd', conflicts_with_all = ["check", "stdin_input"], alias = "diff")]
+    #[arg(long, short = 'd', conflicts_with_all = ["verify_no_changes", "stdin_input"], alias = "diff")]
     pub dry_run: bool,
 
-    /// Check if the source files are formatted.
+    /// Fail when a source file is not formatted.
     ///
-    /// This flag is ideal for CI environments. The command will exit with a
+    /// This flag is ideal for CI environments. The command exits with a
     /// success code (`0`) if all files are formatted, and a failure code (`1`)
-    /// if any files would be changed. No output is printed to `stdout`.
-    #[arg(long, short = 'c', conflicts_with_all = ["dry_run", "stdin_input"])]
-    pub check: bool,
+    /// if any file would change, printing one `error: <file> would change: run sharp format.` line for each.
+    #[arg(long, conflicts_with_all = ["dry_run", "stdin_input"])]
+    pub verify_no_changes: bool,
 
     /// Read input from STDIN, format it, and write to STDOUT.
     ///
@@ -106,7 +107,7 @@ pub struct FormatCommand {
     /// formats the code according to the configuration, and outputs the
     /// formatted code to standard output. This is useful for integrating
     /// with other tools or for quick formatting tasks without modifying files.
-    #[arg(long, short = 'i', conflicts_with_all = ["dry_run", "check", "path", "staged"])]
+    #[arg(long, short = 'i', conflicts_with_all = ["dry_run", "verify_no_changes", "path", "staged"])]
     pub stdin_input: bool,
 
     /// Logical filepath of the buffer being read from STDIN.
@@ -133,7 +134,7 @@ pub struct FormatCommand {
     ///
     /// Fails if:
     /// - Not in a git repository
-    #[arg(long, short = 's', conflicts_with_all = ["dry_run", "check", "stdin_input", "path"])]
+    #[arg(long, short = 's', conflicts_with_all = ["dry_run", "verify_no_changes", "stdin_input", "path"])]
     pub staged: bool,
 }
 
@@ -165,11 +166,23 @@ impl FormatCommand {
     /// # Modes
     ///
     /// - **In-place** (default): Writes formatted code back to files
-    /// - **Check** (`--check`): Returns failure if any file needs formatting
+    /// - **Check** (`--verify-no-changes`): Returns failure if any file needs formatting
     /// - **Dry run** (`--dry-run`): Prints diffs without modifying files
     /// - **STDIN** (`--stdin-input`): Formats input from stdin to stdout
     /// - **Staged** (`--staged`): Formats staged files and re-stages them
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        let fixes = !(self.verify_no_changes || self.dry_run || self.stdin_input || self.staged);
+        let path = self.path.clone();
+        let mut outcome = self.format(configuration.clone(), color_choice)?;
+        if fixes && outcome.exit_code == ExitCode::SUCCESS {
+            let fixed = FixCommand::after_format(path).execute(configuration, color_choice)?;
+            outcome.exit_code = fixed;
+        }
+
+        Ok(outcome)
+    }
+
+    pub fn format(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         if self.staged {
             return self.execute_staged(configuration, color_choice).map(CommandOutcome::from);
         }
@@ -207,10 +220,15 @@ impl FormatCommand {
             return Ok(ExitCode::SUCCESS.into());
         }
 
-        if self.check {
-            tracing::info!(
-                "Found {changed_files_count} file(s) need formatting. Run the command without '--check' to format them.",
-            );
+        if self.verify_no_changes {
+            let mut names = Vec::with_capacity(changed_files_count);
+            for (file_id, _) in result.changed_files() {
+                names.push(mago_bytes::BytesDisplay(&database.get_ref(file_id)?.name).to_string());
+            }
+            names.sort();
+            for name in names {
+                eprintln!("error: {name} would change: run sharp format.");
+            }
 
             return Ok(ExitCode::FAILURE.into());
         }

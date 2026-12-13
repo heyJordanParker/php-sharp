@@ -142,13 +142,6 @@ pub enum Error {
     /// unexpected data types, or serialization failures.
     Json(serde_json::Error),
 
-    /// Failed to perform self-update operation.
-    ///
-    /// This error occurs during the `mago self-update` command when the update process
-    /// fails due to network issues, missing release assets, permission errors when
-    /// replacing the binary, or version comparison failures.
-    SelfUpdate(crate::updater::error::UpdateError),
-
     /// The configured PHP version is too old and not supported.
     ///
     /// This error occurs when the configured PHP version is below the minimum supported
@@ -280,19 +273,8 @@ pub enum Error {
     /// The installed mago binary drifts from the `version` pinned in
     /// `mago.toml` at or beyond the configured `version-drift-fail-level`,
     /// escalating a minor or patch drift to a hard failure.
-    ///
     /// Fields are: pinned version string, installed version string.
     ProjectVersionMismatch(String, String),
-
-    /// The `self-update --to-project-version` flag was used, but the current
-    /// `mago.toml` does not set a `version` pin.
-    NoPinnedProjectVersion,
-
-    /// The `self-update --to-project-version` flag was used with a non-exact
-    /// pin (e.g. `"1"` or `"1.19"`), and the latest available release does
-    /// not satisfy it. The first field is the pin; the second is the latest
-    /// release version we found.
-    LatestReleaseDoesNotSatisfyPin(String, String),
 
     /// A command-line argument failed surface-level validation (shape or content).
     ///
@@ -346,7 +328,6 @@ impl std::fmt::Display for Error {
             Self::SerializingToml(error) => write!(f, "Failed to serialize TOML: {error}"),
             Self::CanonicalizingPath(path, error) => write!(f, "Failed to canonicalize path `{path:?}`: {error}"),
             Self::Json(error) => write!(f, "Failed to parse JSON: {error}"),
-            Self::SelfUpdate(error) => write!(f, "Failed to self update: {error}"),
             Self::PHPVersionIsTooOld(minimum, actual) => {
                 write!(f, "PHP version {actual} is not supported, minimum supported version is {minimum}")
             }
@@ -401,16 +382,6 @@ impl std::fmt::Display for Error {
             Self::ProjectVersionMismatch(pinned, installed) => {
                 write!(f, "mago.toml is pinned to `{pinned}`, but the installed mago binary is `{installed}`")
             }
-            Self::NoPinnedProjectVersion => {
-                write!(f, "`self-update --to-project-version` requires a `version` pin in mago.toml")
-            }
-            Self::LatestReleaseDoesNotSatisfyPin(pinned, latest) => {
-                write!(
-                    f,
-                    "No published mago release satisfies the `version` pin `{pinned}` in mago.toml (most recent: `{latest}`). Set `version = \"{}\"` in mago.toml to use this mago binary.",
-                    crate::consts::version_pin()
-                )
-            }
         }
     }
 }
@@ -446,7 +417,6 @@ impl std::error::Error for Error {
             Self::SerializingToml(error) => Some(error),
             Self::CanonicalizingPath(_, error) => Some(error),
             Self::Json(error) => Some(error),
-            Self::SelfUpdate(error) => Some(error),
             Self::InvalidPHPVersion(_, error) => Some(error),
             Self::Dialoguer(error) => Some(error),
             Self::WritingConfiguration(error) => Some(error),
@@ -515,15 +485,6 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-/// Converts self-update errors into CLI errors.
-///
-/// This enables the `?` operator to automatically convert [`UpdateError`](crate::updater::error::UpdateError)
-/// into [`Error`] when propagating errors from the `mago self-update` command.
-impl From<crate::updater::error::UpdateError> for Error {
-    fn from(error: crate::updater::error::UpdateError) -> Self {
-        Self::SelfUpdate(error)
-    }
-}
 
 /// Converts dialoguer interaction errors into CLI errors.
 ///

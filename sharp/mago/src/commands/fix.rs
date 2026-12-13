@@ -73,6 +73,22 @@ pub struct FixCommand {
 }
 
 impl FixCommand {
+    /// The fixes of `sharp format`: every tool's, after the formatter ran.
+    pub fn after_format(path: Vec<PathBuf>) -> Self {
+        Self {
+            path,
+            no_guard: false,
+            no_analyze: false,
+            no_lint: false,
+            no_fmt: true,
+            potentially_unsafe: false,
+            r#unsafe: false,
+            ignore_baseline: false,
+            fail_on_remaining: false,
+            max_passes: 10,
+        }
+    }
+
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         if self.no_guard && self.no_analyze && self.no_lint && self.no_fmt {
             tracing::info!("All tools are disabled; nothing to fix.");
@@ -116,7 +132,7 @@ impl FixCommand {
                     FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
                         .execute(configuration, color_choice)?,
                     FixTool::Format => {
-                        FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)?
+                        FormatCommand { path, ..FormatCommand::default() }.format(configuration, color_choice)?
                     }
                 };
 

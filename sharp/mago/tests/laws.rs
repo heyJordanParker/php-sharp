@@ -2314,7 +2314,7 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
     let refusal = "Law shapeIsShape reaches a type test of the interface Figure in Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` sealed.";
 
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "analyze"])
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))

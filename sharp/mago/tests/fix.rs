@@ -17,7 +17,7 @@ fn workspace(code: &str) -> tempfile::TempDir {
 
 fn run(workspace: &Path, command: &str, arguments: &[&str]) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "--threads", "2", command])
             .args(arguments)
             .env("MAGO_LOG", "info")

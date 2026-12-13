@@ -23,7 +23,7 @@ fn outline_stdin(label: &str, file: &Path) -> Output {
     let folder = tempfile::tempdir().unwrap();
     process::output(
         Command::new("sh")
-            .args(["-c", r#"exec "$0" outline --json --stdin-input "$1" < "$2""#, env!("CARGO_BIN_EXE_mago"), label])
+            .args(["-c", r#"exec "$0" outline --json --stdin-input "$1" < "$2""#, env!("CARGO_BIN_EXE_sharp"), label])
             .arg(file)
             .current_dir(folder.path()),
     )
@@ -44,7 +44,7 @@ fn outline_of_source(label: &str, source: &str) -> (Output, Value) {
 /// analysis.
 fn outline_in(root: &Path, path: &str) -> Value {
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["outline", "--json", path])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -395,7 +395,7 @@ fn a_batch_prints_each_file_in_the_order_given() {
 
     for threads in ["1", "4"] {
         let output = process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
                 .args(["outline", "--json", "--threads", threads])
                 .args(paths)
                 .current_dir(repository_file("")),

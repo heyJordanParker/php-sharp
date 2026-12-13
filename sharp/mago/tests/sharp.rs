@@ -51,7 +51,7 @@ fn workspace(report: &str) -> tempfile::TempDir {
 
 fn run(workspace: &Path, command: &str, arguments: &[&str]) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", command])
             .args(arguments)
             .env("MAGO_LOG", "info")
@@ -1775,7 +1775,7 @@ fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions(
 
     for command in ["compile", "analyze"] {
         let output = process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
                 .args(["--no-version-check", "--colors", "never", command])
                 .env("GITHUB_ACTIONS", "true")
                 .env("MAGO_REPORTING_FORMAT", "json")
@@ -1800,7 +1800,7 @@ fn compile_and_analyze_stop_on_a_mago_reporting_format_that_names_no_format() {
 
     for command in ["compile", "analyze"] {
         let output = process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
                 .args(["--no-version-check", "--colors", "never", command])
                 .env("MAGO_REPORTING_FORMAT", "jsno")
                 .current_dir(directory.path()),
@@ -1824,7 +1824,7 @@ fn analyze_refuses_a_pin_to_the_next_major_and_names_the_pin_of_this_binary() {
     std::fs::write(directory.path().join("mago.toml"), format!("version = \"{next_major}\"\n")).unwrap();
 
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--colors", "never", "analyze"])
             .env("MAGO_LOG", "info")
             .current_dir(directory.path()),

@@ -16,7 +16,7 @@ use mago_database::process;
 
 /// The `mago` this test's own build produced, so another build's binary, or one on the PATH, never stands in for it.
 fn mago_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_mago"))
+    PathBuf::from(env!("CARGO_BIN_EXE_sharp"))
 }
 
 /// Returns true if the mago binary can actually execute on this host.

@@ -46,7 +46,6 @@ use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 
-use clap::CommandFactory;
 use clap::Parser;
 use tracing::Level;
 use tracing::enabled;
@@ -54,7 +53,9 @@ use tracing::level_filters::LevelFilter;
 use tracing::trace;
 
 use crate::commands::CliArguments;
-use crate::commands::MagoCommand;
+use crate::commands::DebugCommand;
+use crate::commands::DebugSubcommand;
+use crate::commands::SharpCommand;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
 use crate::config::process_environment;
@@ -70,7 +71,6 @@ mod extensions;
 mod externs;
 mod macros;
 mod service;
-mod updater;
 mod utils;
 mod version_check;
 
@@ -131,10 +131,8 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     let arguments = CliArguments::parse();
     let clap_duration = clap_start.elapsed();
 
-    if matches!(arguments.command, MagoCommand::Version) {
-        print!("{}", CliArguments::command().render_version());
-
-        return Ok(ExitCode::SUCCESS);
+    if let Some(result) = arguments.command.execute_without_a_project() {
+        return result;
     }
 
     // Configure global color settings based on the color choice.
@@ -179,12 +177,8 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
 
     // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.
-    if let MagoCommand::Outline(command) = &command {
+    if let SharpCommand::Debug(DebugCommand { command: DebugSubcommand::Outline(command) }) = &command {
         return Ok(command.execute(&configuration, threads));
-    }
-
-    if let MagoCommand::SelfUpdate(cmd) = command {
-        return commands::self_update::execute(cmd, configuration.version);
     }
 
     configuration.check_versions()?;
@@ -208,33 +202,32 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     let command_start = trace_enabled.then(Instant::now);
     let environment = configuration.environment.clone();
     let result = match command {
-        MagoCommand::Init(cmd) => cmd.execute(configuration, None),
-        MagoCommand::Config(cmd) => cmd.execute(configuration),
-        MagoCommand::Extension(cmd) => cmd.execute(configuration),
-        MagoCommand::ListFiles(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::Lint(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::Fix(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::Analyze(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::Compile(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::Effects(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::Guard(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
-        MagoCommand::InspectBaseline(cmd) => cmd.execute(configuration, arguments.colors),
-        MagoCommand::GenerateCompletions(cmd) => cmd.execute(),
-        MagoCommand::GenerateKey(cmd) => cmd.execute(),
-        MagoCommand::SelfUpdate(_) => {
-            unreachable!("The self-update command should have been handled before this point.")
-        }
-        MagoCommand::Version => {
-            unreachable!("The version command should have been handled before this point.")
-        }
-        MagoCommand::Outline(_) => {
-            unreachable!("The outline command should have been handled before this point.")
+        SharpCommand::Init(cmd) => cmd.execute(configuration, None),
+        SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Debug(DebugCommand { command }) => match command {
+            DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Effects(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Extension(cmd) => cmd.execute(configuration),
+            DebugSubcommand::ListFiles(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Outline(_) => {
+                unreachable!("The outline command should have been handled before this point.")
+            }
+        },
+        SharpCommand::Completions(_)
+        | SharpCommand::New(_)
+        | SharpCommand::Run(_)
+        | SharpCommand::Watch(_)
+        | SharpCommand::Migrations(_)
+        | SharpCommand::Database(_)
+        | SharpCommand::Test(_)
+        | SharpCommand::Restore(_)
+        | SharpCommand::Add(_) => {
+            unreachable!("A command that reads no project should have been handled before this point.")
         }
     };
 
