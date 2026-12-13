@@ -446,22 +446,18 @@ strip = 'none'
 # mago-syntax, mago-linter and mago-sharp-lean, since sharp/bin/build-mago deletes every unit no build named (#730).
 #
 # It splits no debug info (macOS's default is unpacked, which keeps every compilation's object files in deps for the
-# debugger, and Linux's is off), so a fresh build of the workspace holds 4.55 GiB where it held 6.07 on the Mac Studio,
-# and `deps` has 59 object files where it had 1,921. A panic's backtrace names its frames and drops their file and line.
+# debugger, and Linux's is off) and keeps none: without the object files no line table reached a backtrace, which names
+# its frames and drops their file and line. A fresh build of the workspace holds 3.96 GiB on the Mac Studio where it
+# held 6.07, and `deps` has 0 object files where it had 1,921. Debug 0 is what build-override defaults to, so a
+# dependency only build scripts use still builds as the crates do and sharp/bin/build-mago --bin shares it with the
+# workspace's build.
 [profile.dev]
-debug = 'line-tables-only'
+debug = false
 split-debuginfo = 'off'
 opt-level = 0
 lto = 'off'
 panic = 'unwind'
 incremental = false
-
-# A dependency only build scripts use builds as the crates do, so sharp/bin/build-mago --bin shares it with the
-# workspace's build, where the tests use it too: all 381 units of --bin are among the 542 of the workspace's build.
-# With build-override's default debug of 0, fnv and anyhow, which --bin uses only in build scripts, built apart, and
-# 49 of its units with them.
-[profile.dev.build-override]
-debug = 'line-tables-only'
 
 # Every third-party crate builds at level 1, which the named overrides below beat. sharp/bin/build-mago builds them once
 # per recipe into the deps-crates package and installs it on every later build, so their level costs a run nothing after
