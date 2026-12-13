@@ -1123,7 +1123,7 @@ jobs:
           fi
           mkdir -p sharp/build/request
           sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/runtime.sh --built /src/sharp/build/linux-x86_64/install \
-            /src/sharp/build/linux-x86_64/mago/test-run/sharp /src/sharp/build/oha "${baseline[@]}" \
+            /src/sharp/build/linux-x86_64/mago/test-run/mago /src/sharp/build/oha "${baseline[@]}" \
             --write /src/sharp/build/request/request.json
       - name: Read each rise the count printed
         id: rises

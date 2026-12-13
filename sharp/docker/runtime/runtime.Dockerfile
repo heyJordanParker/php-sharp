@@ -339,7 +339,7 @@ WORKDIR /app
 
 ENV XDG_CACHE_HOME=/var/cache
 
-# The image holds php-http and no app. An app's image copies its project, compiled with vendor/bin/sharp compile, into
+# The image holds php-http and no app. An app's image copies its project, compiled with vendor/bin/sharp build, into
 # /app, and names its front controller, the .sharp class whose main() runs each request, in its own
 # CMD ["php-http", "/app/<folder>/<Front>.sharp", "--listen", "0.0.0.0:8080"], which serves plain HTTP on every address of
 # the container. SIGTERM, which docker stop sends, stops the server: it takes no new connection, lets each request in
