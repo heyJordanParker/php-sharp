@@ -35,6 +35,7 @@ struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: String,
+    bytes: Vec<u8>,
 }
 
 impl Reply {
@@ -190,7 +191,7 @@ fn read_head(reader: &mut impl BufRead) -> (u16, Vec<(String, String)>) {
 /// 204 or 304 reply has no body.
 fn read_reply(reader: &mut impl BufRead) -> Reply {
     let (status, headers) = read_head(reader);
-    let mut reply = Reply { status, headers, body: String::new() };
+    let mut reply = Reply { status, headers, body: String::new(), bytes: Vec::new() };
     let mut body = Vec::new();
     let bodiless = (100..200).contains(&status) || status == 204 || status == 304;
     if bodiless {
@@ -206,7 +207,8 @@ fn read_reply(reader: &mut impl BufRead) -> Reply {
     } else {
         reader.read_to_end(&mut body).expect("the body arrives up to the connection's end");
     }
-    reply.body = String::from_utf8(body).expect("the body is UTF-8");
+    reply.body = String::from_utf8(body.clone()).unwrap_or_default();
+    reply.bytes = body;
     reply
 }
 
@@ -1840,7 +1842,7 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
     let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     let (status, headers) = read_head(&mut reader);
-    let reply = Reply { status, headers, body: String::new() };
+    let reply = Reply { status, headers, body: String::new(), bytes: Vec::new() };
     assert_eq!((reply.status, reply.header("transfer-encoding")), (200, Some("chunked")), "{reply:?}");
     let first = read_chunk(&mut reader).expect("a first chunk");
     let first_arrived = Instant::now();
@@ -2319,7 +2321,7 @@ fn a_file_under_wwwroot_is_served_as_itself() {
     let got = server.get("/style.css", &[]);
     let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     let (status, headers) = read_head(&mut headed);
-    let head = Reply { status, headers, body: String::new() };
+    let head = Reply { status, headers, body: String::new(), bytes: Vec::new() };
 
     assert_eq!(got.status, 200);
     assert_eq!(got.header("content-type"), Some("text/css; charset=utf-8"));
@@ -2830,4 +2832,25 @@ fn a_body_is_a_form_only_when_its_content_type_says_so() {
 
     assert_eq!((form.status, form.body.as_str()), (200, "fields=1;title=Hello"));
     assert_eq!((text.status, text.body.as_str()), (200, "fields=0;title=-"));
+}
+
+const RAW: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Raw\n{\n    \
+                   [Import(\"hex2bin\")]\n    internal static Bytes bytes(string hex);\n}\n";
+
+/// Spec section 27: a response body is bytes, so a plain PHP library's binary output, here all 256 byte values from
+/// PHP's `hex2bin` declared `Bytes`, reaches the client unchanged.
+#[test]
+fn a_handler_s_bytes_reach_the_client_unchanged() {
+    let every: String = (0..=255u8).map(|value| format!("{value:02x}")).collect();
+    let index = format!(
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+         public void main(HttpContext context)\n    {{\n        context.response.write(Raw.bytes(\"{every}\"));\n    }}\n}}\n"
+    );
+    let project = Project::new("handler-bytes", &[("app/Index.sharp", &index), ("app/Raw.sharp", RAW)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.bytes, (0..=255u8).collect::<Vec<u8>>());
 }
