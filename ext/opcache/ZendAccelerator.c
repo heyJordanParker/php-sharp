@@ -2175,10 +2175,6 @@ static zend_persistent_script *accel_restore_stored_script(zend_file_handle *fil
 	if (!stored) {
 		return NULL;
 	}
-#ifdef HAVE_JIT
-	/* A script restored from bytes holds no JIT code, so it stays out of shared memory, as the file cache does. */
-	in_process_memory = in_process_memory || JIT_G(on);
-#endif
 	zend_string *path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
 	script = zend_file_cache_script_from_string(ZSTR_VAL(stored), ZSTR_LEN(stored), path, path, (accel_time_t) revision,
 		in_process_memory);

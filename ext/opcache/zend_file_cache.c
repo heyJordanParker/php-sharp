@@ -2086,6 +2086,56 @@ static void zend_file_cache_script_rename(zend_persistent_script *script, void *
 	script->timestamp = rename->timestamp;
 }
 
+#ifdef HAVE_JIT
+/* The JIT compiles a script that lives in shared memory as zend_persist.c compiles the script it persisted there: each op
+ * array, then the script as a whole, under the lock the restore holds. */
+static void zend_file_cache_jit_op_array(zend_op_array *op_array, zend_script *script)
+{
+	zend_jit_op_array(op_array, script);
+	for (uint32_t i = 0; i < op_array->num_dynamic_func_defs; i++) {
+		zend_jit_op_array(op_array->dynamic_func_defs[i], script);
+	}
+}
+
+static void zend_file_cache_jit_script(zend_persistent_script *script)
+{
+	zend_script *compiled = &script->script;
+	zend_op_array *op_array;
+	zend_class_entry *ce;
+	zval *zv;
+
+	ZCG(current_persistent_script) = script;
+	zend_shared_alloc_init_xlat_table();
+	zend_jit_unprotect();
+	if (JIT_G(opt_level) <= ZEND_JIT_LEVEL_OPT_FUNCS) {
+		ZEND_HASH_MAP_FOREACH_PTR(&compiled->function_table, op_array) {
+			zend_file_cache_jit_op_array(op_array, compiled);
+		} ZEND_HASH_FOREACH_END();
+		ZEND_HASH_MAP_FOREACH_VAL(&compiled->class_table, zv) {
+			if (Z_TYPE_P(zv) == IS_ALIAS_PTR) {
+				continue;
+			}
+			ce = Z_CE_P(zv);
+			ZEND_HASH_MAP_FOREACH_PTR(&ce->function_table, op_array) {
+				if (op_array->type == ZEND_USER_FUNCTION
+				 && op_array->scope == ce
+				 && !(op_array->fn_flags & ZEND_ACC_ABSTRACT)
+				 && !(op_array->fn_flags & ZEND_ACC_TRAIT_CLONE)) {
+					zend_file_cache_jit_op_array(op_array, compiled);
+				}
+			} ZEND_HASH_FOREACH_END();
+		} ZEND_HASH_FOREACH_END();
+		zend_jit_op_array(&compiled->main_op_array, compiled);
+	}
+	if (JIT_G(opt_level) >= ZEND_JIT_LEVEL_OPT_SCRIPT) {
+		zend_jit_script(compiled);
+	}
+	zend_jit_protect();
+	zend_shared_alloc_destroy_xlat_table();
+	ZCG(current_persistent_script) = NULL;
+}
+#endif
+
 /* The part of zend_file_cache_script_load_ex after it read the script: `mem` holds the metainfo's `mem_size` bytes of
  * the script's memory and then its `str_size` bytes of strings, in the arena `checkpoint` was taken of, and rename
  * names a script's filename, or is NULL for one that has its own. Gives the script in shared memory when it fits and
@@ -2184,6 +2234,11 @@ use_process_mem:
 		ZCSG(map_ptr_last) = CG(map_ptr_last);
 		zend_accel_pending_ce_cache_commit();
 		script->dynamic_members.last_used = ZCG(request_time);
+#ifdef HAVE_JIT
+		if (JIT_G(on) && rename) {
+			zend_file_cache_jit_script(script);
+		}
+#endif
 
 		zend_accel_hash_update(&ZCSG(hash), script->script.filename, 0, script);
 
