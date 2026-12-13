@@ -23,16 +23,16 @@ use crate::commands::effects::EffectsCommand;
 use crate::commands::extension::ExtensionCommand;
 use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
-use crate::commands::outcome::CommandOutcome;
-use crate::config::Configuration;
 use crate::commands::generate_key::GenerateKeyCommand;
 use crate::commands::init::InitCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
 use crate::commands::r#move::MoveCommand;
+use crate::commands::outcome::CommandOutcome;
 use crate::commands::outline::OutlineCommand;
 use crate::commands::publish::PublishCommand;
 use crate::commands::stub::NotBuilt;
+use crate::config::Configuration;
 use crate::error::Error;
 
 /// Generates shell completions for the given shell.

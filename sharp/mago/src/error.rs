@@ -588,8 +588,8 @@ impl From<VersionPinParseError> for Error {
 
 /// The name this process runs as, `sharp` or `mago`, which a message that names the command a user typed prints.
 fn program_name() -> String {
-    std::env::args_os()
-        .next()
-        .and_then(|argument| std::path::Path::new(&argument).file_stem().map(|name| name.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "sharp".to_owned())
+    let argument = std::env::args_os().next().unwrap_or_default();
+    let name = std::path::Path::new(&argument).file_stem();
+
+    name.map_or_else(|| "sharp".to_owned(), |name| name.to_string_lossy().into_owned())
 }
