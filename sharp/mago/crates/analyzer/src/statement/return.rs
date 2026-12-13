@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -114,15 +115,21 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Return<'arena> {
         let inferred_return_type = if let Some(return_value) = self.value.as_ref() {
             // A `get` accessor returns its property's type, as a method returns its result type.
             let declared = match block_context.scope.get_function_like() {
-                Some(function) => body_return_type(function),
+                Some(function) => body_return_type(context, function),
                 None => block_context
                     .scope
                     .get_property_hook()
                     .filter(|(_, accessor)| accessor.name.as_bytes() == b"get")
-                    .and_then(|_| accessor_property_type(block_context)),
+                    .and_then(|_| accessor_property_type(block_context))
+                    .map(Cow::Borrowed),
             };
-            let declared = declared.map(|declared| &declared.type_union);
-            analyze_returned_value(context, block_context, artifacts, return_value, declared)?;
+            analyze_returned_value(
+                context,
+                block_context,
+                artifacts,
+                return_value,
+                declared.as_deref().map(|declared| &declared.type_union),
+            )?;
 
             let inferred_return_type = artifacts.get_rc_expression_type(&return_value).cloned();
 
@@ -296,7 +303,7 @@ pub fn handle_return_value<'ctx>(
     }
 
     let require_return_value;
-    let mut expected_return_type = if let Some(expected_return_type) = body_return_type(function_like_metadata) {
+    let mut expected_return_type = if let Some(expected_return_type) = body_return_type(context, function_like_metadata) {
         let mut expected_type = expected_return_type.type_union.clone();
 
         expand_union(

@@ -3124,7 +3124,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 self.returns = None;
                 self.plain_result = None;
 
-                body
+                if method.modifiers.contains_async() { self.async_body(method, flags, body) } else { body }
             }
         };
         // A method that returns plain PHP's array gives every caller that array, so no caller's array is made of it.
@@ -3265,6 +3265,34 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             MethodBody::Abstract(_) if statements.is_empty() => NULL,
             MethodBody::Abstract(body) => self.node(SHARP_AST_STMT_LIST, 0, self.line(body), &statements),
         }
+    }
+
+    /// The body of an `async` method, spec section 34: `return \Sharp\Promise::run(function () use ($parameter, …) {
+    /// body });`. The closure binds `$this` as the method's body did, and runs on a fiber that `Promise::run` starts.
+    fn async_body(&mut self, method: &Method, flags: u32, body: u32) -> u32 {
+        let line = self.line(&method.parameter_list);
+        let mut uses = Vec::new();
+        for parameter in &method.parameter_list.parameters {
+            uses.push(self.local_name(0, line, parameter.variable.name));
+        }
+        let uses = if uses.is_empty() { NULL } else { self.node(SHARP_AST_CLOSURE_USES, 0, line, &uses) };
+        let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
+        let closure_flags = flags & ZEND_ACC_STATIC;
+        let closure = self.declaration(
+            SHARP_AST_CLOSURE,
+            closure_flags,
+            method.name.span,
+            method.body.span(),
+            b"",
+            &[parameters, uses, body, NULL, NULL],
+        );
+        let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\Promise");
+        let run = self.string(0, line, b"run");
+        let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[closure]);
+        let call = self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, run, arguments]);
+        let returned = self.node(SHARP_AST_RETURN, 0, line, &[call]);
+
+        self.node(SHARP_AST_STMT_LIST, 0, line, &[returned])
     }
 
     /// An indexer is PHP's `ArrayAccess`, spec section 6. Its `get` and `set` are the private methods `#get` and `#set`,
@@ -6624,6 +6652,14 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                         self.node(kind, attr, line, &[lhs, rhs])
                     }
                 }
+            }
+            Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Await(_)) => {
+                let awaited = self.expression(unary.operand);
+                let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\Promise");
+                let method = self.string(0, line, b"await");
+                let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[awaited]);
+
+                self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, method, arguments])
             }
             Expression::UnaryPrefix(unary) => {
                 if let UnaryPrefixOperator::Negation(operator) = unary.operator
@@ -11094,7 +11130,9 @@ fn modifier_flags(modifiers: &Sequence<Modifier>) -> u32 {
             | Modifier::Required(_)
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
-            | Modifier::Late(_) => 0,
+            | Modifier::Late(_)
+            // `method_declaration` runs an `async` method's body inside `\Sharp\Promise::run`.
+            | Modifier::Async(_) => 0,
             Modifier::Readonly(_)
             | Modifier::PublicSet(_)
             | Modifier::ProtectedSet(_)
@@ -11156,6 +11194,7 @@ fn class_flags(modifiers: &Sequence<Modifier>) -> u32 {
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
             | Modifier::Late(_)
+            | Modifier::Async(_)
             | Modifier::Ref(_) => unreachable!("check_slice refuses the class modifier `{modifier}`"),
         };
     }
@@ -11371,6 +11410,7 @@ fn prefix_kind(operator: &UnaryPrefixOperator) -> (sharp_kind, u32) {
         UnaryPrefixOperator::BitwiseNot(_) => (SHARP_AST_UNARY_OP, ZEND_BW_NOT),
         UnaryPrefixOperator::PreIncrement(_) => (SHARP_AST_PRE_INC, 0),
         UnaryPrefixOperator::PreDecrement(_) => (SHARP_AST_PRE_DEC, 0),
+        UnaryPrefixOperator::Await(_) => unreachable!("`expression` lowers `await` as a call of `\\Sharp\\Promise::await`"),
         UnaryPrefixOperator::IntCast(..) => (SHARP_AST_CAST, IS_LONG),
         UnaryPrefixOperator::FloatCast(..) => (SHARP_AST_CAST, IS_DOUBLE),
         UnaryPrefixOperator::StringCast(..) => (SHARP_AST_CAST, IS_STRING),

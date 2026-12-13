@@ -1,0 +1,140 @@
+namespace Sharp;
+
+// Spec section 34: the value an `async` method gives, which is settled when the method returns or throws, and which
+// `await` waits on. Only an `async` call and `Promise.all`, `race` and `any` make one.
+public final class Promise<T>
+{
+    private bool settled = false;
+    private T? value = null;
+    private Throwable? failure = null;
+    private List<Function<void()>> waiting = [];
+
+    private Promise() {}
+
+    // Starts `body` on a fiber, which runs until its first `await` of a promise that is still pending, and gives the
+    // promise of what `body` returns or throws.
+    public static Promise<T> run<T>(Function<T()> body)
+    {
+        const promise = new Promise<T>();
+        const fiber = new Fiber(() => {
+            try {
+                promise.resolve(body());
+            } catch (Throwable error) {
+                promise.reject(error);
+            }
+        });
+        fiber.start();
+
+        return promise;
+    }
+
+    // The value of `promise`, or the failure it was rejected with. A pending promise parks the fiber that awaits it until
+    // the promise settles.
+    public static T await<T>(Promise<T> promise)
+    {
+        if (!promise.settled) {
+            const parked = Fiber.getCurrent() ?? throw new LogicException("`await` runs inside an `async` method.");
+            promise.waiting.add(() => parked.resume());
+            Fiber.suspend();
+        }
+        if (promise.failure is Throwable error) {
+            throw error;
+        }
+
+        return promise.value as T;
+    }
+
+    // Settles with every value in the order of `promises`, or rejects with the first rejection.
+    public static Promise<List<T>> all<T>(List<Promise<T>> promises)
+    {
+        const result = new Promise<List<T>>();
+        if (promises.isEmpty()) {
+            result.resolve([]);
+        }
+        for (const promise of promises) {
+            promise.whenSettled(() => {
+                if (result.settled) {
+                    return;
+                }
+                if (promise.failure is Throwable error) {
+                    result.reject(error);
+                } else if (promises.all((Promise<T> each) => each.settled)) {
+                    result.resolve(promises.map((Promise<T> each) => each.value as T));
+                }
+            });
+        }
+
+        return result;
+    }
+
+    // Settles as the first of `promises` does.
+    public static Promise<T> race<T>(List<Promise<T>> promises)
+    {
+        const result = new Promise<T>();
+        for (const promise of promises) {
+            promise.whenSettled(() => {
+                if (result.settled) {
+                    return;
+                }
+                if (promise.failure is Throwable error) {
+                    result.reject(error);
+                } else {
+                    result.resolve(promise.value as T);
+                }
+            });
+        }
+
+        return result;
+    }
+
+    // Settles with the first value of `promises`, or rejects with an `AggregateError` of every failure when all reject.
+    public static Promise<T> any<T>(List<Promise<T>> promises)
+    {
+        const result = new Promise<T>();
+        for (const promise of promises) {
+            promise.whenSettled(() => {
+                if (result.settled) {
+                    return;
+                }
+                if (promise.failure == null) {
+                    result.resolve(promise.value as T);
+                } else if (promises.all((Promise<T> each) => each.settled)) {
+                    result.reject(new AggregateError(promises.map((Promise<T> each) => each.failure as Throwable)));
+                }
+            });
+        }
+
+        return result;
+    }
+
+    private void resolve(T settledValue)
+    {
+        this.settle(settledValue, null);
+    }
+
+    private void reject(Throwable error)
+    {
+        this.settle(null, error);
+    }
+
+    private void settle(T? settledValue, Throwable? error)
+    {
+        this.value = settledValue;
+        this.failure = error;
+        this.settled = true;
+        const waiters = this.waiting;
+        this.waiting = [];
+        for (const waiter of waiters) {
+            waiter();
+        }
+    }
+
+    private void whenSettled(Function<void()> then)
+    {
+        if (this.settled) {
+            then();
+        } else {
+            this.waiting.add(then);
+        }
+    }
+}

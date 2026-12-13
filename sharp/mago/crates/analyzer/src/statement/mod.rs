@@ -72,6 +72,7 @@ use crate::Context;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
+use crate::utils::promise_value;
 use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 use crate::expression::analyze_php_shape;
@@ -366,6 +367,21 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
 
             if let Statement::Expression(expression) = self {
                 report_discarded_result(expression.expression, context, artifacts);
+            }
+
+            if context.dialect.is_sharp()
+                && let Statement::Expression(expression) = self
+                && let Some(statement_type) = artifacts.get_expression_type(expression.expression)
+                && promise_value(context.codebase, statement_type).is_some()
+            {
+                context.collector.report_with_code(
+                    IssueCode::FloatingPromise,
+                    Issue::error("This `Promise` is neither awaited nor kept, so its failure is lost.")
+                        .with_annotation(
+                            Annotation::primary(expression.expression.span()).with_message("This `Promise` is dropped."),
+                        )
+                        .with_help("`await` it, or store it in a variable, field or collection, return it or pass it on."),
+                );
             }
 
             if let Statement::Expression(expression) = self

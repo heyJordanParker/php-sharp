@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -111,6 +112,7 @@ use crate::statement::r#return::handle_return_value;
 use crate::statement::r#static::infer_static_local_types;
 use crate::utils::expression::get_variable_id;
 use crate::utils::int_refused_for_float;
+use crate::utils::promise_value;
 use crate::utils::names::display_atomic;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_member;
@@ -538,6 +540,24 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
 
     report_undefined_bound_types(context, &function_like_metadata.template_types);
 
+    if function_like_metadata.is_async
+        && function_like_metadata
+            .return_type_metadata
+            .as_ref()
+            .is_none_or(|declared| promise_value(context.codebase, &declared.type_union).is_none())
+    {
+        let declared_at = function_like_metadata
+            .return_type_metadata
+            .as_ref()
+            .map_or(function_like_metadata.name_span.unwrap_or(function_like_metadata.span), |declared| declared.span);
+        context.collector.report_with_code(
+            IssueCode::AsyncMethodReturnsNoPromise,
+            Issue::error("An `async` method returns a `Promise<T>`, and this return type is not one.")
+                .with_annotation(Annotation::primary(declared_at).with_message("Write `Promise<T>` here, where `T` is what the method returns."))
+                .with_help("`return` in an `async` method gives the `T`, and a call of the method gives the `Promise<T>`."),
+        );
+    }
+
     if let Some(return_type) = &function_like_metadata.return_type_metadata {
         report_undefined_type_references(context, return_type);
         let written =
@@ -679,12 +699,12 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
 
     if let Some(function_metadata) = block_context.scope.get_function_like()
         && !block_context.flags.has_returned()
-        && let Some(return_type) = body_return_type(function_metadata)
+        && let Some(return_type) = body_return_type(context, function_metadata)
         && !return_type.type_union.is_void()
         && !function_like_metadata.flags.has_yield()
     {
         let expanded_type =
-            expand_type_metadata(context, block_context, &mut artifacts, function_like_metadata, return_type);
+            expand_type_metadata(context, block_context, &mut artifacts, function_like_metadata, &return_type);
 
         // A conditional return type whose branches are all `void`/`never` erases to `void`, which
         // the check above cannot see through since it only sees the unexpanded conditional.
@@ -1163,8 +1183,21 @@ pub(crate) fn analyze_parameter_default<'ctx, 'arena>(
 
 /// The type a function-like's body returns. A PHP# named constructor runs as a static method that returns the object
 /// its `: this(…)` creates, spec section 9.1, but its body returns nothing, as the main constructor's does.
-pub(crate) fn body_return_type(function_like: &FunctionLikeMetadata) -> Option<&TypeMetadata> {
-    function_like.return_type_metadata.as_ref().filter(|_| !function_like.flags.is_named_constructor())
+pub(crate) fn body_return_type<'metadata>(
+    context: &Context<'_, '_>,
+    function_like: &'metadata FunctionLikeMetadata,
+) -> Option<Cow<'metadata, TypeMetadata>> {
+    let declared = function_like.return_type_metadata.as_ref().filter(|_| !function_like.flags.is_named_constructor())?;
+    if function_like.is_async
+        && let Some(value) = promise_value(context.codebase, &declared.type_union)
+    {
+        let mut returned = declared.clone();
+        returned.type_union = value;
+
+        return Some(Cow::Owned(returned));
+    }
+
+    Some(Cow::Borrowed(declared))
 }
 
 /// Reports a body that can end without returning a value, though the `kind` named `name`, declared at `declaration`,
@@ -1574,7 +1607,7 @@ fn check_return_type_width<'ctx>(
         return;
     }
 
-    let Some(return_type_metadata) = body_return_type(function_like_metadata) else {
+    let Some(return_type_metadata) = body_return_type(context, function_like_metadata) else {
         return;
     };
 
@@ -1600,7 +1633,7 @@ fn check_return_type_width<'ctx>(
         return;
     }
 
-    check_return_type_metadata_width(context, block_context, artifacts, function_like_metadata, return_type_metadata);
+    check_return_type_metadata_width(context, block_context, artifacts, function_like_metadata, &return_type_metadata);
 
     // The effective (docblock) type and the native hint are separate declarations
     // with separate source spans, so each overly-wide one needs its own fix. When

@@ -1,7 +1,11 @@
 use diffy::PatchFormatter;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::TType;
+use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::combine_union_types;
+use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::DroppedReadonly;
@@ -481,4 +485,28 @@ pub(crate) fn float_literal(value: &Expression<'_>) -> Option<String> {
         }
         literal => integer(literal).map(|integer| format!("{integer}.0")),
     }
+}
+
+/// The value a PHP# `await` gives, spec section 34: each `Promise<T>` of `awaited` gives its `T`, and the union of them is
+/// the result. It is `None` when a part of `awaited` is no `Promise`.
+pub(crate) fn promise_value(codebase: &CodebaseMetadata, awaited: &TUnion) -> Option<TUnion> {
+    let mut value: Option<TUnion> = None;
+    for atomic in awaited.types.iter() {
+        let TAtomic::Object(TObject::Named(named)) = atomic else {
+            return None;
+        };
+        if !named.get_name().as_bytes().eq_ignore_ascii_case(b"Sharp\\Promise") {
+            return None;
+        }
+        let [inner] = named.get_type_parameters()? else {
+            return None;
+        };
+
+        value = Some(match value {
+            Some(existing) => combine_union_types(&existing, inner, codebase, CombinerOptions::default()),
+            None => inner.clone(),
+        });
+    }
+
+    value
 }

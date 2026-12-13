@@ -1,0 +1,7 @@
+namespace Sharp;
+
+// Spec section 34: what `Promise.any` rejects with when every promise rejects, holding each failure in the order of the promises.
+public class AggregateError : Exception
+{
+    public AggregateError(public List<Throwable> errors { get; }) : parent("Every promise was rejected.") {}
+}

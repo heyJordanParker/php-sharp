@@ -76,6 +76,7 @@ use crate::utils::names::display_type;
 use crate::utils::php_emulation::str_increment_bytes;
 use crate::utils::php_emulation::str_is_numeric_bytes;
 use crate::utils::php_emulation::string_to_int;
+use crate::utils::promise_value;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
     fn analyze<'ctx>(
@@ -190,6 +191,31 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
                     artifacts.set_rc_expression_type(self, operand_type);
                 } else {
                     artifacts.set_expression_type(self, get_mixed());
+                }
+            }
+            UnaryPrefixOperator::Await(_) => {
+                if !block_context.scope.get_function_like().is_some_and(|function| function.is_async) {
+                    context.collector.report_with_code(
+                        IssueCode::AwaitOutsideAsync,
+                        Issue::error("`await` is allowed only inside an `async` method or lambda.")
+                            .with_annotation(Annotation::primary(self.span()).with_message("This `await` is outside one."))
+                            .with_help("Mark the method or lambda that holds it `async`, and give it a `Promise<T>` result."),
+                    );
+                }
+
+                let value = operand_type.as_deref().and_then(|awaited| promise_value(context.codebase, awaited));
+                match value {
+                    Some(value) => artifacts.set_expression_type(self, value),
+                    None => {
+                        let found = operand_type.as_deref().map_or_else(|| "mixed".to_owned(), |t| display_type(context, t));
+                        context.collector.report_with_code(
+                            IssueCode::AwaitOnNonPromise,
+                            Issue::error(format!("`await` needs a `Promise<T>`, but this is `{found}`."))
+                                .with_annotation(Annotation::primary(self.operand.span()).with_message("This is no `Promise`."))
+                                .with_help("Await the `Promise` an `async` method or `Promise.all` gives."),
+                        );
+                        artifacts.set_expression_type(self, get_mixed());
+                    }
                 }
             }
             UnaryPrefixOperator::Plus(_) => {

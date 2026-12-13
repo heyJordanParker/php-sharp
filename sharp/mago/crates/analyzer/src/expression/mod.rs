@@ -2679,7 +2679,7 @@ fn analyze_propagate<'ctx, 'arena>(
             None => (get_void(), None),
         })
     } else {
-        function.map(|function| match body_return_type(function) {
+        function.map(|function| match body_return_type(context, function) {
             Some(result) => (result.type_union.clone(), Some(result.span)),
             None => (get_void(), None),
         })
