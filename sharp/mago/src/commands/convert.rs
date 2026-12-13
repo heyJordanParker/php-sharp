@@ -1475,6 +1475,7 @@ mod tests {
     use mago_reporting::Issue;
 
     use super::*;
+    use crate::commands::compile::hosts_folder_of;
     use crate::config::CliOverrides;
     use crate::config::test_environment;
 
@@ -1947,9 +1948,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let configuration = hosted(&root, &[clean(0), clean(1)], None);
-        let project: String =
-            unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-        let folder = mago_sharp_lean::cache_root(&configuration.environment).unwrap().join("hosts").join(project);
+        let folder = hosts_folder_of(&configuration, &root).unwrap();
         std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
         std::fs::write(&folder, "").unwrap();
 
