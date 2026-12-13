@@ -101,6 +101,12 @@ $mago = realpath($mago);
 
 $root = sprintf('%s/mago-speed-%010d', sys_get_temp_dir(), getmypid());
 register_shutdown_function(static fn () => remove_tree($root));
+// PHP runs no shutdown function when a signal's default action ends it, so each run `timeout` stopped left its copy of
+// the project, 11 GB (#2609). An exit in the handler runs the shutdown function, which deletes the copy.
+pcntl_async_signals(true);
+foreach ([SIGTERM, SIGINT] as $signal) {
+    pcntl_signal($signal, static fn () => exit(128 + $signal));
+}
 $measured = isset($options['--project'])
     ? measure_project($mago, $options['--project'], $root, $scenarios)
     : measure_generated($mago, $root);
@@ -403,6 +409,11 @@ function run(array $command, string $folder): void
 function output(array $command, string $folder, array $environment): array
 {
     $files = [tempnam(sys_get_temp_dir(), 'mago-speed-out'), tempnam(sys_get_temp_dir(), 'mago-speed-err')];
+    // A signal that stops the run during the command ends it through the handler above, which runs this and the shutdown
+    // function that deletes the project's copy, and leaves no file in the temp folder (#2609).
+    register_shutdown_function(static function () use ($files): void {
+        array_map(static fn (string $file): bool => !is_file($file) || unlink($file), $files);
+    });
     $process = proc_open($command, [1 => ['file', $files[0], 'w'], 2 => ['file', $files[1], 'w']], $pipes, $folder,
         $environment);
     $status = proc_close($process);
