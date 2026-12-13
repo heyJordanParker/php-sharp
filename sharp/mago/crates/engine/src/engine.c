@@ -191,8 +191,14 @@ static void engine_ini_default(HashTable *configuration, const char *name, size_
 	zend_hash_str_update(configuration, name, length, &setting);
 }
 
+/* The folder of the standard library's code for the engine's build, which lies beside mago's executable. */
+static const char *engine_library_code;
+
 static void engine_ini_defaults(HashTable *configuration)
 {
+	if (engine_library_code) {
+		engine_ini_default(configuration, ZEND_STRL("sharp.library_code"), engine_library_code);
+	}
 	engine_ini_default(configuration, ZEND_STRL("hard_timeout"), "0");
 	engine_ini_default(configuration, ZEND_STRL("memory_limit"), "-1");
 }
@@ -329,8 +335,9 @@ static void engine_observe_error(int type, zend_string *file, uint32_t line, zen
 	}
 }
 
-int engine_start(void)
+int engine_start(const char *library_code)
 {
+	engine_library_code = library_code ? strdup(library_code) : NULL;
 	php_embed_module.startup = engine_module_startup;
 	php_embed_module.ub_write = engine_write;
 	php_embed_module.log_message = engine_log;

@@ -486,6 +486,81 @@ opt-level = 1
 [profile.dev.package.mago-word]
 opt-level = 1
 
+[profile.dev.package.mago-syntax]
+opt-level = 1
+
+[profile.dev.package.mago-syntax-core]
+opt-level = 1
+
+[profile.dev.package.mago-names]
+opt-level = 1
+
+[profile.dev.package.mago-semantics]
+opt-level = 1
+
+[profile.dev.package.mago-database]
+opt-level = 1
+
+[profile.dev.package.mago-orchestrator]
+opt-level = 1
+
+[profile.dev.package.mago-collector]
+opt-level = 1
+
+[profile.dev.package.mago-converter]
+opt-level = 1
+
+[profile.dev.package.mago-sharp-bridge]
+opt-level = 1
+
+[profile.dev.package.mago-allocator]
+opt-level = 1
+
+[profile.dev.package.mago-hash]
+opt-level = 1
+
+[profile.dev.package.mago-span]
+opt-level = 1
+
+[profile.dev.package.mago-reporting]
+opt-level = 1
+
+[profile.dev.package.mago-fingerprint]
+opt-level = 1
+
+[profile.dev.package.mago-objects]
+opt-level = 1
+
+[profile.dev.package.mago-algebra]
+opt-level = 1
+
+[profile.dev.package.mago-bytes]
+opt-level = 1
+
+[profile.dev.package.mago-casing]
+opt-level = 1
+
+[profile.dev.package.mago-composer]
+opt-level = 1
+
+[profile.dev.package.mago-php-version]
+opt-level = 1
+
+[profile.dev.package.mago-phpdoc-syntax]
+opt-level = 1
+
+[profile.dev.package.mago-engine]
+opt-level = 1
+
+[profile.dev.package.mago-extension]
+opt-level = 1
+
+[profile.dev.package.mago-extension-api]
+opt-level = 1
+
+[profile.dev.package.mago-build-id]
+opt-level = 1
+
 # The crates the prelude's decode runs in build optimized in every profile. A test process decodes the 7.6 MB prelude
 # build.rs writes, which at opt-level 0 took 96% of one fast analyzer test process's 0.43 CPU-seconds, and 0.089 with
 # these four. Serde's generic decoding of the prelude's types compiles into mago-prelude, which instantiates it.
