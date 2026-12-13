@@ -223,6 +223,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	/* Spec section 29: the emits each open Database.transaction holds, outermost first under 0, each a list of
 	 * [event, dispatcher service] in emit order. See Sharp_Internal_holdEmits. */
 	HashTable held_emits;
+	/* The constructor sharp_object_init_proven is calling, until its first type check is skipped. */
+	const zend_function *proven_constructor;
 ZEND_END_MODULE_GLOBALS(sharp)
 
 ZEND_DECLARE_MODULE_GLOBALS(sharp)
@@ -20885,6 +20887,31 @@ ZEND_API zend_object *sharp_map_of_type(HashTable *entries, const sharp_type *ar
 	}
 
 	return &map->std;
+}
+
+/* Whether `function` is the constructor sharp_object_init_proven is calling, which takes the call's one skip. */
+ZEND_API bool sharp_arguments_proven(const zend_function *function)
+{
+	if (SHARP_G(proven_constructor) != function) {
+		return false;
+	}
+	SHARP_G(proven_constructor) = NULL;
+
+	return true;
+}
+
+ZEND_API zend_result sharp_object_init_proven(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments, HashTable *named)
+{
+	SHARP_G(proven_constructor) = ce->constructor;
+	zend_result result = object_init_with_constructor(object, ce, count, arguments, named);
+	SHARP_G(proven_constructor) = NULL;
+
+	return result;
+}
+
+ZEND_API void sharp_bytes_of(zval *value)
+{
+	sharp_bytes_wrap(value);
 }
 
 ZEND_METHOD(Sharp_Map, from)

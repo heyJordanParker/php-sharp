@@ -680,6 +680,18 @@ static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *argu
   return ce != NULL && object_init_with_constructor(object, ce, count, arguments, named) == SUCCESS;
 }
 
+/* built for arguments of the types the constructor spells, so none is checked: see sharp_object_init_proven. */
+static bool built_proven(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments, HashTable *named) {
+  return ce != NULL && sharp_object_init_proven(object, ce, count, arguments, named) == SUCCESS;
+}
+
+/* The string `value` holds, which php-http took from bytes it checked as UTF-8, marked as valid UTF-8. */
+static void mark_valid(zval *value) {
+  if (!ZSTR_IS_INTERNED(Z_STR_P(value))) {
+    GC_ADD_FLAGS(Z_STR_P(value), IS_STR_VALID_UTF8);
+  }
+}
+
 /* The refusal of an upload that PHP's form reader failed: 500 for a failure of the server's temporary folder, which no
  * request caused, and 400 for any other. */
 #define UPLOAD_REFUSED_BY_SERVER 500
@@ -828,6 +840,7 @@ static bool request_of(const http_request *r, zval *request) {
   smart_str_appendl(&url, r->host.ptr, r->host.len);
   smart_str_appendl(&url, r->request_uri.ptr, r->request_uri.len);
   ZVAL_STR(&arguments[1], smart_str_extract(&url));
+  mark_valid(&arguments[1]);
   zval fields;
   array_init_size(&fields, (uint32_t)r->field_count);
   for (size_t i = 0; i < r->field_count; i++) {
@@ -865,6 +878,7 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_OBJ(&arguments[2], headers);
   if (r->body.len > 0) {
     ZVAL_STRINGL(&arguments[3], r->body.ptr, r->body.len);
+    sharp_bytes_of(&arguments[3]);
   } else {
     ZVAL_NULL(&arguments[3]);
   }
@@ -874,10 +888,11 @@ static bool request_of(const http_request *r, zval *request) {
     zval files, remote_address;
     array_init(&files);
     ZVAL_STRING(&remote_address, r->remote_addr);
+    mark_valid(&remote_address);
     HashTable *named = zend_new_array(2);
     zend_hash_str_add_new(named, ZEND_STRL("files"), &files);
     zend_hash_str_add_new(named, ZEND_STRL("remoteAddress"), &remote_address);
-    bool made = built(request, kept.request, 5, arguments, named);
+    bool made = built_proven(request, kept.request, 5, arguments, named);
     zend_array_destroy(named);
     for (size_t i = 0; i < 4; i++) {
       zval_ptr_dtor(&arguments[i]);
@@ -897,8 +912,9 @@ static bool request_of(const http_request *r, zval *request) {
   }
   ZVAL_OBJ(&arguments[5], form);
   ZVAL_STRING(&arguments[7], r->remote_addr);
+  mark_valid(&arguments[7]);
 
-  bool made = built(request, kept.request, 8, arguments, NULL);
+  bool made = built_proven(request, kept.request, 8, arguments, NULL);
   for (size_t i = 0; i < 8; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
@@ -913,17 +929,17 @@ static bool context_of(const http_request *r, zval *context) {
     return false;
   }
   zval feature;
-  if (!built(&feature, kept.server_response, 0, NULL, NULL)) {
+  if (!built_proven(&feature, kept.server_response, 0, NULL, NULL)) {
     zval_ptr_dtor(&parts[0]);
     return false;
   }
-  bool writer_made = built(&parts[1], kept.writer, 1, &feature, NULL);
+  bool writer_made = built_proven(&parts[1], kept.writer, 1, &feature, NULL);
   zval_ptr_dtor(&feature);
   if (!writer_made) {
     zval_ptr_dtor(&parts[0]);
     return false;
   }
-  bool made = built(context, kept.context, 2, parts, NULL);
+  bool made = built_proven(context, kept.context, 2, parts, NULL);
   zval_ptr_dtor(&parts[0]);
   zval_ptr_dtor(&parts[1]);
   return made;
