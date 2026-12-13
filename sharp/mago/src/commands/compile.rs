@@ -1723,10 +1723,11 @@ fn holds_compiled(
 /// `database`, the project's database as [`with_packages`] gives it, and the folder's [`REPORT`] of those it refuses,
 /// so a worker that loads one gets the checker's errors, published as the folder's newest generation, which keeps every
 /// other file of the generation before it, so the compile of the whole project that follows writes the rest of the
-/// folder and its record. Those files name no file outside them, so
-/// their analysis holds them and Composer's packages alone, and runs as the hosts' compile does, without the hosts, on
-/// an orchestrator of its own, since the compile's orchestrator records what the hosts are asked. Each input is
-/// stamped from the run's `stamps`. Returns that reach, with each file whose compiled file it wrote.
+/// folder and its record. The analysis keeps every file of `database` and lowers only the reach, so one restored from
+/// the project's stored analysis rechecks the files a save changed and the files that read them, and runs as the
+/// hosts' compile does, without the hosts, on an orchestrator of its own, since the compile's orchestrator records what
+/// the hosts are asked. Each input is stamped from the run's `stamps`. Returns that reach, with each file whose
+/// compiled file it wrote.
 ///
 /// # Errors
 ///
@@ -1749,19 +1750,13 @@ fn write_hosts_reach(
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
-    let mut alone = database.clone();
-    let outside: Vec<FileId> = alone
-        .files()
-        .filter(|file| file.file_type == FileType::Host && !reach.files.contains(&file.id))
-        .map(|file| file.id)
-        .collect();
-    for id in outside {
-        alone.delete(id);
-    }
+    let alone = database.clone();
     let orchestrator = whole_workspace(configuration, ColorChoice::Never, false)?;
+    let lowered = reach.files.clone();
     let mut server = Server::new(alone, decode_prelude, server_settings(&orchestrator))
         .with_library(codex)
-        .keeping_lowering_inputs();
+        .keeping_lowering_inputs()
+        .lowering_only(move |file: &File| lowered.contains(&file.id));
     if let Some(restored) = restored {
         server.start_from(restored.server)?;
     }

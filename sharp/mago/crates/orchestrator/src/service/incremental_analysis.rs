@@ -1170,6 +1170,8 @@ pub struct IncrementalAnalysisService {
     /// them, the scans it made.
     scans: Scans,
     node_analysis_files: Option<HashSet<FileId>>,
+    /// The only files [`Self::compile`] lowers, or every PHP# file of the workspace with `None`.
+    lowering_files: Option<HashSet<FileId>>,
     /// The `.sharp` files under `includes` a compile checks as files of the project, which no extension host analyzes or
     /// reports on, as none does on a `.php` include.
     included_files: HashSet<FileId>,
@@ -1259,6 +1261,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("keeps_scans", &self.keeps_scans)
             .field("scans", &self.scans)
             .field("node_analysis_files", &self.node_analysis_files.as_ref().map(HashSet::len))
+            .field("lowering_files", &self.lowering_files.as_ref().map(HashSet::len))
             .field("included_files", &self.included_files.len())
             .field("autoloader", &self.autoloader.is_some())
             .field("autoloaded", &self.autoloaded.len())
@@ -1404,6 +1407,7 @@ impl IncrementalAnalysisService {
             keeps_scans: false,
             scans: Scans::default(),
             node_analysis_files: None,
+            lowering_files: None,
             included_files: HashSet::default(),
             autoloader: None,
             autoloaded: Vec::new(),
@@ -2516,6 +2520,12 @@ impl IncrementalAnalysisService {
     /// reports only some files' issues skips the hooks everywhere else.
     pub fn set_node_analysis_files(&mut self, files: Option<HashSet<FileId>>) {
         self.node_analysis_files = files;
+    }
+
+    /// Lowers only `files` in the next [`Self::compile`], or every PHP# file of the workspace with `None`. A file
+    /// outside them stays in the analysis and is never lowered, kept or written.
+    pub fn set_lowering_files(&mut self, files: Option<HashSet<FileId>>) {
+        self.lowering_files = files;
     }
 
     /// The files the last pass analyzed.

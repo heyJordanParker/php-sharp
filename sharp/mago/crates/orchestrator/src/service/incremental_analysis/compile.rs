@@ -2788,12 +2788,14 @@ impl IncrementalAnalysisService {
         (law_files, reached)
     }
 
-    /// The PHP# files [`Self::compile`] lowers, the workspace's own, in file name order.
+    /// The PHP# files [`Self::compile`] lowers, the workspace's own, in file name order, or those of them
+    /// [`Self::set_lowering_files`] names.
     fn sharp_files(&self) -> Vec<Arc<File>> {
         let mut files: Vec<Arc<File>> = self
             .database
             .files()
             .filter(|file| file.file_type == FileType::Host && Dialect::of(file).is_sharp())
+            .filter(|file| self.lowering_files.as_ref().is_none_or(|lowering| lowering.contains(&file.id)))
             .collect();
         files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
