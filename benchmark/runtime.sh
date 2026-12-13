@@ -18,7 +18,115 @@
 # so start-up cancels out. It prints that count, then the medians of the 3 rounds:
 #
 #   runtime <image> instructions_per_request=<n> cpu_us_per_request=<median> requests_per_second=<median>
+#
+# With --built, the same count comes from the engine a run just built, in place of a release's image, so a commit's
+# change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <mago> <oha>
+# [--baseline <file>] [--write <file>]`, inside the sharp/docker image, which carries valgrind, Composer and PHP. <install>
+# is the engine's install folder, whose bin/php-http it serves with, <mago> the test-run mago that compiles the project,
+# which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
+# runs under cachegrind on the first CPU and oha on the second, once answering 200 requests and once 1,200, and a
+# request's count is the difference over 1,000, as above. The engine is the debug one the suites run on, so the count is
+# that engine's own and no release image's. It prints
+#
+#   runtime built instructions_per_request=<n> platform=<cpu model>
+#
+# and, with --write, writes `commit`, `instructions_per_request`, `platform` and `rises` as JSON, as benchmark/speed.php
+# does. With --baseline it prints the count the baseline file holds and the commit that counted it, and prints a rise to
+# standard error and into `rises` when the count passes REQUEST_GROWTH times it, counted on the same platform: the
+# instructions a request retires differ between CPU models. Eleven counts of one engine on one machine ranged from
+# 834,864 to 840,897, 0.72% of their mean, and the bar is twice that move, as benchmark/speed.php's are.
 set -euo pipefail
+
+REQUEST_GROWTH=1.015
+
+if [ "${1:-}" = --built ]; then
+    shift
+    usage='usage: benchmark/runtime.sh --built <install> <mago> <oha> [--baseline <file>] [--write <file>]'
+    install=${1:?$usage}
+    mago=${2:?$usage}
+    oha=${3:?$usage}
+    shift 3
+    baseline=
+    write=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --baseline) baseline=${2:?$usage}; shift 2 ;;
+            --write) write=${2:?$usage}; shift 2 ;;
+            *) echo "$usage" >&2; exit 2 ;;
+        esac
+    done
+    here=$(cd "$(dirname "$0")" && pwd)
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    platform=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)
+    platform=${platform:-$(uname -m)}
+    commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
+
+    cp "$here/runtime/Plaintext.sharp" "$here/runtime/composer.json" "$work"
+    (
+        cd "$work"
+        composer config --json repositories.library "{\"type\":\"path\",\"url\":\"$here/../sharp/composer\",\"options\":{\"symlink\":false}}"
+        composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
+        "$mago" --no-version-check compile >&2
+    )
+    # The instructions php-http retires under cachegrind on the first CPU, answering $1 requests on one connection.
+    instructions() {
+        local server
+        taskset -c 0 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file="$work/cachegrind.out" \
+            "$install/bin/php-http" "$work/Plaintext.sharp" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
+        server=$!
+        until taskset -c 1 "$oha" --no-tui -n 1 http://127.0.0.1:8080/ 2>"$work/oha.err" | grep -q '\[200\]'; do
+            if ! kill -0 "$server" 2>/dev/null; then
+                echo "php-http under valgrind ended before it answered 200:" >&2
+                cat "$work/php-http.log" "$work/oha.err" >&2
+                exit 1
+            fi
+        done
+        taskset -c 1 "$oha" --no-tui -n "$(($1 - 1))" -c 1 --output-format json http://127.0.0.1:8080/ >"$work/oha.json"
+        # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
+        php -r '
+            $run = json_decode(file_get_contents($argv[1]), true);
+            $served = array_sum($run["statusCodeDistribution"]);
+            if (($run["statusCodeDistribution"]["200"] ?? 0) !== $served) {
+                fwrite(STDERR, "a request answered other than 200: " . json_encode($run["statusCodeDistribution"]) . "\n");
+                exit(1);
+            }
+        ' "$work/oha.json"
+        kill -TERM "$server"
+        wait "$server" || true
+        awk '/^summary:/ { print $2 }' "$work/cachegrind.out"
+    }
+    started=$(instructions 200)
+    served=$(instructions 1200)
+
+    # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
+    php -r '
+        [, $started, $served, $platform, $commit, $baseline, $write, $growth] = $argv;
+        $count = (int) round(($served - $started) / 1000);
+        $rises = [];
+        if ($baseline !== "") {
+            $before = json_decode(file_get_contents($baseline), true, flags: JSON_THROW_ON_ERROR);
+            printf("The commit before, %s, counted %s instructions a request on %s.\n", $before["commit"],
+                number_format($before["instructions_per_request"]), $before["platform"]);
+            if ($before["platform"] !== $platform) {
+                printf("This run on %s compares none.\n", $platform);
+            } elseif ($count > (float) $growth * $before["instructions_per_request"]) {
+                $rises[] = sprintf("A request retires %s instructions, %.3f times the %s of %s.", number_format($count),
+                    $count / $before["instructions_per_request"], number_format($before["instructions_per_request"]),
+                    $before["commit"]);
+            }
+        }
+        printf("runtime built instructions_per_request=%d platform=%s\n", $count, $platform);
+        foreach ($rises as $rise) {
+            fwrite(STDERR, $rise . "\n");
+        }
+        if ($write !== "") {
+            file_put_contents($write, json_encode(["commit" => $commit, "instructions_per_request" => $count,
+                "platform" => $platform, "rises" => $rises], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        }
+    ' "$started" "$served" "$platform" "$commit" "$baseline" "$write" "$REQUEST_GROWTH"
+    exit 0
+fi
 
 image=${1:?usage: benchmark/runtime.sh <image>}
 version=${image##*:}
