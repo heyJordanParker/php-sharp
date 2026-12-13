@@ -281,8 +281,12 @@ static void *zend_file_cache_serialize_interned(zend_string              *str,
 		ZCG(mem) = (void*)s;
 	}
 
+	/* The string's own bytes only: the padding after them holds the hash slot position of the string that follows, which
+	 * a worker writes under the shared memory lock while this copy runs without it. */
 	zend_string *new_str = (zend_string *) (ZSTR_VAL(s) + info->str_size);
-	memcpy(new_str, str, len);
+	size_t used = _ZSTR_STRUCT_SIZE(ZSTR_LEN(str));
+	memcpy(new_str, str, used);
+	memset((char *) new_str + used, 0, len - used);
 	GC_ADD_FLAGS(new_str, IS_STR_INTERNED);
 	GC_DEL_FLAGS(new_str, IS_STR_PERMANENT|IS_STR_CLASS_NAME_MAP_PTR);
 	info->str_size += len;

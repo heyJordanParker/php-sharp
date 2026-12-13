@@ -15,20 +15,23 @@
 # So the compared count is the instructions a request retires, which no load moves (#2025). A container of <image> with
 # Debian's valgrind runs php-http under cachegrind on one of the server's CPUs, once answering 200 requests and once
 # 1,200, each sent by oha on one connection. A request's count is the 1,200 run's total less the 200 run's, over 1,000,
-# so start-up cancels out. It prints that count, then the medians of the 3 rounds:
+# so start-up cancels out. The count is the median of 3 such pairs, each of 3,200 requests less 200, over 3,000, and
+# its spread is the 3 counts' range over their median: a change counts only when it moves the median by more than that
+# spread, as rustc-perf's significance threshold does (#2451). It prints that count and spread, then the medians of the
+# 3 rounds:
 #
-#   runtime <image> instructions_per_request=<n> cpu_us_per_request=<median> requests_per_second=<median>
+#   runtime <image> instructions_per_request=<n> spread=<percent>% cpu_us_per_request=<median> requests_per_second=<median>
 #
 # With --built, the same count comes from the engine a run just built, in place of a release's image, so a commit's
 # change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <mago> <oha>
 # [--baseline <file>] [--write <file>]`, inside the sharp/docker image, which carries valgrind, Composer and PHP. <install>
 # is the engine's install folder, whose bin/php-http it serves with, <mago> the test-run mago that compiles the project,
 # which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
-# runs under cachegrind on the first CPU and oha on the second, once answering 200 requests and once 1,200, and a
-# request's count is the difference over 1,000, as above. The engine is the debug one the suites run on, so the count is
-# that engine's own and no release image's. It prints
+# runs under cachegrind on the first CPU and oha on the second, and a request's count is the median of 3 pairs of runs
+# answering 3,200 and 200 requests, over 3,000, as above. The engine is the debug one the suites run on, so the count
+# is that engine's own and no release image's. It prints
 #
-#   runtime built instructions_per_request=<n> platform=<cpu model>
+#   runtime built instructions_per_request=<n> spread=<percent>% platform=<cpu model>
 #
 # and, with --write, writes `commit`, `instructions_per_request`, `platform` and `rises` as JSON, as benchmark/speed.php
 # does. With --baseline it prints the count the baseline file holds and the commit that counted it, and prints a rise to
@@ -38,6 +41,11 @@
 set -euo pipefail
 
 REQUEST_GROWTH=1.015
+
+# The median of the counts it gets, then their range over that median in percent, on one line.
+median_and_spread() {
+    printf '%s\n' "$@" | sort -n | awk '{ v[NR] = $1 } END { printf "%d %.2f\n", v[2], (v[3] - v[1]) * 100 / v[2] }'
+}
 
 if [ "${1:-}" = --built ]; then
     shift
@@ -96,13 +104,18 @@ if [ "${1:-}" = --built ]; then
         wait "$server" || true
         awk '/^summary:/ { print $2 }' "$work/cachegrind.out"
     }
-    started=$(instructions 200)
-    served=$(instructions 1200)
+    counts=()
+    for _ in 1 2 3; do
+        started=$(instructions 200)
+        served=$(instructions 3200)
+        counts+=("$(((served - started) / 3000))")
+    done
+    read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 
     # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
     php -r '
-        [, $started, $served, $platform, $commit, $baseline, $write, $growth] = $argv;
-        $count = (int) round(($served - $started) / 1000);
+        [, $count, $spread, $platform, $commit, $baseline, $write, $growth] = $argv;
+        $count = (int) $count;
         $rises = [];
         if ($baseline !== "") {
             $before = json_decode(file_get_contents($baseline), true, flags: JSON_THROW_ON_ERROR);
@@ -116,7 +129,7 @@ if [ "${1:-}" = --built ]; then
                     $before["commit"]);
             }
         }
-        printf("runtime built instructions_per_request=%d platform=%s\n", $count, $platform);
+        printf("runtime built instructions_per_request=%d spread=%s%% platform=%s\n", $count, $spread, $platform);
         foreach ($rises as $rise) {
             fwrite(STDERR, $rise . "\n");
         }
@@ -124,7 +137,7 @@ if [ "${1:-}" = --built ]; then
             file_put_contents($write, json_encode(["commit" => $commit, "instructions_per_request" => $count,
                 "platform" => $platform, "rises" => $rises], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
         }
-    ' "$started" "$served" "$platform" "$commit" "$baseline" "$write" "$REQUEST_GROWTH"
+    ' "$count" "$spread" "$platform" "$commit" "$baseline" "$write" "$REQUEST_GROWTH"
     exit 0
 fi
 
@@ -240,12 +253,17 @@ docker rm -f "$server" >/dev/null
 
 printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends valgrind >/dev/null\n' "$image" |
     docker build -q -t "$server-valgrind" - >/dev/null
-started=$(instructions 200)
-served=$(instructions 1200)
+counts=()
+for _ in 1 2 3; do
+    started=$(instructions 200)
+    served=$(instructions 3200)
+    counts+=("$(((served - started) / 3000))")
+done
+read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 
 # shellcheck disable=SC2016 # The program is PHP's, whose $rounds and $argv the shell must not expand.
 printf '%s\n' "${rounds[@]}" | php -r '
     $rounds = array_map(fn ($line) => explode(" ", trim($line)), file("php://stdin", FILE_SKIP_EMPTY_LINES));
     $median = function (array $values) { sort($values); return $values[1]; };
-    printf("runtime %s instructions_per_request=%.0f cpu_us_per_request=%s requests_per_second=%s\n", $argv[1], ($argv[3] - $argv[2]) / 1000, $median(array_column($rounds, 0)), $median(array_column($rounds, 1)));
-' "$image" "$started" "$served"
+    printf("runtime %s instructions_per_request=%d spread=%s%% cpu_us_per_request=%s requests_per_second=%s\n", $argv[1], $argv[2], $argv[3], $median(array_column($rounds, 0)), $median(array_column($rounds, 1)));
+' "$image" "$count" "$spread"

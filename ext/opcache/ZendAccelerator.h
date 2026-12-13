@@ -338,8 +338,20 @@ void accelerator_shm_read_unlock(void);
 zend_string *accel_make_persistent_key(zend_string *path);
 zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type);
 
+/* The top of the interned strings, which the writer stores with a release store, after the string it ends is whole. */
+static zend_always_inline char *accel_interned_strings_top(void)
+{
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	return __atomic_load_n((char **)&ZCSG(interned_strings).top, __ATOMIC_ACQUIRE);
+#else
+	char *top = *(char *volatile *)&ZCSG(interned_strings).top;
+	ZEND_ATOMIC_FENCE_ACQUIRE();
+	return top;
+#endif
+}
+
 #define IS_ACCEL_INTERNED(str) \
-	(accel_shared_globals && (char*)(str) >= (char*)ZCSG(interned_strings).start && (char*)(str) < (char*)ZCSG(interned_strings).top)
+	(accel_shared_globals && (char*)(str) >= (char*)ZCSG(interned_strings).start && (char*)(str) < accel_interned_strings_top())
 
 zend_string* ZEND_FASTCALL accel_new_interned_string(zend_string *str);
 

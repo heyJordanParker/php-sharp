@@ -53,8 +53,10 @@ CI_COST_CPU_BAR=1.18
 # runs' jobs and notices 10 runs a query, at once, each read through sharp/bin/network. The run's wall leaves out the
 # seconds of the `image build` notice sharp/docker/publish prints in CHANGES, which every job waits on: that build is
 # paid once per version of sharp/docker's pinned tools and image inputs, and no later run pays it, so it measures no cost
-# of the run's own work. Run 47533034915 built the image once there in 411 s, and its wall came to 1.441 times the
-# history's with it (#1880). A prebuilt package is built once per key, as a bottle is, so its build and its pour test are
+# of the run's own work, and so do the CPU-seconds in that notice, which CHANGES' usage notice counts: the run's CPU
+# leaves them out, and every history run's. Run 47533034915 built the image once there in 411 s, and its wall came to
+# 1.441 times the history's with it (#1880). Run 49086678160 built it in 595 s, and its CPU came to 1.337 times the
+# history's, against the bar of 1.18 (#2447). A prebuilt package is built once per key, as a bottle is, so its build and its pour test are
 # no cost of the run: the CPU and the end of each job leave out the seconds of its `package build` notices, in the run and
 # in every history run, so a change that gives a package a new key passes on its steady cost (#2199).
 ci_cost() {
@@ -130,9 +132,13 @@ def ends: map(. + {built: built("seconds"), notice: ([.annotations.nodes[] | sel
   | [.[] | select(.notice != null)
     | {chain, end: ((.completedAt | fromdate) - ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s // 0 | tonumber) - .chain)}];
 def wall($started): ends | if length == 0 then null else (map(.end) | max) - ($started | fromdate) end;
-def usages: [.[] | {name, built: built("cpu_seconds"), notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
+# The CPU-seconds of a job's `image build` notice, which sharp/docker/publish prints in CHANGES, and none for a notice from
+# before it printed them.
+def imaged: [.annotations.nodes[] | select(.title == "image build") | .message
+  | capture("(^| )cpu_seconds=(?<n>[0-9]+)").n | tonumber] | add // 0;
+def usages: [.[] | {name, built: built("cpu_seconds"), imaged: imaged, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
   | select(.notice != null)
-  | {name, built, cpu: ((.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber) - .built), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
+  | {name, built, imaged, cpu: ((.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber) - .built - .imaged), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
 $runs[0] as $runs
 | [$nodes[0][] | jobs] as $all
 | ($all[0] | usages) as $now
@@ -147,6 +153,7 @@ $runs[0] as $runs
         else $every[$job.name] * ($speed[$job.model] // 1) end | . * 10 | round / 10)}] as $compared
 | (($compared | map(.cpu) | add) / ([$compared[].baseline] | add)) as $cpu_ratio
 | ($now | map(.built) | add // 0) as $package_builds
+| ($now | map(.imaged) | add // 0) as $image_cpu
 | ([$all[0][] | select(.name == "CHANGES") | .annotations.nodes[] | select(.title == "image build")
     | .message | capture("seconds=(?<s>[0-9]+)").s | tonumber] | add // 0) as $image_build
 | (($all[0] | wall($runs[0].started)) - $image_build) as $wall
@@ -154,7 +161,7 @@ $runs[0] as $runs
 | [range(1; $runs | length) as $i | $all[$i] | wall($runs[$i].started) | select(. != null)] as $walls
 | (if $walls == [] then null else $walls | median end) as $baseline_wall
 | (if $baseline_wall == null then 0 else $wall / $baseline_wall end) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s\(if $package_builds > 0 then " after \($package_builds) CPU-s of package builds" else "" end), \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\([(if $image_build > 0 then "\($image_build) s of image build" else empty end), (if $package_chain > 0 then "\($package_chain) s of package builds" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs" end).",
+| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s\([(if $package_builds > 0 then "\($package_builds) CPU-s of package builds" else empty end), (if $image_cpu > 0 then "\($image_cpu) CPU-s of image build" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\([(if $image_build > 0 then "\($image_build) s of image build" else empty end), (if $package_chain > 0 then "\($package_chain) s of package builds" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs" end).",
   "The 5 jobs that rose most against their baselines:",
   ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
     | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
@@ -493,6 +500,47 @@ queue_lost_runner() {
       return 1
     fi
   done
+}
+# LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
+# master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
+# whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
+# batch was cut, which fails LAND.
+land_master() {
+  local base staged moved origin work other printed
+  work="$TMPDIR/land-work"
+  git init -q "$work"
+  git -C "$work" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m base
+  base="$(git -C "$work" rev-parse HEAD)"
+  git -C "$work" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m staged
+  staged="$(git -C "$work" rev-parse HEAD)"
+  for origin in moved landed refused; do
+    git init -q --bare "$TMPDIR/land-$origin.git"
+    git -C "$work" push -q "$TMPDIR/land-$origin.git" "$base:refs/heads/master"
+  done
+  other="$TMPDIR/land-other"
+  git clone -q "$TMPDIR/land-moved.git" "$other"
+  git -C "$other" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m moved
+  git -C "$other" push -q origin HEAD:refs/heads/master
+  moved="$(git -C "$other" rev-parse HEAD)"
+  printf '#!/bin/sh\nexit 1\n' > "$TMPDIR/land-refused.git/hooks/pre-receive"
+  chmod +x "$TMPDIR/land-refused.git/hooks/pre-receive"
+  git -C "$work" remote add origin "$TMPDIR/land-moved.git"
+  if ! printed="$(cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" 2>&1)" \
+    || [[ "$(git -C "$TMPDIR/land-moved.git" rev-parse master)" != "$moved" ]]; then
+    echo "sharp/bin/land-master failed, or moved master, where master had moved: $printed" >&2
+    return 1
+  fi
+  git -C "$work" remote set-url origin "$TMPDIR/land-landed.git"
+  if ! printed="$(cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" 2>&1)" \
+    || [[ "$(git -C "$TMPDIR/land-landed.git" rev-parse master)" != "$staged" ]]; then
+    echo "sharp/bin/land-master left master where it was, though master was where the batch was cut: $printed" >&2
+    return 1
+  fi
+  git -C "$work" remote set-url origin "$TMPDIR/land-refused.git"
+  if (cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" > /dev/null 2>&1); then
+    echo "sharp/bin/land-master ended LAND without a failure, though origin refused the push with master where the batch was cut." >&2
+    return 1
+  fi
 }
 # sharp/bin/network runs a command again when its output shows the network failed it, and keeps its standard output
 # apart, so a caller reads the counted try's: PUBLISH's read of the release's tree got gh's "Server Error (HTTP 502)"
@@ -873,6 +921,7 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
+  step land_master
   step network_retries
   step network_reads
   step release_notes

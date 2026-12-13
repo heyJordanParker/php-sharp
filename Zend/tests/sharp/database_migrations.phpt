@@ -125,8 +125,9 @@ function cases(Sharp\Data\Database $database): array
     $lines[] = 'recorded: ' . implode(', ', array_column($database->query('SELECT id FROM sharp_migrations ORDER BY id'), 'id'));
     $brokenStays = in_array('broken', tables($database), true);
     clear($database);
+    $present = tables($database);
     $run('one id twice', [$create, new App\Migrations\CreateOrdersAgain()]);
-    $lines[] = 'tables made: ' . implode(', ', tables($database));
+    $lines[] = 'tables made: ' . implode(', ', array_diff(tables($database), $present));
     clear($database);
 
     return [$lines, $brokenStays];

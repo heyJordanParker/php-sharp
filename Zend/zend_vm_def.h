@@ -6209,7 +6209,8 @@ ZEND_VM_HANDLER(211, ZEND_SHARP_TYPE_ARGS, UNUSED|CV, CONST|UNUSED, CACHE_SLOT)
  * zend_call_known_function_with_type_arguments, in the hidden CV itself before the frame runs. Any other call gives none,
  * and the bounds stand in, as for an object plain PHP creates. The descriptor is interned and never freed.
  * A call from a .sharp file is never checked, since the checker proved its arguments (ruling G.2). Four cache slots
- * follow each CONST text. */
+ * follow each CONST text. A call of sharp_object_init_proven, which builds an object from arguments the caller made
+ * of their types, is checked by nothing here. */
 ZEND_VM_HANDLER(212, ZEND_SHARP_RECV_TYPE_ARGS, CONST|UNUSED, CONST|UNUSED, CACHE_SLOT)
 {
 	USE_OPLINE
@@ -6240,7 +6241,8 @@ ZEND_VM_HANDLER(212, ZEND_SHARP_RECV_TYPE_ARGS, CONST|UNUSED, CONST|UNUSED, CACH
 		}
 		ZVAL_PTR(EX_VAR(opline->result.var), (void *) arguments);
 	}
-	if (OP2_TYPE == IS_CONST && (!call || !sharp_is_sharp_file(caller->func->op_array.filename))) {
+	if (OP2_TYPE == IS_CONST && (!call || !sharp_is_sharp_file(caller->func->op_array.filename))
+		&& !sharp_arguments_proven(EX(func))) {
 		SAVE_OPLINE();
 		sharp_type_check_arguments(execute_data, RT_CONSTANT(opline, opline->op2),
 			CACHE_ADDR(opline->extended_value + (OP1_TYPE == IS_CONST ? 4 * sizeof(void *) : 0)));

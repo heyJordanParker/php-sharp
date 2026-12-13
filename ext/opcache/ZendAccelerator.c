@@ -499,6 +499,36 @@ static inline void accel_unlock_all(void)
 #define STRTAB_NEXT(s) \
 	((zend_string*)((char*)(s) + STRTAB_STR_SIZE(s)))
 
+/* PHP# departs from php-src here: its servers compile on several threads of one process, so a thread reads the table
+ * lock-free while another, holding the shared memory lock, adds a string. The writer finishes a string before it
+ * stores the slot, with a release store, and every lock-free read of a slot or a collision link loads with acquire, so
+ * a reader that finds a string sees all of it, its interned flags included. A reader that saw the slot first took the
+ * string for a counted one, and freed shared memory into its own thread's heap: `zend_mm_heap corrupted`. */
+static zend_always_inline zend_string_table_pos_t accel_strtab_load(const zend_string_table_pos_t *pos)
+{
+	return zend_atomic_load_acquire_32(pos);
+}
+
+static zend_always_inline void accel_strtab_publish_top(zend_string *top)
+{
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	__atomic_store_n((char **)&ZCSG(interned_strings).top, (char *)top, __ATOMIC_RELEASE);
+#else
+	ZEND_ATOMIC_FENCE_RELEASE();
+	*(char *volatile *)&ZCSG(interned_strings).top = (char *)top;
+#endif
+}
+
+static zend_always_inline void accel_strtab_publish(zend_string_table_pos_t *slot, zend_string_table_pos_t pos)
+{
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	__atomic_store_n(slot, pos, __ATOMIC_RELEASE);
+#else
+	ZEND_ATOMIC_FENCE_RELEASE();
+	*(volatile zend_string_table_pos_t *)slot = pos;
+#endif
+}
+
 static void accel_interned_strings_restore_state(void)
 {
 	zend_string *s, *top;
@@ -567,14 +597,14 @@ static zend_always_inline zend_string *accel_find_interned_string(zend_string *s
 	h = zend_string_hash_val(str);
 
 	/* check for existing interned string */
-	pos = *STRTAB_HASH_TO_SLOT(&ZCSG(interned_strings), h);
+	pos = accel_strtab_load(STRTAB_HASH_TO_SLOT(&ZCSG(interned_strings), h));
 	if (EXPECTED(pos != STRTAB_INVALID_POS)) {
 		do {
 			s = STRTAB_POS_TO_STR(&ZCSG(interned_strings), pos);
 			if (EXPECTED(ZSTR_H(s) == h) && zend_string_equal_content(s, str)) {
 				return s;
 			}
-			pos = STRTAB_COLLISION(s);
+			pos = accel_strtab_load(&STRTAB_COLLISION(s));
 		} while (pos != STRTAB_INVALID_POS);
 	}
 
@@ -621,14 +651,14 @@ zend_string* ZEND_FASTCALL accel_new_interned_string(zend_string *str)
 	ZCSG(interned_strings).nNumOfElements++;
 	s = ZCSG(interned_strings).top;
 	hash_slot = STRTAB_HASH_TO_SLOT(&ZCSG(interned_strings), h);
-	STRTAB_COLLISION(s) = *hash_slot;
-	*hash_slot = STRTAB_STR_TO_POS(&ZCSG(interned_strings), s);
 	GC_SET_REFCOUNT(s, 2);
 	GC_TYPE_INFO(s) = GC_STRING | ((IS_STR_INTERNED | IS_STR_PERMANENT) << GC_FLAGS_SHIFT)| (ZSTR_IS_VALID_UTF8(str) ? IS_STR_VALID_UTF8 : 0);
 	ZSTR_H(s) = h;
 	ZSTR_LEN(s) = ZSTR_LEN(str);
 	memcpy(ZSTR_VAL(s), ZSTR_VAL(str), ZSTR_LEN(s) + 1);
-	ZCSG(interned_strings).top = STRTAB_NEXT(s);
+	STRTAB_COLLISION(s) = *hash_slot;
+	accel_strtab_publish_top(STRTAB_NEXT(s));
+	accel_strtab_publish(hash_slot, STRTAB_STR_TO_POS(&ZCSG(interned_strings), s));
 
 finish:
 	/* Transfer CE_CACHE map ptr slot to new interned string.
@@ -671,14 +701,14 @@ static zend_always_inline zend_string *accel_find_interned_string_ex(zend_ulong 
 	zend_string *s;
 
 	/* check for existing interned string */
-	pos = *STRTAB_HASH_TO_SLOT(&ZCSG(interned_strings), h);
+	pos = accel_strtab_load(STRTAB_HASH_TO_SLOT(&ZCSG(interned_strings), h));
 	if (EXPECTED(pos != STRTAB_INVALID_POS)) {
 		do {
 			s = STRTAB_POS_TO_STR(&ZCSG(interned_strings), pos);
 			if (EXPECTED(ZSTR_H(s) == h) && zend_string_equals_cstr(s, str, size)) {
 				return s;
 			}
-			pos = STRTAB_COLLISION(s);
+			pos = accel_strtab_load(&STRTAB_COLLISION(s));
 		} while (pos != STRTAB_INVALID_POS);
 	}
 	return NULL;
@@ -2636,15 +2666,24 @@ static zend_always_inline zend_inheritance_cache_entry* zend_accel_inheritance_c
 	return NULL;
 }
 
+/* As accel_strtab_publish explains: the entry of a class's inheritance cache is written whole before it is stored, with
+ * a release store, as the head of the class's list, and the head loads with acquire. */
+static zend_always_inline zend_inheritance_cache_entry *zend_accel_inheritance_cache_head(zend_class_entry *ce)
+{
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	return __atomic_load_n(&ce->inheritance_cache, __ATOMIC_ACQUIRE);
+#else
+	zend_inheritance_cache_entry *entry = *(zend_inheritance_cache_entry *volatile *)&ce->inheritance_cache;
+	ZEND_ATOMIC_FENCE_ACQUIRE();
+	return entry;
+#endif
+}
+
 static zend_class_entry* zend_accel_inheritance_cache_get(zend_class_entry *ce, zend_class_entry *parent, zend_class_entry **traits_and_interfaces)
 {
 	uint32_t i;
 	bool needs_autoload;
-	zend_inheritance_cache_entry *entry = ce->inheritance_cache;
-
-	if (entry) {
-		ZEND_ATOMIC_FENCE_ACQUIRE();
-	}
+	zend_inheritance_cache_entry *entry = zend_accel_inheritance_cache_head(ce);
 
 	while (entry) {
 		entry = zend_accel_inheritance_cache_find(entry, ce, parent, traits_and_interfaces, &needs_autoload);
@@ -2800,8 +2839,12 @@ static zend_class_entry* zend_accel_inheritance_cache_add(zend_class_entry *ce, 
 	entry->next = proto->inheritance_cache;
 
 	ZCSG(map_ptr_last) = CG(map_ptr_last);
+#if defined(__GNUC__) || defined(__clang__) || defined(HAVE_GNUC_ATOMICS)
+	__atomic_store_n(&proto->inheritance_cache, entry, __ATOMIC_RELEASE);
+#else
 	ZEND_ATOMIC_FENCE_RELEASE();
 	proto->inheritance_cache = entry;
+#endif
 
 	zend_accel_pending_ce_cache_commit();
 

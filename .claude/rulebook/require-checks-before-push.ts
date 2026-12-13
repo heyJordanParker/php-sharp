@@ -7,7 +7,7 @@ import { defineRule } from '@cmodjs/rulebook'
 // finding 3 and 03:52Z finding 2). So a push of Rust under sharp/mago waits for a Clippy run, and a push of docs/spec.md
 // for a `sharp/bin/spec` run, each since the branch's newest commit, read from the session's record tool_record.py keeps.
 const CHECKS: { changed: RegExp; ran: RegExp; name: string }[] = [
-  { changed: /^sharp\/mago\/.*\.rs$/m, ran: /\bcargo\b[^\n]*\bclippy\b/, name: 'Clippy (`cargo clippy --workspace --all-targets --all-features` from sharp/mago)' },
+  { changed: /^sharp\/mago\/.*\.rs$/m, ran: /\bsharp\/bin\/build-mago\b(?![^\n]*--(?:bin|engine|test-run|profiling)\b)/, name: 'the lint CI runs (`sharp/bin/build-mago`, or `--crate <package>`)' },
   { changed: /^docs\/spec\.md$/m, ran: /\bsharp\/bin\/spec\b/, name: '`php sharp/bin/spec --base origin/master`' },
 ]
 

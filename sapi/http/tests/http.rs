@@ -35,6 +35,7 @@ struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: String,
+    bytes: Vec<u8>,
 }
 
 impl Reply {
@@ -190,7 +191,7 @@ fn read_head(reader: &mut impl BufRead) -> (u16, Vec<(String, String)>) {
 /// 204 or 304 reply has no body.
 fn read_reply(reader: &mut impl BufRead) -> Reply {
     let (status, headers) = read_head(reader);
-    let mut reply = Reply { status, headers, body: String::new() };
+    let mut reply = Reply { status, headers, body: String::new(), bytes: Vec::new() };
     let mut body = Vec::new();
     let bodiless = (100..200).contains(&status) || status == 204 || status == 304;
     if bodiless {
@@ -206,7 +207,8 @@ fn read_reply(reader: &mut impl BufRead) -> Reply {
     } else {
         reader.read_to_end(&mut body).expect("the body arrives up to the connection's end");
     }
-    reply.body = String::from_utf8(body).expect("the body is UTF-8");
+    reply.body = String::from_utf8(body.clone()).unwrap_or_default();
+    reply.bytes = body;
     reply
 }
 
@@ -1327,6 +1329,96 @@ fn a_good_compile_reaches_every_worker_within_two_seconds() {
     assert_eq!(after, vec!["Hello from the next build"; workers]);
 }
 
+/// A host that keeps opcache's file cache starts php-http with every worker storing the scripts it compiles there at
+/// once, and each start serves its requests.
+#[test]
+fn a_start_with_opcache_s_file_cache_on_serves_its_requests() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
+    for start in 0..100 {
+        let root = std::env::temp_dir().join(format!("php-http-file-cache-{}-{start}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ini")).expect("the INI folder");
+        std::fs::create_dir_all(root.join("cache")).expect("the file cache folder");
+        std::fs::write(
+            root.join("ini/opcache.ini"),
+            format!(
+                "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_cache_only=0\nopcache.jit=disable\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("the INI file");
+        let ini = root.join("ini");
+
+        let server = Server::serving(front, &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))]);
+        let replies: Vec<u16> = (0..10).map(|_| server.get("/?do=show", &[]).status).collect();
+
+        assert_eq!(replies, vec![200; 10], "start {start}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Plain PHP that requires 60 files, which each declare 50 constants, as each worker builds its services.
+const BOOT_WITH_CONSTANTS: &str = "<?php\n\nnamespace App;\n\nfinal class Boot\n{\n    public static function make(): int\n    {\n        \
+                                    for ($i = 0; $i < 60; $i++) {\n            \
+                                    require_once __DIR__ . \"/constants/c$i.php\";\n        }\n\n        return 1;\n    }\n}\n";
+
+/// Every worker compiles the same plain PHP files at start, which declare constants, while opcache's file cache stores
+/// them. A compile that declares a constant interns its name twice, and a worker that stored the name between the two
+/// lookups made the compile free a name it still registered, so the start corrupted the heap. 200 starts of 60 such
+/// files each serve, and none of them prints an AddressSanitizer report.
+#[test]
+fn a_start_with_opcache_s_file_cache_on_never_corrupts_the_heap() {
+    let constants: Vec<(String, String)> = (0..60)
+        .map(|n| {
+            let declarations: String = (0..50).map(|m| format!("const CONSTANT_{n}_{m} = {m};\n")).collect();
+            (format!("app/constants/c{n}.php"), format!("<?php\n\n{declarations}"))
+        })
+        .collect();
+    let index = booted_index("good");
+    let mut files: Vec<(&str, &str)> = vec![
+        ("app/Boot.php", BOOT_WITH_CONSTANTS),
+        ("app/Booted.sharp", BOOTED),
+        ("app/Module.sharp", BOOTED_MODULE),
+        ("app/Index.sharp", &index),
+    ];
+    files.extend(constants.iter().map(|(path, contents)| (path.as_str(), contents.as_str())));
+    let project = Project::new("file-cache-constants", &files);
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nspl_autoload_register(static function (string $class): void {\n    \
+         $file = dirname(__DIR__) . '/app/' . substr($class, 4) . '.php';\n    \
+         if (str_starts_with($class, 'App\\\\') && is_file($file)) {\n        require $file;\n    }\n});\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    let front = project.root.join("app/Index.sharp");
+    for start in 0..200 {
+        let root = std::env::temp_dir().join(format!("php-http-file-cache-constants-{}-{start}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ini")).expect("the INI folder");
+        std::fs::create_dir_all(root.join("cache")).expect("the file cache folder");
+        std::fs::write(
+            root.join("ini/opcache.ini"),
+            format!(
+                "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_cache_only=0\nopcache.jit=disable\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("the INI file");
+        let ini = root.join("ini");
+
+        let server = Server::serving(&front, &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))]);
+        let reply = server.get("/", &[]);
+
+        let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+        assert_eq!((reply.status, reply.body.as_str()), (200, "booted 1 good"), "start {start}: {stderr}");
+        assert!(!stderr.contains("AddressSanitizer"), "start {start}: {stderr}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[test]
 fn each_request_s_context_holds_only_its_own_values() {
     let server = Server::start();
@@ -1811,7 +1903,7 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
     let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     let (status, headers) = read_head(&mut reader);
-    let reply = Reply { status, headers, body: String::new() };
+    let reply = Reply { status, headers, body: String::new(), bytes: Vec::new() };
     assert_eq!((reply.status, reply.header("transfer-encoding")), (200, Some("chunked")), "{reply:?}");
     let first = read_chunk(&mut reader).expect("a first chunk");
     let first_arrived = Instant::now();
@@ -2132,6 +2224,17 @@ fn a_malformed_request_gets_400_and_the_connection_closes() {
     assert!(closed(&mut reader), "the connection stays open");
 }
 
+#[test]
+fn a_request_with_a_header_that_is_not_utf8_is_refused_with_400() {
+    let server = Server::start();
+    let mut reader = send(&server, b"GET /?do=show HTTP/1.1\r\nHost: localhost\r\nX-Name: bad\xFF\r\n\r\n");
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!((reply.status, reply.body.as_str()), (400, ""));
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
 /// RFC 9112 section 3.2: an HTTP/1.1 request with no `Host` field, or with two, gets 400, and its connection closes.
 #[test]
 fn an_http_1_1_request_without_one_host_gets_400() {
@@ -2279,7 +2382,7 @@ fn a_file_under_wwwroot_is_served_as_itself() {
     let got = server.get("/style.css", &[]);
     let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     let (status, headers) = read_head(&mut headed);
-    let head = Reply { status, headers, body: String::new() };
+    let head = Reply { status, headers, body: String::new(), bytes: Vec::new() };
 
     assert_eq!(got.status, 200);
     assert_eq!(got.header("content-type"), Some("text/css; charset=utf-8"));
@@ -2790,4 +2893,25 @@ fn a_body_is_a_form_only_when_its_content_type_says_so() {
 
     assert_eq!((form.status, form.body.as_str()), (200, "fields=1;title=Hello"));
     assert_eq!((text.status, text.body.as_str()), (200, "fields=0;title=-"));
+}
+
+const RAW: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Raw\n{\n    \
+                   [Import(\"hex2bin\")]\n    internal static Bytes bytes(string hex);\n}\n";
+
+/// Spec section 27: a response body is bytes, so a plain PHP library's binary output, here all 256 byte values from
+/// PHP's `hex2bin` declared `Bytes`, reaches the client unchanged.
+#[test]
+fn a_handler_s_bytes_reach_the_client_unchanged() {
+    let every: String = (0..=255u8).map(|value| format!("{value:02x}")).collect();
+    let index = format!(
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+         public void main(HttpContext context)\n    {{\n        context.response.write(Raw.bytes(\"{every}\"));\n    }}\n}}\n"
+    );
+    let project = Project::new("handler-bytes", &[("app/Index.sharp", &index), ("app/Raw.sharp", RAW)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.bytes, (0..=255u8).collect::<Vec<u8>>());
 }

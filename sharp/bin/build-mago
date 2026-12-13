@@ -1550,7 +1550,18 @@ for lock in "$target"/*/.cargo-lock; do
     for session in "$profile"/incremental/*/; do
       if [[ -z $(find "$session" -mmin -"$day" -print -quit) ]]; then
         stale+=$'\n'"${session%/}"
+        continue
       fi
+      # A crate's folder keeps its last two sessions, and a build loads the newest only: rustc deletes the one before
+      # at the start of that crate's next build, so it holds up to half of every incremental folder for nothing. The
+      # sessions' names start with the time they began, so the last by name is the newest.
+      superseded=$(find "$session" -mindepth 1 -maxdepth 1 -type d -name 's-*' ! -name '*-working' \
+        | LC_ALL=C sort | sed '$d')
+      while IFS= read -r old; do
+        if [[ -n $old ]]; then
+          stale+=$'\n'"$old"$'\n'"${old%-*}.lock"
+        fi
+      done <<< "$superseded"
     done
     stale=$(sed '/^$/d' <<< "$stale")
   fi

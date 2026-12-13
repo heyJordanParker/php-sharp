@@ -200,8 +200,9 @@ RUN set -eux; \
 
 # PHP#: the engine, which sharp/bin/build-mago --engine built as it ships, installed for /usr/local, whose /usr/local
 # tree the images copy as one layer above every fixed one. The engine is the context's: a CI job downloads its
-# platform's into sharp/build, and each file is stripped in the copy's own layer.
-FROM base AS php-build
+# platform's into sharp/build, and each file is stripped in the copy's own layer. It is a stage of its own so php-http,
+# which reads nothing but the engine, builds beside the PHP source's copy and archive, not after them.
+FROM base AS engine
 
 RUN --mount=type=bind,source=sharp/build,target=/engine \
 	set -eux; \
@@ -223,6 +224,8 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 	test "$(php -r 'echo PHP_VERSION;')" = "$PHP_VERSION"; \
 	test "$(php -r 'echo PHP_ZTS;')" = 1; \
 	php --ri sharp
+
+FROM engine AS php-build
 
 # https://github.com/docker-library/php/issues/692 (copy default example "php.ini" files somewhere easily discoverable)
 COPY php.ini-development php.ini-production "$PHP_INI_DIR/"
@@ -300,11 +303,11 @@ FROM scratch AS extensions
 
 COPY --from=extension-build /extensions/ /
 
-# php-http, built in release against the engine php-build installed: its build.rs reads MAGO_ENGINE's bin/php-config
+# php-http, built in release against the engine stage's engine: its build.rs reads MAGO_ENGINE's bin/php-config
 # and links its lib/libphp.a. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
 # one the repository's rust-toolchain.toml pins, which rustup installs as the engine's step does. The stage
-# starts from php-build, so it builds while the extensions stage builds.
-FROM php-build AS http
+# starts from the engine stage, so it builds while the PHP source is copied and archived and the extensions stage builds.
+FROM engine AS http
 
 COPY sapi/http /usr/src/php-sharp/sapi/http
 COPY ext/sharp /usr/src/php-sharp/ext/sharp

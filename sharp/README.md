@@ -384,11 +384,11 @@ A source build on Debian or Ubuntu needs these packages:
 
 ```sh
 apt-get install --no-install-recommends autoconf bison ca-certificates dpkg-dev file g++ gcc git libc-dev \
-  libcurl4-openssl-dev libicu-dev libedit-dev libonig-dev libsodium-dev libsqlite3-dev libssl-dev libxml2-dev \
+  libcurl4-openssl-dev libicu-dev libedit-dev libonig-dev libpq-dev libsodium-dev libsqlite3-dev libssl-dev libxml2-dev \
   libzip-dev make pkg-config re2c rustup zlib1g-dev
 ```
 
-On a fresh Debian trixie or Ubuntu 24.04 with only these, `./buildconf --force`, then `./configure $(sharp/docker/runtime/configure-options)`, the options the image's engine configures with, and `make`, build `sapi/cli/php` and the embed SAPI's `libphp` php-http links, and `php --ri sharp` prints the tree's version. `rustup` downloads the Rust toolchain the repository's `rust-toolchain.toml` names at the first build. Every engine builds `intl`, since the standard library's `string.normalized()` runs on it, `bcmath`, since its `Decimal` and `BigInteger` run on it, and `zip`, since its `ZipArchive` runs on it. `sharp/bin/build` also configures `--with-pgsql`, so it needs `libpq-dev` as well, which `sharp/docker/Dockerfile` installs.
+On a fresh Debian trixie or Ubuntu 24.04 with only these, `./buildconf --force`, then `./configure $(sharp/docker/runtime/configure-options)`, the options the image's engine configures with, and `make`, build `sapi/cli/php` and the embed SAPI's `libphp` php-http links, and `php --ri sharp` prints the tree's version. `rustup` downloads the Rust toolchain the repository's `rust-toolchain.toml` names at the first build. Every engine builds `intl`, since the standard library's `string.normalized()` runs on it, `bcmath`, since its `Decimal` and `BigInteger` run on it, and `zip`, since its `ZipArchive` runs on it. `--with-pdo-pgsql` links PostgreSQL's client library, which `libpq-dev` installs.
 
 ## CI
 
