@@ -1358,6 +1358,67 @@ fn a_start_with_opcache_s_file_cache_on_serves_its_requests() {
     }
 }
 
+/// Plain PHP that requires 60 files, which each declare 50 constants, as each worker builds its services.
+const BOOT_WITH_CONSTANTS: &str = "<?php\n\nnamespace App;\n\nfinal class Boot\n{\n    public static function make(): int\n    {\n        \
+                                    for ($i = 0; $i < 60; $i++) {\n            \
+                                    require_once __DIR__ . \"/constants/c$i.php\";\n        }\n\n        return 1;\n    }\n}\n";
+
+/// Every worker compiles the same plain PHP files at start, which declare constants, while opcache's file cache stores
+/// them. A compile that declares a constant interns its name twice, and a worker that stored the name between the two
+/// lookups made the compile free a name it still registered, so the start corrupted the heap. 200 starts of 60 such
+/// files each serve, and none of them prints an AddressSanitizer report.
+#[test]
+fn a_start_with_opcache_s_file_cache_on_never_corrupts_the_heap() {
+    let constants: Vec<(String, String)> = (0..60)
+        .map(|n| {
+            let declarations: String = (0..50).map(|m| format!("const CONSTANT_{n}_{m} = {m};\n")).collect();
+            (format!("app/constants/c{n}.php"), format!("<?php\n\n{declarations}"))
+        })
+        .collect();
+    let index = booted_index("good");
+    let mut files: Vec<(&str, &str)> = vec![
+        ("app/Boot.php", BOOT_WITH_CONSTANTS),
+        ("app/Booted.sharp", BOOTED),
+        ("app/Module.sharp", BOOTED_MODULE),
+        ("app/Index.sharp", &index),
+    ];
+    files.extend(constants.iter().map(|(path, contents)| (path.as_str(), contents.as_str())));
+    let project = Project::new("file-cache-constants", &files);
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nspl_autoload_register(static function (string $class): void {\n    \
+         $file = dirname(__DIR__) . '/app/' . substr($class, 4) . '.php';\n    \
+         if (str_starts_with($class, 'App\\\\') && is_file($file)) {\n        require $file;\n    }\n});\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    let front = project.root.join("app/Index.sharp");
+    for start in 0..200 {
+        let root = std::env::temp_dir().join(format!("php-http-file-cache-constants-{}-{start}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ini")).expect("the INI folder");
+        std::fs::create_dir_all(root.join("cache")).expect("the file cache folder");
+        std::fs::write(
+            root.join("ini/opcache.ini"),
+            format!(
+                "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_cache_only=0\nopcache.jit=disable\n",
+                root.join("cache").display()
+            ),
+        )
+        .expect("the INI file");
+        let ini = root.join("ini");
+
+        let server = Server::serving(&front, &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))]);
+        let reply = server.get("/", &[]);
+
+        let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+        assert_eq!((reply.status, reply.body.as_str()), (200, "booted 1 good"), "start {start}: {stderr}");
+        assert!(!stderr.contains("AddressSanitizer"), "start {start}: {stderr}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[test]
 fn each_request_s_context_holds_only_its_own_values() {
     let server = Server::start();
