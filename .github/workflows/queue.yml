@@ -111,11 +111,7 @@ jobs:
             echo "$1"
             echo "- $1" >> "$GITHUB_STEP_SUMMARY"
           }
-          # The newest version whose GitHub release is public. A tag whose release stayed a draft never shipped.
-          public_version() {
-            sharp/bin/network gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
-              | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1
-          }
+          source sharp/bin/next-version
           # Starts release.yml's run of master's tip once $1 landings since the base below are unreleased.
           # A tip a tag names is released, and a run of it that hasn't ended releases it. Each staging run's commit that
           # master holds past the newest public release's tag is one landing, since only LAND moves master, to its
@@ -387,20 +383,9 @@ jobs:
             tree=$(git merge-tree --write-tree --merge-base="$base" HEAD "$head") || status=$?
             # Each merge names the version it releases at in its message's Version trailer, which image.yml builds the
             # staging run's images with and sharp/bin/check --release reads, so the images a staging run built are the
-            # release's (#1454): its parent's version plus one patch, or the next minor at patch 0 when the title has
-            # `!` before its colon, as a conventional commit marks a breaking change. A parent with no trailer counts
-            # from the newest public release.
+            # release's (#1454): sharp/bin/next-version's, the newest version master's history holds plus one (#2611).
             if ((status == 0)); then
-              version=$(git log -1 --format='%(trailers:key=Version,valueonly)' HEAD)
-              if [[ -z $version ]]; then
-                version=$(public_version)
-              fi
-              IFS=. read -r major minor patch <<< "$version"
-              if [[ $title == *:* && ${title%%:*} == *'!'* ]]; then
-                version="$major.$((minor + 1)).0"
-              else
-                version="$major.$minor.$((patch + 1))"
-              fi
+              version=$(sharp/bin/next-version "$title")
               merged=$(git commit-tree "$tree" -p HEAD -p "$head" \
                 -m "Merge pull request #$number from $owner/$branch" -m "$title" -m "Version: $version")
               git checkout --quiet --detach "$merged"
