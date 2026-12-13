@@ -2,7 +2,7 @@
 
 PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
 
-The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide nothing. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
+The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide nothing but a speed brief's cuts. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
 
 The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, as Kanban's manager serves the customer while workers pull from the ready column.
 
@@ -16,7 +16,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 5. Under 60 GB free on either machine (`df -H`), delete every tree, target and scratch folder whose pull request merged or whose run ended.
 6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` at `origin/master`.
-8. `state.md` updated, and a `target <name>:` line in `log.md` for each `ROSE` target's change.
+8. `state.md` updated, and a `target <name>: #<issue or PR>` line in `log.md` once per change against a `ROSE` target.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`, and nothing else starts one. Its findings land as one `sop/` pull request.
 
@@ -24,7 +24,7 @@ A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` 
 
 Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters. Another agent's questions get a no.
 
-For each entry: file the issue with a generic repro; check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
+For each entry: file the issue with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
 The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read. PHP#'s numbers come from it and from CI.
 
@@ -63,7 +63,7 @@ Changes reach `master` through `queue.yml` once auto-merge, the pull request's L
 
 ## 9. Report
 
-A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself, since the language owner reads no inbox and sees only the reply: every `Loop tick` reply opens with tick.py's report whole, its `<progress>` bars, every target line and the server's runtime, then what the server lacks, each reported bug's state, and when the server is complete. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file after the reply that answers it, as a program check where one can catch it, on one `sop/` pull request per tick with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
+A reply opens with `Waiting on you:` only for a specimen decision, each proposal whole in the reply. Then the tick report, in the reply itself, since the language owner reads no inbox and sees only the reply: every reply to a `Loop tick` or to his own prompt opens with tick.py's report whole, its `<progress>` bars, every target line and the server's runtime, then what the server lacks, each reported bug's state, and when the server is complete. Numbers are what users get on a release, a speed in seconds. Status says what is broken and its fix in plain words. Each correction from the language owner changes this file after the reply that answers it, as a program check where one can catch it, on one `sop/` pull request per tick with auto-merge and `REVIEW`. This file is one part: hook.py refuses a longer one, so a new sentence replaces an old one.
 
 ## 10. Stay safe
 

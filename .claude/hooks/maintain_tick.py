@@ -307,8 +307,10 @@ def stray():
 
 
 def unworked(measured):
-    """Each target `measured`, targets.py's output, shows ROSE with no `target <name>:` line in log.md in the last 60
-    minutes. The 11-30 retro found four ROSE targets with no change in 4 h, against loop.md §1 step 7."""
+    """Each target `measured`, targets.py's output, shows ROSE with no `target <name>: #<issue or PR>` line in log.md in
+    the last 4 hours. The 11-30 retro found four ROSE targets with no change in 4 h, against loop.md §1 step 7. A line
+    counts once per change: the 12-13 10:48Z retro found a 60-minute window filled 46 of 107 log lines with restated
+    targets that named no change."""
     rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
     try:
         log = open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8").read().splitlines()
@@ -320,10 +322,11 @@ def unworked(measured):
         stamp = re.match(r"- (\d\d)-(\d\d) (\d\d):(\d\d)Z ", line)
         if stamp:
             at = now.replace(month=int(stamp[1]), day=int(stamp[2]), hour=int(stamp[3]), minute=int(stamp[4]))
-            if 0 <= (now - at).total_seconds() <= 3600:
+            if 0 <= (now - at).total_seconds() <= 4 * 3600:
                 recent.append(line)
-    missing = [name for name in rose if not any(f"target {name}" in line for line in recent)]
-    return (f"UNWORKED, ACT FIRST: ROSE with no `target <name>:` log line in 60 min: {'; '.join(missing)}\n\n"
+    missing = [name for name in rose
+               if not any(re.search(rf"target {re.escape(name)}: .*#\d+", line) for line in recent)]
+    return (f"UNWORKED, ACT FIRST: ROSE with no `target <name>: #<issue or PR>` log line in 4 h: {'; '.join(missing)}\n\n"
             if missing else "")
 
 
