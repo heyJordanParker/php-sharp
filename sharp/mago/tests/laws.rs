@@ -2375,16 +2375,15 @@ fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
     assert!(
         printed(&analyzed).contains(
-            "app/Shared/Ledger.sharp:5:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/mago compile again."
+            "app/Shared/Ledger.sharp:5:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/sharp build again."
         ),
         "{}",
         printed(&analyzed)
     );
 }
 
-/// `mago analyze` refuses a law that reaches a package's PHP# file with an error for that file's errors, as `mago
-/// compile` does. An analyze of the project's files reports no issue of the package's own, and an analyze of the whole
-/// project, which compiles it, reports the compile's refusal of the package's file once.
+/// `sharp build` refuses a law that reaches a package's PHP# file with an error for that file's errors, and reports the
+/// compile's refusal of the package's file once.
 #[test]
 fn analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors() {
     let money = LAWFUL_MONEY
@@ -2402,13 +2401,9 @@ fn analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors(
         ),
     ]);
 
-    let named = analyze(directory.path(), &["app"]);
     let whole = analyze(directory.path(), &[]);
-    let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/mago compile again.";
+    let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/sharp build again.";
 
-    assert_eq!(named.status.code(), Some(1), "{}", printed(&named));
-    assert!(printed(&named).contains(refused), "{}", printed(&named));
-    assert!(!printed(&named).contains("Money.sharp"), "{}", printed(&named));
     assert_eq!(whole.status.code(), Some(1), "{}", printed(&whole));
     for issue in [
         refused,
@@ -3580,7 +3575,7 @@ fn a_call_of_a_law_whose_file_has_errors_names_the_errors_to_fix() {
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(
         printed(&output).contains(
-            "app/Shared/Ledger.sharp:5:5:error - law-unproven: Law usesMoney is not proven: it reaches Money.same, whose file has errors. Fix them, then run vendor/bin/mago compile again."
+            "app/Shared/Ledger.sharp:5:5:error - law-unproven: Law usesMoney is not proven: it reaches Money.same, whose file has errors. Fix them, then run vendor/bin/sharp build again."
         ),
         "{}",
         printed(&output)

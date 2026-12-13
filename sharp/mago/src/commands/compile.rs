@@ -3744,7 +3744,7 @@ impl Outcome {
         };
         self.issues.extend(errors);
         self.summary.push_str(&format!(
-            " The extension hosts reported {reported} in PHP# files: fix {them} and run vendor/bin/mago compile again."
+            " The extension hosts reported {reported} in PHP# files: fix {them} and run vendor/bin/sharp build again."
         ));
         self.failed = true;
 

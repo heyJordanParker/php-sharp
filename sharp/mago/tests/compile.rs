@@ -28,7 +28,6 @@ use crate::common::compiling::LEGACY;
 use crate::common::compiling::MONEY;
 use crate::common::compiling::MONEY_PATH;
 use crate::common::compiling::ORDER;
-use crate::common::compiling::analyze;
 #[cfg(unix)]
 use crate::common::compiling::cache_with_runner;
 use crate::common::compiling::command;
@@ -2672,82 +2671,6 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     assert!(generation_file(&compiled(root, "app/Greeting.sharp")).is_none());
     assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
-
-/// An extension host whose one plugin types `App\Box::value()` as a string and declines every other method of
-/// `App\Box`, as a framework's host types the few methods it knows.
-const BOX_HOST: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
-
-final class Boxes implements Plugin, MethodReturnTypeProvider
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('boxes', 'Boxes', 'Types the value of a box.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerMethodReturnTypeProvider($this);
-    }
-
-    public function getTargets(): array
-    {
-        return [MethodTarget::allMethods('App\\Box')];
-    }
-
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
-    {
-        return $context->invocation->name === 'value' ? Type::string() : null;
-    }
-}
-
-(new Worker(new Extension('boxes', 'Boxes', '0.0.0', analyzerPlugins: [new Boxes()])))->run();
-"#;
-
-/// An extension host that declares the class `Stubbed` in a stub, whose `name()` returns a string.
-const STUB_HOST: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\InitializationContext;
-use Mago\Sdk\Analyzer\InitializationHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
-
-final class Stubs implements Plugin, InitializationHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('stubs', 'Stubs', 'Declares a stub.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerInitializationHook($this);
-    }
-
-    public function initialize(InitializationContext $context): void
-    {
-        $context->addStub('stubbed.php', "<?php\n\nfinal class Stubbed\n{\n    public function name(): string\n    {\n        return 'stub';\n    }\n}\n");
-    }
-}
-
-(new Worker(new Extension('stubs', 'Stubs', '0.0.0', analyzerPlugins: [new Stubs()])))->run();
-"#;
 
 /// An extension host whose rule `acme/no-marker` reports an error at each `host-error-here` in a file.
 const MARKER_HOST: &str = r#"<?php
