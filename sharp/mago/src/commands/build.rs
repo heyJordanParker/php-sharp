@@ -61,7 +61,8 @@ impl BuildCommand {
             baseline_reporting: baseline_reporting.clone(),
             ..AnalyzeCommand::default()
         };
-        let outcome = analyze.execute(configuration.clone(), color_choice)?;
+        let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
+        let summary = outcome.summary.take();
         if self.watch || outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
@@ -80,6 +81,10 @@ impl BuildCommand {
 
         let guard = GuardCommand { path, stdin_input, baseline_reporting, ..GuardCommand::default() };
         let outcome = guard.execute(configuration, color_choice)?;
+        if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
+            tracing::info!("{summary}");
+        }
+
         Ok(outcome)
     }
 }

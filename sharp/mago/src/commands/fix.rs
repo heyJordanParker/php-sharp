@@ -195,6 +195,7 @@ mod tests {
         CommandOutcome {
             exit_code: ExitCode::SUCCESS,
             changed_files: BTreeMap::from([(FileId::new(b"test.php"), content)]),
+            summary: None,
         }
     }
 

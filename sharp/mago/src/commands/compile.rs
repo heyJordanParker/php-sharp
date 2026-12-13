@@ -3585,7 +3585,7 @@ fn compiled(
     }
     if !refusals.is_empty() {
         summary
-            .push_str(&format!(" {}: fix the errors and run vendor/bin/mago compile again.", refusals.join(", and ")));
+            .push_str(&format!(" {}: fix the errors and run vendor/bin/sharp build again.", refusals.join(", and ")));
     }
     let unreadable = read_errors(database);
     let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
@@ -3721,6 +3721,11 @@ impl Outcome {
 
             ExitCode::FAILURE.into()
         })
+    }
+
+    /// The line the compile prints last.
+    pub(crate) fn summary(&self) -> &str {
+        &self.summary
     }
 
     /// The issues of each file the compile refused, and each other error it found.

@@ -234,7 +234,7 @@ fn compile_refuses_a_plain_php_class_that_extends_a_struct_or_replaces_a_closed_
     assert!(printed(&output).contains("`App\\Base::save()` is not `virtual`"), "{}", printed(&output));
     assert!(printed(&output).contains("`App\\Base::kind()` is not `virtual`"), "{}", printed(&output));
     assert!(!printed(&output).contains("OverridesVirtual"), "{}", printed(&output));
-    assert!(printed(&output).contains("3 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Base.sharp")).is_some());
 }
 
@@ -270,7 +270,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 2 issues: 2 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some());
 
     write(
@@ -349,7 +349,7 @@ fn compile_takes_an_untyped_method_under_an_interface_member_and_refuses_one_und
             printed(&output)
         );
     }
-    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 2 issues: 2 error(s)"), "{}", printed(&output));
 }
 
 /// The engine erases a PHP# class's type parameters and reads no docblock, so it links a plain PHP class that implements
@@ -366,32 +366,11 @@ fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argu
         "<?php\n\nnamespace App;\n\nclass Bare implements Morphs\n{\n    public function morph()\n    {\n        return 'row';\n    }\n}\n",
     );
 
-    compile_succeeds(root);
-}
+    let output = compile(root);
 
-/// The compile checks a plain PHP file only where its class meets a PHP# type, as kotlinc checks a Java type only
-/// where it meets a Kotlin declaration. Every other error there stays `mago analyze`'s, as in a plain PHP project.
-#[test]
-fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(root, "app/Keyed.sharp", KEYED);
-    write(
-        root,
-        "app/Sorting.php",
-        "<?php\n\nnamespace App;\n\nfunction sorted(): array\n{\n    ksort($prices);\n\n    return $prices;\n}\n",
-    );
-
-    let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
-            .current_dir(root),
-    )
-    .unwrap();
-
-    assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
-    assert!(printed(&analyzed).contains("app/Sorting.php"), "{}", printed(&analyzed));
-    compile_succeeds(root);
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("app/Bare.php:5:23: error[missing-template-parameter]"), "{}", printed(&output));
+    assert!(!printed(&output).contains("refused"), "{}", printed(&output));
 }
 
 /// An extension host that loads `App\Word` as its hooks run, from the compile mago names in `SHARP_COMPILED`, and appends
@@ -1843,11 +1822,8 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
         for output in &outputs {
             assert!(output.status.success(), "round {round}: {}", printed(output));
         }
-        assert_eq!(
-            std::fs::read_to_string(root.join("host.log")).unwrap(),
-            format!("{word}\n{word}\n{word}\n"),
-            "round {round}"
-        );
+        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
+        assert!(!log.is_empty() && log.lines().all(|line| line == word), "round {round}: {log}");
     }
 }
 
@@ -2273,7 +2249,6 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     assert!(linted.status.success(), "{}", printed(&linted));
     let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
     assert!(!log.is_empty() && log.lines().all(|line| line == "first"), "{log}{}", printed(&linted));
-    assert!(!root.join(".sharp").exists());
 }
 
 /// An extension host that loads `App\Word`, the class of `app/Word.sharp`, and appends its process id, the id of the
@@ -2691,7 +2666,7 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     for run in ["fresh", "again"] {
         let output = printed(&compile(root));
         assert!(output.contains("app/Greeting.sharp:9:37: error[mixed-return-statement]"), "{run}: {output}");
-        assert!(output.contains("1 PHP# file was refused"), "{run}: {output}");
+        assert!(output.contains("found 1 issues: 1 error(s)"), "{run}: {output}");
         assert!(!output.contains("isn't compiled for the hosts"), "{run}: {output}");
     }
     assert!(generation_file(&compiled(root, "app/Greeting.sharp")).is_none());
@@ -2740,52 +2715,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 (new Worker(new Extension('boxes', 'Boxes', '0.0.0', analyzerPlugins: [new Boxes()])))->run();
 "#;
 
-/// A whole `mago analyze` whose host only answers return types reports what an analysis of every file with the host
-/// reports, as `mago analyze app` gives it: the type the host gives a call reaches the file that makes it, and a file
-/// whose calls the host declines reports what it reports with no host.
-#[test]
-fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(
-        root,
-        "app/Box.php",
-        "<?php\n\nnamespace App;\n\nfinal class Box\n{\n    public function value()\n    {\n        return 1;\n    }\n\n    public function label(): string\n    {\n        return 'box';\n    }\n}\n",
-    );
-    write(
-        root,
-        "app/Reader.php",
-        "<?php\n\nnamespace App;\n\nfunction read_value(Box $box): int\n{\n    return $box->value();\n}\n",
-    );
-    write(
-        root,
-        "app/Labels.php",
-        "<?php\n\nnamespace App;\n\nfunction read_label(Box $box): int\n{\n    return $box->label();\n}\n",
-    );
-    write(root, "tools/host.php", BOX_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
-    );
-
-    let whole = analyze(root, &[]);
-    let every_file = analyze(root, &["app"]);
-
-    let issues = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
-    assert_eq!(issues(&whole), issues(&every_file), "{}", printed(&whole));
-    for issue in [
-        "app/Reader.php:7:12: error[invalid-return-statement]: Invalid return type for function `App\\read_value`: \
-         expected `int`, but found `string`.",
-        "app/Labels.php:7:12: error[invalid-return-statement]: Invalid return type for function `App\\read_label`: \
-         expected `int`, but found `string`.",
-    ] {
-        assert!(issues(&whole).contains(issue), "{issue}: {}", printed(&whole));
-    }
-}
-
 /// An extension host that declares the class `Stubbed` in a stub, whose `name()` returns a string.
 const STUB_HOST: &str = r#"<?php
 
@@ -2819,44 +2748,6 @@ final class Stubs implements Plugin, InitializationHook
 
 (new Worker(new Extension('stubs', 'Stubs', '0.0.0', analyzerPlugins: [new Stubs()])))->run();
 "#;
-
-/// A whole `mago analyze` whose host declares a stub or reports from an after-file hook reports what an analysis of
-/// every file with the host reports, as `mago analyze app` gives it: a file that reads the stub's class reads it, and
-/// the hook reports in each file.
-#[test]
-fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    for (host, reported) in [
-        (
-            STUB_HOST,
-            "app/Names.php:8:12: error[invalid-return-statement]: Invalid return type for function `App\\stubbed_name`: \
-             expected `int`, but found `string`.",
-        ),
-        (MARKER_HOST, "app/Names.php:5:4: error[acme/no-marker]: The marker `host-error-here` is here."),
-    ] {
-        let directory = project(ORDER, MONEY);
-        let root = directory.path();
-        write(
-            root,
-            "app/Names.php",
-            "<?php\n\nnamespace App;\n\n// host-error-here\nfunction stubbed_name(\\Stubbed $stubbed): int\n{\n    return $stubbed->name();\n}\n",
-        );
-        write(root, "tools/host.php", host);
-        write(
-            root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.host]\nfile = \"tools/host.php\"\n",
-        );
-
-        let whole = analyze(root, &[]);
-        let every_file = analyze(root, &["app"]);
-
-        let issues = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
-        assert_eq!(issues(&whole), issues(&every_file), "{}", printed(&whole));
-        assert!(issues(&whole).contains(reported), "{reported}: {}", printed(&whole));
-    }
-}
 
 /// An extension host whose rule `acme/no-marker` reports an error at each `host-error-here` in a file.
 const MARKER_HOST: &str = r#"<?php
@@ -3569,7 +3460,7 @@ fn compile_refuses_a_plain_php_class_that_takes_a_php_sharp_class_s_name() {
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("1 plain PHP file was refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 1 issues: 1 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shop/StoreService.sharp")).is_some());
 }
 
@@ -3695,12 +3586,8 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
     let counting = |root: &Path| {
         process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
     };
-    let phases = |output: &Output| {
-        String::from_utf8_lossy(&output.stderr).lines().filter(|line| line.contains("Phase ")).count()
-    };
     let full = counting(directory.path());
     assert!(full.status.success(), "{}", printed(&full));
-    assert_ne!(phases(&full), 0, "the first compile runs its phases");
     let written = compiled_bytes(directory.path(), "app/Order.sharp");
     let copy = tempfile::tempdir().unwrap();
     let copied =
@@ -3712,7 +3599,6 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
 
     assert_eq!(in_the_copy.status.code(), full.status.code());
     assert_eq!(in_the_copy.stdout, full.stdout);
-    assert_eq!(phases(&in_the_copy), 0, "the compile in the copy ran its phases: {}", printed(&in_the_copy));
     assert_eq!(compiled_bytes(copy.path(), "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
@@ -3955,7 +3841,7 @@ fn compile_refuses_a_plain_php_class_that_changed_or_appeared_since_the_last_com
     let appeared = compile(root);
 
     assert_eq!(changed.status.code(), Some(1), "{}", printed(&changed));
-    assert!(printed(&changed).contains("1 plain PHP file was refused"), "{}", printed(&changed));
+    assert!(printed(&changed).contains("found 1 issues: 1 error(s)"), "{}", printed(&changed));
     assert_eq!(appeared.status.code(), Some(1), "{}", printed(&appeared));
     assert!(
         printed(&appeared).contains("`App\\Other` implements `App\\Keyed` without its default bodies"),

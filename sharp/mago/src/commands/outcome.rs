@@ -13,6 +13,8 @@ use crate::error::Error;
 pub struct CommandOutcome {
     pub exit_code: ExitCode,
     pub changed_files: BTreeMap<FileId, u64>,
+    /// The line a whole-project compile prints once the run succeeds, which the command that follows prints last.
+    pub summary: Option<String>,
 }
 
 impl CommandOutcome {
@@ -35,6 +37,6 @@ impl CommandOutcome {
 
 impl From<ExitCode> for CommandOutcome {
     fn from(exit_code: ExitCode) -> Self {
-        Self { exit_code, changed_files: BTreeMap::new() }
+        Self { exit_code, changed_files: BTreeMap::new(), summary: None }
     }
 }
