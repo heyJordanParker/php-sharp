@@ -96,8 +96,10 @@ use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
+use crate::extensions::host_code_folder;
 use crate::extensions::host_source_files;
 use crate::extensions::initialize_external_analyzer;
+use crate::extensions::is_code_file;
 use crate::extensions::start_external_analyzer;
 use crate::service::BaselineIssueProcessor;
 use crate::utils::create_orchestrator;
@@ -972,11 +974,27 @@ fn setup_restart_watcher(configuration: &Configuration) -> Result<RestartWatcher
     let workspace = configuration.source.workspace.as_path();
     let (tx, rx) = mpsc::channel();
     let files = restart_files(configuration);
+    let folders: Vec<PathBuf> = configuration
+        .extension_hosts
+        .iter()
+        .filter(|(_, host)| host.enabled)
+        .filter_map(|(name, host)| host_code_folder(name, host))
+        .map(|folder| folder.canonicalize().unwrap_or(folder))
+        .collect();
 
     let mut watched_dirs: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+    for folder in folders.iter().filter(|folder| folder.is_dir()) {
+        watched_dirs.push((folder.clone(), RecursiveMode::Recursive));
+    }
     for (path, label) in &files {
         let watch_dir = path.parent().unwrap_or(workspace);
         if watched_dirs.iter().any(|(watched, _)| watched == watch_dir) {
+            continue;
+        }
+        if watched_dirs
+            .iter()
+            .any(|(watched, mode)| *mode == RecursiveMode::Recursive && watch_dir.starts_with(watched))
+        {
             continue;
         }
         if watch_dir.is_dir() {
@@ -989,10 +1007,12 @@ fn setup_restart_watcher(configuration: &Configuration) -> Result<RestartWatcher
 
     let loaded: Vec<(PathBuf, &'static str, Option<u64>)> =
         files.iter().map(|(path, label)| (path.clone(), *label, contents_hash(path))).collect();
+    let watched_folders = folders.clone();
     let watcher = start_watcher(
         move |res: Result<notify::Event, notify::Error>| {
             if let Ok(event) = res
-                && let Some(reason) = restart_reason(&event, &loaded)
+                && let Some(reason) =
+                    restart_reason(&event, &loaded).or_else(|| code_folder_reason(&event, &watched_folders))
             {
                 let _ = tx.send(reason);
             }
@@ -1038,6 +1058,23 @@ fn restart_reason(event: &notify::Event, files: &[(PathBuf, &'static str, Option
     }
 
     changed.map(|(path, label, _)| format!("{label} changed ({})", path.display()))
+}
+
+/// The reason `event` gives to restart watch mode when it creates or deletes a PHP or PHP# file under one of the
+/// extension hosts' code `folders`, which no restart file names, since a host may load any file of its folder.
+fn code_folder_reason(event: &notify::Event, folders: &[PathBuf]) -> Option<String> {
+    if !matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+    ) {
+        return None;
+    }
+
+    event
+        .paths
+        .iter()
+        .find(|path| is_code_file(path) && folders.iter().any(|folder| path.starts_with(folder)))
+        .map(|path| format!("extension host's code created or deleted ({})", path.display()))
 }
 
 #[cfg(test)]

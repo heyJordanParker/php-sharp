@@ -35,19 +35,30 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
     Some(hosts.upgrade()?.reads())
 }
 
-/// Each file of the code of the extension host `name`, in path order: its file, and every PHP and PHP# file under the
-/// folder that holds it, as a package is its folder, hidden folders left out. A host whose file sits in the folder of the
-/// configuration, or above it, is its file alone, since its folder holds the project.
-pub(crate) fn host_source_files(name: &str, host: &ExtensionHostConfiguration) -> Vec<PathBuf> {
+/// The folder that holds the code of the extension host `name`, as a package is its folder: the folder of its file, or
+/// none for a host whose file sits in the folder of the configuration, or above it, since that folder holds the project.
+pub(crate) fn host_code_folder(name: &str, host: &ExtensionHostConfiguration) -> Option<PathBuf> {
     let file = host.host_file(name).file;
-    let mut files = vec![file.clone()];
-    if let Some(folder) = file.parent().filter(|folder| !host.directory().starts_with(folder)) {
-        files_under(folder, &mut files);
+
+    file.parent().filter(|folder| !host.directory().starts_with(folder)).map(Path::to_path_buf)
+}
+
+/// Each file of the code of the extension host `name`, in path order: its file, and every PHP and PHP# file under its
+/// [`host_code_folder`], hidden folders left out.
+pub(crate) fn host_source_files(name: &str, host: &ExtensionHostConfiguration) -> Vec<PathBuf> {
+    let mut files = vec![host.host_file(name).file];
+    if let Some(folder) = host_code_folder(name, host) {
+        files_under(&folder, &mut files);
     }
     files.sort();
     files.dedup();
 
     files
+}
+
+/// Whether `path` names a PHP or PHP# file.
+pub(crate) fn is_code_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "php" || extension == "sharp")
 }
 
 /// Appends to `files` each PHP and PHP# file under `folder`, folders inside it too, but not a folder whose name starts
@@ -64,8 +75,7 @@ fn files_under(folder: &Path, files: &mut Vec<PathBuf>) {
             if !entry.file_name().as_encoded_bytes().starts_with(b".") {
                 files_under(&path, files);
             }
-        } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "php" || extension == "sharp")
-        {
+        } else if kind.is_file() && is_code_file(&path) {
             files.push(path);
         }
     }
