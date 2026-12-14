@@ -25,7 +25,7 @@ A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` 
 Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
 For each entry: file the issue with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
-The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read. PHP#'s numbers come from it and from CI.
+The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read.
 
 ## 3. Design to the bar
 
@@ -46,7 +46,7 @@ The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivatio
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief states its bar once, and the builder reports each cut against it. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
+A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief and its updates name SPEED's scenario and bar, never a cause or a cut, and the builder reports each cut against them. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
 
 ## 6. Run builders
 
@@ -66,4 +66,4 @@ Every reply opens with `Waiting on you:` and each `- waiting:` line of state.md,
 
 ## 10. Stay safe
 
-Never force-push, amend, reset, restore, stash, clean or check out files from git. Never turn off auto-merge, rerun CI, or push to a pull request whose head passed CI. Builds run under `taskpolicy -c utility` and a timeout of at most 300 s, and every mago run names its threads. Never touch the consumer's Docker or OrbStack.
+Never force-push, amend, reset, restore, stash, clean or check out files from git. Never turn off auto-merge or rerun CI. Builds run under `taskpolicy -c utility` and a timeout of at most 300 s, and every mago run names its threads. Never touch the consumer's Docker or OrbStack.

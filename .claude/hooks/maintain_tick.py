@@ -117,19 +117,28 @@ def unrunnable_steps():
     return missing
 
 
+def unreviewed():
+    """Each open pull request that waits on the maintainer's REVIEW alone, which the queue waits for (#1328): every check
+    passed, its head has no REVIEW, and it holds no other open pull request's head, as intake_gate.py refuses REVIEW of a
+    stacked one until its base lands. The tick, the stop hook and monitor.sh all read this one list: on 12-14 the stop
+    hook asked REVIEW of stacked PR #2619, which the gate refused, and the tick asked it of red PR #2621."""
+    prs = json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                     "--json", "number,headRefOid,statusCheckRollup,commits"],
+                                    capture_output=True, text=True, timeout=60).stdout or "[]")
+    heads = {pr["headRefOid"]: pr["number"] for pr in prs}
+    return [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
+            if not any(heads.get(commit.get("oid"), pr["number"]) != pr["number"] for commit in pr["commits"])
+            and pr["statusCheckRollup"]
+            and not any((check.get("context") or check.get("name")) == "REVIEW" for check in pr["statusCheckRollup"])
+            and all((check.get("conclusion") or check.get("state")) in ("SUCCESS", "SKIPPED", "NEUTRAL")
+                    for check in pr["statusCheckRollup"])]
+
+
 def reviews():
-    """Each open pull request's head that carries no REVIEW status, which the queue waits for (#1328): the maintainer
-    reads its diff against its brief and rules each call the brief didn't make while its run goes, since #1297 landed
-    three unruled calls on 11-29 before its diff was read."""
     try:
-        prs = json.loads(subprocess.run(
-            ["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--json",
-             "number,headRefOid,statusCheckRollup"], capture_output=True, text=True, timeout=20).stdout or "[]")
+        waiting = unreviewed()
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"REVIEW, ACT FIRST: the open pull requests couldn't be read: {error}.\n\n"
-    waiting = [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
-               if not any(check.get("context") == "REVIEW" and check.get("state") == "SUCCESS"
-                          for check in pr.get("statusCheckRollup") or [])]
     return f"REVIEW, ACT FIRST: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n\n" if waiting else ""
 
 
@@ -906,6 +915,9 @@ def main():
     if sys.argv[1:] == ["unowned"]:
         print(unowned(), end="")
         return 0
+    if sys.argv[1:] == ["unreviewed"]:
+        print("\n".join(unreviewed()))
+        return 0
     # The maintainer's turn doesn't end while a lane idles: on 12-03 the engine and CI lanes sat idle on the maintainer's
     # designs while turns ended on status replies, and the language owner asked "why are you idling if lanes are blocked
     # then?" (16:0xZ). It blocks the maintainer's session alone, named in state.md, and blocks every stop while a lane is
@@ -965,20 +977,9 @@ def main():
         # Nor while a pull request whose checks all passed waits on its REVIEW: on 12-08 REVIEW took 52 to 74 minutes on
         # #2173, #2161 and #2175, and sop/ pull request #2164 sat 4 h 46 min, so the retro's fixes reached no builder
         # (retro 12-08 17:3xZ, findings 1 and 2).
-        prs = json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
-                                         "--json", "number,headRefOid,statusCheckRollup,commits"],
-                                        capture_output=True, text=True, timeout=60).stdout or "[]")
-        # A pull request stacked on another open one is REVIEWed once its base lands, as intake_gate.py's REVIEW check
-        # refuses it before then: on 12-14 PR #2619, holding #2618's head, was asked for here and refused there.
-        heads = {pr["headRefOid"]: pr["number"] for pr in prs}
-        unreviewed = [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
-                      if not any(heads.get(commit.get("oid"), pr["number"]) != pr["number"] for commit in pr["commits"])
-                      and pr["statusCheckRollup"]
-                      and not any((check.get("context") or check.get("name")) == "REVIEW" for check in pr["statusCheckRollup"])
-                      and all((check.get("conclusion") or check.get("state")) in ("SUCCESS", "SKIPPED", "NEUTRAL")
-                              for check in pr["statusCheckRollup"])]
-        if unreviewed:
-            held = (f"REVIEW PENDING: read each diff against its brief, then post REVIEW: {', '.join(unreviewed)}\n" + held)
+        waiting = unreviewed()
+        if waiting:
+            held = (f"REVIEW PENDING: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n" + held)
         # Nor while a lane's next item names a brief that isn't posted: on 12-08 the laws lane's next held "#2126's whole
         # Agent Brief, my design owed" from 15:55 to 17:27 and passed as briefed, and the lane sat 154 minutes idle on
         # the maintainer (retro 12-08 17:3xZ, finding 2).
