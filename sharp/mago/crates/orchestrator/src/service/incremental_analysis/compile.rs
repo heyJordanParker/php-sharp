@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use mago_hash::HashSet;
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -2255,7 +2256,11 @@ impl IncrementalAnalysisService {
         };
         let mut signatures: Vec<_> = self.codebase.file_signatures.iter().collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::default();
+        let declared: usize = signatures
+            .iter()
+            .map(|(_, signature)| signature.ast_nodes.iter().map(|node| 1 + node.children.len()).sum::<usize>())
+            .sum();
+        let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::with_capacity(declared);
         for (file_id, signature) in signatures {
             for node in &signature.ast_nodes {
                 // Which file the codebase keeps matters only for a name an earlier file declared too.
