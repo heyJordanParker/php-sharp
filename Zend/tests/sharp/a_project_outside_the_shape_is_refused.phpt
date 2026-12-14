@@ -7,14 +7,14 @@ require __DIR__ . '/program.inc';
 $fixtures = [
     'src/Shop/Cart.sharp' => "namespace Src.Shop;\n\npublic class Cart\n{\n}\n",
     'app/Admin/Web.sharp' => "namespace App.Admin;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    public void main(HttpContext context) { }\n}\n",
-    'app/Database/M1_Users.sharp' => "namespace App.Database;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class M1_Users : Migration\n{\n    public override string id => \"1\";\n\n    public override void up(Database database) { }\n}\n",
+    'database/M1_Users.sharp' => "namespace Database;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class M1_Users : Migration\n{\n    public override string id => \"1\";\n\n    public override void up(Database database) { }\n}\n",
     'app/Migrations/Users.sharp' => "namespace App.Migrations;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class Users : Migration\n{\n    public override string id => \"users\";\n\n    public override void up(Database database) { }\n}\n",
 ];
 foreach ($fixtures as $file => $source) {
     try {
         program_project('shape-' . crc32($file), 'vendor', [
             $file => $source,
-            'mago.toml' => "[source]\npaths = [\"app\", \"src\"]\nincludes = [\"vendor\"]\n",
+            'mago.toml' => "[source]\npaths = [\"app\", \"src\", \"database\"]\nincludes = [\"vendor\"]\n",
         ]);
         echo "compiled\n";
     } catch (RuntimeException $e) {
@@ -27,5 +27,5 @@ foreach ($fixtures as $file => $source) {
 --EXPECT--
 error - project-shape: `src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.
 error - project-shape: `app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.
-error - project-shape: `app/Database/M1_Users.sharp` is a migration outside app/Migrations/.
+error - project-shape: `database/M1_Users.sharp` is a migration outside app/Migrations/.
 error - project-shape: `app/Migrations/Users.sharp` is a migration named Users. Name it M<yyyyMMddHHmmss>_Users, as sharp migrations add does.

@@ -1,6 +1,6 @@
-//! Spec section 35: the shape of a project, which `sharp new` writes. The app has one web entry, `app/Web.sharp`, and
-//! its migrations are the classes of `app/Migrations/`, named `M<yyyyMMddHHmmss>_<Name>`. The compile refuses a PHP#
-//! file outside `app/` and `tests/` before the analysis, so no class here is in one.
+//! Spec section 35: the shape of a project, which `sharp new` writes. A PHP# file of a project is under `app/` or
+//! `tests/`, the app has one web entry, `app/Web.sharp`, and its migrations are the classes of `app/Migrations/`, named
+//! `M<yyyyMMddHHmmss>_<Name>`.
 
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_reporting::Annotation;
@@ -28,6 +28,14 @@ pub(crate) fn check_project_shape(context: &mut Context<'_, '_>, class: &ClassLi
 
     if class.kind.is_class() && context.codebase.is_instance_of(class.name, word(MIGRATION)) {
         report_migration(context, class, &file, at);
+
+        return;
+    }
+
+    if !file.starts_with("app/") && !file.starts_with("tests/") {
+        let tail = file.split_once('/').map_or(file.as_str(), |(_, rest)| rest);
+        let message = format!("`{file}` is outside app/ and tests/. Move it to app/{tail}.");
+        report(context, at, message, "This file is outside the project's shape.");
 
         return;
     }

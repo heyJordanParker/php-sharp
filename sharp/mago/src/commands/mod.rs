@@ -113,7 +113,6 @@ pub mod r#move;
 mod outcome;
 pub mod outline;
 pub mod project;
-pub mod project_shape;
 pub mod publish;
 pub mod self_update;
 pub mod sharp;
