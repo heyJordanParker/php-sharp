@@ -45,13 +45,14 @@ impl Install {
 
     /// Runs the install's Composer on the project in `workspace` with the install's engine, and exits as Composer does.
     pub fn composer(&self, workspace: &Path, arguments: &[&str]) -> ExitCode {
-        let status = Command::new(&self.php)
-            .arg(&self.composer)
-            .args(arguments)
-            .arg("--no-interaction")
-            .current_dir(workspace)
-            .env("COMPOSER_ALLOW_SUPERUSER", "1")
-            .status();
+        let status = mago_database::process::status(
+            Command::new(&self.php)
+                .arg(&self.composer)
+                .args(arguments)
+                .arg("--no-interaction")
+                .current_dir(workspace)
+                .env("COMPOSER_ALLOW_SUPERUSER", "1"),
+        );
         match status {
             Ok(status) if status.success() => ExitCode::SUCCESS,
             Ok(_) => ExitCode::FAILURE,
