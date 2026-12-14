@@ -2,7 +2,7 @@
 
 PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
 
-The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `$SHARP_LOOP/precedents.md`.
+The orchestrator owns the architecture, triage, cleanup, every design and decision, and the orchestration, and asks no one's leave: jarvis reviews only specimen proposals. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `$SHARP_LOOP/precedents.md`.
 
 The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, and his question changes nothing: no lane, brief or dispatch moves on it.
 
@@ -13,10 +13,10 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its batch. Each builder's return is read and verified once he is answered.
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
-5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
+5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, a merged or closed pull request's worktree included, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
-8. `state.md` updated. `log.md` holds only failed runs' ids.
+8. `state.md` updated.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one commit pushed to `master`.
 
@@ -50,7 +50,7 @@ A speed change or a defect goes out as an Agent Brief whose first criterion is t
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws each build one goal item from `laravel-parity.md` or `concurrency-slices.md` at a time: a red check or `blocking` issue goes first, then the goal item, then a consumer's defect, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`. Speed makes CI and our loops faster. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws each build one goal item from `laravel-parity.md` or `concurrency-slices.md` at a time: a red check or `blocking` issue goes first, then the goal item, then a consumer's defect, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`. Speed makes CI and our loops faster. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
