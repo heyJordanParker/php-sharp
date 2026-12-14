@@ -1150,6 +1150,20 @@ def main():
             held = ("NEXT NOT BRIEFED: post each brief, then write its issue and stamp as the lane's next: "
                     + "; ".join(unposted) + "\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
+        # Nor while a goal item waits on a design and a tick passed with none written: printed as a GOAL line only, the
+        # count of undesigned server capabilities sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every line
+        # this hook holds was done (retro 18:47Z, finding 1). targets.py records when the count last fell.
+        designs = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "php-sharp",
+                               "designs.json")
+        if os.path.exists(designs):
+            with open(designs, encoding="utf-8") as fh:
+                record = json.load(fh)
+            waited = (now - datetime.datetime.fromisoformat(record["since"])).total_seconds() / 60
+            if record["undesigned"] and waited > 40:
+                held = (f"DESIGN DUE: no goal item got a design in {waited:.0f} min, and {len(record['undesigned'])} wait "
+                        f"for one ({' '.join(record['undesigned'][:4])} first). Write the next one's design, "
+                        "proposals/<slug>.md or its Agent Brief, and name it on its laravel-parity.md line this turn.\n"
+                        + held)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
             if not stamp or not re.search(r"(?m)^\s*- \[ \]", entry):
