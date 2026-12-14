@@ -353,6 +353,8 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Run(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Watch(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Debug(DebugCommand { command }) => match command {
             DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
@@ -365,8 +367,6 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         },
         SharpCommand::Completions(_)
         | SharpCommand::New(_)
-        | SharpCommand::Run(_)
-        | SharpCommand::Watch(_)
         | SharpCommand::Migrations(_)
         | SharpCommand::Database(_)
         | SharpCommand::Restore(_)

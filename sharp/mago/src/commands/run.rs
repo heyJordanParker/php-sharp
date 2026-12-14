@@ -1,0 +1,208 @@
+//! `sharp run` builds the project, then starts it with the install's programs: `app/Web.sharp` under `php-http`, or the
+//! program file it is given under the engine, as `dotnet run` builds a project, then runs it. The app's environment
+//! variables come from the project's `.env` in development, as the web frameworks that share the file read it, and a run
+//! with `--no-build`, the production run, never reads it.
+
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::ExitCode;
+
+use clap::ColorChoice;
+use clap::Parser;
+
+use crate::commands::build::BuildCommand;
+use crate::commands::restore::Install;
+use crate::config::Configuration;
+use crate::error::Error;
+
+/// What `sharp run` prints when the project holds nothing to run and the command line names no program.
+const NOTHING_TO_RUN: &str = "error: this project has no app/Web.sharp or app/Commands.sharp to run. Write one, or run a program: sharp run <file.sharp>";
+
+/// What a project starts: its web front controller under `php-http`, or a program under the engine.
+enum Program {
+    Web,
+    File { file: String, arguments: Vec<String> },
+}
+
+/// The app `sharp run` and `sharp watch` start: what runs, from which install, in which folder and with which
+/// environment variables.
+pub struct App {
+    install: Install,
+    root: PathBuf,
+    program: Program,
+    listen: Option<String>,
+    environment: Vec<(String, String)>,
+}
+
+impl App {
+    /// The app of the project at `root` for `arguments`, the program file and its arguments or none for the project's
+    /// own `app/Web.sharp` or `app/Commands.sharp`, served at `urls` when it is a web app. The error is what `sharp`
+    /// prints before it exits 1.
+    pub fn resolve(
+        root: &Path,
+        arguments: &[String],
+        urls: Option<&str>,
+        read_environment: bool,
+    ) -> Result<Self, String> {
+        let program = match arguments.split_first() {
+            Some((file, rest)) => Program::File { file: file.clone(), arguments: rest.to_vec() },
+            None if root.join("app/Web.sharp").is_file() => Program::Web,
+            None if root.join("app/Commands.sharp").is_file() => {
+                Program::File { file: "app/Commands.sharp".to_owned(), arguments: Vec::new() }
+            }
+            None => return Err(NOTHING_TO_RUN.to_owned()),
+        };
+        let listen = urls.map(listen_address).transpose()?;
+        let install = Install::find()?;
+        let environment = if read_environment { read_environment_file(&root.join(".env"))? } else { Vec::new() };
+
+        Ok(Self { install, root: root.to_path_buf(), program, listen, environment })
+    }
+
+    /// The command that starts the app, in the project's folder.
+    pub fn command(&self) -> Command {
+        let mut command = match &self.program {
+            Program::Web => {
+                let mut command = Command::new(&self.install.php_http);
+                command.arg(self.root.join("app/Web.sharp"));
+                if let Some(listen) = &self.listen {
+                    command.args(["--listen", listen]);
+                }
+                command
+            }
+            Program::File { file, arguments } => {
+                let mut command = Command::new(&self.install.php);
+                command.arg(file).args(arguments);
+                command
+            }
+        };
+
+        command.current_dir(&self.root).envs(self.environment.iter().map(|(name, value)| (name, value)));
+
+        command
+    }
+}
+
+/// The address `php-http` listens on for `--urls`, one URL as `http://127.0.0.1:8080`.
+fn listen_address(urls: &str) -> Result<String, String> {
+    let address = urls.strip_prefix("http://").or_else(|| urls.strip_prefix("https://")).unwrap_or(urls);
+    let address = address.trim_end_matches('/');
+    if address.is_empty() || address.contains([';', ',', '/']) {
+        return Err(format!("error: --urls takes one URL, as http://127.0.0.1:8080, not {urls}."));
+    }
+
+    Ok(address.to_owned())
+}
+
+/// The `NAME=value` lines of the `.env` file at `path`, none when there is no file. A blank line and a line that begins
+/// with `#` are skipped, and a value in matching quotes loses them.
+fn read_environment_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("error: {} could not be read: {error}.", path.display())),
+    };
+
+    Ok(text.lines().filter_map(environment_line).collect())
+}
+
+fn environment_line(line: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+    if line.starts_with('#') {
+        return None;
+    }
+    let (name, value) = line.split_once('=')?;
+    let name = name.trim();
+    let mut characters = name.chars();
+    let valid = characters.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_');
+    if !valid {
+        return None;
+    }
+    let value = value.trim();
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|quote| value.strip_prefix(*quote).and_then(|rest| rest.strip_suffix(*quote)))
+        .unwrap_or(value);
+
+    Some((name.to_owned(), unquoted.to_owned()))
+}
+
+/// Builds the project, then runs `app/Web.sharp` under `php-http`, or a program file of the project.
+#[derive(Parser, Debug)]
+#[command(name = "run", about = "Build the project and run it")]
+pub struct RunCommand {
+    /// The URL a web app listens on, as `http://127.0.0.1:8080`.
+    #[arg(long, value_name = "URL")]
+    pub urls: Option<String>,
+
+    /// Run the last build, as a production run does, and read no `.env`.
+    #[arg(long)]
+    pub no_build: bool,
+
+    /// A program file of the project, then the arguments the program gets. With none, the project's `app/Web.sharp`, or
+    /// else its `app/Commands.sharp`.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "FILE")]
+    pub arguments: Vec<String>,
+}
+
+impl RunCommand {
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let root = configuration.source.workspace.clone();
+        let app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build) {
+            Ok(app) => app,
+            Err(message) => {
+                eprintln!("{message}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+        if !self.no_build {
+            let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+            if outcome.exit_code != ExitCode::SUCCESS {
+                return Ok(outcome.exit_code);
+            }
+        }
+
+        // The app takes the place of `sharp`, so a signal sent to `sharp`, as a container's stop sends it, reaches the app,
+        // and the app's exit status is `sharp`'s.
+        #[allow(clippy::disallowed_methods, reason = "exec starts no second process, so SPAWNING has nothing to hold")]
+        let error = app.command().exec();
+        eprintln!("error: sharp can't start the app: {error}.");
+
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_is_the_address_php_http_listens_on() {
+        assert_eq!(listen_address("http://127.0.0.1:18080").unwrap(), "127.0.0.1:18080");
+        assert_eq!(listen_address("http://0.0.0.0:8080/").unwrap(), "0.0.0.0:8080");
+        assert!(listen_address("http://a:1;http://b:2").is_err());
+        assert!(listen_address("http://").is_err());
+    }
+
+    #[test]
+    fn an_env_file_gives_a_name_and_a_value_for_each_assignment() {
+        let lines =
+            ["# a comment", "", "GREETING=hi", "export QUOTED=\"two words\"", "SINGLE='x'", "9BAD=1", "no equals"];
+
+        let read: Vec<_> = lines.iter().filter_map(|line| environment_line(line)).collect();
+
+        assert_eq!(
+            read,
+            [
+                ("GREETING".to_owned(), "hi".to_owned()),
+                ("QUOTED".to_owned(), "two words".to_owned()),
+                ("SINGLE".to_owned(), "x".to_owned()),
+            ]
+        );
+    }
+}
