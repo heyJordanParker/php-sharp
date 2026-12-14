@@ -2402,16 +2402,16 @@ fn a_putenv_ends_with_its_request() {
 
 /// The client reads the response's head and leaves. The front controller, with `ignore_user_abort(true)`, sends the head,
 /// waits on a GET of `/sent` to a port of the test's, which the test answers once the client left, then writes and
-/// flushes a byte at a time until `connection_aborted()` reads 1. It reports what it read by a GET of `/<what it read>`
-/// on the same port. The test waits for each GET 30 s at most.
+/// flushes a byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most. It reports what it read by a GET of
+/// `/<what it read>` on the same port. The test waits for each GET 30 s at most.
 #[test]
 fn a_client_that_leaves_aborts_its_request() {
     assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
 }
 
 /// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
-/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes 256
-/// KiB at a time until `connection_aborted()` reads 1, or 50 times, and reports what it read.
+/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes a
+/// byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most, and reports what it read.
 #[test]
 fn a_client_that_leaves_a_full_socket_aborts_its_request() {
     assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
