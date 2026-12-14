@@ -17,6 +17,16 @@
 
 _Static_assert(sizeof(zval) == 16, "mago-engine's Zval holds a zval in 16 bytes");
 
+/* A sanitizer build frees the module at exit, so LeakSanitizer reports only real leaks. Every other build leaves it to the
+ * process's end, which gives the memory back, as a release clang does. */
+#if defined(__SANITIZE_ADDRESS__)
+#define ENGINE_FREES_AT_EXIT 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ENGINE_FREES_AT_EXIT 1
+#endif
+#endif
+
 #ifdef __APPLE__
 #include <dlfcn.h>
 #include <stdatomic.h>
@@ -381,11 +391,13 @@ static void *engine_own(void *unused)
 	return NULL;
 }
 
+#ifdef ENGINE_FREES_AT_EXIT
 static void engine_stop(void)
 {
 	engine_owner_set(ENGINE_STOPPING);
 	pthread_join(engine_owner, NULL);
 }
+#endif
 
 int engine_start(const char *library_code)
 {
@@ -414,7 +426,9 @@ int engine_start(const char *library_code)
 		return -1;
 	}
 
+#ifdef ENGINE_FREES_AT_EXIT
 	atexit(engine_stop);
+#endif
 	return 0;
 }
 
