@@ -600,3 +600,5 @@ opt-level = 3
 # 0.47 s of its 0.98 CPU-seconds, and 0.25 s of 0.75 with blake3 at 3, medians of three on the Mac Studio (#1384).
 [profile.dev.package.blake3]
 opt-level = 3
+
+# scratch: a new crates package for the proof of #2718
