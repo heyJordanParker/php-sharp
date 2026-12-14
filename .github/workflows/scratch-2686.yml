@@ -1,0 +1,55 @@
+name: Scratch 2686
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ID:
+    name: ID (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, incremental, toolchain, cargo_home, target_dir, all]
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install what the PHP# engine builds with
+        uses: ./.github/actions/engine-packages
+      - name: The release's toolchain step
+        if: matrix.variant == 'toolchain' || matrix.variant == 'all'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.97.0
+          targets: x86_64-unknown-linux-gnu
+      - name: The release's environment
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          if [[ $VARIANT == incremental || $VARIANT == all ]]; then
+            echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+            echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
+          fi
+          if [[ $VARIANT == cargo_home || $VARIANT == all ]]; then
+            echo "CARGO_HOME=$HOME/.cargo" >> "$GITHUB_ENV"
+          fi
+          if [[ $VARIANT == target_dir || $VARIANT == all ]]; then
+            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/sharp/build/linux-x86_64/mago-release" >> "$GITHUB_ENV"
+          fi
+      - name: Build the engine
+        shell: bash
+        env:
+          MAGO_RELEASE: 0.15.4
+        run: sharp/bin/build-mago --engine
+      - name: The engine's build id and its Rust library
+        shell: bash
+        run: |
+          find sharp/build/linux-x86_64-engine -name sharp_build_id.h -exec cat {} \;
+          find sharp/build/linux-x86_64-engine -name libsharp.a -exec ls -l {} \; -exec cksum {} \;
+          rustc -V
+          rustup show active-toolchain || true
