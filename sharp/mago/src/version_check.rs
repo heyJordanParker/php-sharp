@@ -251,7 +251,7 @@ impl std::error::Error for VersionPinParseError {}
 const PINNING_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
 
 /// The PHP# release a project's `composer.lock` pins, without a leading `v`, or none when the lock names no
-/// [`PINNING_PACKAGE`] or is no lock.
+/// [`PINNING_PACKAGE`], names a branch of it, or is no lock.
 #[must_use]
 pub fn composer_lock_pin(lock: &str) -> Option<String> {
     let lock: serde_json::Value = serde_json::from_str(lock).ok()?;
@@ -259,8 +259,10 @@ pub fn composer_lock_pin(lock: &str) -> Option<String> {
     for package in packages.flatten() {
         if package.get("name").and_then(serde_json::Value::as_str) == Some(PINNING_PACKAGE) {
             let version = package.get("version")?.as_str()?;
+            let version = version.strip_prefix('v').unwrap_or(version);
 
-            return Some(version.strip_prefix('v').unwrap_or(version).to_owned());
+            // A branch, as `dev-master`, is a checkout of the plugin and pins no release.
+            return version.starts_with(|first: char| first.is_ascii_digit()).then(|| version.to_owned());
         }
     }
 
@@ -440,6 +442,8 @@ mod tests {
     fn a_lock_without_the_composer_package_pins_nothing() {
         assert_eq!(composer_lock_pin(r#"{"packages":[{"name":"psr/log","version":"3.0.0"}]}"#), None);
         assert_eq!(composer_lock_pin("not json"), None);
+        let branch = r#"{"packages-dev":[{"name":"heyjordanparker/php-sharp-composer","version":"dev-master"}]}"#;
+        assert_eq!(composer_lock_pin(branch), None);
     }
 
     #[test]
