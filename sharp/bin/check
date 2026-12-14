@@ -889,7 +889,9 @@ artifact_names() {
     echo "The check of each download's artifact name printed '$printed' for sharp/bin/fixtures/artifact-names/present.yml, whose downloads each name an upload." >&2
     return 1
   fi
-  mapfile -t files < <(cd "$root" && git ls-files .github sharp/bin | grep -v '^sharp/bin/fixtures/\|^sharp/bin/download-artifact$')
+  # The files a sparse checkout leaves out are no workflow's.
+  mapfile -t files < <(cd "$root" && git ls-files .github sharp/bin | grep -v '^sharp/bin/fixtures/\|^sharp/bin/download-artifact$' \
+    | while read -r file; do [[ ! -f $file ]] || echo "$file"; done)
   printed="$(cd "$root" && unuploaded_artifacts "${files[@]}")"
   if [[ -n $printed ]]; then
     echo "A job downloads an artifact that no job uploads, named here by its file, line and name: $printed" >&2
