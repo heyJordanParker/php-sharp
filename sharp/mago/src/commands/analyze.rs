@@ -893,8 +893,6 @@ struct RestartWatcher {
     _watcher: Box<dyn notify::Watcher + Send>,
     /// The [`restart_files`] it watches.
     files: Vec<(PathBuf, &'static str)>,
-    /// The folders of the extension hosts' code, in which a PHP or PHP# file created or deleted restarts the watch.
-    folders: Vec<PathBuf>,
     /// A human-readable reason for each change to one of the files.
     reasons: mpsc::Receiver<String>,
 }
@@ -1023,7 +1021,7 @@ fn setup_restart_watcher(configuration: &Configuration) -> Result<RestartWatcher
         Duration::from_millis(500),
     )?;
 
-    Ok(RestartWatcher { _watcher: watcher, files, folders, reasons: rx })
+    Ok(RestartWatcher { _watcher: watcher, files, reasons: rx })
 }
 
 /// The hash of the contents of the file at `path`, or none when it can't be read, as when it doesn't exist.
