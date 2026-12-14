@@ -495,26 +495,12 @@ mod tests {
     #[test]
     fn referenced_level_uses_default_value_type() {
         let schema = serde_json::to_value(schema_for!(RulesSettings)).unwrap();
-        let rule = schema_property(&schema, &schema, "cyclomatic-complexity").unwrap();
+        let rule = schema_property(&schema, &schema, "no-goto").unwrap();
         let level = schema_property(&schema, rule, "level").unwrap();
         assert!(schema_type_label(level).is_none());
         assert_eq!(
-            json_type_label(&serde_json::to_value(RulesSettings::default()).unwrap()["cyclomatic-complexity"]["level"]),
+            json_type_label(&serde_json::to_value(RulesSettings::default()).unwrap()["no-goto"]["level"]),
             "string"
         );
-    }
-
-    #[test]
-    fn nullable_threshold_types_come_from_schema() {
-        let schema = serde_json::to_value(schema_for!(RulesSettings)).unwrap();
-        for (rule, option) in [
-            ("cyclomatic-complexity", "method-threshold"),
-            ("excessive-parameter-list", "constructor-threshold"),
-            ("excessive-nesting", "function-like-threshold"),
-        ] {
-            let rule_schema = schema_property(&schema, &schema, rule).unwrap();
-            let option_schema = schema_property(&schema, rule_schema, option).unwrap();
-            assert_eq!(schema_type_label(option_schema).as_deref(), Some("number or null"));
-        }
     }
 }
