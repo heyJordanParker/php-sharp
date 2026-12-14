@@ -892,6 +892,30 @@ fn an_https_requests_url_has_the_https_scheme() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "https://localhost/orders?id=7"));
 }
 
+/// Spec section 34: a front controller whose `main` is `async` awaits an `Http` call to an HTTPS server whose certificate
+/// the client trusts through `SSL_CERT_FILE`, and writes what the call answered.
+#[test]
+fn an_async_handler_awaits_an_https_call_through_php_http() {
+    let upstream_project = https_project("async-upstream", "context.response.write(\"ada\");");
+    let upstream = Server::serving(&upstream_project.root.join("app/Index.sharp"), &[]);
+    let port = upstream.address.rsplit(':').next().expect("the upstream's port");
+    let index = format!(
+        "namespace App;\n\nimport Sharp.Net.Http;\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+         public Index(private Http http) {{}}\n\n    public async void main(HttpContext context)\n    {{\n        \
+         const response = await this.http.get(\"https://localhost:{port}/\");\n        \
+         context.response.write(`profile ${{response.body.toText()}}`);\n    }}\n}}\n"
+    );
+    let project = Project::new("async-front", &[("app/Index.sharp", &index)]);
+    project.compile();
+    let certificate = upstream_project.root.join("certs/site.pem");
+    let certificate = certificate.to_str().expect("the certificate's path");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[("SSL_CERT_FILE", certificate)]);
+
+    let reply = server.get("/", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "profile ada"));
+}
+
 /// Spec section 29: a request that runs a plain PHP file through `PhpGlobals.include` ends its worker's PHP request after
 /// it answers, so the next request on that worker declares the file's class again, as PHP-FPM's every request does.
 #[test]
