@@ -47,6 +47,7 @@ runs:
         JSON
         composer install --working-dir="$app" --no-interaction --no-progress
         (cd "$app" && "$SHARP" --no-version-check build)
+        docker run --rm "$IMAGE" mago --version
         docker build --build-arg IMAGE="$IMAGE" --tag boot-app "$app"
         docker run --detach --name server --publish 8080:8080 boot-app
         for ((second = 1; ; second++)); do
