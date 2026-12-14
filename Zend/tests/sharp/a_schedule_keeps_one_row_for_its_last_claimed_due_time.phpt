@@ -57,6 +57,7 @@ function rows(Sharp\Data\SystemSqliteDatabase $database, string $name): int
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+Sharp\Jobs\Jobs::install($database);
 $clock = new IdleClock(Sharp\Time\Instant::parse('2026-12-12T00:00:00Z')->unwrap());
 $jobs = new Sharp\Jobs\Jobs($database, $clock, new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 $jobs->schedule('every-minute', new App\Reports\Tick(), Sharp\Jobs\Cron::parse('* * * * *')->unwrap());
