@@ -40,7 +40,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 CI_COST_CPU_BAR=1.18
 
 # With ci-cost, it compares the CPU and wall of a sharp.yml run with master's history, as CI_PASSED does for a pull
-# request or staging run: its history is the last 100 green runs of the same event, and for a push the same branch, of
+# request or staging run: its history is the last 100 green runs of the same event, and for a push the same branch, and
+# for a try dispatch the staging pushes, of
 # commits master holds, each the head of a merged pull request or a commit of master. A job's baseline is its median
 # cpu_seconds on the run's processor model in that history when that model ran it at least 5 times, since one job's CPU
 # moves with its hosted runner's processor. Otherwise it is the job's median on every model times the processor's
@@ -66,6 +67,11 @@ ci_cost() {
   wanted="event=$(jq -r .event <<< "$run")&status=success&per_page=100"
   if [[ $(jq -r .event <<< "$run") == push ]]; then
     wanted+="&branch=$(jq -r .head_branch <<< "$run")"
+  fi
+  # A dispatch's run that reaches CI_PASSED is `gh workflow run sharp.yml -f try=true`, which runs a staging push's jobs
+  # on a branch, so its history is staging's pushes.
+  if [[ $(jq -r .event <<< "$run") == workflow_dispatch ]]; then
+    wanted="event=push&status=success&per_page=100&branch=staging"
   fi
   for page in 1 2 3; do
     (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/commits?sha=master&per_page=100&page=$page" \
@@ -728,6 +734,67 @@ undeclared_test_parts() {
     END { for (job in runs) if (!(job in declared)) print job }
   ' "$1"
 }
+# Every binary a run builds is built in one job, as LIBRARY_CODE's build was not. This prints, for each architecture and each
+# set of sharp/bin/build-mago's flags, the jobs of the workflow in $1 that run it, when there is more than one, as
+# `<architecture> <flags>: <job> <job>`. --timings and --quiet only change what the build prints, a job that sets
+# -fsanitize builds a binary of its own, and the lines of a TEST_PARTS value only name a step.
+duplicate_builds() {
+  awk '
+    function indent(line) { match(line, /^ */); return RLENGTH }
+    /^  [A-Za-z_][A-Za-z0-9_]*:$/ { job = substr($1, 1, length($1) - 1); parts = 0 }
+    /^[[:space:]]*#/ { next }
+    /^    runs-on:/ { runner[job] = $0 }
+    /fsanitize/ { sanitized[job] = 1 }
+    parts && indent($0) > parts_indent { next }
+    { parts = 0 }
+    /^[[:space:]]+TEST_PARTS:/ { parts = 1; parts_indent = indent($0); next }
+    /sharp\/bin\/build-mago/ {
+      rest = $0
+      sub(/^.*sharp\/bin\/build-mago/, "", rest)
+      sub(/(&&|;|\047).*$/, "", rest)
+      count = split(rest, words, " ")
+      flags = ""
+      for (i = 1; i <= count; i++) {
+        if (words[i] ~ /^--/ && words[i] != "--timings" && words[i] != "--quiet") flags = flags " " words[i]
+      }
+      builds++
+      build_job[builds] = job
+      build_line[builds] = $0
+      build_flags[builds] = flags
+    }
+    END {
+      for (i = 1; i <= builds; i++) {
+        job = build_job[i]
+        if (build_line[i] ~ /linux-x86_64/) arch = "x86_64"
+        else if (build_line[i] ~ /linux-aarch64/) arch = "aarch64"
+        else if (runner[job] ~ /macos/) arch = "darwin-arm64"
+        else if (runner[job] ~ /-arm/) arch = "aarch64"
+        else if (runner[job] ~ /matrix/) arch = "matrix"
+        else arch = "x86_64"
+        key = arch (sanitized[job] ? " sanitized" : "") build_flags[i]
+        if (!((key SUBSEP job) in seen)) {
+          seen[key SUBSEP job] = 1
+          jobs[key] = jobs[key] " " job
+          jobs_of[key]++
+        }
+      }
+      for (key in jobs) if (jobs_of[key] > 1) print key ":" jobs[key]
+    }
+  ' "$1"
+}
+build_once() {
+  local printed
+  printed="$(duplicate_builds "$root/sharp/bin/fixtures/build-once/workflow.yml")"
+  if [[ $printed != "x86_64 --engine --debug: ONE TWO" ]]; then
+    echo "The check of one build for each binary printed '$printed' for sharp/bin/fixtures/build-once/workflow.yml, where only 'x86_64 --engine --debug: ONE TWO' belongs: ONE and TWO build the same binary, and the others don't." >&2
+    return 1
+  fi
+  printed="$(duplicate_builds "$root/.github/workflows/sharp.yml")"
+  if [[ -n $printed ]]; then
+    echo "Two jobs of .github/workflows/sharp.yml build the same binary with sharp/bin/build-mago. Build it in one job and download it in the other: $printed" >&2
+    return 1
+  fi
+}
 declared_test_parts() {
   local job refused
   refused="$(undeclared_test_parts "$root/sharp/bin/fixtures/test-parts/workflow.yml")"
@@ -954,6 +1021,7 @@ gate_workflows() {
   step network_reads
   step release_notes
   step declared_test_parts
+  step build_once
   step ci_cost_package_builds
   step ci_cost_wall_is_reported
   step speed_baseline_downloads_the_baseline_sharp
