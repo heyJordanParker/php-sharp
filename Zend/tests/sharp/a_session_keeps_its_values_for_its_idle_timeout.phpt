@@ -81,6 +81,8 @@ public effect class ExpiringCache : Cache
         this.ends.remove(key);
     }
 
+    public override int increment(string key, int by = 1, Duration? expiresAfter = null) => 0;
+
     public override void removeByTag(string tag) {}
 
     public override Bytes getOrCreate(
