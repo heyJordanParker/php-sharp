@@ -4,7 +4,6 @@ mod array_style;
 mod block_statement;
 mod braced_string_interpolation;
 mod constant_name;
-mod function_name;
 mod lowercase_keyword;
 mod method_name;
 mod no_alias_function;

@@ -10,7 +10,6 @@ use mago_database::change::ChangeLog;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
-use mago_linter::integration::IntegrationSet;
 use mago_linter::settings::RulesSettings;
 use mago_linter::settings::Settings;
 use mago_orchestrator::Orchestrator;
@@ -94,19 +93,9 @@ pub(crate) fn create_orchestrator<'a>(
 ) -> Orchestrator<'a> {
     let glob = configuration.source.glob.to_database_settings();
     let linter_settings = if pedantic_linter {
-        Settings {
-            php_version: configuration.php_version,
-            integrations: IntegrationSet::all(),
-            rules: RulesSettings::default(),
-            glob,
-        }
+        Settings { php_version: configuration.php_version, rules: RulesSettings::default(), glob }
     } else {
-        Settings {
-            php_version: configuration.php_version,
-            integrations: IntegrationSet::from_slice(&configuration.linter.integrations),
-            rules: configuration.linter.rules.clone(),
-            glob,
-        }
+        Settings { php_version: configuration.php_version, rules: configuration.linter.rules.clone(), glob }
     };
 
     let orchestrator_config = OrchestratorConfiguration {

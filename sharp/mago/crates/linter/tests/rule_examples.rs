@@ -4,7 +4,6 @@ use mago_allocator::LocalArena;
 
 use mago_database::file::File;
 use mago_linter::Linter;
-use mago_linter::integration::IntegrationSet;
 use mago_linter::registry::RuleRegistry;
 use mago_linter::rule::DisallowedEntry;
 use mago_linter::rule::DisallowedFunctionsConfig;
@@ -57,7 +56,6 @@ fn test_code_snippet(rule_code: &str, code: &str, should_have_issues: bool) -> R
     let resolved_names = resolver.resolve(program);
 
     let settings = Settings {
-        integrations: IntegrationSet::all(),
         rules: RulesSettings {
             disallowed_functions: RuleSettings {
                 config: DisallowedFunctionsConfig {

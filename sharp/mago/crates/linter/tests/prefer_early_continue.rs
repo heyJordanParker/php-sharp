@@ -6,7 +6,6 @@ use std::borrow::Cow;
 use mago_allocator::LocalArena;
 use mago_database::file::File;
 use mago_linter::Linter;
-use mago_linter::integration::IntegrationSet;
 use mago_linter::registry::RuleRegistry;
 use mago_linter::settings::RulesSettings;
 use mago_linter::settings::Settings;
@@ -25,8 +24,7 @@ fn lint_and_fix(code: &str) -> String {
     let resolver = NameResolver::new(&arena);
     let resolved_names = resolver.resolve(program);
 
-    let settings =
-        Settings { integrations: IntegrationSet::all(), rules: RulesSettings::default(), ..Settings::default() };
+    let settings = Settings { rules: RulesSettings::default(), ..Settings::default() };
 
     let php_version = settings.php_version;
     let registry = RuleRegistry::build(&settings, Some(&["prefer-early-continue".to_string()]), true);

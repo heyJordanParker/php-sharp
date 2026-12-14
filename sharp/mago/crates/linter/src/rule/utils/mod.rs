@@ -3,10 +3,7 @@ pub mod const_value;
 pub mod consts;
 pub mod early_exit;
 pub mod isset;
-pub mod laravel;
 pub mod misc;
-pub mod pest;
-pub mod phpunit;
 pub mod security;
 pub mod variable_usage;
 
