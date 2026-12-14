@@ -573,6 +573,41 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
     assert_eq!(output[listening + 1..], Vec::<String>::new(), "{output:?}");
 }
 
+/// Spec section 32: a host builds every singleton its app's modules bind when it starts. A logger given an unknown
+/// `LOG_LEVEL`, which no class the front controller takes needs, stops php-http before it says it is listening, and its
+/// error names the singleton and the `ValueError`.
+#[test]
+fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
+    let project = Project::new(
+        "singleton-fails-to-start",
+        &[
+            (
+                "app/Module.sharp",
+                "namespace App;\n\nimport Sharp.Logging.Logger;\nimport Sharp.Logging.SystemLogger;\n\nmodule\n{\n    \
+                 singleton Logger = new SystemLogger();\n}\n",
+            ),
+            (
+                "app/Web.sharp",
+                "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                 public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n",
+            ),
+        ],
+    );
+    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
+
+    let output = Command::new(binary)
+        .arg(project.root.join("app/Web.sharp"))
+        .args(["--listen", "127.0.0.1:0"])
+        .env("LOG_LEVEL", "info")
+        .output()
+        .expect("php-http runs");
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    assert!(!output.status.success(), "{printed}");
+    assert!(!printed.contains("Now listening on"), "{printed}");
+    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+}
+
 /// Spec section 27: a compile's new generation gets workers of its own, each of which builds its app before a request
 /// reaches it: by the first reply from generation 2, every one of its workers has written `built 2`. A request that
 /// reaches generation 1 meanwhile is served by it.
@@ -1694,7 +1729,11 @@ fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
     let reply = server.get("/", &[]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, "done"));
-    assert!(server.writes_to_stderr(r#""message":"order failed""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    assert!(
+        server.writes_to_stderr(r#""message":"order failed""#),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
     let stderr = server.stderr.lock().expect("the stderr buffer");
     let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
     assert_eq!(lines.len(), 1, "{stderr}");
