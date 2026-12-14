@@ -496,7 +496,7 @@ def lanes():
 
 def targets():
     """The orchestration and speed targets, each measured now, from targets.py."""
-    script = os.path.expanduser("~/.claude/orchestrate/php-sharp/targets.py")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "targets.py")
     try:
         out = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:

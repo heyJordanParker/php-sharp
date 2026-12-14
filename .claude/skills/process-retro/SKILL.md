@@ -13,7 +13,7 @@ description: Run PHP#'s 4-hourly process retro, a review of the orchestrator's o
 
 ## 1. Read the results
 
-- The Goal: the server replaces Laravel, then concurrency, then the speed targets. Read the GOAL board `python3 ~/.claude/orchestrate/php-sharp/targets.py` prints: each goal item from `laravel-parity.md` and `concurrency-slices.md`, its design, lane, pull request and due date. Grade each item over the window: moved, stalled, or past due.
+- The Goal: the server replaces Laravel, then concurrency, then the speed targets. Read the GOAL board `python3 .claude/hooks/targets.py` prints: each goal item from `laravel-parity.md` and `concurrency-slices.md`, its design, lane, pull request and due date. Grade each item over the window: moved, stalled, or past due.
 - What shipped: `gh release list`, `gh pr list --state merged` and `gh issue list --state closed` for the window, split into Goal work and loop or CI work.
 
 ## 2. Read the orchestrator's behavior
