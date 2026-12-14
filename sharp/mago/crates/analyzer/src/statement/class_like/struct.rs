@@ -42,6 +42,7 @@ use crate::statement::class_like::report_duplicate_definition;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_sharp_type;
 use crate::utils::template::class_type_arguments;
+use mago_names::SECRET;
 use mago_word::Word;
 
 /// A PHP# struct, spec section 10, analyzes as the final class it runs as. Its header names interfaces only, because
@@ -560,6 +561,45 @@ pub(crate) fn check_parsed_type_argument(context: &mut Context<'_, '_>, parser: 
             "It reads any type a field `parse` reads can hold, and builds each struct, class and enum case in it.",
         ),
     );
+}
+
+/// Reports the type argument `value` of a call of `member`, a method of the library's `ProtectedCookie`, when it is no
+/// struct whose every field is a `Secret`, spec section 24: the cookie stores each field encrypted, and a field that is no
+/// `Secret` would be stored in the clear. A type parameter is the caller's to bound.
+pub(crate) fn check_protected_cookie_type(context: &mut Context<'_, '_>, member: &str, value: &TUnion, span: Span) {
+    let codebase = context.codebase;
+    if value.has_template_types() || is_refused_type(value) {
+        return;
+    }
+    let secret = codebase.class_key(word(SECRET));
+    let takes = format!("{member}<T> takes a struct whose fields are Secrets.");
+    let Some(class) = value
+        .get_single_named_object()
+        .and_then(|named| codebase.get_class_like(named.name))
+        .filter(|class| class.flags.is_struct())
+    else {
+        context.collector.report_with_code(
+            IssueCode::InvalidStruct,
+            Issue::error(format!("`{}` is no struct. {takes}", display_sharp_type(context, value)))
+                .with_annotation(Annotation::primary(span).with_message("Called here.")),
+        );
+
+        return;
+    };
+    for field in codebase.struct_parse_fields(class.name) {
+        let holds_secret =
+            field.r#type.get_single_named_object().is_some_and(|named| codebase.class_key(named.name) == secret);
+        if holds_secret {
+            continue;
+        }
+        let held = display_sharp_type(context, field.r#type);
+        let article = if held.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+        context.collector.report_with_code(
+            IssueCode::InvalidStruct,
+            Issue::error(format!("`{}` is {article} {held}. {takes}", BytesDisplay(field.name)))
+                .with_annotation(Annotation::primary(span).with_message("Called here.")),
+        );
+    }
 }
 
 /// Whether the struct or class `name` declares `operator ==`, which replaces the `==` that compares a struct property by

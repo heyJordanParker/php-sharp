@@ -105,6 +105,7 @@ static const uint8_t ZEND_GENERATOR_IN_FIBER          = 0x10;
 void zend_register_generator_ce(void);
 ZEND_API void zend_generator_close(zend_generator *generator, bool finished_execution);
 ZEND_API void zend_generator_resume(zend_generator *generator);
+ZEND_API zend_result zend_generator_throw_exception(zend_generator *generator, zval *exception);
 
 ZEND_API void zend_generator_restore_call_stack(zend_generator *generator);
 ZEND_API zend_execute_data* zend_generator_freeze_call_stack(zend_execute_data *execute_data);

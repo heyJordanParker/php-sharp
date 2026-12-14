@@ -214,7 +214,21 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Assignment<'arena> {
             Some(&self.operator),
             Some(self.rhs),
             None,
-        )
+        )?;
+        if matches!(self.operator, AssignmentOperator::Assign(_))
+            && let Some(variable) = crate::utils::expression::get_direct_variable_id(self.lhs, context.resolved_names)
+        {
+            crate::async_call::note_async_assignment(
+                context,
+                block_context,
+                artifacts,
+                variable,
+                self.rhs,
+                self.lhs.span(),
+            );
+        }
+
+        Ok(())
     }
 }
 

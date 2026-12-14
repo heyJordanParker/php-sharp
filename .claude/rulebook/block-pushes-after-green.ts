@@ -40,11 +40,14 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
     mergeable: string
     headRefOid: string
     comments: { body: string }[]
-    statusCheckRollup: { name?: string; context?: string; conclusion?: string; state?: string }[]
+    statusCheckRollup: { name?: string; context?: string; conclusion?: string; state?: string; completedAt?: string }[]
   }
-  const passed = pull.statusCheckRollup.some(
-    (check) => (check.name ?? check.context) === 'CI_PASSED' && (check.conclusion ?? check.state) === 'SUCCESS',
-  )
+  // The head's newest CI_PASSED decides, as GitHub's merge gate reads it: on 12-14 16:0xZ #2743's head kept the success of
+  // #2715's run on the same commit beside its own newer failure, which blocked the pull request.
+  const newest = pull.statusCheckRollup
+    .filter((check) => (check.name ?? check.context) === 'CI_PASSED')
+    .sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))[0]
+  const passed = (newest?.conclusion ?? newest?.state) === 'SUCCESS'
   // A head whose REVIEW the maintainer set to failure never lands either: on 12-05 23:2xZ #1923's head passed its own run,
   // failed MAC_TESTS in a staging batch with #1919, and its fix waited on the queue testing it alone again.
   const reviewFailed = pull.statusCheckRollup.some(

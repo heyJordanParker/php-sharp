@@ -517,6 +517,11 @@ ZEND_API void sharp_scope_close(sharp_opened_scope opened);
  * nothing. */
 ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context);
 
+/* Spec section 34: the calling worker thread's flag that its request passed its time limit while it waited on an
+ * awaited call, and its generators are unwinding. The server's heartbeat reads it and fires the worker no more, so the
+ * cleanup of the stopped call, which may await, runs to its end. */
+ZEND_API zend_atomic_bool *sharp_async_unwinding_flag(void);
+
 /* Spec section 30: the Map of `entries`, each array key to its value, with the type arguments `type_arguments` spells,
  * `K, V`, or none when NULL, as Sharp\Map::from builds it. NULL after the throw that refuses an entry or the type
  * arguments. */
@@ -538,6 +543,9 @@ ZEND_API void sharp_bytes_of(zval *value);
  * calls nothing on it, so each singleton the class reaches is built before the program first runs. Returns false when
  * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
 ZEND_API bool sharp_build_program(zend_string *name);
+
+/* Whether the last sharp_build_program on this thread failed because a singleton of the app's modules could not be built. */
+ZEND_API bool sharp_singleton_failed(void);
 
 /* Spec section 29: whether Sharp_Internal_includeGlobal ran in this PHP request, which declared the file's classes and
  * functions in it. php-http ends its worker's PHP request after a request for which this is true, so the next request

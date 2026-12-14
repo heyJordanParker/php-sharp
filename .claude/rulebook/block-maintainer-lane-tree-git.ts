@@ -1,7 +1,7 @@
 import { defineRule } from '@cmodjs/rulebook'
 import { fromBuilder } from '../rulebook-lib/lanes.ts'
 
-// Each lane's tree is its builder's alone (implement/references/studio.md). On 12-03 at 20:02Z the maintainer ran
+// Each lane's tree is its builder's alone (implement/references/test-host.md). On 12-03 at 20:02Z the maintainer ran
 // `git switch` in the CI lane's tree as its builder started a batch there, and the builder spent its first minutes
 // undoing the half-done switch (retro 22:2xZ, finding 4). A builder runs as its session's main agent, whose tool calls
 // report no agent type, so the rule knows a builder by its session, as rulebook-lib/lanes.ts says.

@@ -316,6 +316,18 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
 
     configuration.check_versions()?;
 
+    // A project builds with the PHP# release its lock pins, so a sharp of another release refuses it.
+    let workspace = configuration.source.workspace.clone();
+    if let Some(refusal) = std::fs::read_to_string(workspace.join("composer.lock"))
+        .ok()
+        .and_then(|lock| version_check::composer_lock_pin(&lock))
+        .and_then(|pinned| version_check::pin_refusal(&pinned, consts::VERSION))
+    {
+        eprintln!("{refusal}");
+
+        return Ok(ExitCode::FAILURE);
+    }
+
     let rayon_init_start = trace_enabled.then(Instant::now);
     rayon::ThreadPoolBuilder::new()
         .num_threads(configuration.threads)

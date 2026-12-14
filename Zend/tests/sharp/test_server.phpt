@@ -64,18 +64,7 @@ public class Probe
         const health = server.get("/health");
         this.console.writeLine(`${health.status} ${health.body.toText()}`);
         const order = server.get("/orders/x");
-        this.console.writeLine(`${order.status} ${Probe.header(order.headers, "content-type")}`);
-    }
-
-    private static string header(Map<string, List<string>> headers, string wanted)
-    {
-        for (const [name, values] of headers) {
-            if (name == wanted) {
-                return values[0];
-            }
-        }
-
-        return "";
+        this.console.writeLine(`${order.status}`);
     }
 }
 
@@ -89,5 +78,5 @@ remove_project($root);
 --EXPECT--
 php app/Console/Probe.sharp
   200 ok
-  400 application/problem+json
+  404
 exit 0

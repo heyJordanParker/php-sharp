@@ -13,7 +13,7 @@ description: Run PHP#'s 4-hourly process retro, a review of the orchestrator's o
 
 ## 1. Read the results
 
-- The Goal: the server replaces Laravel, then concurrency, then the speed targets. Read the GOAL board `python3 ~/.claude/orchestrate/php-sharp/targets.py` prints: each goal item from `laravel-parity.md` and `concurrency-slices.md`, its design, lane, pull request and due date. Grade each item over the window: moved, stalled, or past due.
+- The Goal: the server replaces Laravel, then concurrency, then the speed targets. Read the GOAL board `python3 .claude/hooks/targets.py` prints: each goal item from `laravel-parity.md` and `concurrency-slices.md`, its design, lane, pull request and due date. Grade each item over the window: moved, stalled, or past due.
 - What shipped: `gh release list`, `gh pr list --state merged` and `gh issue list --state closed` for the window, split into Goal work and loop or CI work.
 
 ## 2. Read the orchestrator's behavior
@@ -26,7 +26,7 @@ Read the orchestrator's session through `cmod sessions read`, and `log.md`. Coun
 
 ## 3. Read the SOPs that caused it
 
-For each behavior above, find the SOP that produced it: `.claude/loop/loop.md`, `.claude/skills/implement/SKILL.md`, the hooks in `.claude/hooks/` and the gate checks in `intake_gate.py` and `maintain_tick.py`, and `~/.claude/orchestrate/php-sharp/precedents.md`. Judge each against the system it names as its precedent, never against PHP#'s code:
+For each behavior above, find the SOP that produced it: `.claude/loop/loop.md`, `.claude/skills/implement/SKILL.md`, the hooks in `.claude/hooks/` and the gate checks in `intake_gate.py` and `maintain_tick.py`, and `$SHARP_LOOP/precedents.md`. Judge each against the system it names as its precedent, never against PHP#'s code:
 - **Bloated:** a step, box, rule or gate check that its precedent lacks and that cost turns without changing a result.
 - **Slowing:** a stage that serializes work through the orchestrator where its precedent runs it in parallel or not at all.
 - **Wrong:** a step that produced the behavior the language owner corrected.

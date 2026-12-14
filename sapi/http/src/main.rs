@@ -4,9 +4,9 @@
 //! HTTP request it polls through http_sapi.c, which runs the front controller's `main` in a scope of its own. The
 //! runtime has one thread more than CPUs and one permit to run PHP per CPU, so one thread is always outside PHP to read
 //! requests, write responses and refuse malformed ones. One thread outside the runtime accepts connections. Once every
-//! worker has run its start, which builds its app, its first line of standard output is `Now listening on:
-//! http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks
-//! and says which.
+//! worker has run its start, which builds its app and every singleton its modules bind, its first line of standard
+//! output is `Now listening on: http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on
+//! a free port the kernel picks and says which. A start that fails because a singleton can't be built prints its error and stops php-http before it listens.
 //!
 //! Each runtime is one generation's: its threads run one build of `.sharp/generations` for their life. For each newer
 //! build a compile publishes, the server starts a new generation on it, sends it every new connection once each of its
@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -110,6 +110,13 @@ struct Settings {
     /// The memory every worker shares, in bytes, which takes the place of `memory_limit`: a request past it answers 500.
     /// None takes http_sapi.c's share of the container's or the machine's memory.
     heap_hard_limit: Option<usize>,
+    /// The addresses of the proxies the server trusts to forward a request, ASP.NET Core's `KnownProxies`.
+    known_proxies: Vec<IpAddr>,
+    /// The networks whose addresses the server trusts as it trusts `known_proxies`, ASP.NET Core's `KnownNetworks`.
+    #[serde(deserialize_with = "networks")]
+    known_networks: Vec<Network>,
+    /// The most forwarded entries the server applies to a request, ASP.NET Core's `ForwardLimit`.
+    forward_limit: usize,
     /// The certificate the server serves HTTPS with, Kestrel's endpoint `Certificate`: none serves plain HTTP.
     certificate: Option<Certificate>,
 }
@@ -139,6 +146,105 @@ fn tls_config(certificate: &Certificate) -> Result<rustls::ServerConfig, String>
         .map_err(|error| failed(&certificate.path, &error))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// A network `server.json` gives as an address and a prefix length, in CIDR form.
+struct Network {
+    address: IpAddr,
+    length: u32,
+}
+
+impl Network {
+    /// Whether `ip` is an address of the network: its first `length` bits equal the address's.
+    fn contains(&self, ip: IpAddr) -> bool {
+        let (network, ip, width) = match (self.address, ip) {
+            (IpAddr::V4(network), IpAddr::V4(ip)) => (u128::from(network.to_bits()), u128::from(ip.to_bits()), 32),
+            (IpAddr::V6(network), IpAddr::V6(ip)) => (network.to_bits(), ip.to_bits(), 128),
+            _ => return false,
+        };
+        let host_bits = width - self.length;
+        host_bits >= 128 || network >> host_bits == ip >> host_bits
+    }
+}
+
+/// The networks `server.json` gives, each in CIDR form, which `mago compile` has checked.
+fn networks<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Network>, D::Error> {
+    let parse = |text: &str| {
+        let (address, length) = text.split_once('/')?;
+        let address: IpAddr = address.parse().ok()?;
+        let length: u32 = length.parse().ok()?;
+        (length <= if address.is_ipv4() { 32 } else { 128 }).then_some(Network { address, length })
+    };
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|text| parse(text).ok_or_else(|| serde::de::Error::custom(format!("`{text}` is not a network"))))
+        .collect()
+}
+
+/// What a request's `X-Forwarded-For` and `X-Forwarded-Proto` say its client is, when its peer is a proxy the server
+/// trusts: none for what they leave to the connection.
+#[derive(Default)]
+struct Forwarded {
+    address: Option<IpAddr>,
+    secure: Option<bool>,
+}
+
+impl Settings {
+    /// Whether `ip` is a known proxy, one of `known-proxies` or in one of `known-networks`.
+    fn trusts(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        self.known_proxies.iter().any(|proxy| proxy.to_canonical() == ip)
+            || self.known_networks.iter().any(|network| network.contains(ip))
+    }
+
+    /// What `X-Forwarded-For`'s and `X-Forwarded-Proto`'s `fields` say of a request from `peer`, as ASP.NET Core's
+    /// `ForwardedHeadersMiddleware` reads them: each step takes the entries from the right, and applies them while the
+    /// address just applied is a known proxy, at most `forward-limit` steps. A field that doesn't hold an address or a
+    /// scheme leaves the connection's own.
+    fn forwarded(&self, peer: IpAddr, addresses: &[&[u8]], schemes: &[&[u8]]) -> Forwarded {
+        let entries = |fields: &[&[u8]]| -> Vec<Vec<u8>> {
+            fields
+                .iter()
+                .flat_map(|field| field.split(|byte| *byte == b','))
+                .map(<[u8]>::trim_ascii)
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        let (addresses, schemes) = (entries(addresses), entries(schemes));
+        let steps = addresses.len().max(schemes.len()).min(self.forward_limit);
+        let mut forwarded = Forwarded::default();
+        let mut current = peer;
+        for step in 0..steps {
+            if !self.trusts(current) {
+                break;
+            }
+            if let Some(entry) = addresses.len().checked_sub(step + 1).map(|index| &addresses[index]) {
+                let Some(address) = forwarded_address(entry) else { return Forwarded::default() };
+                forwarded.address = Some(address);
+                current = address;
+            }
+            if let Some(entry) = schemes.len().checked_sub(step + 1).map(|index| &schemes[index]) {
+                forwarded.secure = match entry.to_ascii_lowercase().as_slice() {
+                    b"https" => Some(true),
+                    b"http" => Some(false),
+                    _ => return Forwarded::default(),
+                };
+            }
+        }
+        forwarded
+    }
+}
+
+/// The address an `X-Forwarded-For` entry names: an address, or an address with a port, an IPv6 address in brackets.
+fn forwarded_address(entry: &[u8]) -> Option<IpAddr> {
+    let entry = std::str::from_utf8(entry).ok()?;
+    if let Ok(address) = entry.parse::<IpAddr>() {
+        return Some(address);
+    }
+    if let Ok(socket) = entry.parse::<SocketAddr>() {
+        return Some(socket.ip());
+    }
+    entry.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
 }
 
 /// A duration `server.json` gives in seconds.
@@ -231,6 +337,8 @@ struct Generation {
     workers: Mutex<Vec<Arc<Worker>>>,
     /// One permit for each thread that has run its start, failed or not.
     started: Semaphore,
+    /// How many of its threads' starts failed, which the server reads once every thread has run its start.
+    failed: AtomicUsize,
     threads: usize,
     /// Whether a newer generation took its place, after which its connections end as a stop ends them.
     retiring: AtomicBool,
@@ -248,6 +356,7 @@ impl Generation {
             closing: Notify::new(),
             workers: Mutex::default(),
             started: Semaphore::new(0),
+            failed: AtomicUsize::new(0),
             threads,
             retiring: AtomicBool::new(false),
         })
@@ -262,9 +371,15 @@ impl Generation {
             .worker_threads(generation.threads)
             .on_thread_start(move || {
                 // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date
-                // or refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
+                // or refused makes it, or a singleton that can't be built, leaves the worker serving: its requests
+                // answer 500 until a start succeeds.
                 unsafe { http_worker_start(workers.timeout_seconds) };
+                // SAFETY: the worker's thread started its PHP context in the call above.
+                let singleton_failed = unsafe { http_worker_singleton_failed() };
                 let Some(generation) = starting.upgrade() else { return };
+                if singleton_failed {
+                    generation.failed.fetch_add(1, Ordering::SeqCst);
+                }
                 if workers.timed {
                     // SAFETY: the worker's timer lives as long as its thread, which the heartbeat times only while its
                     // generation is in GENERATIONS, before its runtime stops.
@@ -297,6 +412,11 @@ impl Generation {
     /// Ends each of its connections that waits for its next request.
     fn close(&self) {
         self.closing.notify_waiters();
+    }
+
+    /// Whether the start of any of its threads failed, once each has run its start.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst) > 0
     }
 
     /// Waits until each of its threads has run its start, whether the start succeeded or failed.
@@ -510,6 +630,7 @@ unsafe extern "C" {
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start(timeout_seconds: i64) -> bool;
+    fn http_worker_singleton_failed() -> bool;
     fn http_worker_stop();
     fn http_worker_timer() -> *mut c_void;
     fn http_timer_reset();
@@ -523,6 +644,7 @@ unsafe extern "C" {
 /// connection's local address and port, the authority of a request that names no `Host`.
 #[derive(Clone)]
 struct Peer {
+    ip: IpAddr,
     remote_addr: CString,
     remote_port: CString,
     authority: CString,
@@ -1492,25 +1614,33 @@ fn respond<'a>(
         fields.clear();
         let mut host = incoming.authority.unwrap_or(peer.authority.as_bytes());
         let mut content_type: &[u8] = b"";
+        let (mut addresses, mut schemes): (Vec<&[u8]>, Vec<&[u8]>) = (Vec::new(), Vec::new());
         for (name, value) in received {
             if name.eq_ignore_ascii_case(b"host") {
                 host = value;
             } else if name.eq_ignore_ascii_case(b"content-type") {
                 content_type = value;
+            } else if name.eq_ignore_ascii_case(b"x-forwarded-for") {
+                addresses.push(value);
+            } else if name.eq_ignore_ascii_case(b"x-forwarded-proto") {
+                schemes.push(value);
             }
             fields.push(Field { name: Slice::of(name), value: Slice::of(value) });
         }
+        let forwarded = settings().forwarded(peer.ip, &addresses, &schemes);
+        let client = forwarded.address.map(|address| text(&address.to_string()));
+        let secure = forwarded.secure.unwrap_or(incoming.secure);
         let target = origin(incoming.target);
         let query = target.iter().position(|byte| *byte == b'?').map_or(&b""[..], |at| &target[at + 1..]);
         let method = method(incoming.method);
         let call = HttpRequest {
             method: method.as_ptr(),
-            scheme: if incoming.secure { c"https".as_ptr() } else { c"http".as_ptr() },
+            scheme: if secure { c"https".as_ptr() } else { c"http".as_ptr() },
             request_uri: Slice::of(target),
             query_string: Slice::of(query),
             host: Slice::of(host),
             server_protocol: incoming.protocol.as_ptr(),
-            remote_addr: peer.remote_addr.as_ptr(),
+            remote_addr: client.as_ref().unwrap_or(&peer.remote_addr).as_ptr(),
             remote_port: peer.remote_port.as_ptr(),
             server_port: peer.server_port.as_ptr(),
             field_count: fields.len(),
@@ -1572,6 +1702,7 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
         }
         let Ok(local) = stream.local_addr() else { continue };
         let peer = Peer {
+            ip: peer.ip(),
             remote_addr: text(&peer.ip().to_string()),
             remote_port: text(&peer.port().to_string()),
             authority: text(&local.to_string()),
@@ -2360,6 +2491,10 @@ fn main() -> ExitCode {
     };
     lock(&GENERATIONS).push(Arc::clone(&first));
     control.block_on(first.started());
+    if first.failed() {
+        eprintln!("php-http: the app failed to start, so php-http does not listen");
+        return ExitCode::FAILURE;
+    }
     drop(first);
     let local = match listener.set_nonblocking(false).and_then(|()| listener.local_addr()) {
         Ok(local) => local,
@@ -2454,7 +2589,8 @@ mod tests {
     const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
-        "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null}"#;
+        "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null,
+        "known-proxies": ["127.0.0.1", "::1"], "known-networks": [], "forward-limit": 1}"#;
 
     /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
     fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {
@@ -2466,6 +2602,7 @@ mod tests {
         server.set_nonblocking(true).expect("a non-blocking server");
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
         let peer = Peer {
+            ip: IpAddr::from([127, 0, 0, 1]),
             remote_addr: text("127.0.0.1"),
             remote_port: text("1"),
             authority: text("127.0.0.1:80"),

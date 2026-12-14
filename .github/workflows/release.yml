@@ -182,18 +182,19 @@ jobs:
   # Apple silicon runners, since GitHub's macos-latest never started on throwaway bump #248: twice its jobs ended "not
   # acquired by Runner of type hosted even after multiple attempts", for macOS arm64's capacity, so a release that waits
   # on it can't publish. And glibc 2.39 or later Linux on arm64 and x86_64, each built on an Ubuntu 24.04 runner of its
-  # own architecture, which builds the PHP# engine sharp links from 24.04's static archives, as BUILD_MAGO_ENGINE does.
+  # own architecture, which links the engine BUILD_MAGO_ENGINE built, and the Mac builds its own.
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
     needs: crate_metadata
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-apple-darwin, os: macos-arm64-local }
+          - { target: aarch64-apple-darwin, os: "${{ vars.MAC_RUNNER || 'macos-15' }}" }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
     # The release's version, which sharp and the engine read, as the workflow's header explains.
@@ -256,11 +257,49 @@ jobs:
           cargo -V
           rustc -V
 
-      # The PHP# engine sharp links, which sharp/bin/build-mago --engine builds for the runner's own platform.
+      # The PHP# engine sharp links. A Linux platform's is the one the staging run that landed this commit built, which
+      # the runtime image it is released with was built from too, since a compiled file names one engine build, and the
+      # build id of an engine built here differs from it: libsharp.a, which the id's checksum covers, came out 23,768,824
+      # bytes from a full checkout and 25,400,188 from BUILD_MAGO_ENGINE's sparse one (#2686). The Mac has no image, so it
+      # builds its own for the runner's own platform.
       - name: Build the engine mago links
+        if: runner.os == 'macOS'
         shell: bash
         working-directory: ${{ github.workspace }}
         run: sharp/bin/build-mago --engine
+
+      # As BOOT finds it: LAND moved master to the commit of the staging run that passed.
+      - name: Find the staging run that built this commit's engine
+        if: runner.os == 'Linux'
+        id: staging
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          staging=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$GITHUB_SHA" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -z $staging ]]; then
+            echo "::error::No green staging run built commit $GITHUB_SHA's engine."
+            exit 1
+          fi
+          echo "staging=$staging" >> "$GITHUB_OUTPUT"
+      - name: Download the staging run's engine for this platform
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mago-engine-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+          path: ${{ runner.temp }}/engine
+          run-id: ${{ steps.staging.outputs.staging }}
+          github-token: ${{ github.token }}
+      # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where build-mago makes it.
+      - name: Unpack the engine mago links
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: tar --zstd -xf "$RUNNER_TEMP/engine/mago-engine.tar.zst"
 
       # The pinned Lean, whose lake sharp-lean's build script builds the law checker sharp embeds with. The Mac keeps it,
       # so the step downloads none there.
@@ -356,6 +395,28 @@ jobs:
           cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
+      # php-http, the server an app runs in, built in release against the engine the build links, as the runtime image's
+      # build stage builds it (sharp/docker/runtime/runtime.Dockerfile).
+      - name: Build php-http against the engine
+        shell: bash
+        working-directory: ${{ github.workspace }}/sapi/http
+        run: |
+          engine="$GITHUB_WORKSPACE/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)-engine"
+          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --target-dir "$engine/sapi/http/target"
+          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
+          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+
+      # The install an archive unpacks, which sharp.yml's ARCHIVE lays out the same way and starts on a clean machine.
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ steps.bin.outputs.BIN_PATH }}
+          php: ${{ env.ENGINE_PHP }}
+          php-http: ${{ env.PHP_HTTP }}
+          folder: ${{ env.CICD_INTERMEDIATES_DIR }}/package/sharp-${{ steps.version.outputs.VERSION }}-${{ matrix.job.target }}
+
       - name: create tarball (main binary)
         id: package
         shell: bash
@@ -367,11 +428,6 @@ jobs:
 
           PKG_STAGING="${{ env.CICD_INTERMEDIATES_DIR }}/package"
           ARCHIVE_DIR="${PKG_STAGING}/sharp-${VERSION}-${TARGET}/"
-          mkdir -p "${ARCHIVE_DIR}"
-
-          # Binary, and the standard library's code for its engine
-          cp "${{ steps.bin.outputs.BIN_PATH }}" "$ARCHIVE_DIR"
-          cp -R "$(dirname "${{ steps.bin.outputs.BIN_PATH }}")/library-code" "$ARCHIVE_DIR"
 
           # Docs and licenses
           cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true

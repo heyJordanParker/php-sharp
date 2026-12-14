@@ -64,6 +64,7 @@ pub use crate::resolver::extension::is_collection_member;
 
 mod analyzable;
 mod assertion;
+mod async_call;
 mod common;
 mod context;
 mod expression;

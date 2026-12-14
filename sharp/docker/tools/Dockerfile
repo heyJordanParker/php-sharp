@@ -50,12 +50,15 @@ RUN set -eux; \
 	rm /tmp/php-parser.tar.gz /tmp/lean.tar.zst /tmp/actionlint.tar.gz
 
 # The PEAR installer from the PEAR project's own repository at a fixed commit, which make install reads from PHP's
-# pear/ folder in place of downloading it, and install-php-extensions at the release runtime.Dockerfile builds with.
+# pear/ folder in place of downloading it, install-php-extensions at the release runtime.Dockerfile builds with, and the
+# Composer release sharp restore runs, the one the release archive carries.
 # Each is checked against its SHA-256.
 ARG PEAR_INSTALLER_COMMIT=72aa5f771f56aaf826641b21159453f993e44450
 ARG PEAR_INSTALLER_SHA256=a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039
 ARG INSTALL_PHP_EXTENSIONS_VERSION=2.13.2
 ARG INSTALL_PHP_EXTENSIONS_SHA256=27fa8d80bd4e22feb9ddcadff1ca40c8f3e8ea942eb2dd8f446ed1afd2f2f0ab
+ARG COMPOSER_VERSION=2.11.4
+ARG COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
 RUN set -eux; \
 	mkdir -p /runtime; \
 	curl -fsSL --retry 3 -o /runtime/install-pear-nozlib.phar \
@@ -64,7 +67,9 @@ RUN set -eux; \
 	curl -fsSL --retry 3 -o /runtime/install-php-extensions \
 		"https://github.com/mlocati/docker-php-extension-installer/releases/download/$INSTALL_PHP_EXTENSIONS_VERSION/install-php-extensions"; \
 	echo "$INSTALL_PHP_EXTENSIONS_SHA256  /runtime/install-php-extensions" | sha256sum -c; \
-	chmod 0755 /runtime/install-php-extensions
+	chmod 0755 /runtime/install-php-extensions; \
+	curl -fsSL --retry 3 -o /runtime/composer.phar "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar"; \
+	echo "$COMPOSER_SHA256  /runtime/composer.phar" | sha256sum -c
 
 # The PECL extensions the image builds, each fetched by the commit its release tag names, so a moved tag builds nothing
 # else and an outage of pecl.php.net can't stop a release. igbinary 3.2.17RC1 is its first release that builds on PHP

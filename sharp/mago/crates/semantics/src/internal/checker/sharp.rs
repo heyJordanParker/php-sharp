@@ -1584,6 +1584,8 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
                 | Modifier::Final(_)
                 // The parser keeps `required` on the constructor only.
                 | Modifier::Required(_)
+                // Spec section 34: a method is `async`, and the analyzer checks its return type.
+                | Modifier::Async(_)
                 // `check_extern` decides where an `extern` method goes.
                 | Modifier::Extern(_),
             )
@@ -6153,6 +6155,7 @@ fn is_slice_prefix_operator(operator: &UnaryPrefixOperator, place: Place) -> boo
         | UnaryPrefixOperator::Not(_)
         | UnaryPrefixOperator::BitwiseNot(_) => true,
         UnaryPrefixOperator::PreIncrement(_) | UnaryPrefixOperator::PreDecrement(_) => place == Place::Body,
+        UnaryPrefixOperator::Await(_) => place == Place::Body,
         UnaryPrefixOperator::ErrorControl(_)
         | UnaryPrefixOperator::Reference(_)
         | UnaryPrefixOperator::ArrayCast(..)

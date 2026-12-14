@@ -14,7 +14,9 @@ from pathlib import Path
 # a hook fix runs the moment it merges, while the main checkout's master lags origin by thousands of commits and no
 # agent may reset it (retro 12-08 22:30Z finding 2). Claude Code sets CLAUDE_PROJECT_DIR to that main checkout.
 PROJECT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2]).resolve()
-INTAKE = Path.home() / ".claude/orchestrate/php-sharp/intake.md"
+sys.path.insert(0, str(Path(__file__).parent))
+LOOP = __import__("maintain_tick")
+INTAKE = Path(LOOP.LOOP) / "intake.md"
 STATE = INTAKE.parent / "state.md"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
 # queue on a user-owned repository, and next and master holding one tree).
@@ -38,11 +40,10 @@ REQUIRED =("issue", "verified", "root cause", "outcome", "design", "precedent", 
 # on #516, so the third update since an issue's last Agent Brief is refused and a whole new brief replaces them: on
 # 12-04 about 14 updates answered a fact the brief never read, #1744 taking 4 after its 19:05 brief (retro 22:2xZ).
 RESEARCH = 1
-# monitor.sh writes it when `ssh mac-studio` first fails and deletes it once ssh answers.
-STUDIO_DOWN = INTAKE.parent / "studio.down"
-# The Stop hook excuses a lane waiting on the Studio for the same briefs this gate holds, from one pattern.
-sys.path.insert(0, str(Path(__file__).parent))
-STUDIO_ONLY = __import__("maintain_tick").STUDIO_ONLY
+# monitor.sh writes it when `ssh "$SHARP_HOST"` first fails and deletes it once ssh answers.
+HOST_DOWN = INTAKE.parent / "host.down"
+# The Stop hook excuses a lane waiting on the test host for the same briefs this gate holds, from one pattern.
+HOST_ONLY = LOOP.HOST_ONLY
 
 
 class Refused(Exception):
@@ -95,6 +96,29 @@ def refuse() -> None:
         }
     }))
     sys.exit(0)
+
+
+def gh_issue_calls(command: str, verbs: tuple) -> list:
+    """Each `gh issue <verb>` the shell runs in `command`, as its verb, its issue number and its whole text, read the way
+    the shell splits it: on 12-14 a line-based match read only the first line of a `--comment` spanning several, and
+    refused #2755's close three times, and it took `gh issue close` inside a grep's pattern for a close."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace, lexer.commenters = " \t\r", ""
+    calls, words = [], []
+    try:
+        tokens = list(lexer) + ["\n"]
+    except ValueError:
+        return []
+    for token in tokens:
+        if token != "\n" and not set(token) <= set(";&|()"):
+            words.append(token)
+            continue
+        start = next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), None)
+        if start is not None and words[start + 1:start + 2] == ["issue"] and words[start + 2:start + 3] and words[start + 2] in verbs:
+            number = words[start + 3] if words[start + 3:start + 4] and words[start + 3].isdigit() else None
+            calls.append((words[start + 2], number, shlex.join(words[start:])))
+        words = []
+    return calls
 
 
 def body_of(command: str) -> str:
@@ -199,7 +223,7 @@ def require_one_in_progress(event: dict) -> None:
                  "minutes it was written in.")
         for clause in misnamed_precedents(ruling[2]):
             deny(f"This ruling's precedent `{clause[:90]}` is no line of precedents.md. Copy its system's line whole, as "
-                 "`grep -n '^- <system>:' ~/.claude/orchestrate/php-sharp/precedents.md` prints it.")
+                 "`grep -n '^- <system>:' $SHARP_LOOP/precedents.md` prints it.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -263,7 +287,7 @@ def main(event: dict) -> None:
     # machine", after 2.5 GB of briefs, probes and downloads piled up in ~/maint-scratch.
     places = (PROJECT, INTAKE.parent)
     if path and not any(Path(path).resolve().is_relative_to(place) for place in places):
-        deny(f"{path} is outside the repository and ~/.claude/orchestrate/php-sharp. Post a brief or comment from "
+        deny(f"{path} is outside the repository and $SHARP_LOOP. Post a brief or comment from "
              "stdin (`gh issue comment <n> --body-file -`), write a design in proposals/, and put a probe or download "
              "in docs/agents/<YYYYMMDD>-<slug>/.")
         return
@@ -320,9 +344,8 @@ def main(event: dict) -> None:
             deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
                  "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
         require_dispatch(message)
-    for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
-        invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
-        check(event, match.group(1), match.group(2), body_of(invocation))
+    for verb, issue, invocation in gh_issue_calls(command, ("create", "comment", "edit")):
+        check(event, verb, issue, body_of(invocation))
     # A comment posted through the REST API is a `gh issue comment` too: on 12-04 every brief and Brief update went
     # through `gh api …/issues/<n>/comments -f body=…`, which the line above never matched, so no brief met its intake
     # entry, its ruling or its research count (retro 06:2xZ, findings 1, 3 and 5 recurring).
@@ -337,8 +360,7 @@ def main(event: dict) -> None:
     # An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
     # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
     # (retro 12-07 06:24Z, finding 10).
-    for match in re.finditer(r"\bgh issue close\b[^\n]*", command):
-        invocation = match.group(0)
+    for _, _, invocation in gh_issue_calls(command, ("close",)):
         if re.search(r"not.planned|duplicate", invocation):
             continue
         if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
@@ -511,13 +533,13 @@ def require_work(issue: str, stamp: str) -> None:
   if created[11:16] != stamp:
     deny(f"#{issue}@{stamp} is not its newest comment's time, {created[11:16]}Z. Dispatch the brief the lane will read: "
          f"`#{issue}@{created[11:16]}`.")
-  # A count only the Studio gives waits while it refuses ssh: on 12-09 #2138 cut 6 went to the engine lane at 03:04Z
+  # A count only the test host gives waits while it refuses ssh: on 12-09 #2138 cut 6 went to the engine lane at 03:04Z
   # during the outage monitor.sh logged at 23:45Z, and the lane sat idle to 06:30Z (retro 06:30Z, finding 3). A build
-  # alone goes to CI (implement's studio.md).
-  if STUDIO_DOWN.is_file() and re.search(STUDIO_ONLY, body):
-    deny(f"#{issue}'s brief needs the Studio ({re.search(STUDIO_ONLY, body).group(0)}), which refuses ssh since "
-         f"{STUDIO_DOWN.read_text().strip()[:40]}. Dispatch the lane's work CI can build and test, a brief with no run "
-         "on the frozen project and no command sent to the Studio, and send this one once monitor.sh clears studio.down.")
+  # alone goes to CI (implement's test-host.md).
+  if HOST_DOWN.is_file() and re.search(HOST_ONLY, body):
+    deny(f"#{issue}'s brief needs the test host ({re.search(HOST_ONLY, body).group(0)}), which refuses ssh since "
+         f"{HOST_DOWN.read_text().strip()[:40]}. Dispatch the lane's work CI can build and test, a brief with no run "
+         "on the frozen project and no command sent to the test host, and send this one once monitor.sh clears host.down.")
 
 
 def require_ruling(issue: str, comments: list) -> None:
@@ -527,7 +549,7 @@ def require_ruling(issue: str, comments: list) -> None:
     and #1302 took a builder's offered option without reading the code it reached: two were withdrawn within the hour."""
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. A Brief update is a ruling: triage it there first (loop.md section 2).")
+        deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. A Brief update is a ruling: triage it there first (loop.md section 2).")
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     # A research brief since the Agent Brief took its own ruling too, so an update counts past it: on 12-05 #1859's
     # 12:26 update went out on the ruling of its 12:14 research brief.
@@ -549,7 +571,7 @@ def require_ruling(issue: str, comments: list) -> None:
     # The ruling is the maintainer's own reading of the code or a run, never a builder's report read back: the language
     # owner, 12-01, "the agent makes ZERO decisions - you make ALL decisions ... YOU come up with all decisions from first
     # principles & YOUR read, not whatever the agent said". So its `read:` names a command on the code, a diff, a run or
-    # the Studio, beside any comment it read.
+    # the test host, beside any comment it read.
     # The newest ruling is the one its stamp places last, wherever the entry holds it: on 12-05 #1809's 05:1x ruling sat
     # at the top of its entry, as every entry orders its boxes, and the line at the bottom, from 04:1x, was read instead.
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -644,6 +666,14 @@ def require_ci_repro(issue: str, text: str) -> None:
         deny(f"#{issue}'s brief changes a workflow, and no criterion runs the job it fixes as staging runs it. Add one: "
              "`gh workflow run sharp.yml --ref <branch> -f try=true` on a scratch branch that hits the failure, failing "
              "on master's workflow and passing on the branch's.")
+    # A try run of sharp.yml never runs another workflow's steps: on 12-14 #2700 changed release.yml, was proven by a
+    # sharp.yml try run, and release run 49295610996 failed on its own step (retro 14:47Z, finding 3, accepted by jarvis).
+    for workflow in sorted(path.rsplit("/", 1)[1] for path in files
+                           if path.startswith(".github/workflows/") and not path.endswith("/sharp.yml")):
+        if f"gh workflow run {workflow}" not in criteria:
+            deny(f"#{issue}'s brief changes .github/workflows/{workflow}, and no criterion dispatches it. Add one: "
+                 f"`gh workflow run {workflow} --ref <scratch branch>`, failing on master's workflow and passing on the "
+                 "branch's, as the run that would fail after it lands.")
 
 
 def require_class_list(issue: str, text: str) -> None:
@@ -679,7 +709,7 @@ def require_named_overlap(issue: str, text: str) -> None:
                           "--json", "number,headRefName,files"], capture_output=True, text=True, timeout=30)
     for pr in json.loads(out.stdout or "[]"):
         held = sorted(files & {file["path"] for file in pr["files"]})
-        if held and pr["headRefName"] not in (f"issue/{issue}", f"blocking/{issue}") and f"#{pr['number']}" not in overlap:
+        if held and pr["headRefName"] != f"issue/{issue}" and f"#{pr['number']}" not in overlap:
             deny(f"#{issue}'s brief changes {', '.join(held)}, which open #{pr['number']} ({pr['headRefName']}) holds. Read "
                  f"`gh pr diff {pr['number']}` against the change, and name #{pr['number']} in an `**Overlap:**` paragraph "
                  "with the plan: which lane builds on whose branch, or which merges origin/master after the other lands.")
@@ -716,11 +746,11 @@ def require_backlog_read(issue: str) -> None:
     now = datetime.datetime.now(datetime.timezone.utc)
     waiting = [f"#{each['number']}" for each in json.loads(out.stdout or "[]")
                if str(each["number"]) != issue and each.get("comments")
-               and not each["comments"][-1]["body"].startswith("> *This was generated by AI during triage.*")
+               and not each["comments"][-1]["body"].startswith(("> *This was generated by AI during triage.*", "> *Built by the "))
                and (now - datetime.datetime.fromisoformat(each["comments"][-1]["createdAt"].replace("Z", "+00:00")))
                .total_seconds() > 7200]
     if waiting:
-        deny(f"A builder's result has waited over 2 h on {', '.join(waiting)}. Read each and answer it with its ruling, a "
+        deny(f"A comment no agent wrote has waited over 2 h on {', '.join(waiting)}. Read each and answer it with its ruling, a "
              "Brief update, a close or a whole brief, before a new brief goes out (loop.md section 2).")
 
 
@@ -784,9 +814,9 @@ def require_searched_symbols(event: dict, issue: str, text: str) -> None:
                     if result.get("name") == "Bash")
     if "## Research brief" in text:
         require_own_numbers(event, issue, text)
-    if "## Research brief" in text and not re.search(r"trace grep[^\n]*intake-archive\.md", ran):
-        deny(f"#{issue}'s research brief goes out before a search of the record: run `trace grep` of its key terms over "
-             "~/.claude/orchestrate/php-sharp/intake.md and intake-archive.md, so no part measures a fact already held.")
+    if "## Research brief" in text and not re.search(r"\bgrep[^\n]*intake-archive\.md", ran):
+        deny(f"#{issue}'s research brief goes out before a search of the record: run `grep` of its key terms over "
+             "$SHARP_LOOP/intake.md and intake-archive.md, so no part measures a fact already held.")
 
 
 def check(event: dict, verb: str, issue: str | None, text: str) -> None:
@@ -838,7 +868,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             deny(f"#{issue} is a speed issue: brief its change as an `## Agent Brief` whose first criterion is the profile "
                  "and whose keep rule names the counts, never a research part (loop.md section 5).")
         if entry_for(issue or "") is None:
-            deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (loop.md section 2).")
+            deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md with its `issue:` box. Write it first (loop.md section 2).")
         # The limit holds when the part is posted, not only when it is dispatched: on 12-04 #1712's part 4 went out
         # past it, and only its dispatch was refused, so the lane's builder held a brief it could never get.
         # One part past the limit measures a fact the issue's design rests on and facts.py finds failing or unmeasured:
@@ -856,10 +886,10 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         require_ruling_after_last_post(issue)
         return
     if verb == "create":
-        deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (loop.md section 2).")
+        deny("A new issue is filed needs-triage. Brief it once its intake entry in $SHARP_LOOP/intake.md has every box checked (loop.md section 2).")
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. Write it first, and brief it once every box is checked (loop.md section 2).")
+        deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. Write it first, and brief it once every box is checked (loop.md section 2).")
     lines = [line.strip() for line in entry.splitlines()]
     checked = {key for key in REQUIRED if any(line.startswith(f"- [x] {key}") for line in lines)}
     if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
