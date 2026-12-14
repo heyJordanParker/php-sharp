@@ -11,8 +11,9 @@ import time
 
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
-# What only the Studio runs: the frozen project's counts and the profiler in its image.
-STUDIO_ONLY = r"benchmark/speed\.php|PHPSharpScratch/frozen|valgrind|callgrind|mac-studio"
+# What only the Studio runs: the frozen project's counts, the profiler in its image, and a command sent to it. A brief that
+# only names the Studio, as "when `ssh mac-studio` fails, build on CI" does, runs nothing there (#2600's 05:58 update).
+STUDIO_ONLY = r"benchmark/speed\.php|PHPSharpScratch/frozen|valgrind|callgrind|ssh mac-studio '"
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
