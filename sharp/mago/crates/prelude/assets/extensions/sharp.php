@@ -1140,6 +1140,19 @@ function drive(\Generator $async): mixed {}
 function timeout(\Generator $async, int $nanoseconds): array {}
 
 /**
+ * Runs the calls of an `Async.parallel` or `Async.parallelAtMost` at once, at most `$atMost` of them when it is above
+ * 0, and gives each call's result at the call's place. When one call throws, the others stop at their `await`, their
+ * cleanup runs, and the error is thrown.
+ *
+ * @template T
+ *
+ * @param list<\Sharp\Async<T>> $calls
+ *
+ * @return list<T>
+ */
+function fork(int $atMost, array $calls): array {}
+
+/**
  * Ends the `Clock.timeout` that is `$levels` out from the innermost one, as a fake clock does when a sleep passes its
  * limit: the call that sleeps stops, its cleanup runs, and the `timeout` gives `Err`.
  */

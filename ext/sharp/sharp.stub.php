@@ -262,8 +262,6 @@ function claim(\Generator $async): \Generator {}
 
 function drive(\Generator $async): mixed {}
 
-function timeout(\Generator $async, int $nanoseconds): array {}
-
 function expire(int $levels): void {}
 
 function scoped(string $key, mixed $value, \Generator $call): \Generator {}

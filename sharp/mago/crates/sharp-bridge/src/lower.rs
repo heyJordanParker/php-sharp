@@ -9294,6 +9294,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             // form a slot the inlined call fills.
             let slots = self.types.call_slots(function, call);
             let suspends = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\suspend");
+            let forks = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\fork");
+            let times_out = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\timeout");
             let function = self.string(ZEND_NAME_FQ, line, function.as_bytes());
 
             let (parameters, callee) = (self.types.call_parameters(expression), self.types.sharp_callee(expression));
@@ -9317,6 +9319,18 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 if suspends {
                     let first = this.nodes[arguments as usize].first_child as usize;
                     let request = this.children[first];
+
+                    return this.node(SHARP_AST_YIELD, 0, line, &[request, NULL]);
+                }
+                // The driver serves a fork as `[1, atMost, [calls]]` and a timeout as `[2, call, nanoseconds]`.
+                if forks || times_out {
+                    let first = this.nodes[arguments as usize].first_child as usize;
+                    let kind =
+                        this.zval(line, sharp_value::SHARP_LONG, |node| node.long_value = if forks { 1 } else { 2 });
+                    let parts = [kind, this.children[first], this.children[first + 1]];
+                    let elements: Vec<u32> =
+                        parts.iter().map(|part| this.node(SHARP_AST_ARRAY_ELEM, 0, line, &[*part, NULL])).collect();
+                    let request = this.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &elements);
 
                     return this.node(SHARP_AST_YIELD, 0, line, &[request, NULL]);
                 }

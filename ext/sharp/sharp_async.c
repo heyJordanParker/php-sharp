@@ -84,28 +84,479 @@ typedef struct sharp_deadline {
 
 ZEND_TLS sharp_deadline *sharp_deadlines;
 
-/* The soonest frame of the chain whose time has passed, or NULL. */
-static sharp_deadline *sharp_async_passed(void)
+/* The stop of a call: its `finally` blocks and its `dispose` run, its `catch` blocks don't. */
+static void sharp_async_stop(zend_generator *generator)
 {
-	zend_hrtime_t now = zend_hrtime();
-	sharp_deadline *passed = NULL;
-	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
-		if (frame->at != 0 && !frame->expired && frame->at <= now) {
-			passed = frame;
-		}
+	zval stop;
+	ZVAL_OBJ(&stop, zend_create_graceful_exit());
+	if (zend_generator_throw_exception(zend_generator_get_current(generator), &stop) == SUCCESS) {
+		zend_generator_resume(generator);
 	}
-
-	return passed;
 }
 
-/* The milliseconds until the soonest frame of the chain ends, at least 1, or a large number when none has a time. */
-static int sharp_async_next_wait(void)
+/* The calls of one program that run at once, spec section 34. A task is one call chain: the generator a handler's call
+ * gave, a call `Async.parallel` started, or a call a `timeout` runs. Each task waits for the answer of an I/O request,
+ * for the tasks it started, or for its turn to run, and the scheduler runs the tasks that have a turn, one at a time,
+ * and polls the I/O requests of the others, so the program's thread sleeps only when every call waits. */
+typedef enum { SHARP_TASK_READY, SHARP_TASK_IO, SHARP_TASK_WAITING, SHARP_TASK_DONE } sharp_task_state;
+
+/* What a ready task runs next: its generator's first step, a value its request was answered with, an exception its
+ * request failed with, or the stop of its call. */
+typedef enum { SHARP_RESUME_START, SHARP_RESUME_VALUE, SHARP_RESUME_THROW, SHARP_RESUME_EXIT } sharp_resume;
+
+/* The requests a generator yields besides an I/O string: an array whose first element is one of these. */
+#define SHARP_REQUEST_FORK 1
+#define SHARP_REQUEST_TIMEOUT 2
+
+typedef struct sharp_task sharp_task;
+struct sharp_task {
+	/* The task that waits for this one, NULL for the program's first call, and this task's place among its children. */
+	sharp_task *parent;
+	size_t slot;
+	zval async;
+	sharp_task_state state;
+	sharp_resume resume;
+	zval sent;
+	zend_object *thrown;
+	void *exchange;
+	int read_end;
+	/* The innermost `timeout` frame of this call's chain, and the frame a `timeout` made for this task alone. */
+	sharp_deadline *frames;
+	sharp_deadline *own;
+	/* Whether its call is being stopped: its cleanup runs, and an `await` in it runs to its end. */
+	bool stopping;
+	/* Whether its one child is the call of a `timeout`, which gives `[whether it ended in time, its value]`. */
+	bool timing;
+	/* The calls it started with `Async.parallel`, how many of them started and ended, and how many run at once. */
+	sharp_task **children;
+	size_t count;
+	size_t started;
+	size_t finished;
+	size_t at_most;
+	zval results;
+	zend_object *failure;
+	/* What ended the task: its value, or the exception its call threw. */
+	zval result;
+	zend_object *ended;
+};
+
+typedef struct {
+	sharp_task **tasks;
+	size_t count;
+	size_t capacity;
+	bool time_limit;
+	bool unwinding;
+} sharp_scheduler;
+
+/* The task the scheduler is running a step of, which an `expire` stops. */
+ZEND_TLS sharp_task *sharp_running_task;
+
+static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent, size_t slot, zval *async, sharp_deadline *frames)
+{
+	sharp_task *task = ecalloc(1, sizeof(sharp_task));
+	task->parent = parent;
+	task->slot = slot;
+	ZVAL_COPY(&task->async, async);
+	task->state = SHARP_TASK_READY;
+	task->resume = SHARP_RESUME_START;
+	ZVAL_UNDEF(&task->sent);
+	ZVAL_UNDEF(&task->results);
+	ZVAL_UNDEF(&task->result);
+	task->frames = frames;
+	if (scheduler->count == scheduler->capacity) {
+		scheduler->capacity = scheduler->capacity == 0 ? 8 : scheduler->capacity * 2;
+		scheduler->tasks = erealloc(scheduler->tasks, scheduler->capacity * sizeof(sharp_task *));
+	}
+	scheduler->tasks[scheduler->count++] = task;
+
+	return task;
+}
+
+static void sharp_task_free(sharp_task *task)
+{
+	zval_ptr_dtor(&task->async);
+	zval_ptr_dtor(&task->sent);
+	zval_ptr_dtor(&task->results);
+	zval_ptr_dtor(&task->result);
+	if (task->thrown != NULL) {
+		OBJ_RELEASE(task->thrown);
+	}
+	if (task->failure != NULL) {
+		OBJ_RELEASE(task->failure);
+	}
+	if (task->ended != NULL) {
+		OBJ_RELEASE(task->ended);
+	}
+	if (task->exchange != NULL) {
+		sharp_io_cancel(task->exchange);
+	}
+	if (task->children != NULL) {
+		efree(task->children);
+	}
+	if (task->own != NULL) {
+		efree(task->own);
+	}
+	efree(task);
+}
+
+/* Resumes `task` with the exception `thrown`, which it takes over. */
+static void sharp_task_resume_throw(sharp_task *task, zend_object *thrown)
+{
+	zval_ptr_dtor(&task->sent);
+	ZVAL_UNDEF(&task->sent);
+	if (task->thrown != NULL) {
+		OBJ_RELEASE(task->thrown);
+	}
+	task->thrown = thrown;
+	task->resume = SHARP_RESUME_THROW;
+	task->state = SHARP_TASK_READY;
+}
+
+/* Resumes `task` with `value`, which it takes over. */
+static void sharp_task_resume_value(sharp_task *task, zval *value)
+{
+	zval_ptr_dtor(&task->sent);
+	ZVAL_COPY_VALUE(&task->sent, value);
+	task->resume = SHARP_RESUME_VALUE;
+	task->state = SHARP_TASK_READY;
+}
+
+static void sharp_task_resume_exit(sharp_task *task)
+{
+	zval_ptr_dtor(&task->sent);
+	ZVAL_UNDEF(&task->sent);
+	task->resume = SHARP_RESUME_EXIT;
+	task->state = SHARP_TASK_READY;
+}
+
+/* Ends `task` with its call's `value` or the exception `ended`, and gives the task that waits for it its answer. */
+static void sharp_task_child_done(sharp_scheduler *scheduler, sharp_task *child);
+
+static void sharp_task_end(sharp_scheduler *scheduler, sharp_task *task, zval *value, zend_object *ended)
+{
+	task->state = SHARP_TASK_DONE;
+	if (ended != NULL) {
+		task->ended = ended;
+	}
+	if (value != NULL) {
+		ZVAL_COPY_VALUE(&task->result, value);
+	} else {
+		ZVAL_NULL(&task->result);
+	}
+	sharp_task_child_done(scheduler, task);
+}
+
+static void sharp_task_start_next(sharp_scheduler *scheduler, sharp_task *parent);
+
+/* Stops the call of `task` and of each call it started: they unwind from their `await`, and `task` is done once they are. */
+static void sharp_task_stop(sharp_scheduler *scheduler, sharp_task *task)
+{
+	if (task->state == SHARP_TASK_DONE || task->stopping) {
+		return;
+	}
+	task->stopping = true;
+	if (task->children != NULL) {
+		size_t skipped = task->count - task->started;
+		task->started = task->count;
+		task->finished += skipped;
+		for (size_t index = 0; index < task->count; index++) {
+			sharp_task *child = task->children[index];
+			if (child != NULL && child->state != SHARP_TASK_DONE) {
+				sharp_task_stop(scheduler, child);
+			}
+		}
+	}
+	switch (task->state) {
+		case SHARP_TASK_IO:
+			sharp_io_cancel(task->exchange);
+			task->exchange = NULL;
+			sharp_task_resume_exit(task);
+			break;
+		case SHARP_TASK_READY:
+			if (task->resume == SHARP_RESUME_START) {
+				sharp_task_end(scheduler, task, NULL, NULL);
+			} else {
+				sharp_task_resume_exit(task);
+			}
+			break;
+		default:
+			if (task->children != NULL && task->finished == task->count) {
+				sharp_task_resume_exit(task);
+			}
+			break;
+	}
+}
+
+/* Starts the children of `parent` that its `atMost` lets run, in order. */
+static void sharp_task_start_next(sharp_scheduler *scheduler, sharp_task *parent)
+{
+	(void) scheduler;
+	while (parent->started < parent->count && (parent->at_most == 0 || parent->started - parent->finished < parent->at_most)) {
+		parent->children[parent->started]->state = SHARP_TASK_READY;
+		parent->started++;
+	}
+}
+
+static void sharp_task_child_done(sharp_scheduler *scheduler, sharp_task *child)
+{
+	sharp_task *parent = child->parent;
+	if (parent == NULL) {
+		return;
+	}
+	if (parent->timing) {
+		parent->timing = false;
+		if (parent->stopping) {
+			sharp_task_resume_exit(parent);
+		} else if (child->ended != NULL) {
+			GC_ADDREF(child->ended);
+			sharp_task_resume_throw(parent, child->ended);
+		} else {
+			zval answer, value;
+			array_init_size(&answer, 2);
+			add_next_index_bool(&answer, !child->own->expired);
+			ZVAL_COPY(&value, &child->result);
+			add_next_index_zval(&answer, &value);
+			sharp_task_resume_value(parent, &answer);
+		}
+
+		return;
+	}
+	zval value;
+	ZVAL_COPY(&value, &child->result);
+	zend_hash_index_update(Z_ARRVAL(parent->results), child->slot, &value);
+	parent->finished++;
+	if (child->ended != NULL && parent->failure == NULL && !parent->stopping) {
+		GC_ADDREF(child->ended);
+		parent->failure = child->ended;
+		sharp_task_stop(scheduler, parent);
+		parent->stopping = false;
+	}
+	if (parent->failure == NULL && !parent->stopping) {
+		sharp_task_start_next(scheduler, parent);
+	}
+	if (parent->finished == parent->count && parent->state == SHARP_TASK_WAITING) {
+		if (parent->stopping) {
+			sharp_task_resume_exit(parent);
+		} else if (parent->failure != NULL) {
+			zend_object *failure = parent->failure;
+			parent->failure = NULL;
+			sharp_task_resume_throw(parent, failure);
+		} else {
+			zval results;
+			ZVAL_COPY(&results, &parent->results);
+			sharp_task_resume_value(parent, &results);
+		}
+	}
+}
+
+/* Answers a request nothing serves with the error that says so, in the task. */
+static void sharp_task_refuse(sharp_task *task, const char *message)
+{
+	zend_throw_exception(spl_ce_LogicException, message, 0);
+	zend_object *failure = EG(exception);
+	GC_ADDREF(failure);
+	zend_clear_exception();
+	sharp_task_resume_throw(task, failure);
+}
+
+/* Starts the calls an `Async.parallel` of `task` gave, `request` being `[FORK, atMost, [calls]]`. */
+static void sharp_task_fork(sharp_scheduler *scheduler, sharp_task *task, HashTable *request)
+{
+	zval *at_most = zend_hash_index_find(request, 1);
+	zval *calls = zend_hash_index_find(request, 2);
+	if (at_most == NULL || calls == NULL || Z_TYPE_P(at_most) != IS_LONG || Z_TYPE_P(calls) != IS_ARRAY) {
+		sharp_task_refuse(task, "A generator yielded a fork that holds no calls.");
+		return;
+	}
+	zval *call;
+	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(calls), call) {
+		ZVAL_DEREF(call);
+		if (Z_TYPE_P(call) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(call), zend_ce_generator)
+			|| !sharp_async_unstarted((zend_generator *) Z_OBJ_P(call))) {
+			sharp_task_refuse(task, "An Async runs once, and this one has run or is running.");
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+	size_t count = zend_hash_num_elements(Z_ARRVAL_P(calls));
+	if (count == 0) {
+		zval empty;
+		array_init(&empty);
+		sharp_task_resume_value(task, &empty);
+		return;
+	}
+	task->state = SHARP_TASK_WAITING;
+	task->count = count;
+	task->started = 0;
+	task->finished = 0;
+	task->at_most = (size_t) (Z_LVAL_P(at_most) > 0 ? Z_LVAL_P(at_most) : 0);
+	zval_ptr_dtor(&task->results);
+	array_init_size(&task->results, (uint32_t) count);
+	task->children = safe_emalloc(count, sizeof(sharp_task *), 0);
+	size_t slot = 0;
+	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(calls), call) {
+		ZVAL_DEREF(call);
+		zval none;
+		ZVAL_NULL(&none);
+		zend_hash_index_update(Z_ARRVAL(task->results), slot, &none);
+		sharp_task *child = sharp_task_new(scheduler, task, slot, call, task->frames);
+		child->state = SHARP_TASK_WAITING;
+		task->children[slot] = child;
+		slot++;
+	} ZEND_HASH_FOREACH_END();
+	sharp_task_start_next(scheduler, task);
+}
+
+/* Starts the call a `timeout` of `task` runs, `request` being `[TIMEOUT, call, nanoseconds]`. */
+static void sharp_task_timeout(sharp_scheduler *scheduler, sharp_task *task, HashTable *request)
+{
+	zval *call = zend_hash_index_find(request, 1);
+	zval *nanoseconds = zend_hash_index_find(request, 2);
+	if (call == NULL || nanoseconds == NULL || Z_TYPE_P(call) != IS_OBJECT || Z_TYPE_P(nanoseconds) != IS_LONG
+		|| !instanceof_function(Z_OBJCE_P(call), zend_ce_generator)) {
+		sharp_task_refuse(task, "A generator yielded a timeout that holds no call.");
+		return;
+	}
+	if (!sharp_async_unstarted((zend_generator *) Z_OBJ_P(call))) {
+		sharp_task_refuse(task, "An Async runs once, and this one has run or is running.");
+		return;
+	}
+	sharp_deadline *frame = ecalloc(1, sizeof(sharp_deadline));
+	frame->outer = task->frames;
+	frame->at = Z_LVAL_P(nanoseconds) >= 0 ? zend_hrtime() + (zend_hrtime_t) Z_LVAL_P(nanoseconds) : 0;
+	task->state = SHARP_TASK_WAITING;
+	task->timing = true;
+	sharp_task *child = sharp_task_new(scheduler, task, 0, call, frame);
+	child->own = frame;
+}
+
+/* Hands a string request, `driver\npayload`, to the I/O runtime, and parks `task` until it answers. */
+static void sharp_task_request(sharp_task *task, zval *request)
+{
+	int read_end = -1;
+	sharp_io_str payload = { Z_STRVAL_P(request), Z_STRLEN_P(request) };
+	void *exchange = sharp_io_start(payload, &read_end);
+	if (exchange == NULL) {
+		sharp_task_refuse(task, "The I/O driver cannot start a call.");
+		return;
+	}
+	task->exchange = exchange;
+	task->read_end = read_end;
+	task->state = SHARP_TASK_IO;
+}
+
+/* Serves what `task`'s generator yielded. */
+static void sharp_task_dispatch(sharp_scheduler *scheduler, sharp_task *task, zval *current)
+{
+	if (Z_TYPE_P(current) == IS_STRING) {
+		sharp_task_request(task, current);
+		return;
+	}
+	if (Z_TYPE_P(current) == IS_ARRAY) {
+		zval *kind = zend_hash_index_find(Z_ARRVAL_P(current), 0);
+		if (kind != NULL && Z_TYPE_P(kind) == IS_LONG && Z_LVAL_P(kind) == SHARP_REQUEST_FORK) {
+			sharp_task_fork(scheduler, task, Z_ARRVAL_P(current));
+			return;
+		}
+		if (kind != NULL && Z_TYPE_P(kind) == IS_LONG && Z_LVAL_P(kind) == SHARP_REQUEST_TIMEOUT) {
+			sharp_task_timeout(scheduler, task, Z_ARRVAL_P(current));
+			return;
+		}
+	}
+	sharp_task_refuse(task, "A generator yielded a value no driver serves.");
+}
+
+/* Runs `task`'s generator one step, from the resume it has, until it yields a request or ends. */
+static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
+{
+	sharp_deadline *saved_frames = sharp_deadlines;
+	sharp_task *saved_task = sharp_running_task;
+	sharp_deadlines = task->frames;
+	sharp_running_task = task;
+	zval *async = &task->async;
+	zval next, valid, current;
+	ZVAL_UNDEF(&next);
+	ZVAL_UNDEF(&current);
+	task->state = SHARP_TASK_WAITING;
+	switch (task->resume) {
+		case SHARP_RESUME_START:
+			break;
+		case SHARP_RESUME_VALUE:
+			sharp_generator_call(async, ZEND_STRL("send"), &task->sent, &next);
+			break;
+		case SHARP_RESUME_THROW: {
+			zval thrown;
+			ZVAL_OBJ_COPY(&thrown, task->thrown);
+			sharp_generator_call(async, ZEND_STRL("throw"), &thrown, &next);
+			zval_ptr_dtor(&thrown);
+			break;
+		}
+		case SHARP_RESUME_EXIT:
+			sharp_async_stop((zend_generator *) Z_OBJ_P(async));
+			break;
+	}
+	zval_ptr_dtor(&next);
+	zval_ptr_dtor(&task->sent);
+	ZVAL_UNDEF(&task->sent);
+	bool running = false;
+	if (!EG(exception)) {
+		ZVAL_UNDEF(&valid);
+		sharp_generator_call(async, ZEND_STRL("valid"), NULL, &valid);
+		running = !EG(exception) && zend_is_true(&valid);
+		zval_ptr_dtor(&valid);
+	}
+	if (running) {
+		sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
+	}
+	sharp_deadlines = saved_frames;
+	sharp_running_task = saved_task;
+	if (EG(exception)) {
+		zend_object *exception = EG(exception);
+		GC_ADDREF(exception);
+		zend_clear_exception();
+		if (zend_is_graceful_exit(exception)) {
+			OBJ_RELEASE(exception);
+			sharp_task_end(scheduler, task, NULL, NULL);
+		} else {
+			sharp_task_end(scheduler, task, NULL, exception);
+		}
+		zval_ptr_dtor(&current);
+		return;
+	}
+	if (!running) {
+		zval returned;
+		ZVAL_UNDEF(&returned);
+		if (!task->stopping) {
+			sharp_generator_call(async, ZEND_STRL("getreturn"), NULL, &returned);
+		}
+		if (EG(exception)) {
+			zend_object *exception = EG(exception);
+			GC_ADDREF(exception);
+			zend_clear_exception();
+			sharp_task_end(scheduler, task, NULL, exception);
+		} else {
+			sharp_task_end(scheduler, task, Z_TYPE(returned) == IS_UNDEF ? NULL : &returned, NULL);
+		}
+		return;
+	}
+	sharp_task_dispatch(scheduler, task, &current);
+	zval_ptr_dtor(&current);
+}
+
+/* The milliseconds the wait for an answer may last: until the soonest frame of a running call ends, at most 50, since
+ * the timer of PHP's own limit raises no signal on every platform. */
+static int sharp_scheduler_next_wait(sharp_scheduler *scheduler)
 {
 	zend_hrtime_t now = zend_hrtime();
 	zend_hrtime_t soonest = 0;
-	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
-		if (frame->at != 0 && !frame->expired && (soonest == 0 || frame->at < soonest)) {
-			soonest = frame->at;
+	for (size_t index = 0; index < scheduler->count; index++) {
+		sharp_task *task = scheduler->tasks[index];
+		if (task->state == SHARP_TASK_DONE) {
+			continue;
+		}
+		for (sharp_deadline *frame = task->frames; frame != NULL; frame = frame->outer) {
+			if (frame->at != 0 && !frame->expired && (soonest == 0 || frame->at < soonest)) {
+				soonest = frame->at;
+			}
 		}
 	}
 	if (soonest == 0) {
@@ -116,176 +567,144 @@ static int sharp_async_next_wait(void)
 	return left < 50 ? (int) left : 50;
 }
 
-typedef enum { SHARP_WAIT_ANSWERED, SHARP_WAIT_TIME_LIMIT, SHARP_WAIT_DEADLINE } sharp_wait_result;
-
-/* Waits until the call wrote its answer, until the request's time limit fired while the worker was not unwinding, or
- * until a frame of the chain ended, and marks that frame. A signal the server's heartbeat sends makes the wait return
- * at once, and the wait returns each 50 milliseconds besides, since the timer of PHP's own limit raises no signal on
- * every platform. */
-static sharp_wait_result sharp_async_wait(int read_end, bool unwinding)
+/* Ends the frames whose time passed, and stops the calls that run under a frame that ended. */
+static void sharp_scheduler_expire(sharp_scheduler *scheduler)
 {
-	struct pollfd watched = { .fd = read_end, .events = POLLIN, .revents = 0 };
-
-	for (;;) {
-		int ready = poll(&watched, 1, unwinding ? 50 : sharp_async_next_wait());
-		if (ready > 0 || (ready < 0 && errno != EINTR)) {
-			return SHARP_WAIT_ANSWERED;
-		}
-		if (unwinding) {
+	zend_hrtime_t now = zend_hrtime();
+	for (size_t index = 0; index < scheduler->count; index++) {
+		sharp_task *task = scheduler->tasks[index];
+		if (task->state == SHARP_TASK_DONE) {
 			continue;
 		}
-		if (zend_atomic_bool_load_ex(&EG(timed_out))) {
-			return SHARP_WAIT_TIME_LIMIT;
+		for (sharp_deadline *frame = task->frames; frame != NULL; frame = frame->outer) {
+			if (frame->at != 0 && !frame->expired && frame->at <= now) {
+				frame->expired = true;
+			}
 		}
-		sharp_deadline *passed = sharp_async_passed();
-		if (passed != NULL) {
-			passed->expired = true;
-
-			return SHARP_WAIT_DEADLINE;
+	}
+	for (size_t index = 0; index < scheduler->count; index++) {
+		sharp_task *task = scheduler->tasks[index];
+		if (task->state == SHARP_TASK_DONE || task->stopping) {
+			continue;
+		}
+		for (sharp_deadline *frame = task->frames; frame != NULL; frame = frame->outer) {
+			if (frame->expired) {
+				sharp_task_stop(scheduler, task);
+				break;
+			}
 		}
 	}
 }
 
-/* Throws a RuntimeException of `message` into the generator, which resumes with it. */
-static void sharp_async_throw_into(zval *async, zend_string *message, zval *next)
+/* Waits until a call's I/O answers, a frame ends or the request's time limit fires, and gives each answer to its task. */
+static void sharp_scheduler_wait(sharp_scheduler *scheduler)
 {
-	zend_throw_exception(spl_ce_RuntimeException, ZSTR_VAL(message), 0);
-	zend_object *failure = EG(exception);
-	GC_ADDREF(failure);
-	zend_clear_exception();
-	zval thrown;
-	ZVAL_OBJ(&thrown, failure);
-	sharp_generator_call(async, ZEND_STRL("throw"), &thrown, next);
-	zval_ptr_dtor(&thrown);
-}
-
-/* Stops the call `generator` waits in: its `finally` blocks and its `dispose` run, its `catch` blocks don't. */
-static void sharp_async_stop(zend_generator *generator)
-{
-	zval stop;
-	ZVAL_OBJ(&stop, zend_create_graceful_exit());
-	if (zend_generator_throw_exception(zend_generator_get_current(generator), &stop) == SUCCESS) {
-		zend_generator_resume(generator);
+	size_t io = 0;
+	struct pollfd *watched = safe_emalloc(scheduler->count + 1, sizeof(struct pollfd), 0);
+	sharp_task **waiting = safe_emalloc(scheduler->count + 1, sizeof(sharp_task *), 0);
+	for (size_t index = 0; index < scheduler->count; index++) {
+		sharp_task *task = scheduler->tasks[index];
+		if (task->state == SHARP_TASK_IO) {
+			watched[io].fd = task->read_end;
+			watched[io].events = POLLIN;
+			watched[io].revents = 0;
+			waiting[io] = task;
+			io++;
+		}
 	}
-}
-
-/* The frame `levels` out from the innermost one of the chain, which an `expire` request names. */
-static sharp_deadline *sharp_async_frame(long levels)
-{
-	sharp_deadline *frame = sharp_deadlines;
-	for (; levels > 0 && frame != NULL; levels--) {
-		frame = frame->outer;
-	}
-
-	return frame;
-}
-
-/* Runs the generator `async` until it returns or its call stops, serving each request it yields. `own` is the frame of
- * the `timeout` it runs under, NULL for a handler's call, and it is on the chain already. A call that stops, for the
- * request's time limit or a frame of the chain that ended, is unwound as the stop of its `await` does it, and an
- * `await` in that cleanup runs to its end. */
-static void sharp_async_run(zval *async, sharp_deadline *own, zval *return_value)
-{
-	zend_generator *generator = (zend_generator *) Z_OBJ_P(async);
-	bool unwinding = false;
-	bool time_limit = false;
-	zval current, valid, next;
-
-	ZVAL_UNDEF(&current);
-	sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
-	for (;;) {
-		if (EG(exception)) {
-			break;
-		}
-		ZVAL_UNDEF(&valid);
-		sharp_generator_call(async, ZEND_STRL("valid"), NULL, &valid);
-		bool running = !EG(exception) && zend_is_true(&valid);
-		zval_ptr_dtor(&valid);
-		if (!running) {
-			break;
-		}
-		if (Z_TYPE(current) != IS_STRING) {
-			zend_throw_exception(spl_ce_LogicException, "A generator yielded a value no driver serves.", 0);
-			break;
-		}
-
-		ZVAL_UNDEF(&next);
-		{
-			int read_end = -1;
-			sharp_io_str payload = { Z_STRVAL(current), Z_STRLEN(current) };
-			void *exchange = sharp_io_start(payload, &read_end);
-			if (exchange == NULL) {
-				zend_string *message = zend_string_init(ZEND_STRL("The I/O driver cannot start a call."), false);
-				sharp_async_throw_into(async, message, &next);
-				zend_string_release(message);
-				zval_ptr_dtor(&next);
-				zval_ptr_dtor(&current);
-				ZVAL_UNDEF(&current);
-				if (!EG(exception)) {
-					sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
-				}
+	int ready = poll(watched, (nfds_t) io, scheduler->unwinding ? 50 : sharp_scheduler_next_wait(scheduler));
+	if (ready > 0) {
+		for (size_t index = 0; index < io; index++) {
+			if (watched[index].revents == 0) {
 				continue;
 			}
-			sharp_wait_result waited = sharp_async_wait(read_end, unwinding);
-			if (waited != SHARP_WAIT_ANSWERED) {
-				sharp_io_cancel(exchange);
-				unwinding = true;
-				if (waited == SHARP_WAIT_TIME_LIMIT) {
-					time_limit = true;
-					zend_atomic_bool_store(&sharp_async_unwinding, true);
-					zend_atomic_bool_store(&EG(timed_out), false);
-					zend_atomic_bool_store(&EG(vm_interrupt), false);
-				}
-				sharp_async_stop(generator);
+			sharp_task *task = waiting[index];
+			bool ok = false;
+			sharp_io_str answer = sharp_io_finish(task->exchange, &ok);
+			task->exchange = NULL;
+			zend_string *text = zend_string_init(answer.ptr, answer.len, false);
+			sharp_native_str_free(answer);
+			if (ok) {
+				zval sent;
+				ZVAL_STR(&sent, text);
+				sharp_task_resume_value(task, &sent);
 			} else {
-				bool ok = false;
-				sharp_io_str answer = sharp_io_finish(exchange, &ok);
-				zend_string *text = zend_string_init(answer.ptr, answer.len, false);
-				sharp_native_str_free(answer);
-				if (ok) {
-					zval sent;
-					ZVAL_STR(&sent, text);
-					sharp_generator_call(async, ZEND_STRL("send"), &sent, &next);
-					zval_ptr_dtor(&sent);
-				} else {
-					sharp_async_throw_into(async, text, &next);
-					zend_string_release(text);
-				}
+				zend_throw_exception(spl_ce_RuntimeException, ZSTR_VAL(text), 0);
+				zend_object *failure = EG(exception);
+				GC_ADDREF(failure);
+				zend_clear_exception();
+				zend_string_release(text);
+				sharp_task_resume_throw(task, failure);
 			}
 		}
-		zval_ptr_dtor(&next);
-		zval_ptr_dtor(&current);
-		ZVAL_UNDEF(&current);
-		if (!EG(exception)) {
-			sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
+	} else if (!scheduler->unwinding && zend_atomic_bool_load_ex(&EG(timed_out))) {
+		scheduler->time_limit = true;
+		scheduler->unwinding = true;
+		zend_atomic_bool_store(&sharp_async_unwinding, true);
+		zend_atomic_bool_store(&EG(timed_out), false);
+		zend_atomic_bool_store(&EG(vm_interrupt), false);
+		sharp_task_stop(scheduler, scheduler->tasks[0]);
+	}
+	efree(watched);
+	efree(waiting);
+}
+
+/* Runs the generator `async` as the program's first call until it and every call it started ended, serving each
+ * request a call yields. A call that stops, for the request's time limit or a frame that ended, unwinds as the stop of
+ * its `await` does it, and an `await` in that cleanup runs to its end. */
+ZEND_API void sharp_async_drive(zval *async, zval *return_value)
+{
+	sharp_scheduler scheduler = { NULL, 0, 0, false, false };
+	sharp_task *root = sharp_task_new(&scheduler, NULL, 0, async, sharp_deadlines);
+
+	for (;;) {
+		bool ran = false;
+		for (size_t index = 0; index < scheduler.count; index++) {
+			sharp_task *task = scheduler.tasks[index];
+			if (task->state == SHARP_TASK_READY) {
+				sharp_task_step(&scheduler, task);
+				ran = true;
+			}
 		}
+		sharp_scheduler_expire(&scheduler);
+		if (root->state == SHARP_TASK_DONE) {
+			break;
+		}
+		if (ran) {
+			continue;
+		}
+		bool waits = false;
+		for (size_t index = 0; index < scheduler.count; index++) {
+			waits = waits || scheduler.tasks[index]->state == SHARP_TASK_IO;
+		}
+		if (!waits) {
+			zend_throw_exception(spl_ce_LogicException, "Every call waits for another call, so none can run.", 0);
+			break;
+		}
+		sharp_scheduler_wait(&scheduler);
 	}
-	zval_ptr_dtor(&current);
-	bool stopped = unwinding || (own != NULL && own->expired);
-	if (stopped && EG(exception) && zend_is_graceful_exit(EG(exception))) {
-		zend_clear_exception();
-	}
-	if (time_limit) {
+	if (scheduler.time_limit) {
 		if (EG(exception)) {
 			zend_clear_exception();
 		}
 		zend_atomic_bool_store(&sharp_async_unwinding, false);
 		zend_timeout();
-	}
-	if (EG(exception)) {
 		ZVAL_NULL(return_value);
-		return;
-	}
-	if (stopped) {
+	} else if (EG(exception)) {
 		ZVAL_NULL(return_value);
-		return;
+	} else if (root->ended != NULL) {
+		GC_ADDREF(root->ended);
+		zend_throw_exception_internal(root->ended);
+		ZVAL_NULL(return_value);
+	} else {
+		ZVAL_COPY(return_value, &root->result);
 	}
-	sharp_generator_call(async, ZEND_STRL("getreturn"), NULL, return_value);
-}
-
-ZEND_API void sharp_async_drive(zval *async, zval *return_value)
-{
-	sharp_async_run(async, NULL, return_value);
+	for (size_t index = 0; index < scheduler.count; index++) {
+		sharp_task_free(scheduler.tasks[index]);
+	}
+	if (scheduler.tasks != NULL) {
+		efree(scheduler.tasks);
+	}
 }
 
 /* `Sharp\Internal\drive(\Generator $async): mixed`: the program's driver. It runs the Async a handler's call gave, and
@@ -310,49 +729,15 @@ ZEND_FUNCTION(Sharp_Internal_drive)
 	}
 }
 
-/* `Sharp\Internal\timeout(\Generator $async, int $nanoseconds): array`: runs the Async a `timeout` gives under a limit
- * of `nanoseconds` of the machine's clock, or, when it is negative, under the limit a fake clock ends with an `expire`
- * request. It gives `[true, what the call returned]`, or `[false, null]` when the limit ended the call, after the
- * cleanup of the call ran to its end. A limit of an outer `timeout` that ends meanwhile ends this one too, and the
- * outer call stops when this function returns. */
-ZEND_FUNCTION(Sharp_Internal_timeout)
+/* The frame `levels` out from the innermost one of the running call's chain, which an `expire` names. */
+static sharp_deadline *sharp_async_frame(long levels)
 {
-	zval *async;
-	zend_long nanoseconds;
-
-	ZEND_PARSE_PARAMETERS_START(2, 2)
-		Z_PARAM_OBJECT_OF_CLASS(async, zend_ce_generator)
-		Z_PARAM_LONG(nanoseconds)
-	ZEND_PARSE_PARAMETERS_END();
-
-	if (!sharp_async_unstarted((zend_generator *) Z_OBJ_P(async))) {
-		zend_throw_exception(spl_ce_LogicException, "An Async runs once, and this one has run or is running.", 0);
-		RETURN_THROWS();
+	sharp_deadline *frame = sharp_deadlines;
+	for (; levels > 0 && frame != NULL; levels--) {
+		frame = frame->outer;
 	}
 
-	sharp_deadline frame = { .outer = sharp_deadlines, .at = nanoseconds >= 0 ? zend_hrtime() + (zend_hrtime_t) nanoseconds : 0, .expired = false };
-	zval value;
-	sharp_deadlines = &frame;
-	sharp_async_run(async, &frame, &value);
-	sharp_deadlines = frame.outer;
-
-	bool outer_expired = false;
-	for (sharp_deadline *outer = frame.outer; outer != NULL; outer = outer->outer) {
-		outer_expired = outer_expired || outer->expired;
-	}
-	if (EG(exception)) {
-		zval_ptr_dtor(&value);
-		RETURN_THROWS();
-	}
-	if (outer_expired) {
-		zval_ptr_dtor(&value);
-		zend_throw_graceful_exit();
-		RETURN_THROWS();
-	}
-
-	array_init_size(return_value, 2);
-	add_next_index_bool(return_value, !frame.expired);
-	add_next_index_zval(return_value, &value);
+	return frame;
 }
 
 /* `Sharp\Internal\expire(int $levels): void`: ends the `timeout` that is `$levels` out from the innermost one, as a fake
@@ -371,6 +756,9 @@ ZEND_FUNCTION(Sharp_Internal_expire)
 		RETURN_THROWS();
 	}
 	ended->expired = true;
+	if (sharp_running_task != NULL) {
+		sharp_running_task->stopping = true;
+	}
 	zend_throw_graceful_exit();
 }
 
@@ -433,7 +821,7 @@ ZEND_FUNCTION(Sharp_Internal_scoped)
 		held = zend_hash_index_add_new(sharp_scopes, id, &fresh);
 	}
 	zval *values = zend_hash_str_find(Z_ARRVAL_P(held), ZEND_STRL("values"));
-	Z_ADDREF_P(value);
+	Z_TRY_ADDREF_P(value);
 	zend_hash_update(Z_ARRVAL_P(values), key, value);
 
 	RETURN_COPY(call);
