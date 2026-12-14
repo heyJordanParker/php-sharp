@@ -1062,6 +1062,39 @@ ini = { memory_limit = "2G" }
     }
 
     #[test]
+    fn a_known_proxy_that_is_not_an_address_is_refused_naming_its_key_and_value() {
+        let (_directory, directory) = folder();
+        let configuration_file = directory.join("mago.toml");
+        write_file(&configuration_file, "[server]\nknown-proxies = [\"not-an-address\"]\n");
+
+        let error = Configuration::load(
+            CliOverrides { config: Some(configuration_file), ..Default::default() },
+            Environment::new(),
+        )
+        .expect_err("a known proxy that is no address should fail to load");
+
+        assert!(matches!(error, Error::InvalidServerConfiguration(_)), "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains("known-proxies") && message.contains("not-an-address"), "{message}");
+    }
+
+    #[test]
+    fn a_known_network_that_is_not_in_cidr_form_is_refused_naming_its_key_and_value() {
+        let (_directory, directory) = folder();
+        let configuration_file = directory.join("mago.toml");
+        write_file(&configuration_file, "[server]\nknown-networks = [\"10.0.0.0/33\"]\n");
+
+        let error = Configuration::load(
+            CliOverrides { config: Some(configuration_file), ..Default::default() },
+            Environment::new(),
+        )
+        .expect_err("a known network of a prefix past its family should fail to load");
+
+        let message = error.to_string();
+        assert!(message.contains("known-networks") && message.contains("10.0.0.0/33"), "{message}");
+    }
+
+    #[test]
     fn a_heap_hard_limit_of_zero_is_refused() {
         let (_directory, directory) = folder();
         let configuration_file = directory.join("mago.toml");
