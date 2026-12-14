@@ -690,7 +690,7 @@ const BOOTED: &str = "namespace App;\n\nextern Boot uses any;\n\ninternal class 
                       internal int value { get; }\n\n    internal Booted(int value)\n    {\n        this.value = value;\n    }\n\n    \
                       internal static Booted make()\n    {\n        return new Booted(Boot.make());\n    }\n}\n";
 
-const BOOTED_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Booted = Booted.make();\n}\n";
+const BOOTED_MODULE: &str = "namespace App;\n\nmodule\n{\n    transient Booted = Booted.make();\n}\n";
 
 /// A front controller that answers `booted <value> <build>`.
 fn booted_index(build: &str) -> String {

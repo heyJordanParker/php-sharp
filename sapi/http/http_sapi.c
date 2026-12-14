@@ -1125,6 +1125,8 @@ static int load_front_controller(void) {
 
 /* Whether the worker's PHP request is open: started, with the front controller loaded. */
 static __thread bool request_open;
+/* Whether the worker's last start failed because a singleton of the app's modules could not be built. */
+static __thread bool singleton_failed;
 
 /* The worker's request timer, which the server's heartbeat fires from its own thread once a request runs past
  * request-timeout: whether it fired, the worker's EG(timed_out) and EG(vm_interrupt), which the engine reads as it
@@ -1186,7 +1188,9 @@ static bool open_request(void) {
   EG(timeout_seconds) = 0;
   bool opened = php_request_startup() == SUCCESS;
   EG(timeout_seconds) = timeout_seconds;
+  singleton_failed = false;
   if (opened && (load_front_controller() == FAILURE || !sharp_build_program(front_class))) {
+    singleton_failed = sharp_singleton_failed();
     if (EG(exception)) {
       zend_clear_exception();
     }
@@ -1268,6 +1272,9 @@ static pthread_once_t interrupt_installed = PTHREAD_ONCE_INIT;
  * none, and the PHP request it keeps open. The worker's max_execution_time, which the embed SAPI's INI sets to 0, can't
  * change at run time, so set_time_limit and ini_set return false, as on any system-only setting. Whether that request is
  * open: a worker whose start fails starts it again on its next request. */
+/* Whether the last start of the calling worker failed because a singleton of its app could not be built. */
+bool http_worker_singleton_failed(void) { return singleton_failed; }
+
 bool http_worker_start(int64_t seconds) {
   ts_resource_ex(0, NULL);
   ZEND_TSRMLS_CACHE_UPDATE();

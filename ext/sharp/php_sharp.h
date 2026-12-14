@@ -539,6 +539,9 @@ ZEND_API void sharp_bytes_of(zval *value);
  * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
 ZEND_API bool sharp_build_program(zend_string *name);
 
+/* Whether the last sharp_build_program on this thread failed because a singleton of the app's modules could not be built. */
+ZEND_API bool sharp_singleton_failed(void);
+
 /* Spec section 29: whether Sharp_Internal_includeGlobal ran in this PHP request, which declared the file's classes and
  * functions in it. php-http ends its worker's PHP request after a request for which this is true, so the next request
  * declares them again, as each request of PHP-FPM does. */

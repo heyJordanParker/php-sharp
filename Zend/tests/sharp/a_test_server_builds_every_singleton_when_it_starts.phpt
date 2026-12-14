@@ -12,7 +12,8 @@ public class Mailer
 {
     public static Mailer read(string level)
     {
-        if (level != "Information") {
+        List<string> known = ["Information"];
+        if (known.indexOf(level) == null) {
             throw new ValueError(`Mailer: the mail level "${level}" is not Information`);
         }
 

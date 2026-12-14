@@ -6,7 +6,7 @@
 //! requests, write responses and refuse malformed ones. One thread outside the runtime accepts connections. Once every
 //! worker has run its start, which builds its app and every singleton its modules bind, its first line of standard
 //! output is `Now listening on: http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on
-//! a free port the kernel picks and says which. A start that fails prints its error and stops php-http before it listens.
+//! a free port the kernel picks and says which. A start that fails because a singleton can't be built prints its error and stops php-http before it listens.
 //!
 //! Each runtime is one generation's: its threads run one build of `.sharp/generations` for their life. For each newer
 //! build a compile publishes, the server starts a new generation on it, sends it every new connection once each of its
@@ -267,9 +267,11 @@ impl Generation {
                 // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date
                 // or refused makes it, or a singleton that can't be built, leaves the worker serving: its requests
                 // answer 500 until a start succeeds.
-                let started = unsafe { http_worker_start(workers.timeout_seconds) };
+                unsafe { http_worker_start(workers.timeout_seconds) };
+                // SAFETY: the worker's thread started its PHP context in the call above.
+                let singleton_failed = unsafe { http_worker_singleton_failed() };
                 let Some(generation) = starting.upgrade() else { return };
-                if !started {
+                if singleton_failed {
                     generation.failed.fetch_add(1, Ordering::SeqCst);
                 }
                 if workers.timed {
@@ -522,6 +524,7 @@ unsafe extern "C" {
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start(timeout_seconds: i64) -> bool;
+    fn http_worker_singleton_failed() -> bool;
     fn http_worker_stop();
     fn http_worker_timer() -> *mut c_void;
     fn http_timer_reset();

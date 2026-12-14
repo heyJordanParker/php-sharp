@@ -199,6 +199,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	/* Whether the host's start built every singleton of the project's modules, which sharp_start_singletons does once and a
 	 * test's start and end forget. */
 	bool container_started;
+	/* Whether the last sharp_build_program failed because a singleton could not be built. */
+	bool singleton_failed;
 	/* Each class the container built, by its class entry: the binding row of each parameter of its constructor, as
 	 * its first build found them, which every later build binds again in order. Emptied whenever the bindings change,
 	 * which container_activations_cleared counts. */
@@ -16111,6 +16113,7 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 		zval service;
 		if (!sharp_container_bound(row, &service)) {
 			zval *value = zend_hash_index_find(Z_ARRVAL_P(row), 4);
+			SHARP_G(singleton_failed) = true;
 			sharp_throw_singleton_failure(
 				Z_STRVAL_P(Z_TYPE_P(value) == IS_STRING ? value : zend_hash_index_find(Z_ARRVAL_P(row), 1)));
 			built = false;
@@ -16200,6 +16203,11 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
  * container, as from any internal function, where with no frame the engine would report it as uncaught at the throw. */
 static zend_function sharp_build_function = { ZEND_INTERNAL_FUNCTION };
 
+ZEND_API bool sharp_singleton_failed(void)
+{
+	return SHARP_G(singleton_failed);
+}
+
 ZEND_API bool sharp_included_global(void)
 {
 	return SHARP_G(included_global);
@@ -16209,6 +16217,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 {
 	zval program;
 	bool built = false;
+	SHARP_G(singleton_failed) = false;
 	zend_execute_data frame;
 	memset(&frame, 0, sizeof(frame));
 	frame.func = &sharp_build_function;
