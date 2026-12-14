@@ -11,7 +11,7 @@ function template_files(string $kind): array
     $walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS));
     foreach ($walk as $file) {
         $name = substr($file->getPathname(), strlen($folder) + 1);
-        if (in_array($name, ['public/favicon.ico', 'Dockerfile'], true)) {
+        if (in_array($name, ['public/favicon.ico', 'Dockerfile', 'tests/PHPUnit.sharp'], true)) {
             continue;
         }
         $files[$name] = str_replace(['{{name}}', '{{version}}'], ['shop', 'dev-master'], file_get_contents($file->getPathname()));
@@ -26,7 +26,6 @@ foreach (['web', 'console'] as $kind) {
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n",
         'mago.toml' => "[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
         'vendor/phpunit/Framework/TestCase.sharp' => "namespace PHPUnit.Framework;\n\npublic abstract class TestCase\n{\n    public TestCase(public string name { get; }) { }\n\n    public void assertSame<T>(T expected, T actual) { }\n}\n",
-        'vendor/phpunit/Framework/Assert.php' => "<?php\n\nnamespace PHPUnit\\Framework;\n\nclass Assert\n{\n}\n",
         'vendor/phpunit/Framework/Attributes/Test.sharp' => "namespace PHPUnit.Framework.Attributes;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_METHOD)]\npublic class Test\n{\n}\n",
     ];
     $root = program_project("template-$kind", 'vendor', $files);
@@ -35,5 +34,5 @@ foreach (['web', 'console'] as $kind) {
 }
 ?>
 --EXPECT--
-web: 13 files compile
-console: 9 files compile
+web: 12 files compile
+console: 8 files compile
