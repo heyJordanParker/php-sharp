@@ -2863,7 +2863,7 @@ fn hosted(
 fn keep_hosts_run(
     configuration: &Configuration,
     marker: i64,
-    held: &BTreeSet<String>,
+    held: &Held,
     key: [u8; 16],
     reads: &Reads,
     errors: &IssueCollection,
@@ -2877,7 +2877,7 @@ fn keep_hosts_run(
     let mut paths = Vec::new();
     for path in &reads.paths {
         let name = source_name(&root, path);
-        if held.contains(&name) {
+        if held.holds(&name) {
             continue;
         }
         let Ok(input) = stamps.stamp(name.as_bytes()) else {
@@ -2966,18 +2966,32 @@ pub(crate) struct Unchanged {
     record: Record,
 }
 
-/// A record's marker and the name of each file and input it holds.
-type Marked = (i64, BTreeSet<String>);
+/// A record's marker and the files and inputs it holds.
+type Marked = (i64, Held);
 
-/// The hash of a record's bytes and the name of each file and input it holds.
-type Sealed = ([u8; 16], BTreeSet<String>);
+/// The hash of a record's bytes and the files and inputs it holds.
+type Sealed = ([u8; 16], Held);
+
+/// The files and inputs a record holds, which a run keeps in place of reading the record back.
+#[derive(Default)]
+struct Held {
+    files: BTreeMap<String, (Found, [u8; 16])>,
+    inputs: Vec<Stamp>,
+}
+
+impl Held {
+    /// Whether the record holds `name` as a file or as an input.
+    fn holds(&self, name: &str) -> bool {
+        self.files.contains_key(name) || self.inputs.iter().any(|(held, ..)| held == name)
+    }
+}
 
 /// The record the `.sharp` folder keeps once [`compiled`] is done, as the run holds it in place of reading it again:
 /// its marker, and the tree its [`ANALYSIS`] ref names, when the run read the ref.
 struct Kept {
     marker: i64,
-    /// The name of each file and input the record holds.
-    names: BTreeSet<String>,
+    /// The files and inputs the record holds.
+    names: Held,
     analysis: Option<ObjectId>,
     /// The errors the extension hosts reported the last time they ran, when that run stands for this one: the record
     /// holds them, and every file and variable the hosts read is as they read it. The run prints them and starts no
@@ -3207,7 +3221,7 @@ fn compiled(
 
         let outcome = std::mem::take(&mut record.outcome);
         let marker = record.marker;
-        let names = record.files.keys().cloned().chain(record.inputs.iter().map(|(name, ..)| name.clone())).collect();
+        let names = Held { files: std::mem::take(&mut record.files), inputs: std::mem::take(&mut record.inputs) };
         let loaded = last.map_or(Loaded::Nothing, |record| Loaded::Unchanged(Box::new(Unchanged { listing, record })));
 
         return Ok((
@@ -4202,7 +4216,7 @@ impl Record {
     /// output that changes after that, as a file someone swapped in or a compile that ran at once changes it, differs
     /// from its record, and the next compile writes it again. A compile one of whose outputs had no status keeps no
     /// record. Gives the hash of the record's bytes, which the run holds in place of reading the record back, and the
-    /// name of each file and input it holds, or none when it keeps no record.
+    /// files and inputs it holds, or none when it keeps no record.
     ///
     /// # Errors
     ///
@@ -4248,10 +4262,7 @@ impl Record {
             written => {
                 written.map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
 
-                let names = std::mem::take(&mut self.files)
-                    .into_keys()
-                    .chain(std::mem::take(&mut self.inputs).into_iter().map(|(name, ..)| name))
-                    .collect();
+                let names = Held { files: std::mem::take(&mut self.files), inputs: std::mem::take(&mut self.inputs) };
 
                 Ok(Some((unit::source_hash(&bytes), names)))
             }
