@@ -4,7 +4,7 @@ PHP# makes the correct way the easy way for an agent, and every incorrect way im
 
 The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
 
-The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, as Kanban's manager serves the customer while workers pull from the ready column.
+The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, and his question changes nothing: no lane, brief or dispatch moves on it.
 
 ## 1. Each tick
 
@@ -12,11 +12,11 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 1. `CronList`, and recreate a missing job. Fix `TICK INPUT MISSING` or `STALE` first.
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its batch. Each builder's return is read and verified once he is answered.
-4. A `ROSE` target gets a change against its cause this tick.
+4. The speed lane's `now` names the scenario of the worst `ROSE` target.
 5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
 6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
-8. `state.md` updated, and a `target <name>: #<issue or PR>` line in `log.md` once per change against a `ROSE` target. `log.md` holds only those lines and failed runs' ids.
+8. `state.md` updated. `log.md` holds only failed runs' ids.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one commit pushed to `master`.
 
@@ -46,11 +46,11 @@ The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivatio
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro and root cause, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief and its updates name SPEED's scenario and bar, never a cause or a cut, and the builder reports each cut against them. Only a specimen proposal missing a fact gets one `## Research brief` of measured facts, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
+A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief and its updates name SPEED's scenario and bar, never a cause or a cut, and the builder reports each cut against them. A design missing a fact gets one `## Research brief` of measured facts, sent to the lane that builds it, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause: PHP# is fast under any load.
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws fix what stops a consumer, and speed makes CI and our loops faster. Rank: a red check or `blocking` issue, a consumer's defect or `server` issue, our iteration speed, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`, whoever hit it. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws each build one goal item from `laravel-parity.md` or `concurrency-slices.md` at a time: a red check or `blocking` issue goes first, then the goal item, then a consumer's defect, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`. Speed makes CI and our loops faster. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 

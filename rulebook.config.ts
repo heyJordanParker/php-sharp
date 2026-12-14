@@ -23,6 +23,7 @@ export default defineConfig({
     'sharp/require-one-thread-mago': 'error',
     'sharp/block-local-suites': 'error',
     'sharp/block-pattern-kills': 'error',
+    'sharp/block-working-builder-reloads': 'error',
     'sharp/block-deletes-from-listings': 'error',
     'sharp/block-builder-deletes': 'error',
     'sharp/block-builder-fingerprint-moves': 'error',

@@ -784,8 +784,8 @@ def require_searched_symbols(event: dict, issue: str, text: str) -> None:
                     if result.get("name") == "Bash")
     if "## Research brief" in text:
         require_own_numbers(event, issue, text)
-    if "## Research brief" in text and not re.search(r"trace grep[^\n]*intake-archive\.md", ran):
-        deny(f"#{issue}'s research brief goes out before a search of the record: run `trace grep` of its key terms over "
+    if "## Research brief" in text and not re.search(r"\bgrep[^\n]*intake-archive\.md", ran):
+        deny(f"#{issue}'s research brief goes out before a search of the record: run `grep` of its key terms over "
              "~/.claude/orchestrate/php-sharp/intake.md and intake-archive.md, so no part measures a fact already held.")
 
 
