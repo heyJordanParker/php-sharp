@@ -3690,6 +3690,14 @@ fn compiled(
                 compiled_folder.join(sharp::OBJECTS),
             ])
             .chain(old_generations(&compiled_folder)?)
+            // The program a design-time build generates there is a source of the compile, which it never wrote.
+            .chain(
+                database
+                    .files()
+                    .filter(|file| file.is_project)
+                    .map(|file| source_path(&root, &file))
+                    .filter(|path| path.starts_with(&compiled_folder)),
+            )
             .collect();
         delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)))?;
     }
@@ -4548,6 +4556,13 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
     let mut source = source.clone();
     source.workspace = PathBuf::new();
+    // A build that reads one generated file of the compiled folder besides the project writes what a build of the project
+    // alone does, so the folder's entries stay out of the hash, and the one entry that stands for the whole project, `.`,
+    // is no entry, as a build with no `paths` reads the whole project too.
+    source.paths.retain(|path| !Path::new(path).starts_with(unit::COMPILED_FOLDER));
+    if source.paths == ["."] {
+        source.paths.clear();
+    }
 
     unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
 }

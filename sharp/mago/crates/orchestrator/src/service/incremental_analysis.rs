@@ -4331,6 +4331,14 @@ impl IncrementalAnalysisService {
                 })
         };
         let mut invalid_files = WordSet::default();
+        // Spec section 35: the app's module binds `List<Migration>` to the classes of `app/Migrations/`, which no read of
+        // the module's names before the class exists, so a migration declared, changed or removed reads again each module.
+        let migrations_changed = dirty_symbols.iter().any(|(symbol, _)| {
+            merged_codebase
+                .get_class_like(*symbol)
+                .and_then(|class| merged_codebase.file_name(class.span.file_id))
+                .is_some_and(|file| file.as_bytes().starts_with(b"app/Migrations/"))
+        });
         // Each listing read records the answer it got, so a file runs again when the edited codebase answers one of its
         // listings apart from that, whatever codebase this service held before the edit.
         let answers: HashMap<Listing, u64> = unchanged_file_ids
@@ -4396,6 +4404,7 @@ impl IncrementalAnalysisService {
                             .iter()
                             .chain(&state.reads.extension.code.symbols)
                             .any(symbol_answered_apart)
+                        || migrations_changed && !state.entry_keys.modules.is_empty()
                         || !changed_module_namespaces.is_empty()
                             && (!state.entry_keys.modules.is_empty()
                                 || state
