@@ -94,6 +94,26 @@ $root = container_project('db-context', [
             public required late User author { get; set; }
         }
         SHARP,
+    'app/Data/PostTag.sharp' => <<<'SHARP'
+        namespace App.Data;
+
+        import Sharp.Data.Column;
+        import Sharp.Data.PrimaryKey;
+        import Sharp.Data.Table;
+
+        [Table("post_tags")]
+        [PrimaryKey(nameof(PostTag.postId), nameof(PostTag.tagId))]
+        public class PostTag
+        {
+            public PostTag(
+                [Column("post_id")]
+                public int postId { get; set; },
+
+                [Column("tag_id")]
+                public int tagId { get; set; },
+            ) { }
+        }
+        SHARP,
     'app/Data/AppData.sharp' => <<<'SHARP'
         namespace App.Data;
 
@@ -107,6 +127,7 @@ $root = container_project('db-context', [
 
             public DbSet<User> users => this.set<User>();
             public DbSet<Post> posts => this.set<Post>();
+            public DbSet<PostTag> postTags => this.set<PostTag>();
         }
         SHARP,
     'app/Data/Seed.sharp' => <<<'SHARP'
@@ -139,14 +160,17 @@ $tables = [
     'sqlite' => [
         'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, name TEXT, plan TEXT NOT NULL, address_street TEXT, address_city TEXT)',
         'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, author_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, title TEXT NOT NULL)',
+        'CREATE TABLE post_tags (post_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (post_id, tag_id))',
     ],
     'mysql' => [
         'CREATE TABLE users (id BIGINT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(320) NOT NULL UNIQUE, created_at DATETIME(6) NOT NULL, name VARCHAR(100), plan VARCHAR(255) NOT NULL, address_street TEXT, address_city TEXT)',
         'CREATE TABLE posts (id BIGINT AUTO_INCREMENT PRIMARY KEY, author_id BIGINT NOT NULL, title VARCHAR(200) NOT NULL, FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE CASCADE)',
+        'CREATE TABLE post_tags (post_id BIGINT NOT NULL, tag_id BIGINT NOT NULL, PRIMARY KEY (post_id, tag_id))',
     ],
     'pgsql' => [
         'CREATE TABLE users (id BIGSERIAL PRIMARY KEY, email VARCHAR(320) NOT NULL UNIQUE, created_at TIMESTAMPTZ NOT NULL, name VARCHAR(100), plan TEXT NOT NULL, address_street TEXT, address_city TEXT)',
         'CREATE TABLE posts (id BIGSERIAL PRIMARY KEY, author_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE, title VARCHAR(200) NOT NULL)',
+        'CREATE TABLE post_tags (post_id BIGINT NOT NULL, tag_id BIGINT NOT NULL, PRIMARY KEY (post_id, tag_id))',
     ],
 ];
 $seed = new App\Data\Seed();
@@ -154,7 +178,7 @@ $at = new Instant(1792693800, 123456000);
 $reports = [];
 foreach ($connections as $driver => $connect) {
     $database = $connect();
-    foreach (['posts', 'users'] as $table) {
+    foreach (['post_tags', 'posts', 'users'] as $table) {
         $database->execute("DROP TABLE IF EXISTS $table");
     }
     foreach ($tables[$driver] as $statement) {
@@ -196,6 +220,24 @@ foreach ($connections as $driver => $connect) {
     } catch (Sharp\Data\SaveChangesError $e) {
         $lines[] = $e->getMessage();
     }
+    $lines[] = 'rows after the refused save: ' . $database->scalar('SELECT count(*) FROM users') . ' users, ' . $database->scalar('SELECT count(*) FROM posts') . ' posts';
+
+    $tags = new App\Data\AppData($database);
+    $tags->postTags->add(new App\Data\PostTag(1, 1));
+    $tags->postTags->add(new App\Data\PostTag(1, 2));
+    $lines[] = 'saved ' . BlockOn::run($tags->saveChanges()) . ' tags';
+    $read = BlockOn::run((new App\Data\AppData($database))->postTags->toList());
+    $lines[] = 'tags: ' . implode(', ', array_map(fn ($tag) => "$tag->postId/$tag->tagId", $read));
+
+    $stale = new App\Data\AppData($database);
+    $gone = BlockOn::run($stale->users->toList())[0];
+    $database->execute('DELETE FROM users');
+    $stale->posts->add($seed->post('Orphan', $gone));
+    try {
+        BlockOn::run($stale->saveChanges());
+    } catch (Sharp\Data\SaveChangesError $e) {
+        $lines[] = $e->getMessage();
+    }
     $lines[] = 'rows after: ' . $database->scalar('SELECT count(*) FROM users') . ' users, ' . $database->scalar('SELECT count(*) FROM posts') . ' posts';
     $reports[$driver] = $lines;
 }
@@ -217,4 +259,8 @@ read 1 post: First, authorId 1
 one object for one key: yes
 Error: App.Data.Post.author is read before its first write.
 Saving `User` broke the table's unique constraint `users_email_unique`: another row has this `email`.
-rows after: 1 users, 1 posts
+rows after the refused save: 1 users, 1 posts
+saved 2 tags
+tags: 1/1, 1/2
+Saving `Post` broke the foreign key `posts_author_id_foreign`: no `User` has this `authorId`.
+rows after: 0 users, 0 posts

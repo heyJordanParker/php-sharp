@@ -45,20 +45,27 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
         problems.push(format!("`{entity}` has no `[Table]`. Name its table: `[Table(\"{table}\")]`."));
     }
 
-    let primary = class
+    let primary: Vec<&[u8]> = class
         .attributes
         .iter()
         .find(|attribute| codebase.class_key(attribute.name) == codebase.class_key(word(ENTITY_PRIMARY_KEY)))
-        .and_then(|attribute| codebase.attribute_text(attribute, 0, b"property"));
-    let mut key: Option<(String, &PropertyMetadata)> = None;
+        .map(|attribute| {
+            let mut names: Vec<&[u8]> = codebase.attribute_text(attribute, 0, b"property").into_iter().collect();
+            names.extend(
+                (1..attribute.arguments.len()).filter_map(|position| codebase.attribute_text(attribute, position, b"")),
+            );
+            names
+        })
+        .unwrap_or_default();
+    let mut keys: Vec<(String, &PropertyMetadata)> = Vec::new();
     for (name, property) in class.properties.iter() {
         let name = property_name(name);
         if property.flags.is_static() {
             continue;
         }
-        let marked = property.has_attribute(codebase, word(ENTITY_KEY)) || primary == Some(name.as_bytes());
+        let marked = property.has_attribute(codebase, word(ENTITY_KEY)) || primary.contains(&name.as_bytes());
         if marked {
-            key = Some((name.clone(), property));
+            keys.push((name.clone(), property));
         }
         if let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union)
             && union.has_callable()
@@ -67,10 +74,10 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
         }
     }
 
-    match key {
-        None => problems
+    match keys.as_slice() {
+        [] => problems
             .push(format!("`{entity}` has no key. Mark it: `[Key]` on `public late int id {{ get; private set; }}`.")),
-        Some((name, property)) if !property.flags.is_late() => {
+        [(name, property)] if !property.flags.is_late() => {
             let written = property
                 .type_metadata
                 .as_ref()
@@ -79,7 +86,7 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
                 "`{entity}.{name}` is the key and isn't `late`. Declare it `public late {written} {name} {{ get; private set; }}`, which `saveChanges` fills."
             ));
         }
-        Some(_) => {}
+        _ => {}
     }
 
     for (name, property) in class.properties.iter() {
