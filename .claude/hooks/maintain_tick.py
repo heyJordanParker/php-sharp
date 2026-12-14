@@ -936,7 +936,7 @@ def state(session):
         # The goal board ranks above every other line (process review 12-14, P2).
         goal = re.search(r"^GOAL.*?(?=^CRITICAL PATH)", status, re.S | re.M)
         status = status.replace(goal.group(0), "") if goal else status
-        context = f"{shown}\n\n{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
