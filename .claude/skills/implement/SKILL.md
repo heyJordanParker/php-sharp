@@ -45,7 +45,7 @@ Before your first check, read [checks.md](references/checks.md): it names the ch
 Build, test and measure on the test host, and on CI while it refuses ssh, as [test-host.md](references/test-host.md) says: read it on each dispatch.
 - Change only the files the brief lists, plus any test file, fixture or `[dev-dependencies]` line a criterion's test needs. A change that needs any other file is a question for the maintainer, and so is a command, tool or measurement the maintainer named that can't run: a builder never substitutes another.
 - Never edit `docs/spec.md` beyond the spec text the brief quotes. The spec is the language owner's: a rule it seems to need is a question for the maintainer.
-- Make no branch but the brief's, `issue/<issue>` or `blocking/<issue>`, and never make another copy of the repository beyond your lane's test host tree and one MacBook worktree per open pull request, and leave the main checkout on `master`.
+- Make no branch but the brief's, `issue/<issue>`, and never make another copy of the repository beyond your lane's test host tree and one MacBook worktree per open pull request, and leave the main checkout on `master`.
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
 - Never start a subagent. Never write a memory file, a rule or an SOP change: a rule the loop seems to need goes to the maintainer.
 - Read each file before you edit it.

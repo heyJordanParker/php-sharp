@@ -98,6 +98,29 @@ def refuse() -> None:
     sys.exit(0)
 
 
+def gh_issue_calls(command: str, verbs: tuple) -> list:
+    """Each `gh issue <verb>` the shell runs in `command`, as its verb, its issue number and its whole text, read the way
+    the shell splits it: on 12-14 a line-based match read only the first line of a `--comment` spanning several, and
+    refused #2755's close three times, and it took `gh issue close` inside a grep's pattern for a close."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace, lexer.commenters = " \t\r", ""
+    calls, words = [], []
+    try:
+        tokens = list(lexer) + ["\n"]
+    except ValueError:
+        return []
+    for token in tokens:
+        if token != "\n" and not set(token) <= set(";&|()"):
+            words.append(token)
+            continue
+        start = next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), None)
+        if start is not None and words[start + 1:start + 2] == ["issue"] and words[start + 2:start + 3] and words[start + 2] in verbs:
+            number = words[start + 3] if words[start + 3:start + 4] and words[start + 3].isdigit() else None
+            calls.append((words[start + 2], number, shlex.join(words[start:])))
+        words = []
+    return calls
+
+
 def body_of(command: str) -> str:
     text = command
     try:
@@ -321,9 +344,8 @@ def main(event: dict) -> None:
             deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
                  "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
         require_dispatch(message)
-    for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
-        invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
-        check(event, match.group(1), match.group(2), body_of(invocation))
+    for verb, issue, invocation in gh_issue_calls(command, ("create", "comment", "edit")):
+        check(event, verb, issue, body_of(invocation))
     # A comment posted through the REST API is a `gh issue comment` too: on 12-04 every brief and Brief update went
     # through `gh api …/issues/<n>/comments -f body=…`, which the line above never matched, so no brief met its intake
     # entry, its ruling or its research count (retro 06:2xZ, findings 1, 3 and 5 recurring).
@@ -338,8 +360,7 @@ def main(event: dict) -> None:
     # An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
     # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
     # (retro 12-07 06:24Z, finding 10).
-    for match in re.finditer(r"\bgh issue close\b[^\n]*", command):
-        invocation = match.group(0)
+    for _, _, invocation in gh_issue_calls(command, ("close",)):
         if re.search(r"not.planned|duplicate", invocation):
             continue
         if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
@@ -688,7 +709,7 @@ def require_named_overlap(issue: str, text: str) -> None:
                           "--json", "number,headRefName,files"], capture_output=True, text=True, timeout=30)
     for pr in json.loads(out.stdout or "[]"):
         held = sorted(files & {file["path"] for file in pr["files"]})
-        if held and pr["headRefName"] not in (f"issue/{issue}", f"blocking/{issue}") and f"#{pr['number']}" not in overlap:
+        if held and pr["headRefName"] != f"issue/{issue}" and f"#{pr['number']}" not in overlap:
             deny(f"#{issue}'s brief changes {', '.join(held)}, which open #{pr['number']} ({pr['headRefName']}) holds. Read "
                  f"`gh pr diff {pr['number']}` against the change, and name #{pr['number']} in an `**Overlap:**` paragraph "
                  "with the plan: which lane builds on whose branch, or which merges origin/master after the other lands.")
