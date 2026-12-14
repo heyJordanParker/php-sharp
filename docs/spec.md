@@ -8056,7 +8056,7 @@ public class Report
 
 **A response body is bytes.** `context.response.write(content)` takes a `string`, a `Component` or `Bytes`: a `string` goes out as its UTF-8 bytes, `Bytes` go out as they are, so a ZIP, a PDF or an image arrives unchanged, and a `Component` sets `content-type: text/html; charset=utf-8` and writes its markup. A plain PHP string that crosses into a `Bytes` place keeps its bytes (section 18), so a plain PHP library's output reaches the client as it is. `HttpResponseFeature.write(Bytes data)` is the feature's one write, as ASP.NET Core's `IHttpResponseBodyFeature` writes bytes: `SystemHttpResponseFeature` sends them, and `Sharp.Testing.FakeHttpResponseFeature` keeps them as `Bytes`, which `TestServer` gives as the `HttpResponse`'s body.
 
-A web front controller reads a request's cookies through `context.request.cookies`, writes a cookie with `context.response.cookie`, which sends it Secure, HttpOnly and SameSite=Lax on Path=/ unless a `CookieOptions` says otherwise, and keeps each visitor's values across requests in the `Session` that `Sessions.of(context)` gives, which the app's `Cache` holds for 20 minutes after its last write:
+A web front controller reads a request's cookies through `context.request.cookies`, writes a cookie with `context.response.cookie`, which sends it Secure, HttpOnly and SameSite=Lax on Path=/ unless a `CookieOptions` says otherwise, and keeps each visitor's values across requests in the `Session` that `Sessions.of(context)` gives, which the app's `Cache` holds for the `idleTimeout` of the `SessionOptions` that `new Sessions(cache, random, options)` takes, 20 minutes by default, after its last write:
 
 <!-- example web-session -->
 ```csharp
@@ -8101,7 +8101,79 @@ public class Cart
 }
 ```
 
-A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user and the end of the sign-in, 14 days on, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended, and it signs the visitor in again once fewer than 7 days are left. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
+A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user, when the sign-in was issued and when it ends, and whether it persists, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
+
+An app sets how long a sign-in and a session last, and offers "Remember me", through three structs in `Sharp.Net`, with ASP.NET Core's names and defaults. `AuthenticationOptions` is the second argument of `new Authentication(clock, options)`: its `expireTimeSpan` is how long a sign-in lasts, 14 days by default, and with `slidingExpiration`, true by default, `user` signs the visitor in again for the same span, with the same persistence, once more than half of the span is gone. `SessionOptions` is the third argument of `new Sessions(cache, random, options)`: its `idleTimeout` is how long a session keeps its values after its last write, 20 minutes by default. `AuthenticationProperties` is the third argument of `signIn(context, user, properties)`: a sign-in with `isPersistent` true sends a cookie that outlives the browser session, up to its end, and one without it, the default, sends a browser-session cookie, with no `Max-Age` and no `Expires`. A sign-in ends at the `expiresUtc` of its properties, or the `expireTimeSpan` after it when that is null.
+
+<!-- example web-sign-in -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+import Sharp.Data.Cache;
+import Sharp.Data.SystemCache;
+import Sharp.Net.Authentication;
+import Sharp.Net.AuthenticationOptions;
+import Sharp.Net.SessionOptions;
+import Sharp.Net.Sessions;
+import Sharp.Random;
+import Sharp.System.Environment;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+module
+{
+    singleton Cache(Environment environment) = new SystemCache(environment.require("SESSION_CACHE"));
+    singleton Authentication(Clock clock) = new Authentication(clock, new AuthenticationOptions(
+        expireTimeSpan: Duration.ofMinutes(720),
+        slidingExpiration: true,
+    ));   // compiles
+    singleton Sessions(Cache cache, Random random) = new Sessions(cache, random, new SessionOptions(
+        idleTimeout: Duration.ofMinutes(720),
+    ));   // compiles
+}
+```
+
+<!-- example web-sign-in -->
+```csharp
+// app/SignInForm.sharp
+namespace App;
+
+public struct SignInForm
+{
+    public SignInForm(
+        public string user { get; },
+        public bool rememberMe { get; } = false,
+    ) {}
+}
+```
+
+<!-- example web-sign-in -->
+```csharp
+// app/SignIn.sharp
+namespace App;
+
+import Sharp.Net.Authentication;
+import Sharp.Net.AuthenticationProperties;
+import Sharp.Net.Form;
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class SignIn
+{
+    public SignIn(private Authentication authentication, private Clock clock) { }
+
+    public void main(HttpContext context)   // compiles
+    {
+        const form = Form.parse<SignInForm>(context.request).unwrap();
+        this.authentication.signIn(context, form.user, new AuthenticationProperties(
+            isPersistent: form.rememberMe,
+            expiresUtc: form.rememberMe ? this.clock.now().plus(Duration.ofDays(90)) : null,
+        ));
+    }
+}
+```
 
 A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and it may read data, as who the admins are. The app passes the function itself, so a policy that doesn't exist is a compile error. `requires(context, next, policy)` is called from a filter method of the app's own, as `authentication.required` is a route group's filter: it answers 401 to a request with no user, 403 to a user the policy refuses, and runs `next` for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
 
