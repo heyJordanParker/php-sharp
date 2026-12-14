@@ -15977,7 +15977,7 @@ static void sharp_collect_list(zval *list, HashTable *seen, zval *pending)
 		zval *target = zend_hash_index_find(Z_ARRVAL_P(row), 2);
 		zend_string *served = Z_TYPE_P(target) == IS_STRING ? zend_string_tolower(Z_STR_P(target)) : ZSTR_EMPTY_ALLOC();
 		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_app_singleton(row)) {
-			Z_ADDREF_P(row);
+			Z_TRY_ADDREF_P(row);
 			zend_hash_next_index_insert_new(Z_ARRVAL_P(pending), row);
 		}
 		zend_string_release(served);
