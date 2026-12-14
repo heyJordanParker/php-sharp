@@ -101,6 +101,8 @@ zend_result zend_optimizer_shutdown(void);
 
 typedef void (*zend_op_array_func_t)(zend_op_array *, void *context);
 void zend_foreach_op_array(zend_script *script, zend_op_array_func_t func, void *context);
+/* Dumps each op array of the script as opcache.opt_debug_level's after-optimizer dump does. */
+ZEND_API void zend_optimizer_dump_script(zend_script *script);
 
 END_EXTERN_C()
 

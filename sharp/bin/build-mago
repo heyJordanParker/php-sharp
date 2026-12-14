@@ -20,7 +20,9 @@ set -euo pipefail
 # profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/sharp, for
 # sharp/bin/check and samply. `--profiling` builds the sharp dhat measures, with line tables, in a profile of its own,
 # into profiling/sharp, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
-# new incremental folders in test-run's (#1323). `--crate <package>` builds and runs the package's integration test, as
+# new incremental folders in test-run's (#1323). `--crates` builds the third-party crates' package of the tests build, and
+# publishes it when MAGO_DEPS_PUBLISH is set, then stops: BUILD_LINUX_PACKAGES runs it on arm64, where nothing reads the
+# mago the build after the package compiles. `--crate <package>` builds and runs the package's integration test, as
 # `--test` names it, then the package's clippy, so a builder's loop on one crate is in the build record and keeps its
 # units.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,8 +33,13 @@ record="$root/sharp/bin/record"
 args=("$@")
 mode=tests
 debug=false
+crates_only=false
 case ${1:-} in
   --bin | --engine | --test-run | --profiling) mode=${1#--}; shift ;;
+  --crates)
+    crates_only=true
+    shift
+    ;;
   --crate)
     mode=crate
     package=${2:?--crate names the package whose tests and clippy it runs}
@@ -1405,6 +1412,9 @@ case $mode in
     # the gated features whose code the tests leave off, so it turns them on. sharp's dhat-heap swaps the allocator, and
     # no CI build turns it on.
     third_party_crates tests
+    if $crates_only; then
+      exit 0
+    fi
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
       cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
@@ -1451,6 +1461,15 @@ case $mode in
     fi
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
+    # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside
+    # itself: mago's embedded engine from library-code beside the mago, and the engine's php, which the suites run and the
+    # image ships, from its install's PHP_LIBDIR.
+    (cd "$root/sharp/composer" \
+      && "$record" "mago library-code beside mago" -- "$built" --no-version-check --threads "$jobs" library-code \
+        "$(dirname "$built")/library-code")
+    (cd "$root/sharp/composer" \
+      && "$record" "mago library-code in the engine's PHP_LIBDIR" -- "$built" --no-version-check --threads "$jobs" \
+        library-code "${MAGO_ENGINE:-$install}/lib/php/php-sharp/library-code")
     ;;
 esac
 

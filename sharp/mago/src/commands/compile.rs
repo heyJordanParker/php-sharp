@@ -71,7 +71,10 @@ use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
+use mago_engine::Engine;
+use mago_extension::backstop;
 use mago_extension::hosts::Reads;
+use mago_extension_api::Value;
 use mago_extension_api::WorkerError;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
@@ -1359,6 +1362,7 @@ fn host_writes<'a, 'objects: 'a>(
     sources: &'a BTreeMap<String, Found>,
 ) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
     move |file: &File, bytes: Vec<u8>| {
+        let bytes = with_code(file, bytes, root)?;
         let wrote = match in_hosts_generation(generation, &hosts.current, root, sources, file)? {
             Some(compiled) => hosts.write(&compiled, &bytes)?,
             None => false,
@@ -2032,6 +2036,91 @@ fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdict
     let output = outputs.get(&output_name(root, path));
 
     output.filter(|_| is_unchanged(path, output, verdicts)).map(|(_, hash)| *hash)
+}
+
+/// How much CPU time the engine may spend compiling one file's tree to code before it is interrupted.
+const CODE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The threads that compile each file's tree to code, apart from the threads that run an extension host's worker: a
+/// thread runs one interpreter, so a compile on a worker's thread would stop its interpreter, and its worker with it.
+fn code_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("mago-code-{index}"))
+            .build()
+            .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
+    })
+}
+
+/// The engine that compiles each file's tree to the code the engine loads, which runs in an interpreter of each thread
+/// of [`code_pool`], with no script and no setting.
+fn code_engine() -> Result<&'static Engine, DatabaseError> {
+    static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+
+    ENGINE
+        .get_or_init(|| Engine::new(Vec::new(), Vec::new(), Vec::new()).map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|error| failed_to_compile(Path::new(""), error))
+}
+
+fn failed_to_compile(path: &Path, error: &str) -> DatabaseError {
+    DatabaseError::IOError {
+        action: IOAction::WriteFile,
+        path: path.to_path_buf(),
+        error: std::io::Error::other(format!("the engine could not compile it to code: {error}")),
+    }
+}
+
+/// The compiled file `bytes` of `file`, with the tree [`unit::encode`] wrote in it compiled to the code the engine loads,
+/// as the engine's `compile` gives it, or `bytes` as they are when they hold code already, as a compiled file the compile
+/// kept does. The code names the file by its name in the project, so a project run from another folder runs as it is
+/// there.
+///
+/// # Errors
+///
+/// Returns the error of an engine that can't compile the tree.
+fn with_code(file: &File, bytes: Vec<u8>, root: &Path) -> Result<Vec<u8>, DatabaseError> {
+    let Some(tree) = unit::tree(&bytes) else {
+        return Ok(bytes);
+    };
+    let path = source_path(root, file);
+    let code = compile_code(&path, tree, &file.name)?;
+
+    unit::with_code(&bytes, &code).ok_or_else(|| failed_to_compile(&path, "its compiled file holds no tree"))
+}
+
+/// Whether the project at `root` is the standard library's own package, whose compile keeps the trees of its files.
+fn is_standard_library_package(root: &Path) -> bool {
+    std::fs::read(root.join("composer.json"))
+        .ok()
+        .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+        .is_some_and(|manifest| {
+            manifest.get("name").and_then(serde_json::Value::as_str) == Some(STANDARD_LIBRARY_PACKAGE)
+        })
+}
+
+/// The code the engine loads for the file called `name` in its project, whose tree is `tree`, and which is at `path`.
+///
+/// # Errors
+///
+/// Returns the error of an engine that can't compile the tree.
+pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<u8>, DatabaseError> {
+    let engine = code_engine()?;
+    let arguments = [Value::String(tree.to_vec()), Value::String(name.to_vec())];
+    let code = code_pool()
+        .install(|| {
+            engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+                Err("a compile asks nothing".to_owned())
+            })
+        })
+        .map_err(|error| failed_to_compile(path, &error.to_string()))?;
+    let Value::String(code) = code else {
+        return Err(failed_to_compile(path, "it gave no code"));
+    };
+
+    Ok(code)
 }
 
 /// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them.
@@ -3358,7 +3447,11 @@ fn compiled(
     // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
+    let keeps_trees = is_standard_library_package(&root);
     let write = |file: &File, bytes: Vec<u8>| {
+        // The standard library's own compile keeps trees, since the code is of one engine build: `mago library-code`
+        // writes it for the build of the engine it runs on. A library file a project compiles itself has its code.
+        let bytes = if keeps_trees && file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
             (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
             _ => false,
@@ -5197,7 +5290,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         files
     }
 
-    /// Each file of the newest generation of the hosts' `folder`, by its path in the generation, with its bytes.
+    /// Each file of the newest generation of the hosts' `folder`, by its path in the generation, with its bytes, a compiled
+    /// file's engine code set to zero, which two compiles of one file write in different bytes.
     fn held_files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let newest = unit::newest_generation(folder);
         let objects = Objects::at(folder.join(sharp::OBJECTS));
@@ -5205,7 +5299,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         generation_files(&objects, &newest, read_ref(&newest))
             .unwrap()
             .into_iter()
-            .map(|(path, (id, _))| (PathBuf::from(String::from_utf8(path).unwrap()), objects.read_blob(id).unwrap()))
+            .map(|(path, (id, _))| {
+                let bytes = objects.read_blob(id).unwrap();
+
+                (PathBuf::from(String::from_utf8(path).unwrap()), unit::with_code_zeroed(&bytes).unwrap_or(bytes))
+            })
             .collect()
     }
 

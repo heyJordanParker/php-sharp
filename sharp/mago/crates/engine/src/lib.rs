@@ -213,7 +213,7 @@ static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
 static NEXT_INTERPRETER: AtomicU64 = AtomicU64::new(1);
 
 unsafe extern "C" {
-    fn engine_start() -> i32;
+    fn engine_start(library_code: *const c_char) -> i32;
     fn engine_interpreter_start() -> i32;
     fn engine_set(name: *const c_char, name_length: usize, value: *const c_char, value_length: usize) -> i32;
     fn engine_interpreter_stop();
@@ -298,8 +298,26 @@ impl Engine {
         settings: Vec<(CString, CString)>,
     ) -> Result<Self, EngineError> {
         static STARTED: OnceLock<bool> = OnceLock::new();
-        // SAFETY: the engine starts once per process, here.
-        if !*STARTED.get_or_init(|| unsafe { engine_start() } == 0) {
+        if !*STARTED.get_or_init(|| {
+            // The folder of the standard library's code that holds the engine's build lies beside mago's executable, as a
+            // toolchain's sysroot does beside its binary, and beside the profile's folder for a test, which cargo builds
+            // into its `deps`.
+            let library_code = std::env::current_exe()
+                .ok()
+                .and_then(|executable| {
+                    let folder = executable.parent()?;
+                    let folder =
+                        if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
+
+                    Some(folder.join("library-code"))
+                })
+                .and_then(|folder| CString::new(folder.into_os_string().into_encoded_bytes()).ok());
+            let folder = library_code.as_ref().map_or(std::ptr::null(), |folder| folder.as_ptr());
+
+            // SAFETY: the engine starts once per process, here, and `folder` is null or a NUL-terminated path that lives
+            // through the call.
+            unsafe { engine_start(folder) == 0 }
+        }) {
             return Err(EngineError::Start);
         }
 

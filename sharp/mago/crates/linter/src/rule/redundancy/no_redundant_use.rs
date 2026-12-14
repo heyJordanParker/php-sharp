@@ -13,7 +13,6 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Descend;
 use mago_syntax::cst::MixedUseItemList;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
@@ -26,7 +25,6 @@ use mago_word::starts_with_ignore_case;
 
 use crate::category::Category;
 use crate::context::LintContext;
-use crate::integration::Integration;
 use crate::requirements::RuleRequirements;
 use crate::rule::Config;
 use crate::rule::LintRule;
@@ -105,21 +103,6 @@ impl LintRule for NoRedundantUseRule {
     fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Program(program) = node else { return };
 
-        let mut check_inline_mentions = false;
-
-        // If `tempest` integration is enabled, and this file ends with `.view.php`,
-        // check inline mentions as well.
-        if ctx.registry.is_integration_enabled(Integration::Tempest) {
-            let path_str = ctx.source_file.path.as_ref().and_then(|p| p.to_str());
-            let ends_with_view = match path_str {
-                Some(p) => p.ends_with(".view.php"),
-                None => ctx.source_file.name.as_ref().ends_with(b".view.php"),
-            };
-            if ends_with_view {
-                check_inline_mentions = true;
-            }
-        }
-
         let use_declarations = utils::collect_use_declarations(program);
         if use_declarations.is_empty() {
             return;
@@ -127,7 +110,6 @@ impl LintRule for NoRedundantUseRule {
 
         let used_fqns = utils::build_used_fqn_set(ctx, &use_declarations);
         let docblocks = utils::get_docblocks(program);
-        let inline_contents = if check_inline_mentions { utils::get_inline_contents(program) } else { Vec::new() };
 
         // First, check for same-namespace imports (redundant even if used)
         let mut same_namespace_spans: HashSet<Span> = HashSet::new();
@@ -181,10 +163,8 @@ impl LintRule for NoRedundantUseRule {
             }
 
             let total_items = decls.len();
-            let unused_items: Vec<_> = decls
-                .iter()
-                .filter(|decl| !utils::is_item_used(decl, &used_fqns, &docblocks, &inline_contents))
-                .collect();
+            let unused_items: Vec<_> =
+                decls.iter().filter(|decl| !utils::is_item_used(decl, &used_fqns, &docblocks)).collect();
 
             if unused_items.is_empty() {
                 continue;
@@ -268,11 +248,9 @@ mod utils {
     use mago_word::concat_word;
     use mago_word::word;
 
-    use super::Descend;
     use super::HasSpan;
     use super::LintContext;
     use super::MixedUseItemList;
-    use super::Node;
     use super::Program;
     use super::Statement;
     use super::UseItem;
@@ -377,15 +355,10 @@ mod utils {
         decl: &UseDeclaration<'_>,
         used_fqns: &HashSet<'arena, &'arena [u8], LocalArena>,
         docblocks: &Vec<&[u8]>,
-        inline_contents: &Vec<&[u8]>,
     ) -> bool {
         let alias = get_alias(decl.item);
 
         if docblocks.iter().any(|doc| contains_word(doc, alias.as_bytes())) {
-            return true;
-        }
-
-        if inline_contents.iter().any(|content| contains_word(content, alias.as_bytes())) {
             return true;
         }
 
@@ -460,19 +433,6 @@ mod utils {
 
     pub(super) fn get_docblocks<'arena>(program: &Program<'arena>) -> Vec<&'arena [u8]> {
         program.trivia.iter().filter(|t| t.kind.is_docblock()).map(|t| t.value).collect()
-    }
-
-    pub(super) fn get_inline_contents<'arena>(program: &Program<'arena>) -> Vec<&'arena [u8]> {
-        let mut contents = Vec::new();
-        Node::Program(program).for_each_descendant(|node| {
-            if let Node::Inline(inline) = node {
-                contents.push(inline.value);
-            }
-
-            Descend::Yes
-        });
-
-        contents
     }
 
     pub(super) fn build_used_fqn_set<'arena>(

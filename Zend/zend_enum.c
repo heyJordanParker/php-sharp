@@ -423,7 +423,7 @@ static void zend_enum_register_func(zend_class_entry *ce, zend_known_string_id n
 	zif->type = ZEND_INTERNAL_FUNCTION;
 	zif->module = EG(current_module);
 	zif->scope = ce;
-	zif->T = ZEND_OBSERVER_ENABLED;
+	zif->T = ZEND_OBSERVER_LAYOUT;
 	if (EG(active)) { // at run-time
 		if (CG(compiler_options) & ZEND_COMPILE_PRELOAD) {
 			zif->fn_flags |= ZEND_ACC_PRELOADED;

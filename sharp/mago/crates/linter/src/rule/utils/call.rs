@@ -1,7 +1,5 @@
-use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionCall;
-use mago_syntax::cst::MethodCall;
 
 use crate::context::LintContext;
 
@@ -80,24 +78,4 @@ where
     }
 
     None
-}
-
-/// Gets the method name from a method call.
-pub fn get_method_name<'arena>(method_call: &MethodCall<'arena>) -> Option<&'arena [u8]> {
-    match &method_call.method {
-        ClassLikeMemberSelector::Identifier(identifier) => Some(identifier.value),
-        _ => None,
-    }
-}
-
-/// Case-insensitive method name check (PHP methods are case-insensitive).
-pub fn method_name_equals(method_call: &MethodCall<'_>, name: &str) -> bool {
-    get_method_name(method_call).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()))
-}
-
-/// Case-insensitive check against multiple method names.
-/// Returns the matched name from the list if found.
-pub fn method_name_matches_any<'name>(method_call: &MethodCall<'_>, names: &[&'name str]) -> Option<&'name str> {
-    let method_name = get_method_name(method_call)?;
-    names.iter().find(|&n| method_name.eq_ignore_ascii_case(n.as_bytes())).copied()
 }

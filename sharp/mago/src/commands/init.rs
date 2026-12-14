@@ -7,13 +7,12 @@
 //!
 //! # Setup Process
 //!
-//! The initialization is divided into five steps:
+//! The initialization is divided into four steps:
 //!
 //! 1. **Project Setup**: Configure PHP version, source paths, includes, and excludes
-//! 2. **Linter Configuration**: Select framework integrations and rules
-//! 3. **Formatter Configuration**: Set code style preferences
-//! 4. **Analyzer Configuration**: Enable analysis features and categories
-//! 5. **Review & Confirm**: Preview and write the configuration file
+//! 2. **Formatter Configuration**: Set code style preferences
+//! 3. **Analyzer Configuration**: Enable analysis features and categories
+//! 4. **Review & Confirm**: Preview and write the configuration file
 //!
 //! # Auto-Detection
 //!
@@ -21,7 +20,6 @@
 //!
 //! - **PHP Version**: Extracted from the `require.php` constraint
 //! - **Source Paths**: Derived from PSR-4 autoload configuration
-//! - **Framework Integrations**: Detected from required packages (Laravel, Symfony, etc.)
 //!
 //! # Configuration Template
 //!
@@ -47,7 +45,6 @@ use mago_composer::AutoloadPsr4value;
 use mago_composer::ComposerPackage;
 use mago_composer::ComposerPackageAutoloadDevPsr4value;
 use mago_formatter::presets::FormatterPreset;
-use mago_linter::integration::Integration;
 use mago_php_version::PHPVersion;
 
 use crate::config::Configuration;
@@ -209,7 +206,7 @@ impl AnalyzerStrictnessPreset {
 /// - PHP version targeting
 /// - Source path configuration
 /// - Formatter style settings (PER-CS compatible by default)
-/// - Linter rules and integrations
+/// - Linter rules
 /// - Analyzer features and options
 const CONFIGURATION_TEMPLATE: &str = r#"# mago-sharp configuration.
 # For full documentation, see {documentation_url}
@@ -227,9 +224,6 @@ literal-separator = true
 
 {formatter_config}
 
-[linter]
-integrations = [{integrations}]
-
 [linter.rules]
 ambiguous-function-call = { enabled = false }
 literal-named-argument = { enabled = false }
@@ -243,7 +237,7 @@ plugins = [{analyzer_plugins}]
 /// Command for initializing a new Mago configuration file.
 ///
 /// This command provides an interactive guided setup process for creating a `mago.toml`
-/// configuration file. It walks users through five steps to configure all aspects of Mago,
+/// configuration file. It walks users through four steps to configure all aspects of Mago,
 /// with intelligent auto-detection from `composer.json` when available.
 ///
 /// # Behavior
@@ -275,9 +269,8 @@ impl InitCommand {
     ///
     /// 1. Displays a welcome banner
     /// 2. Checks for existing configuration and offers backup if needed
-    /// 3. Guides the user through five setup steps:
+    /// 3. Guides the user through four setup steps:
     ///    - Project settings (paths, PHP version)
-    ///    - Linter configuration (integrations, rules)
     ///    - Formatter settings (style preferences)
     ///    - Analyzer configuration (features, issue categories)
     ///    - Review and confirmation
@@ -338,14 +331,12 @@ impl InitCommand {
 
         let project = setup_project(&theme)?;
 
-        let integrations = setup_linter(&theme)?;
         let formatter_config = setup_formatter(&theme)?;
         let analyzer_settings = setup_analyzer(&theme)?;
 
-        print_step_header(5, "Review & Confirm");
+        print_step_header(4, "Review & Confirm");
         let project_root = configuration_file.parent().unwrap_or_else(|| Path::new("."));
-        let config_content =
-            generate_config_content(project_root, &project, &integrations, &formatter_config, &analyzer_settings);
+        let config_content = generate_config_content(project_root, &project, &formatter_config, &analyzer_settings);
 
         if write_configuration_if_confirmed(&theme, &configuration_file, &config_content)? {
             print_final_summary();
@@ -483,36 +474,8 @@ fn setup_project(theme: &ColorfulTheme) -> Result<InitializationProjectSettings,
     }
 }
 
-fn setup_linter(theme: &ColorfulTheme) -> Result<Vec<Integration>, Error> {
-    print_step_header(2, "Linter Configuration");
-    println!("  │  {}", "The Linter checks your code for stylistic issues and inconsistencies.".bright_black());
-    println!("  │  {}", "It helps keep your codebase clean and readable.".bright_black());
-    println!("  │");
-
-    let composer_file = Path::new(COMPOSER_JSON_FILE);
-    if composer_file.exists()
-        && Confirm::with_theme(theme)
-            .with_prompt(" │  Use `composer.json` to auto-detect framework integrations?")
-            .default(true)
-            .interact()?
-    {
-        println!("  │");
-        println!("  │  {}", "Detecting integrations from composer.json...".bright_black());
-        let composer_json = std::fs::read_to_string(composer_file).map_err(Error::ReadingComposerJson)?;
-        let composer = ComposerPackage::from_str(&composer_json)?;
-        let integrations = detect_integrations_from_composer(&composer);
-        println!("  │  {}", "Done!".green());
-        println!("  ╰─");
-        Ok(integrations)
-    } else {
-        let integrations = prompt_for_integrations(theme)?;
-        println!("  ╰─");
-        Ok(integrations)
-    }
-}
-
 fn setup_formatter(theme: &ColorfulTheme) -> Result<String, Error> {
-    print_step_header(3, "Formatter Configuration");
+    print_step_header(2, "Formatter Configuration");
     println!("  │  {}", "The Formatter automatically rewrites your files to a consistent style.".bright_black());
     println!("  │  {}", "This ends debates about spacing and helps you focus on the code.".bright_black());
     println!("  │");
@@ -591,7 +554,7 @@ preserve-breaking-condition-expression = true
 preserve-redundant-logical-binary-expression-parentheses = true";
 
 fn setup_analyzer(theme: &ColorfulTheme) -> Result<InitializationAnalyzerSettings, Error> {
-    print_step_header(4, "Analyzer Configuration");
+    print_step_header(3, "Analyzer Configuration");
     println!("  │  {}", "The Analyzer finds logical bugs and type errors before you run your code.".bright_black());
     println!("  │  {}", "This is the most powerful part of Mago.".bright_black());
     println!("  │");
@@ -796,35 +759,6 @@ fn deduplicate_paths(mut paths: Vec<String>) -> Vec<String> {
     parent_paths
 }
 
-fn detect_integrations_from_composer(composer: &ComposerPackage) -> Vec<Integration> {
-    let mut integrations = vec![];
-    if has_package(composer, "azjezz/psl") || has_package_prefix(composer, "php-standard-library/") {
-        integrations.push(Integration::Psl);
-    }
-
-    if has_package_prefix(composer, "symfony/") {
-        integrations.push(Integration::Symfony);
-    }
-
-    if has_package_prefix(composer, "laravel/") {
-        integrations.push(Integration::Laravel);
-    }
-
-    if has_package(composer, "phpunit/phpunit") {
-        integrations.push(Integration::PHPUnit);
-    }
-
-    if has_package_prefix(composer, "pestphp/") {
-        integrations.push(Integration::Pest);
-    }
-
-    if has_package(composer, "tempest/framework") {
-        integrations.push(Integration::Tempest);
-    }
-
-    integrations
-}
-
 fn detect_analyzer_plugins_from_composer(composer: &ComposerPackage) -> Vec<AnalyzerPlugin> {
     let mut plugins = vec![];
 
@@ -902,24 +836,6 @@ fn prompt_for_u8(theme: &ColorfulTheme, prompt: &str, default: u8) -> Result<u8,
     Input::with_theme(theme).with_prompt(prompt).default(default).interact_text().map_err(Error::from)
 }
 
-fn prompt_for_integrations(theme: &ColorfulTheme) -> Result<Vec<Integration>, Error> {
-    let items = &[
-        Integration::Psl,
-        Integration::Laravel,
-        Integration::Pest,
-        Integration::Tempest,
-        Integration::PHPUnit,
-        Integration::Symfony,
-    ];
-
-    let selections = MultiSelect::with_theme(theme)
-        .with_prompt(" │  Select integrations to enable (space to select, enter to confirm)")
-        .items(items)
-        .interact()?;
-
-    Ok(selections.into_iter().map(|i| items[i]).collect())
-}
-
 fn prompt_for_analyzer_plugins(theme: &ColorfulTheme) -> Result<Vec<AnalyzerPlugin>, Error> {
     let items = &[AnalyzerPlugin::Psl, AnalyzerPlugin::FlowPhp, AnalyzerPlugin::PsrContainer];
 
@@ -936,7 +852,6 @@ fn prompt_for_analyzer_plugins(theme: &ColorfulTheme) -> Result<Vec<AnalyzerPlug
 fn generate_config_content(
     project_root: &Path,
     project: &InitializationProjectSettings,
-    integrations: &[Integration],
     formatter_config: &str,
     analyzer_settings: &InitializationAnalyzerSettings,
 ) -> String {
@@ -947,10 +862,6 @@ fn generate_config_content(
         .replace("{paths}", &quote_format_strings(&project.paths))
         .replace("{includes}", &quote_format_strings(&project.includes))
         .replace("{excludes}", &quote_format_strings(&project.excludes))
-        .replace(
-            "{integrations}",
-            &quote_format_strings(&integrations.iter().map(|i| i.to_string().to_lowercase()).collect::<Vec<_>>()),
-        )
         .replace("{formatter_config}", formatter_config)
         .replace(
             "{analyzer_plugins}",
@@ -1038,7 +949,6 @@ mod tests {
         generate_config_content(
             project_root,
             &create_project_settings("8.2", &["src"], &[]),
-            &[],
             "[formatter]\nprint-width = 120\ntab-width = 4\nuse-tabs = false",
             &create_default_analyzer_settings(),
         )
@@ -1063,7 +973,6 @@ mod tests {
         let content = generate_config_content(
             project_root.path(),
             &create_project_settings("8.2", &["src"], &[]),
-            &[],
             &formatter_config,
             &create_default_analyzer_settings(),
         );
@@ -1099,7 +1008,6 @@ mod tests {
         let content = generate_config_content(
             project_root.path(),
             &create_project_settings("8.4", &["src", "app"], &["tests"]),
-            &[Integration::Symfony, Integration::PHPUnit],
             &formatter_config,
             &settings,
         );
@@ -1109,13 +1017,12 @@ mod tests {
     }
 
     #[test]
-    fn test_generated_config_parses_with_integrations() {
+    fn test_generated_config_parses_with_other_settings() {
         let formatter_config = format!("[formatter]\nprint-width = {}\ntab-width = {}\nuse-tabs = {}", 120, 4, false);
         let project_root = tempfile::tempdir().expect("Failed to create temp dir");
         let content = generate_config_content(
             project_root.path(),
             &create_project_settings("8.3", &["src"], &[]),
-            &[Integration::Psl, Integration::Laravel, Integration::PHPUnit, Integration::Symfony],
             &formatter_config,
             &create_default_analyzer_settings(),
         );
@@ -1201,7 +1108,6 @@ mod tests {
         let content = generate_config_content(
             project_root.path(),
             &create_project_settings("8.3", &["src"], &[]),
-            &[],
             formatter_config,
             &settings,
         );

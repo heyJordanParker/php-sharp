@@ -182,6 +182,24 @@ def require_one_in_progress(event: dict) -> None:
             re.findall(unread, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
         deny("Stamp a ruling box `ruling MM-DD HH:Mx`, the day and the ten minutes it was written in, as "
              "`ruling 12-09 10:1x`.")
+    # A new ruling is stamped no later than the ten minutes it is written in, since a later stamp reads as newer than the
+    # next post and passes require_ruling_after_last_post, and its precedent is a precedents.md line verbatim, which
+    # require_ruling counts: on 12-14 ten rulings carried the next ten minutes' stamp, and #2648's update was refused
+    # four times as holding 0 whole rulings for a rustc-perf line written in six rulings from memory (retro 06:47Z,
+    # finding 3).
+    now = datetime.datetime.now(datetime.timezone.utc)
+    current = f"{now:%m-%d %H}:{now.minute // 10}"
+    old = given.get("old_string", "") if tool == "Edit" else before
+    for ruling in re.findall(r"^- \[x\] ruling (\d\d-\d\d \d\d:\d)x ?(\([^)\n]*\))?(.*)$",
+                             given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE):
+        if f"ruling {ruling[0]}x {ruling[1]}".rstrip() in old:
+            continue
+        if ruling[0] > current:
+            deny(f"This ruling is stamped `ruling {ruling[0]}x`, later than now. Stamp it `ruling {current}x`, the ten "
+                 "minutes it was written in.")
+        for clause in misnamed_precedents(ruling[2]):
+            deny(f"This ruling's precedent `{clause[:90]}` is no line of precedents.md. Copy its system's line whole, as "
+                 "`grep -n '^- <system>:' ~/.claude/orchestrate/php-sharp/precedents.md` prints it.")
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
@@ -366,8 +384,10 @@ def require_shippable(head: str) -> None:
     with no `## Changelog` section, which queue.yml releases nothing for (0.9.6 held 94 minutes on 12-01, #1414 and
     #1416), or a closing keyword, which closes its issue on merge however far off its target still is (#903 closed by
     #1408 and #1414 on 12-01). The retro of 12-01 14:2xZ found both read past in review."""
+    # The pull request whose head is `head`, since a stacked one holds the same commit (#2653 holds #2656's on 12-14).
     out = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/commits/{head}/pulls", "--jq",
-                          ".[0].number"], capture_output=True, text=True, timeout=30).stdout.strip()
+                          f'([.[] | select(.head.sha | startswith("{head}"))] + .)[0].number'],
+                         capture_output=True, text=True, timeout=30).stdout.strip()
     if not out.isdigit():
         return
     pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
@@ -415,17 +435,28 @@ def require_breaking_title(number: str, title: str) -> None:
     cargo-semver-checks refuses a release whose version bump is smaller than its API change. A new code is a new compile
     error, so code the last release compiled can stop compiling, and queue.yml gives a title without `!` a patch, which
     Composer's `^0.13` installs: PR #2610's `project-shape` shipped in v0.13.451 and broke every project outside app/
-    (#2613), REVIEWed twice."""
+    (#2613), REVIEWed twice. A removed field of a settings struct that denies unknown fields breaks the same way, as
+    cargo-semver-checks' struct_pub_field_missing: on 12-14 #2652 dropped the linter's `integrations` key under
+    `refactor:`, retitled `refactor!:` only at REVIEW (retro 06:47Z, finding 5)."""
     if "!" in title.split(":", 1)[0]:
         return
-    patches = subprocess.run(["gh", "api", "--paginate", f"repos/heyJordanParker/php-sharp/pulls/{number}/files", "--jq",
-                              '.[] | select(.filename == "sharp/mago/crates/analyzer/src/code.rs") | .patch'],
-                             capture_output=True, text=True, timeout=30).stdout
-    added = re.findall(r"^\+\s+([A-Z]\w*),\s*$", patches, re.M)
+    files = subprocess.run(["gh", "api", "--paginate", f"repos/heyJordanParker/php-sharp/pulls/{number}/files", "--jq",
+                            ".[] | {filename, patch}"], capture_output=True, text=True, timeout=30).stdout
+    patches = {file["filename"]: file.get("patch") or "" for file in map(json.loads, files.splitlines())}
+    added = re.findall(r"^\+\s+([A-Z]\w*),\s*$", patches.get("sharp/mago/crates/analyzer/src/code.rs", ""), re.M)
     if added:
         deny(f"#{number} adds the issue code {', '.join(added)}, a new compile error that code the last release compiled "
              f"can now hit, under the title `{title}`. Retitle it with `!` before its colon, `feat!: …`, so queue.yml releases "
              "the next minor version, then REVIEW (loop.md section 8).")
+    strict = subprocess.run(["git", "-C", str(PROJECT), "grep", "-l", "deny_unknown_fields", "origin/master", "--", "sharp"],
+                            capture_output=True, text=True, timeout=30).stdout.replace("origin/master:", "").split()
+    removed = [field for path in set(strict) & set(patches)
+               for field in set(re.findall(r"^-\s+pub (\w+):", patches[path], re.M))
+               - set(re.findall(r"^\+\s+pub (\w+):", patches[path], re.M))]
+    if removed:
+        deny(f"#{number} removes the setting {', '.join(sorted(removed)[:3])} from a struct that denies unknown fields, so "
+             f"a config the last release read is now refused, under the title `{title}`. Retitle it with `!` before its "
+             "colon, as `refactor!: …`, with a `## Changelog` line naming the key to delete, then REVIEW (loop.md section 8).")
 
 
 def is_update(comment: dict) -> bool:
@@ -485,8 +516,8 @@ def require_work(issue: str, stamp: str) -> None:
   # alone goes to CI (implement's studio.md).
   if STUDIO_DOWN.is_file() and re.search(STUDIO_ONLY, body):
     deny(f"#{issue}'s brief needs the Studio ({re.search(STUDIO_ONLY, body).group(0)}), which refuses ssh since "
-         f"{STUDIO_DOWN.read_text().strip()[:40]}. Dispatch the lane's work CI can build and test, a brief with no count "
-         "of the frozen project or the Studio's profiler, and send this one once monitor.sh clears studio.down.")
+         f"{STUDIO_DOWN.read_text().strip()[:40]}. Dispatch the lane's work CI can build and test, a brief with no run "
+         "on the frozen project and no command sent to the Studio, and send this one once monitor.sh clears studio.down.")
 
 
 def require_ruling(issue: str, comments: list) -> None:
@@ -538,7 +569,9 @@ def require_ruling(issue: str, comments: list) -> None:
              "`ssh` command, or the commits, actions or compare API; a builder's comment alone is its claim, not your read), `consistent: \\`<the search for every existing "
              "file, test, name or command doing the same job>\\` <each match>`, `options: <each option and the failure it "
              "causes>` and `precedent: <a system of precedents.md>: <how the ruling copies it>`, decided from your own "
-             "reading, never the option a builder offered because it offered it (loop.md section 2 step 4).")
+             "reading, never the option a builder offered because it offered it (loop.md section 2 step 4)."
+             + "".join(f" A ruling's precedent `{clause[:90]}` is no line of precedents.md, so that ruling counts for "
+                       "nothing." for clause in [c for line in rulings for c in misnamed_precedents(line)][-1:]))
 
 
 def require_request(issue: str, entry: str, lines: list) -> None:
@@ -601,15 +634,16 @@ def require_code_change(issue: str, text: str) -> None:
 
 
 def require_ci_repro(issue: str, text: str) -> None:
-    """Refuses an Agent Brief that changes a workflow unless a criterion runs the failing job on a scratch pull request,
-    since a workflow's fix is proven only by the run it changes: on 12-12 #2403's PR #2406 passed every local check and
-    merged, SPEED still failed the next pull request, and PR #2409 needed scratch pull requests to show its fix (retro
-    03:05Z, finding 1)."""
+    """Refuses an Agent Brief that changes a workflow unless a criterion runs the failing job in a try dispatch, bors's
+    `try`, which runs staging's job set on a branch: on 12-12 #2403's PR #2406 passed every local check and merged, and
+    SPEED still failed the next pull request (retro 03:05Z, finding 1). A pull request's run skips every push-only job, so
+    on 12-14 #2634's scratch-proven BOOT_IMAGE failed its staging run's CI_PASSED (retro 06:47Z, finding 4)."""
     files = brief_files(text) if "## Agent Brief" in text else set()
     criteria = text[text.find("**Acceptance criteria"):] if "**Acceptance criteria" in text else ""
-    if any(path.startswith(".github/workflows/") for path in files) and "scratch pull request" not in criteria:
-        deny(f"#{issue}'s brief changes a workflow, and no criterion runs the job it fixes. Add one: a scratch pull "
-             "request that hits the failure, its job failing on master's workflow and passing on the branch's.")
+    if any(path.startswith(".github/workflows/") for path in files) and "try=true" not in criteria:
+        deny(f"#{issue}'s brief changes a workflow, and no criterion runs the job it fixes as staging runs it. Add one: "
+             "`gh workflow run sharp.yml --ref <branch> -f try=true` on a scratch branch that hits the failure, failing "
+             "on master's workflow and passing on the branch's.")
 
 
 def require_class_list(issue: str, text: str) -> None:
