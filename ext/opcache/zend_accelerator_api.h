@@ -25,10 +25,19 @@ BEGIN_EXTERN_C()
 /* Returns true during preloading */
 ZEND_API bool opcache_preloading(void);
 
-/* A file compiled into the bytes opcache's file cache would hold for it, and those bytes declared and given as the file's
- * main op array, in memory the process owns, whether or not opcache started. */
-ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle);
-ZEND_API zend_op_array *zend_accel_load_from_string(const zend_string *bytes);
+/* A file compiled, optimized by `optimization_level`, into the bytes opcache's file cache would hold for it, in memory
+ * the process owns, whether or not opcache started. `parse` fills CG(ast) in place of the PHP parser, and may be NULL. */
+ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle, int (*parse)(void),
+	zend_long optimization_level);
+
+/* Those bytes declared and given as the file's main op array, with `filename` as the name of the file in place of the
+ * name it compiled under. */
+ZEND_API zend_op_array *zend_accel_load_from_string(const char *bytes, size_t length, zend_string *filename);
+
+/* Set by an extension that stores the scripts of files it compiled ahead of time: for a file it stores a script for, it
+ * gives true with `bytes` the stored script and `revision` the time opcache validates it by, or true with no bytes when
+ * the file is refused, with the exception thrown. False for any other file. */
+extern ZEND_API bool (*zend_accel_stored_script)(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision);
 
 END_EXTERN_C()
 

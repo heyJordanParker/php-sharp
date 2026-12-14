@@ -94,6 +94,14 @@ jobs:
         run: |
           sharp/bin/download-artifact "mago-engine-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      # The standard library's code for that engine, which LIBRARY_CODE's mago wrote, joins the install the image copies
+      # into /usr/local, where the engine's php loads it from its PHP_LIBDIR.
+      - name: Download the standard library's code for the engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sharp/bin/download-artifact "library-code-linux-$(uname -m)" "$RUNNER_TEMP"
+          tar --zstd -xf "$RUNNER_TEMP/library-code.tar.zst" -C "sharp/build/linux-$(uname -m)-engine/install"
       # The Dockerfile's base stage, the one layer of every Debian package the images run with, has no input but the
       # Dockerfile's text and the platform, so it is the image pushed under a hash of those two. A hash with no image
       # yet builds and pushes it here, with the extensions build's arguments, and each job after it takes the image from

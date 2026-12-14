@@ -1600,6 +1600,11 @@ static void step_dump_after_optimizer(zend_op_array *op_array, void *context) {
 	zend_dump_op_array(op_array, ZEND_DUMP_LIVE_RANGES, "after optimizer", NULL);
 }
 
+ZEND_API void zend_optimizer_dump_script(zend_script *script)
+{
+	zend_foreach_op_array(script, step_dump_after_optimizer, NULL);
+}
+
 static void zend_optimizer_call_registered_passes(zend_script *script, void *ctx) {
 	for (int i = 0; i < zend_optimizer_registered_passes.last; i++) {
 		if (!zend_optimizer_registered_passes.pass[i]) {

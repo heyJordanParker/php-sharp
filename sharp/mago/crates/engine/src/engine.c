@@ -114,17 +114,68 @@ static ZEND_FUNCTION(class_count)
 	RETURN_LONG(zend_hash_num_elements(EG(class_table)));
 }
 
+extern zend_string *sharp_compile_code(const char *compiled, size_t length, const char *name, size_t name_length,
+	zend_long optimization_level);
+
+/* opcache.optimization_level's default, which the code mago compile writes is optimized to, as opcache optimizes the
+ * scripts it caches. */
+#define ENGINE_OPTIMIZATION_LEVEL 0x7FFEBFFF
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_compile, 0, 2, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, compiled, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/* The code of the PHP# file called `name` in its project, compiled from `compiled`, the file mago compile wrote with the
+ * tree of the file in it, as the engine loads it. */
+static ZEND_FUNCTION(compile)
+{
+	zend_string *compiled, *name, *code;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(compiled)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	code = sharp_compile_code(ZSTR_VAL(compiled), ZSTR_LEN(compiled), ZSTR_VAL(name), ZSTR_LEN(name),
+		ENGINE_OPTIMIZATION_LEVEL);
+	if (!code) {
+		zend_throw_exception_ex(spl_ce_RuntimeException, 0, "%s doesn't compile to the engine's code", ZSTR_VAL(name));
+		RETURN_THROWS();
+	}
+	RETURN_STR(code);
+}
+
 static const zend_function_entry engine_functions[] = {
 	ZEND_NS_FE("Mago\\Engine", ask, arginfo_ask)
 	ZEND_NS_FE("Mago\\Engine", class_count, arginfo_class_count)
+	ZEND_NS_FE("Mago\\Engine", compile, arginfo_compile)
 	ZEND_FE_END
 };
+
+/* The engine registers an observer that observes nothing, so each op array it compiles holds the temporary, the extension
+ * handles and the handlers a run that observes calls needs, and a run that doesn't leaves them unused. */
+static zend_observer_fcall_handlers engine_observe_nothing(zend_execute_data *execute_data)
+{
+	(void) execute_data;
+
+	return (zend_observer_fcall_handlers){NULL, NULL};
+}
+
+static PHP_MINIT_FUNCTION(mago_engine)
+{
+	(void) type;
+	(void) module_number;
+	zend_observer_fcall_register(engine_observe_nothing);
+
+	return SUCCESS;
+}
 
 static zend_module_entry engine_module = {
 	STANDARD_MODULE_HEADER,
 	"mago-engine",
 	engine_functions,
-	NULL,
+	PHP_MINIT(mago_engine),
 	NULL,
 	NULL,
 	NULL,
@@ -158,8 +209,14 @@ static void engine_ini_default(HashTable *configuration, const char *name, size_
 	zend_hash_str_update(configuration, name, length, &setting);
 }
 
+/* The folder of the standard library's code for the engine's build, which lies beside mago's executable. */
+static const char *engine_library_code;
+
 static void engine_ini_defaults(HashTable *configuration)
 {
+	if (engine_library_code) {
+		engine_ini_default(configuration, ZEND_STRL("sharp.library_code"), engine_library_code);
+	}
 	engine_ini_default(configuration, ZEND_STRL("hard_timeout"), "0");
 	engine_ini_default(configuration, ZEND_STRL("memory_limit"), "-1");
 }
@@ -296,8 +353,9 @@ static void engine_observe_error(int type, zend_string *file, uint32_t line, zen
 	}
 }
 
-int engine_start(void)
+int engine_start(const char *library_code)
 {
+	engine_library_code = library_code ? strdup(library_code) : NULL;
 	php_embed_module.startup = engine_module_startup;
 	php_embed_module.ub_write = engine_write;
 	php_embed_module.log_message = engine_log;

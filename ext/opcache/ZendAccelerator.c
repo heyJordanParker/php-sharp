@@ -2069,23 +2069,61 @@ static zend_persistent_script *opcache_compile_file(zend_file_handle *file_handl
 	return new_persistent_script;
 }
 
-/* The file compiled and persisted into memory this process owns, as the file cache stores a script, and given as the
- * bytes the file cache would write, with no file, no shared memory and no setting of opcache's read: the persisted script
- * is process memory the compile's arena owns. NULL when the file does not compile or the JIT is on. */
-ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle)
+/* Set by an extension that stores the scripts of files it compiled ahead of time: for a file it stores a script for, it
+ * gives true with `bytes` the stored script, as zend_accel_compile_to_string gave it, and `revision` the time opcache
+ * validates it by, or true with no bytes when the file is refused, with the exception thrown. False for any other file. */
+ZEND_API bool (*zend_accel_stored_script)(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision);
+
+/* The names of the auto globals a script can ask to be created before it runs, which opcache's own scripts record, as
+ * the bits zend_accel_get_auto_globals and zend_accel_set_auto_globals give them. */
+static const struct { int mask; zend_known_string_id name; } accel_jit_auto_globals[] = {
+	{ZEND_AUTOGLOBAL_MASK_SERVER, ZEND_STR_AUTOGLOBAL_SERVER},
+	{ZEND_AUTOGLOBAL_MASK_ENV, ZEND_STR_AUTOGLOBAL_ENV},
+	{ZEND_AUTOGLOBAL_MASK_REQUEST, ZEND_STR_AUTOGLOBAL_REQUEST},
+};
+
+/* The file compiled, optimized by `optimization_level`, and persisted into memory this process owns, as the file cache
+ * stores a script, and given as the bytes the file cache would write, with no file, no shared memory and no setting of
+ * opcache's read. `parse` fills CG(ast) in place of the PHP parser, as zend_compile_file_with takes it, and may be NULL.
+ * The file's names, its constants `__FILE__` among them, come from the handle's filename, which the bytes put another
+ * name in place of when they are loaded. NULL when the file does not compile. */
+ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle, int (*parse)(void),
+	zend_long optimization_level)
 {
 	zend_persistent_script *script;
 	zend_op_array *op_array, *orig_active_op_array = CG(active_op_array);
 	uint32_t orig_functions_count = EG(function_table)->nNumUsed;
 	uint32_t orig_class_count = EG(class_table)->nNumUsed;
 	uint32_t orig_compiler_options = CG(compiler_options);
+	bool created[sizeof(accel_jit_auto_globals) / sizeof(accel_jit_auto_globals[0])];
+	int ping_auto_globals_mask = 0;
+	zend_string *bytes;
+	void *checkpoint;
 
+	for (size_t i = 0; i < sizeof(created) / sizeof(created[0]); i++) {
+		created[i] = !zend_hash_exists(&EG(symbol_table), ZSTR_KNOWN(accel_jit_auto_globals[i].name));
+	}
+	CG(rtd_key_counter) = 0;
 	CG(compiler_options) |= ZEND_COMPILE_HANDLE_OP_ARRAY | ZEND_COMPILE_DELAYED_BINDING
 		| ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION | ZEND_COMPILE_IGNORE_OTHER_FILES | ZEND_COMPILE_IGNORE_OBSERVER
 		| ZEND_COMPILE_WITH_FILE_CACHE | ZEND_COMPILE_IGNORE_INTERNAL_CLASSES;
-	op_array = zend_compile_file(file_handle, ZEND_INCLUDE);
+	op_array = zend_compile_file_with(file_handle, ZEND_INCLUDE, parse ? parse : zendparse);
 	CG(compiler_options) = orig_compiler_options;
 	CG(active_op_array) = orig_active_op_array;
+	if (PG(auto_globals_jit)) {
+		/* The globals the compile created are the ones the script uses, and the next compile creates them again. */
+		for (size_t i = 0; i < sizeof(created) / sizeof(created[0]); i++) {
+			if (created[i] && zend_hash_exists(&EG(symbol_table), ZSTR_KNOWN(accel_jit_auto_globals[i].name))) {
+				zend_auto_global *auto_global = zend_hash_find_ptr(CG(auto_globals), ZSTR_KNOWN(accel_jit_auto_globals[i].name));
+
+				ping_auto_globals_mask |= accel_jit_auto_globals[i].mask;
+				zend_hash_del(&EG(symbol_table), ZSTR_KNOWN(accel_jit_auto_globals[i].name));
+				if (auto_global) {
+					auto_global->armed = auto_global->jit;
+				}
+			}
+		}
+	}
 	if (!op_array) {
 		return NULL;
 	}
@@ -2096,26 +2134,66 @@ ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle
 	zend_accel_move_user_classes(CG(class_table), CG(class_table)->nNumUsed - orig_class_count, &script->script);
 	zend_accel_build_delayed_early_binding_list(script);
 	efree(op_array);
-	script->script.filename = zend_string_copy(file_handle->opened_path ? file_handle->opened_path : file_handle->filename);
+	/* The one string the compile gives `__FILE__`, each op array and each class, which persists once, so the places that name
+	 * it are the places a load renames. */
+	script->script.filename = zend_string_copy(script->script.main_op_array.filename);
 	zend_string_hash_val(script->script.filename);
+	script->ping_auto_globals_mask = ping_auto_globals_mask;
 
 	CG(compiler_options) |= ZEND_COMPILE_WITH_FILE_CACHE;
-	zend_optimize_script(&script->script, ZCG(accel_directives).optimization_level, ZCG(accel_directives).opt_debug_level);
+	zend_optimize_script(&script->script, optimization_level, 0);
 	zend_accel_finalize_delayed_early_binding_list(script);
 	CG(compiler_options) = orig_compiler_options;
 
+	checkpoint = zend_arena_checkpoint(CG(arena));
 	script = zend_accel_script_persist_private(script);
+	bytes = zend_file_cache_script_to_string(script);
+	zend_arena_release(&CG(arena), checkpoint);
 
-	return zend_file_cache_script_to_string(script);
+	return bytes;
 }
 
-/* The main op array of the script zend_accel_compile_to_string gave, its functions and classes declared as opcache
- * declares a script it restores from the file cache. NULL when the bytes are not such a string. */
-ZEND_API zend_op_array *zend_accel_load_from_string(const zend_string *bytes)
+/* The main op array of the script zend_accel_compile_to_string gave, with `filename` as the name it compiled under, its
+ * functions and classes declared as opcache declares a script it restores from the file cache, in the arena of the
+ * compile, whether or not opcache started. NULL when the bytes are not such a string. */
+ZEND_API zend_op_array *zend_accel_load_from_string(const char *bytes, size_t length, zend_string *filename)
 {
-	zend_persistent_script *script = zend_file_cache_script_from_string(bytes);
+	zend_persistent_script *script = zend_file_cache_script_from_string(bytes, length, filename, filename, 0, true);
 
-	return script ? zend_accel_load_script(script, 1) : NULL;
+	if (!script) {
+		return NULL;
+	}
+	if (script->ping_auto_globals_mask) {
+		zend_accel_set_auto_globals(script->ping_auto_globals_mask);
+	}
+	return zend_accel_load_script(script, 1);
+}
+
+/* The script of the bytes an extension stores for the file, restored as the second level cache restores one, which the
+ * caller owns no more: `stored` is released. NULL when it stores none. */
+static zend_persistent_script *accel_restore_stored_script(zend_file_handle *file_handle, zend_string *stored,
+	zend_long revision, bool in_process_memory)
+{
+	zend_persistent_script *script;
+
+	if (!stored) {
+		return NULL;
+	}
+#ifdef HAVE_JIT
+	/* A script restored from bytes holds no JIT code, so it stays out of shared memory, as the file cache does. */
+	in_process_memory = in_process_memory || JIT_G(on);
+#endif
+	zend_string *path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
+	script = zend_file_cache_script_from_string(ZSTR_VAL(stored), ZSTR_LEN(stored), path, path, (accel_time_t) revision,
+		in_process_memory);
+	zend_string_release(stored);
+	if (script && (ZCG(accel_directives).opt_debug_level & ZEND_DUMP_AFTER_OPTIMIZER)) {
+		/* PHP# departs from php-src here: the optimizer ran in the compile that wrote this script, so its dump is the one
+		 * of the op arrays the script holds. */
+		zend_optimizer_dump_script(&script->script);
+	}
+
+	return script;
 }
 
 static zend_op_array *file_cache_compile_file(zend_file_handle *file_handle, int type)
@@ -2146,6 +2224,17 @@ static zend_op_array *file_cache_compile_file(zend_file_handle *file_handle, int
 	HANDLE_BLOCK_INTERRUPTIONS();
 	SHM_UNPROTECT();
 	persistent_script = zend_file_cache_script_load(file_handle);
+	if (!persistent_script && zend_accel_stored_script) {
+		zend_string *stored = NULL;
+		zend_long revision = 0;
+
+		if (zend_accel_stored_script(file_handle, &stored, &revision) && !stored) {
+			SHM_PROTECT();
+			HANDLE_UNBLOCK_INTERRUPTIONS();
+			return NULL;
+		}
+		persistent_script = accel_restore_stored_script(file_handle, stored, revision, true);
+	}
 	SHM_PROTECT();
 	HANDLE_UNBLOCK_INTERRUPTIONS();
 	if (persistent_script) {
@@ -2227,6 +2316,25 @@ static int check_persistent_script_access(zend_persistent_script *persistent_scr
 }
 
 /* zend_compile() replacement */
+/* Opens a file handle of a name, which gives its opened path, as every lookup by the real path needs. False, with the
+ * failed open reported, when the file can't be opened. */
+static bool accel_open_to_resolve_path(zend_file_handle *file_handle, int type)
+{
+	if (file_handle->type == ZEND_HANDLE_FILENAME
+	 && accelerator_orig_zend_stream_open_function(file_handle) == FAILURE) {
+		if (!EG(exception)) {
+			if (type == ZEND_REQUIRE) {
+				zend_message_dispatcher(ZMSG_FAILED_REQUIRE_FOPEN, ZSTR_VAL(file_handle->filename));
+			} else {
+				zend_message_dispatcher(ZMSG_FAILED_INCLUDE_FOPEN, ZSTR_VAL(file_handle->filename));
+			}
+		}
+		return false;
+	}
+
+	return true;
+}
+
 zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 {
 	zend_persistent_script *persistent_script = NULL;
@@ -2294,17 +2402,9 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 			zend_accel_hash_entry *bucket;
 
 			/* open file to resolve the path */
-		    if (file_handle->type == ZEND_HANDLE_FILENAME
-		     && accelerator_orig_zend_stream_open_function(file_handle) == FAILURE) {
-				if (!EG(exception)) {
-					if (type == ZEND_REQUIRE) {
-						zend_message_dispatcher(ZMSG_FAILED_REQUIRE_FOPEN, ZSTR_VAL(file_handle->filename));
-					} else {
-						zend_message_dispatcher(ZMSG_FAILED_INCLUDE_FOPEN, ZSTR_VAL(file_handle->filename));
-					}
-				}
+			if (!accel_open_to_resolve_path(file_handle, type)) {
 				return NULL;
-		    }
+			}
 
 			if (file_handle->opened_path) {
 				bucket = zend_accel_hash_find_entry(&ZCSG(hash), file_handle->opened_path);
@@ -2372,6 +2472,31 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 			zend_accel_lock_discard_script(persistent_script);
 			persistent_script = NULL;
 		}
+	}
+
+	/* Check the scripts an extension stores for its files, which restore as the second level cache's do. A script found by
+	 * its key has opened no path, and an edited file's script, whose timestamp check failed, is stored again. */
+	if (!persistent_script && zend_accel_stored_script && !file_handle->opened_path && !accel_open_to_resolve_path(file_handle, type)) {
+		SHM_PROTECT();
+		HANDLE_UNBLOCK_INTERRUPTIONS();
+		return NULL;
+	}
+	if (!persistent_script && zend_accel_stored_script) {
+		zend_string *stored = NULL;
+		zend_long revision = 0;
+		bool refused;
+
+		SHM_PROTECT();
+		HANDLE_UNBLOCK_INTERRUPTIONS();
+		refused = zend_accel_stored_script(file_handle, &stored, &revision) && !stored;
+		HANDLE_BLOCK_INTERRUPTIONS();
+		SHM_UNPROTECT();
+		if (refused) {
+			SHM_PROTECT();
+			HANDLE_UNBLOCK_INTERRUPTIONS();
+			return NULL;
+		}
+		persistent_script = accel_restore_stored_script(file_handle, stored, revision, false);
 	}
 
 	/* Check the second level cache */

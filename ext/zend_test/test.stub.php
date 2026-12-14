@@ -374,7 +374,7 @@ function zend_test_override_libxml_global_state(): void {}
 
     function zend_test_sharp_script_store(string $path): string {}
 
-    function zend_test_sharp_script_run(string $bytes): mixed {}
+    function zend_test_sharp_script_run(string $bytes, string $filename): mixed {}
 }
 
 namespace ZendTestNS {

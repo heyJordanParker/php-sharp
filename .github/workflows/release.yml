@@ -329,6 +329,16 @@ jobs:
           "$mago" analyze
           "$mago" compile
 
+      # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
+      # binary whose engine wrote it: the mago above compiles the library's trees and writes their code for its own
+      # engine into library-code, which the engine loads from beside the binary.
+      - name: Write the standard library's code for this build's engine
+        shell: bash
+        env:
+          MAGO: ${{ steps.bin.outputs.BIN_PATH }}
+        run: |
+          (cd sharp/composer && "$MAGO" --no-version-check compile && "$MAGO" --no-version-check library-code "$(dirname "$MAGO")/library-code")
+
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
       # test-run mago from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
       - name: Run mago from Composer on plain PHP with the release binary
@@ -340,6 +350,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/target/test-run"
           cp "$MAGO" "$RUNNER_TEMP/target/test-run/mago"
+          cp -R "$(dirname "$MAGO")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       - name: create tarball (main binary)
@@ -355,8 +366,9 @@ jobs:
           ARCHIVE_DIR="${PKG_STAGING}/mago-${VERSION}-${TARGET}/"
           mkdir -p "${ARCHIVE_DIR}"
 
-          # Binary
+          # Binary, and the standard library's code for its engine
           cp "${{ steps.bin.outputs.BIN_PATH }}" "$ARCHIVE_DIR"
+          cp -R "$(dirname "${{ steps.bin.outputs.BIN_PATH }}")/library-code" "$ARCHIVE_DIR"
 
           # Docs and licenses
           cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true
@@ -693,10 +705,11 @@ jobs:
             echo "::error::An asset of release v$VERSION has a SHA-256 other than its sums file names, so no Composer tag is pushed."
             exit 1
           fi
-      # PHP# compiles the standard library once, at its release, for every platform: the release's own Linux mago
-      # compiles sharp/composer at the release's tag into its .sharp folder with the library's codex, the command
+      # PHP# compiles the standard library's trees once, at its release, for every platform: the release's own Linux
+      # mago compiles sharp/composer at the release's tag into its .sharp folder with the library's codex, the command
       # sharp/bin/build-mago runs for a source build. Every project's compile reads the library from that folder in
-      # place of its sources.
+      # place of its sources. The library's code is no part of it: each platform's archive carries the code of its own
+      # engine beside its mago.
       - name: Compile the release's standard library with the release's mago
         if: env.VERSION
         run: |
