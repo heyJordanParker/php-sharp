@@ -8202,6 +8202,44 @@ public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContex
 
 A web app signs a link and refuses a link that was changed or has expired through `SignedLinks`, in `Sharp.Net`, which a module binds `singleton SignedLinks(Clock clock) = new SignedLinks(clock)`, as it binds `Authentication`. `links.path(paths.order, route, Duration.ofMinutes(5))` gives the path of `route` as `RoutePath.path` builds it, with one more query field, `signature`, which holds the path with its query and the second the link expires, stored encrypted under `SHARP_KEYS` as a `Secret` field is, so a link signed under an older key of the ring still opens after a new key is put first. `links.required` is a route group's filter, named as `Authentication.required` is: it answers 403 as problem details to a request with no `signature`, one the key ring does not decrypt, one whose path or query, the `signature` field left out, differs from the signed one, and one whose expiry has passed, and runs `next` for any other. Every signed link expires, since a link that never does can't be revoked short of rotating the ring. A test binds `Sharp.Testing.FakeClock` as the `Clock`, and advances it.
 
+An app keeps its own values in a cookie that the key ring encrypts through `ProtectedCookie`, in `Sharp.Net`, the class `Sessions` and `Authentication` use: `protect(value)` gives the cookie's value for a struct whose every field is a `Secret`, and `unprotect<T>(cookie)` gives the struct, or null for a value the key ring did not encrypt as a `T`, so each struct is its own purpose, and any other `T` is a compile error that names the field.
+
+<!-- example protected-cookie -->
+```csharp
+// app/DraftCookie.sharp
+namespace App;
+
+import Sharp.Security.Secret;
+
+internal struct DraftCookie
+{
+    internal DraftCookie(
+        internal Secret<string> draft { get; },
+    ) {}
+}
+```
+
+<!-- example protected-cookie -->
+```csharp
+// app/Drafts.sharp
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.ProtectedCookie;
+import Sharp.Security.Secret;
+
+public class Drafts
+{
+    public Drafts(private Console console) { }
+
+    public void main()
+    {
+        const cookie = ProtectedCookie.protect(new DraftCookie(new Secret<string>("my draft")));   // compiles
+        this.console.writeLine(ProtectedCookie.unprotect<DraftCookie>(cookie)?.draft.value ?? "none");   // compiles
+    }
+}
+```
+
 A web app shows its text in the request's language through `Localizer`, in `Sharp.Globalization`. Each culture has one JSON file, `<folder>/<culture>.json`, that holds a `Map<string, string>` of message keys to ICU messages, and `Localizer.read(files, folder, cultures, fallback)` reads them all with `files.read`, so a module binds it `singleton Localizer(Files files) = Localizer.read(files, "lang", ["en", "fr"], "en");` and the files are read once as the module builds it, a path relative to the server's working directory. A culture whose file doesn't exist throws a `RuntimeException` that names its path. `localizer.culture(request)` gives the culture of `cultures` that the request's `Accept-Language` header asks for first, each tag ordered by its `q` quality and then by its place in the header, matched as PHP's `locale_lookup` matches (`fr-BE` asks for `fr`, and `fr-CH` for `fr_CH` when `cultures` holds it), and spelled as `cultures` spells it. A request with no header, or with no tag that matches, gets `fallback`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so a request finds the header however it was written, and two header names that differ only in case throw `ValueError`. `localizer.text(culture, key, arguments)` formats the message `key` of `culture` in ICU's message syntax, so `{count, plural, one {# order} other {# orders}}` and `{name}` take their values from `arguments`, a `Map<string, Any?>`. A key `culture` has no message for takes the message of `fallback`. A key in neither throws an `OutOfBoundsException` that names the key and both cultures, and a message ICU can't format throws a `ValueError` that names the key.
 
 A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `SystemHttpResponseFeature` under php-http and `Sharp.Testing.FakeHttpResponseFeature` under `TestServer`, so a cookie is the header `set-cookie` in both.
@@ -9465,7 +9503,26 @@ public static class Paths
 
 `path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`. With no value, `path()` gives a pattern that has no `{name}` segment as it is, so `Paths.health.path()` is `/health`, and it throws `ValueError` for a pattern that has one: `` RoutePath `/users/{email}` fills `{email}` from a `Shop.CreateUser`: pass one to path ``.
 
-Two mistakes throw `ValueError`. A `{name}` segment that names no field of `TRoute` throws from the constructor, naming the struct by its full name: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``. A route registered inside a group whose pattern doesn't start with the group's prefix throws from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
+A segment is one of four templates, which read a path as endpoint routing reads it. `{name}` takes one segment, and the field's type is its type constraint: a segment that doesn't read as the field's `int`, `float`, `bool` or backed enum matches no route, so the next route is tried, as `{id:int}` does, and no `:int` is written. `{name?}` is optional: its field must be nullable, and the path matches with or without the segment. `{**name}` takes the rest of the path, slashes included, so it is the last segment, and its field must be a `string`. `{name:regex(pattern)}` takes a segment that the pattern matches, or the route doesn't match:
+
+- `new RoutePath<OrderRoute>("/orders/{id}")` with `int id` matches `/orders/7` and not `/orders/abc`.
+- `new RoutePath<PostsRoute>("/posts/{page?}")` with `int? page` matches `/posts` and `/posts/2`.
+- `new RoutePath<DocsRoute>("/docs/{**path}")` with `string path` matches `/docs/a/b/c` with `path` = `a/b/c`, and `/docs` with an empty `path`.
+- `new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}")` matches `/tags/ab` and not `/tags/Ab1`.
+
+`path(route)` leaves out a `{name?}` segment whose value is null and keeps the slashes of a `{**name}` value: `new RoutePath<PostsRoute>("/posts/{page?}").path(new PostsRoute(null))` is `/posts`, and `new RoutePath<DocsRoute>("/docs/{**path}").path(new DocsRoute("a/b/c"))` is `/docs/a/b/c`.
+
+`Routes.map(methods, path, handler)` registers one route for each method of a `List<HttpMethod>`, as `get` registers one for GET. `Routes.fallback(handler)` answers every request that no route answered, with the response its handler returns, and returns `void`, so no route can follow it. A path segment the field can't read matches no route, so it answers 404 where no other route or the fallback answers it. The 400 for a value the struct can't read stays for the values of the query and the body.
+
+Each wrong template throws `ValueError`, from the constructor, naming the struct by its full name and what to write:
+
+- A `{name}` segment that names no field of `TRoute`: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``.
+- A `{name?}` segment on a field that isn't nullable: `` `{page?}` is optional, so `Shop.OrderRoute.page` must be nullable: write `int? page`. ``
+- A `{**name}` segment that isn't last: `` `{**path}` takes the rest of the path, so it is the last segment. ``
+- A `{**name}` segment on a field that isn't a `string`: `` `{**path}` is text: `Shop.FileRoute.path` must be a `string`. ``
+- A constraint other than `regex(pattern)`, or a pattern that doesn't compile: `` RoutePath: `{id:int}` takes only `regex(pattern)` as a constraint, with a pattern that compiles, since the field's type is its other constraint ``.
+
+A route registered inside a group whose pattern doesn't start with the group's prefix throws `ValueError` from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
 
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+# Keeps builders' try dispatches off the one Mac while a staging run needs it, for .github/workflows/queue.yml (#2679):
+# staging run 49245277120's MAC_TESTS queued from 08:12Z to 08:52Z behind try dispatch 49241942542's MAC_TESTS, since
+# GitHub hands the one self-hosted Mac its queued jobs in arrival order. A merge queue runs merges ahead of tries, as
+# bors and homu do.
+#
+#   sharp/bin/queue-try cancel   cancels every sharp.yml try dispatch not yet ended, and records each on its head
+#                                commit, and on its pull request when it has one, as
+#                                <!-- queue: try <run> on <branch> cancelled -->.
+#   sharp/bin/queue-try again    once no staging run is left to run, dispatches each recorded run's branch again and
+#                                comments the old and the new run's id, as
+#                                <!-- queue: try <run> on <branch> dispatched again as <new> -->, on the same places.
+#
+# GH_TOKEN and GH_REPO name the token and the repository, as gh reads them. Every read goes through sharp/bin/network.
+
+if [[ $# -ne 1 || ! $1 =~ ^(cancel|again)$ ]]; then
+  echo "usage: sharp/bin/queue-try cancel|again" >&2
+  exit 2
+fi
+
+# Comments $2 on the commit $1, and on the open pull request of branch $3 when it has one.
+record() {
+  sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$1/comments" -f body="$2" > /dev/null || return 1
+  local number
+  number=$(sharp/bin/network gh pr list --head "$3" --state open --json number --jq '.[0].number // empty') || return 1
+  if [[ -n $number ]]; then
+    gh pr comment "$number" --body "$2" > /dev/null
+  fi
+}
+
+if [[ $1 == cancel ]]; then
+  while IFS=$'\t' read -r run branch sha; do
+    echo "Cancelling try dispatch $run on $branch, so staging's MAC_TESTS doesn't queue behind it."
+    gh run cancel "$run" || continue
+    record "$sha" "<!-- queue: try $run on $branch cancelled -->
+The queue pushed staging, so it cancelled try run $run of this branch's head, and dispatches it again once staging's run ends." "$branch"
+  done < <(sharp/bin/network gh run list --workflow sharp.yml --event workflow_dispatch --limit 50 \
+    --json databaseId,headBranch,headSha,status \
+    --jq '.[] | select(.status != "completed") | [.databaseId, .headBranch, .headSha] | @tsv')
+  exit 0
+fi
+
+staging=$(git ls-remote origin refs/heads/staging | cut -f 1)
+if [[ -n $staging ]]; then
+  status=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$staging" --limit 1 \
+    --json status --jq '.[0].status // "none"') || exit 1
+  if [[ $status != completed ]]; then
+    echo "staging's run of $staging is $status, so cancelled try dispatches wait for it."
+    exit 0
+  fi
+fi
+
+while IFS=$'\t' read -r run branch sha; do
+  comments=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$sha/comments" --paginate --jq '.[].body') || continue
+  grep -qF "<!-- queue: try $run on $branch cancelled -->" <<< "$comments" || continue
+  grep -qF "<!-- queue: try $run on $branch dispatched again as " <<< "$comments" && continue
+  echo "Dispatching try run $run's branch $branch again."
+  gh workflow run sharp.yml --ref "$branch" -f try=true || continue
+  new=
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    new=$(sharp/bin/network gh run list --workflow sharp.yml --branch "$branch" --event workflow_dispatch --limit 1 \
+      --json databaseId --jq '.[0].databaseId // empty')
+    [[ -n $new && $new != "$run" ]] && break
+    new=
+    sleep 3
+  done
+  record "$sha" "<!-- queue: try $run on $branch dispatched again as ${new:-unknown} -->
+Staging's run ended, so the queue dispatched this branch's try run again: run $run was cancelled, and run ${new:-unknown} replaces it." "$branch"
+done < <(sharp/bin/network gh run list --workflow sharp.yml --event workflow_dispatch --limit 50 \
+  --json databaseId,headBranch,headSha,conclusion \
+  --jq '.[] | select(.conclusion == "cancelled") | [.databaseId, .headBranch, .headSha] | @tsv')

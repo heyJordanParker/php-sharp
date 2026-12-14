@@ -9,13 +9,31 @@ import subprocess
 import sys
 import time
 
-STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
-STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
-# What only the Studio runs: the frozen project and a command sent to it. CI's SPEED job runs benchmark/speed.php under
-# cachegrind and uploads its callgrind profile, so a brief that counts or profiles from staging runs nothing on the Studio:
-# on 12-14 #2648's brief was refused for `speed.php`, then `callgrind`, and took three posts (retro 06:47Z, finding 3).
-STUDIO_ONLY = r"PHPSharpScratch/frozen|ssh mac-studio '"
-SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
+
+
+def private(key):
+    """One of the loop's private settings, which `.claude/settings.local.json`'s env holds outside the repository, so
+    the repository names no machine, path or person (proposals/test-host.md, accepted by jarvis 12-14)."""
+    value = os.environ.get(key)
+    if not value:
+        sys.exit(f"{key} is not set. Add it to .claude/settings.local.json's env, and in a worktree link that file "
+                 "from the main checkout's .claude/.")
+    return os.path.expanduser(value)
+
+
+LOOP = private("SHARP_LOOP")
+HOST = private("SHARP_HOST")
+FROZEN = private("SHARP_FROZEN")
+STATE = os.path.join(LOOP, "state.md")
+HOST_DOWN = os.path.join(LOOP, "host.down")
+# What only the test host runs: the frozen project and a command sent to it. CI's SPEED job runs benchmark/speed.php
+# under cachegrind and uploads its callgrind profile, so a brief that counts or profiles from staging runs nothing on
+# the test host: on 12-14 #2648's brief was refused for `speed.php`, then `callgrind`, and took three posts (retro
+# 06:47Z, finding 3).
+HOST_ONLY = re.escape(FROZEN) + r"|ssh \"\$SHARP_HOST\" '|ssh " + re.escape(HOST) + " '"
+# Claude Code names a project's transcript folder after the project's path, each `/` a `-`.
+PROJECT = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+SUBAGENTS = os.path.expanduser("~/.claude/projects/" + PROJECT.replace("/", "-"))
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
 # process: on 12-01 a heap run and an fs_usage trace each held a lane about an hour under the old 30 (retro, 06:2xZ).
@@ -31,12 +49,12 @@ def comments_of(issue: str) -> list:
             for page in json.loads(pages.stdout or "[]") for comment in page]
 
 
-def needs_studio(line: str) -> bool:
-    """Whether a lane's next brief, its issue's newest comment, holds work only the Studio runs, which the gate's
-    `require_work` refuses to dispatch while studio.down stands."""
+def needs_host(line: str) -> bool:
+    """Whether a lane's next brief, its issue's newest comment, holds work only the test host runs, which the gate's
+    `require_work` refuses to dispatch while host.down stands."""
     issue = re.search(r"next: #(\d+)@", line)
     newest = comments_of(issue.group(1))[-1:] if issue else []
-    return bool(newest and re.search(STUDIO_ONLY, newest[0]["body"]))
+    return bool(newest and re.search(HOST_ONLY, newest[0]["body"]))
 
 
 def waits_on_its_run(log):
@@ -91,15 +109,18 @@ def issue_names(run: str) -> bool:
 
 
 def free_gb():
-    """The free space Finder shows the language owner, purgeable space included, in decimal GB."""
-    script = 'tell application "Finder" to get free space of startup disk'
-    return int(float(subprocess.run(["osascript", "-e", script], capture_output=True, text=True).stdout) / 1e9)
+    """The startup disk's free space in decimal GB, purgeable space left out, as `df -H /` counts it. It is the lower
+    bound of what Finder shows, so an alarm on it fires early and never late: on 12-14 asking Finder through osascript
+    took 0.6 to 3.4 s of each tick for 71.3 GB where this takes 0.04 s for 67.4 GB (retro 14:47Z, finding 7, accepted
+    by jarvis)."""
+    disk = os.statvfs("/")
+    return int(disk.f_bavail * disk.f_frsize / 1e9)
 
 
-def studio_gb():
-    """The Studio's free space in decimal GB, which census.py writes every 5 minutes, or None when older than 15."""
+def host_gb():
+    """The test host's free space in decimal GB, which census.py writes every 5 minutes, or None when older than 15."""
     try:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/studio-disk.json"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "host-disk.json"), encoding="utf-8") as fh:
             read = json.load(fh)
     except (OSError, ValueError):
         return None
@@ -194,7 +215,7 @@ def unlogged_failures():
         return f"FAILED RUNS, ACT FIRST: the runs couldn't be read: {error}.\n\n"
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)).isoformat()
     try:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "log.md"), encoding="utf-8") as fh:
             log = fh.read()
     except OSError:
         log = ""
@@ -213,9 +234,16 @@ LAST_COMMENTS = ("query { repository(owner: \"heyJordanParker\", name: \"php-sha
 LAST_COMMENTS_SHAPE = "[.data.repository.issues.nodes[] | {number, comments: .comments.nodes}]"
 
 
+# The lines an agent's issue comment opens with: the maintainer's triage line, and a builder's, which implement/SKILL.md
+# section 6 sets. Every agent and the language owner post as one GitHub login, so a comment without either is a
+# person's, and stays unread until answered (retro 12-14 14:47Z, finding 8, accepted by jarvis).
+AGENT_MARKERS = ("> *This was generated by AI during triage.*", "> *Built by the ")
+
+
 def unread():
-    """Each open issue whose newest comment is a builder's, not the maintainer's triage: a report or research the
-    maintainer hasn't answered. On 11-29 #1322's research sat 2 h and #713's 3 h unread."""
+    """Each open issue whose newest comment no agent wrote: the language owner's, an outside author's or a bot's, which
+    the maintainer hasn't answered. Builders report by cmod mail. On 11-29 #1322's research sat 2 h and #713's 3 h
+    unread."""
     try:
         issues = json.loads(subprocess.run(
             ["gh", "api", "graphql", "-f", f"query={LAST_COMMENTS}", "--jq", LAST_COMMENTS_SHAPE],
@@ -227,10 +255,10 @@ def unread():
         ((now - datetime.datetime.fromisoformat(issue["comments"][-1]["createdAt"].replace("Z", "+00:00"))).total_seconds()
          / 3600, issue["number"]) for issue in issues
         if issue.get("comments")
-        and not issue["comments"][-1]["body"].startswith("> *This was generated by AI during triage.*"))[::-1]
+        and not issue["comments"][-1]["body"].startswith(AGENT_MARKERS))[::-1]
     # A brief no lane holds waits forever, since no builder reads an issue it isn't sent: #1705's research part 3, posted
     # 12-04 13:24, was in no batch and found unanswered 18 h later (12-05 07:2xZ).
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
         held = set(re.findall(r"#(\d+)", fh.read()))
     briefs = ("## Agent Brief", "## Research brief", "Brief update:")
     orphans = [f"#{issue['number']}" for issue in issues
@@ -245,8 +273,8 @@ def unread():
     # older than 2 h is OVERDUE and comes before any new brief or research.
     overdue = [f"#{number} {hours:.1f} h" for hours, number in waiting if hours > 2]
     rest = [f"#{number} {hours:.1f} h" for hours, number in waiting if hours <= 2]
-    lines = f"OVERDUE, ACT BEFORE ANY NEW BRIEF: a builder's comment has waited over 2 h on {', '.join(overdue)}\n" if overdue else ""
-    return orphaned + lines + (f"UNREAD, ACT FIRST: a builder's comment is the newest on {', '.join(rest)}\n" if rest else "") + "\n"
+    lines = f"OVERDUE, ACT BEFORE ANY NEW BRIEF: a comment no agent wrote has waited over 2 h on {', '.join(overdue)}\n" if overdue else ""
+    return orphaned + lines + (f"UNREAD, ACT FIRST: a comment no agent wrote is the newest on {', '.join(rest)}\n" if rest else "") + "\n"
 
 
 def unowned():
@@ -264,7 +292,7 @@ def unowned():
     # builder is on or pulls next: any other mention, as `open:`, `done:` or a waiting line, masked #1731's unwritten
     # proposal and #1926's unrerun repro (retro 10:3xZ), and on 12-14 the eight missing capabilities parked in `open:`
     # (process review 12-14, R1).
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
         fields = [" ".join(re.findall(r"#\d+@\d\d:\d\d", field)) if re.match(r"\s*next:", field) else field
                   for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed):", line)
                   for field in line.split("|") if re.match(r"\s*(now|next):", field)]
@@ -288,7 +316,7 @@ def unowned():
             held |= {str(number) for number in json.load(fh)}
     # One issue has one lane: on 12-07 #2005's cut 3 research went to laws while the engine line still held its cuts
     # (retro 02:3xZ, finding 8).
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
         by_lane = {}
         for line in fh.read().splitlines():
             lane = re.match(r"- (engine|laws|CI|speed):", line)
@@ -314,7 +342,7 @@ def stray():
     under its folders past 30 minutes, or a helper orphaned to launchd past an hour (the language owner, 12-06: "triage
     a check for stray processes; my mac is lsow again")."""
     try:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/stray.json"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "stray.json"), encoding="utf-8") as fh:
             read = json.load(fh)
     except (OSError, ValueError):
         return "STRAY, ACT FIRST: stray.json is missing: census.py's stray check didn't run.\n\n"
@@ -322,7 +350,7 @@ def stray():
     for where, machine in read["machines"].items():
         for found in machine["stray"]:
             lines.append(f"  {where} pid {found['pid']}, {found['age_min']} min, {found['cpu']}% CPU: {found['command'][:110]}")
-    # Every Mac job runs on the Studio's runner image, as GitHub's hosted runners serve each job from one image
+    # Every Mac job runs on the test host's runner image, as GitHub's hosted runners serve each job from one image
     # (#1681). On 12-06 the MacBook's runner, stopped on 11-25 with its registration kept, started again at a reboot,
     # took release run 47653246415's Mac job and failed it on the language owner's MacBook.
     launchd = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
@@ -335,8 +363,11 @@ def stray():
     if registered.returncode != 0:
         lines.append(f"  the runner list couldn't be read: gh api exited {registered.returncode}")
     else:
-        lines += [f"  runner {name} is registered beside the Studio's image: delete its registration"
-                  for name in registered.stdout.split() if name != "jordan-studio-vm"]
+        # The test host's image holds one registration, which every clone carries, so a second one is a stray.
+        names = registered.stdout.split()
+        if len(names) > 1:
+            lines.append(f"  {len(names)} runners are registered, {', '.join(names)}, where the test host's image holds "
+                         "one: delete each the image doesn't carry")
     if not lines:
         return ""
     loads = ", ".join(f"{where} load {machine['load']}" for where, machine in read["machines"].items())
@@ -346,7 +377,7 @@ def stray():
 
 def unworked(measured):
     """The worst ROSE target, the one furthest off its goal, when the speed lane's `now` issue names neither it nor a
-    `blocking` fix: on 12-14 speed's target, build folders on the Studio, rose from 37.8 to 40.5 GiB while its `now` was
+    `blocking` fix: on 12-14 speed's target, build folders on the test host, rose from 37.8 to 40.5 GiB while its `now` was
     #2679, which doesn't move it, and log lines naming an issue per target passed the old check (process review 12-14,
     P6 and R8)."""
     rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
@@ -408,7 +439,7 @@ def lanes():
         # A lane whose batch landed and waits only for its release is marked `| done:` in state.md, so its idle
         # builder holds no batch to send again: on 11-25 the tracer lane was flagged idle after #817 merged.
         done = "| done:" in line
-        # Only a background task the builder started counts as its run: every build runs on the Studio, and each
+        # Only a background task the builder started counts as its run: every build runs on the test host, and each
         # builder's own claude process names its lane's worktree, so a process search here marked every lane as
         # working, and the CI and speed lanes sat idle 157 and 57 minutes unflagged (retro, 11-29).
         running = waits_on_its_run(logs[0])
@@ -421,16 +452,16 @@ def lanes():
         if tail and '"isApiErrorMessage":true' in tail[-1]:
             running = False
             stalled.append(f"{lane} stopped on an API error {idle} min ago")
-        # Every build runs on the Studio, so while it refuses ssh no batch moves a lane, and an idle lane is the
-        # outage's, which STUDIO in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
-        # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes studio.down when ssh first fails.
-        # Only a lane whose next brief needs the Studio waits on it: excusing every lane let three idle about 700
+        # Every build runs on the test host, so while it refuses ssh no batch moves a lane, and an idle lane is the
+        # outage's, which HOST in the ACT FIRST list names: from 23:46Z on 12-08 the gate refused every loop fix for
+        # lanes idle on the outage (retro 23:0xZ's findings held). monitor.sh writes host.down when ssh first fails.
+        # Only a lane whose next brief needs the test host waits on it: excusing every lane let three idle about 700
         # lane-minutes from 06:30Z to 13:30Z on 12-09 while CI could build #2154's approved design (retro 13:2xZ, finding
         # 1), and the gate refuses exactly those dispatches, so the two hooks never demand and refuse one dispatch
         # (finding 2).
-        waits = os.path.exists(STUDIO_DOWN) and not done and not running and needs_studio(line)
+        waits = os.path.exists(HOST_DOWN) and not done and not running and needs_host(line)
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running
-                                                                         else ", waits on the Studio" if waits else ""))
+                                                                         else ", waits on the test host" if waits else ""))
         if idle >= IDLE and not done and not running and not waits:
             stalled.append(f"{lane} idle {idle} min")
         # Every loop ends within 5 minutes and a full build within 15, so a lane whose run is "going" past RUN_LIMIT
@@ -475,19 +506,19 @@ def lanes():
         stalled.append(f"state.md unchanged {unchanged} min: write each lane's batch and the backlog plan")
     # The disk check lives here as well as in loop.md section 1 step 3: that step was deleted on 11-23 00:48, and on 11-24 the
     # disk sat at 0.5 to 4 GB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
-    # Studio, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
+    # test host, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
     # 11-30 OrbStack filled it to 0 GB and stopped every session for 48 minutes, so both machines share the language
     # owner's 60 GB line, in the GB Finder shows him.
     free = free_gb()
     if free < 60:
         stalled.append(f"disk {free} GB free on this MacBook: loop.md section 1 step 5")
-    studio = studio_gb()
-    if studio is not None and studio < 60:
-        stalled.append(f"disk {studio} GB free on the Studio, no build starts: loop.md section 1 step 5")
+    host = host_gb()
+    if host is not None and host < 60:
+        stalled.append(f"disk {host} GB free on the test host, no build starts: loop.md section 1 step 5")
     stalled += unrunnable_steps()
-    if os.path.exists(STUDIO_DOWN):
-        with open(STUDIO_DOWN, encoding="utf-8") as fh:
-            stalled.append(f"the Studio refuses ssh since {fh.read().strip()}, so no lane can build: restore it (loop.md "
+    if os.path.exists(HOST_DOWN):
+        with open(HOST_DOWN, encoding="utf-8") as fh:
+            stalled.append(f"the test host refuses ssh since {fh.read().strip()}, so no lane can build: restore it (loop.md "
                            "section 3: a machine that is down is the maintainer's to clear)")
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
@@ -512,12 +543,12 @@ def targets():
 # The speed targets, by the name targets.py prints. The language owner set speed as a standing priority on 11-24,
 # triaged like any other problem: each one off its goal is an intake entry headed `## Speed: <name>` (loop.md section 2).
 SPEED_TARGETS = ("edit to feedback", "edit peak memory", "CI run, pull request", "CI run, staging",
-                 "longest local loop, last 24 h", "build folders on the Studio")
+                 "longest local loop, last 24 h", "build folders on the test host")
 
 
 def speed_entries(measured):
     """Each speed target that `measured`, targets.py's output, shows off its goal with no intake entry for it."""
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
         entries = fh.read().split("\n## ")
     speed = [entry for entry in entries if entry.startswith("Speed: ")]
     headings = ["## " + entry.split("\n", 1)[0] for entry in speed]
@@ -561,7 +592,7 @@ def upstream_engine():
     newest = max(patches)
     if newest <= int(ours.group(3)):
         return f"UPSTREAM ENGINE: the engine is php {minor}.{ours.group(3)}, upstream's newest patch release."
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
         entered = re.search(rf"^## .*\b{re.escape(minor)}\.{newest}\b", fh.read(), re.M)
     if entered:
         return f"UPSTREAM ENGINE: php {minor}.{newest} is released and in intake; the engine is {minor}.{ours.group(3)}."
@@ -577,7 +608,7 @@ def archive_finished():
     backlog() moves it: a brief needs every box checked, so on 12-11 03:5xZ this moved #2323, #2325, #2326, #2329 and
     #2333 out while their pull requests waited for REVIEW, and the gate checks only intake's edits, so their diff boxes and
     Brief update rulings would have been written into the archive unchecked."""
-    intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
+    intake = os.path.join(LOOP, "intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
     # Any state word anywhere in the heading, as "(in progress, waiting on …)": on 12-01 that heading matched none and
@@ -593,7 +624,7 @@ def archive_finished():
     done = [entry for entry in entries if finished(entry)]
     if not done:
         return
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), "a", encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "intake-archive.md"), "a", encoding="utf-8") as fh:
         fh.write("".join(done))
     with open(intake, "w", encoding="utf-8") as fh:
         fh.write(head + "".join(entry for entry in entries if not finished(entry)))
@@ -604,7 +635,7 @@ def backlog():
     closed, an issue two entries name, and an open issue no triage reached. The language owner, 11-29: "review your
     backlog regularly & make sure there's no duplication, redundancy, bullshit", when intake held 112 entries, two of them
     for #1026, and 22 open issues sat at needs-triage."""
-    intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
+    intake = os.path.join(LOOP, "intake.md")
     try:
         with open(intake, encoding="utf-8") as fh:
             entries = re.split(r"(?m)^(?=## )", fh.read())[1:]
@@ -632,7 +663,7 @@ def backlog():
             named.setdefault(number, []).append(heading[:70])
     # An entry whose every issue is closed is done, so it moves to the archive as archive_finished moves a checked one.
     if closed:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), "a", encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "intake-archive.md"), "a", encoding="utf-8") as fh:
             fh.write("".join(closed))
         with open(intake, encoding="utf-8") as fh:
             head, *current = re.split(r"(?m)^(?=## )", fh.read())
@@ -670,7 +701,7 @@ def retro_starts():
     # `## Retro <from> to <to>`, and its `to` is when it ran.
     now = datetime.datetime.now(datetime.timezone.utc)
     for name in ("intake.md", "intake-archive.md"):
-        path = os.path.expanduser(f"~/.claude/orchestrate/php-sharp/{name}")
+        path = os.path.join(LOOP, name)
         if not os.path.exists(path):
             continue
         with open(path, encoding="utf-8") as fh:
@@ -710,12 +741,12 @@ def retro():
         lines.append("RETRO, ACT FIRST: no retro has run. Run one now.")
     # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
     # the 12-01 10:2xZ retro found it restarted only after it had died, at 08:07Z and 09:08Z.
-    beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
+    beat = os.path.join(LOOP, "monitor.beat")
     stale = time.time() - os.path.getmtime(beat) if os.path.exists(beat) else None
     if stale is None or stale > 300:
         lines.append("MONITOR, ACT FIRST: monitor.sh's beat is " + ("missing" if stale is None else f"{stale / 60:.0f} min old")
-                     + ". Start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh now (loop.md section 1 step 4).")
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+                     + ". Start the Monitor of $SHARP_LOOP/monitor.sh now (loop.md section 1 step 4).")
+    with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
         intake = fh.read()
     for entry in re.split(r"(?m)^(?=## )", intake):
         heading = entry.split("\n", 1)[0]
@@ -732,7 +763,7 @@ def retro():
     # entries were archived showed as never entered. A `## Retro <from> to <to>` entry is its own start's entry, since
     # retro_starts reads the start from its `to`: on 12-12 the entry `## Retro 12-12 00:10Z to 03:05Z` showed its own
     # 03:05Z start as never entered.
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), encoding="utf-8") as fh:
+    with open(os.path.join(LOOP, "intake-archive.md"), encoding="utf-8") as fh:
         headings = re.findall(r"(?m)^## Retro .*$", intake + fh.read())
     for at in starts:
         stamps = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
@@ -748,7 +779,7 @@ def runtime():
     maintainer writes from each runtime measurement it rules on. The language owner, 12-01: "your reports should
     include the runtime speed metrics we're trakcing too", after reports had shown only compile and CI targets."""
     try:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/runtime.json"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "runtime.json"), encoding="utf-8") as fh:
             read = json.load(fh)
     except (OSError, ValueError) as error:
         return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
@@ -764,7 +795,7 @@ def runtime():
     # 12-08, "I don't give a shit about made up fucking numbers. I care about what USERS fucking get." No release counts
     # its RAM yet, so the RAM line says so.
     try:
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/speed.json"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "speed.json"), encoding="utf-8") as fh:
             measured = json.load(fh)
     except (OSError, ValueError):
         measured = {}
@@ -780,7 +811,7 @@ def report(measured=None, lane_rows=None):
     `measured`, the tick's own targets() output, so a tick counts its targets once: counting them twice took the
     tick's hook to 24 s and wrote two history rows a tick (11-30)."""
     # The disk is managed by the MacBook's launchd agent php-sharp.census, which runs census.py every 5 minutes, since
-    # on 12-01 the lanes moved about 20 GB to the Studio's Trash every 10 minutes, faster than a report's run emptied it.
+    # on 12-01 the lanes moved about 20 GB to the test host's Trash every 10 minutes, faster than a report's run emptied it.
     began = time.time()
     archive_finished()
     # targets.py waits on GitHub and git, and lanes() on the disk, so they run at once; a tick passes both in.
@@ -806,8 +837,8 @@ def report(measured=None, lane_rows=None):
                             capture_output=True, text=True, timeout=60).stdout.split()
     if drafts and failed:
         box = f"RELEASE BLOCKED: {', '.join(drafts)} drafts, release run {failed[0]} failed"
-    studio = studio_gb()
-    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio"]
+    host = host_gb()
+    block = [f"Disk  {free_gb()} GB free here, {host if host is not None else 'unknown'} GB on the test host"]
     # The bars print as the reply's own lines, each a `<progress>` the reply draws, never inside the code block, where
     # they showed as text (the language owner, 12-08: "why the fuck is are the bars aren't printed normally in a
     # MESSAGE?").
@@ -852,7 +883,7 @@ def report(measured=None, lane_rows=None):
     # A target 3 times or more off its goal is reached by a design of its end state, never by cuts of a few percent:
     # on 12-05 the language owner found targets 8 to 25 times off that had moved under 10% in a day ("I don't expect
     # metrics that are 30 times off to get 1% faster"). Each such target names its design, proposals/target-<slug>.md.
-    designs = os.path.expanduser("~/.claude/orchestrate/php-sharp/proposals")
+    designs = os.path.join(LOOP, "proposals")
     design = {row.split("  ")[1].strip(): "target-" + re.sub(r"[^a-z0-9]+", "-", row.split("  ")[1].strip().lower()).strip("-") + ".md"
               for _, row in goals}
     missing = [name for off, row in goals for name in [row.split("  ")[1].strip()] if off >= 3
@@ -978,10 +1009,10 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
-        # Nor while the process files in this checkout differ from origin/master's: every builder's session runs in this
-        # checkout and reads them as saved, and a change is committed and pushed straight to master the same tick, the
-        # repository admin bypassing the merge gate, so its history holds every rule a session ran under (12-13, the
-        # language owner: no pull request or CI wait for text).
+        # Nor while the process files in this checkout differ from origin/master's and from every open chore/ pull
+        # request: every builder's session runs in this checkout and reads them as saved, so each change is committed the
+        # same tick and goes through queue.yml as a chore(loop) pull request, since a push straight to master moved it
+        # under four green staging runs on 12-14 (retro 14:47Z, finding 2, accepted by jarvis).
         # The hooks run from the main checkout, the project folder settings.json's `$CLAUDE_PROJECT_DIR` names. A process
         # file drifts when it is changed or new and uncommitted, or committed and not on origin/master.
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -991,13 +1022,20 @@ def main():
                                      capture_output=True, text=True, timeout=30).stdout.splitlines()
         unpushed = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", *paths],
                                   capture_output=True, text=True, timeout=30).stdout.split()
+        heads = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
+                                "head:chore/", "--json", "headRefOid", "--jq", ".[].headRefOid"],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+        for head in heads:
+            unpushed = [path for path in unpushed if subprocess.run(
+                ["git", "-C", repo, "diff", "--quiet", head, "HEAD", "--", path], capture_output=True, timeout=30).returncode]
         drift = sorted({line[3:] for line in uncommitted} | set(unpushed))
         if drift:
-            held = (f"PROCESS NOT PUSHED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}). "
-                    "Commit them on master in this checkout and `git push origin master`.\n" + held)
+            held = (f"PROCESS NOT PUSHED: {len(drift)} process files differ from origin/master and every open chore/ pull "
+                    f"request ({', '.join(drift[:4])}). Commit them on master in this checkout, push them to a `chore/` "
+                    "branch and open its chore(loop) pull request with auto-merge.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
             entries = re.split(r"(?m)^(?=## )", fh.read())
         # Nor while a consumer's report sits unfiled: the migrator's request of 07:24Z on 12-07 sat with every box open for
         # 3.2 h while two lanes built speed work (retro 10:3xZ, finding 9).
@@ -1016,7 +1054,7 @@ def main():
         # Nor while a lane's next item names a brief that isn't posted: on 12-08 the laws lane's next held "#2126's whole
         # Agent Brief, my design owed" from 15:55 to 17:27 and passed as briefed, and the lane sat 154 minutes idle on
         # the maintainer (retro 12-08 17:3xZ, finding 2).
-        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
+        with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
             nexts = re.findall(r"^- (\w+): [^\n]*?\| now: ([^|\n]*)\|[^\n]*?\| next: ([^|\n]*)", fh.read(), re.MULTILINE)
 
         unposted = []
@@ -1086,9 +1124,9 @@ def main():
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).
-        beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
+        beat = os.path.join(LOOP, "monitor.beat")
         if not os.path.exists(beat) or time.time() - os.path.getmtime(beat) > 300:
-            held = ("MONITOR STOPPED: start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh before this turn "
+            held = ("MONITOR STOPPED: start the Monitor of $SHARP_LOOP/monitor.sh before this turn "
                     "ends (loop.md section 1 step 4).\n" + held)
         drafts = subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "5", "--json",
                                  "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],

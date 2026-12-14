@@ -41,7 +41,8 @@ jobs:
     permissions:
       actions: write
       checks: read
-      contents: read
+      contents: write
+      issues: read
       pull-requests: write
       statuses: read
     env:
@@ -64,7 +65,7 @@ jobs:
       # without a pushed pull request (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
       # out, with a comment, until its head moves: #1900 failed alone at one head four times as master moved (#1947).
       # One that held more marks each of its pull requests failed in a batch at its head, and each marked one that is
-      # still ready is then a batch alone, the oldest first, after a blocking/ one and ahead of every other, so one
+      # still ready is then a batch alone, the oldest first, after a blocking issue's and ahead of every other, so one
       # broken change never holds the others and never rejoins a batch untested: #1934 failed a batch, rejoined the
       # next at the same head and failed it too (#1947). Passing alone lands it, failing alone leaves it out as above, and a
       # push to its head clears the mark, which names the old head. A reviewer re-adds it at the same head by posting
@@ -106,6 +107,16 @@ jobs:
               || return 0
             [[ -z $reviewed || ! $reviewed > $marked ]]
           }
+          # Whether branch $1 is the pull request of a `blocking` issue: its name holds the issue's number, as
+          # `issue/<n>` and `issue/<n>-b` do, and that issue carries the label. The label is the one mark, as GitHub's
+          # merge queue jumps a pull request a maintainer marks: on 12-14 #2686's fix sat on `issue/2686` behind four
+          # pull requests for 2 h, its release failing four times, since only a `blocking/` branch name went first.
+          blocking() {
+            local issue=${1#*/}
+            issue=${issue%%[!0-9]*}
+            [[ -n $issue ]] && sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$issue" --jq '.labels[].name' \
+              | grep -qx blocking
+          }
           # Names a pull request the batch leaves out, and why, in the log and in the run's job summary.
           leaves_out() {
             echo "$1"
@@ -122,7 +133,7 @@ jobs:
           # that run: of the 162 Queue runs between a merge and its release's dispatch on 12-01, 59 ended on a staging run
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
-            local master tags failed newest commit since run head landings needed found
+            local master tags failed newest commit since run head landings needed found branch
             master=$(git ls-remote origin refs/heads/master | cut -f 1)
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
@@ -142,6 +153,32 @@ jobs:
             if [[ -n $failed ]]; then
               echo "release.yml's run $failed of master's tip $master failed, so its red-master issue takes it, and no release starts."
               return
+            fi
+            # A release run of an older commit that failed on a cause fails the same way on each commit after it, so
+            # the queue holds the release until master holds the fix: a commit after that run's head whose message names
+            # an open blocking issue that names the run, as a merge queue holds a red group until its fix lands.
+            failed=$(sharp/bin/network gh run list --workflow release.yml --branch master --limit 1 \
+              --json databaseId,conclusion,headSha --jq '.[] | select(.conclusion == "failure") | "\(.databaseId) \(.headSha)"')
+            if [[ -n $failed ]]; then
+              read -r run head <<< "$failed"
+              issues=$(sharp/bin/network gh issue list --label blocking --state open --search "$run in:body,comments" \
+                --json number --jq '.[].number')
+              if [[ -z $issues ]]; then
+                echo "release.yml's newest run $run failed, and no open blocking issue names it, so no release starts."
+                return
+              fi
+              messages=$(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$head...$master" --jq '.commits[].commit.message')
+              fixed=
+              for issue in $issues; do
+                if grep -Eq "#$issue([^0-9]|$)" <<< "$messages"; then
+                  fixed=$issue
+                fi
+              done
+              if [[ -z $fixed ]]; then
+                echo "release.yml's newest run $run failed, and master holds no commit after ${head:0:11} that names the blocking issue ${issues//$'\n'/, #} of it, so no release starts."
+                return
+              fi
+              echo "master holds the fix of release run $run: a commit that names #$fixed."
             fi
             newest=$(public_version)
             commit=$(awk -v tag="refs/tags/v$newest" '$2 == tag || $2 == tag "^{}" { commit = $1 } END { print commit }' \
@@ -164,15 +201,18 @@ jobs:
                 --jq '.commits[].sha' | sort -u) \
               <(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --limit 100 --json headSha \
                 --jq '.[].headSha' | sort -u) | wc -l)
-            # A landing that merged a blocking/ pull request releases at once, whatever waits, as a fix that blocks a
-            # consumer ships the moment it lands. The queue's merge commit names the branch it merged (#1264).
+            # A landing that merged a blocking issue's pull request releases at once, whatever waits, as a fix that
+            # blocks a consumer ships the moment it lands. The queue's merge commit names the branch it merged (#1264).
             needed=$1
-            if sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" \
+            while read -r branch; do
+              if blocking "$branch"; then
+                needed=1
+                echo "master holds $branch, a blocking issue's pull request, since $since, so its first landing releases."
+                break
+              fi
+            done < <(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" \
               --jq '.commits[].commit.message' \
-              | grep -qE '^Merge pull request #[0-9]+ from [^/[:space:]]+/blocking/'; then
-              needed=1
-              echo "master holds a blocking/ pull request since $since, so its first landing releases."
-            fi
+              | sed -nE 's|^Merge pull request #[0-9]+ from [^/[:space:]]+/([^[:space:]]+).*|\1|p')
             if ((landings < needed)); then
               echo "master holds $landings landings since $since, fewer than $needed, so its release waits."
               return
@@ -322,16 +362,16 @@ jobs:
               echo "No pull request of the batch that lost its runner is ready at the head it held, so this batch takes every ready pull request."
             fi
           fi
-          # A ready pull request whose head branch starts with blocking/ is a batch alone, the oldest first, ahead of every
+          # A ready pull request of a blocking issue is a batch alone, the oldest first, ahead of every
           # other ready one, as bors-ng's rollup=never with priority, or GitHub's merge queue jumping a pull request to
           # the front in a group of one. A retry of a batch that lost its runner keeps its heads, and one that failed alone
           # at its head waits for a new head, as any pull request does (#1264). A pull request a failed batch marked goes
           # next.
           if ! $retry; then
             while IFS=$'\t' read -r number head _ branch _; do
-              if [[ $branch == blocking/* ]] && ! left_out "$number" "$head"; then
+              if blocking "$branch" && ! left_out "$number" "$head"; then
                 only=$number
-                echo "#$number is a blocking/ pull request, so this batch takes it alone."
+                echo "#$number is a blocking issue's pull request, so this batch takes it alone."
                 break
               fi
             done < ready.tsv
@@ -339,7 +379,7 @@ jobs:
           if ! $retry && [[ -z $only ]]; then
             # A ready pull request a failed batch of several marked at its current head, or that failed alone there and
             # a reviewer re-added, and that isn't left out, is a batch alone, the oldest first, ahead of every other ready
-            # pull request but a blocking/ one, so it never rejoins a batch untested (#1947, #1958).
+            # pull request but a blocking issue's, so it never rejoins a batch untested (#1947, #1958).
             while IFS=$'\t' read -r number head _; do
               comments=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
                 --jq '.[].body')
@@ -411,4 +451,27 @@ jobs:
           fi
           git push --force origin HEAD:refs/heads/staging
           echo "staging is $(git rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
+          # The one Mac hands its queued jobs out in arrival order, so a try dispatch that holds it keeps staging's MAC_TESTS
+          # waiting (#2679): each try dispatch not yet ended is cancelled, and TRY dispatches it again once staging's run ends.
+          sharp/bin/queue-try cancel
           release 2
+  # A try dispatch the queue cancelled for staging's run starts again once that run ended, and a queue run follows each
+  # staging run's end. It reads staging, so it runs after BATCH, which may have pushed it (#2679).
+  TRY:
+    needs: BATCH
+    if: ${{ always() && github.event_name != 'status' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+      - name: Dispatch the try runs the queue cancelled, once staging's run ended
+        run: sharp/bin/queue-try again
