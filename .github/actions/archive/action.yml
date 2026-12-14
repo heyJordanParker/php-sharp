@@ -8,16 +8,13 @@ description: >-
 
 inputs:
   sharp:
-    description: The sharp binary.
+    description: The sharp binary, with the standard library's code in the folder library-code beside it, as every build writes it.
     required: true
   php:
     description: The engine's command line program, from the engine's install.
     required: true
   php-http:
     description: The server, built against the same engine.
-    required: true
-  library-code:
-    description: The folder of the standard library's code, which the engine of this build loads.
     required: true
   folder:
     description: The folder to lay the install out in, which it creates.
@@ -32,7 +29,6 @@ runs:
         SHARP: ${{ inputs.sharp }}
         PHP: ${{ inputs.php }}
         PHP_HTTP: ${{ inputs.php-http }}
-        LIBRARY_CODE: ${{ inputs.library-code }}
         FOLDER: ${{ inputs.folder }}
         # Composer's release 2.11.4 and the SHA-256 getcomposer.org publishes for its composer.phar.
         COMPOSER_VERSION: 2.11.4
@@ -46,5 +42,5 @@ runs:
         install -m 755 "$SHARP" "$FOLDER/bin/sharp"
         install -m 755 "$PHP" "$FOLDER/libexec/sharp/php"
         install -m 755 "$PHP_HTTP" "$FOLDER/libexec/sharp/php-http"
-        cp -R "$LIBRARY_CODE" "$FOLDER/libexec/sharp/library-code"
+        cp -R "$(dirname "$SHARP")/library-code" "$FOLDER/libexec/sharp/library-code"
         ln -s ../libexec/sharp/library-code "$FOLDER/bin/library-code"

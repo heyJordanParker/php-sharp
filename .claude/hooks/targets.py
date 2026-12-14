@@ -14,8 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 R = "heyJordanParker/php-sharp"
-REPO = Path.home() / "Developer/php-sharp"
-SPEED = Path.home() / ".claude/orchestrate/php-sharp/speed.json"
+REPO = Path(__file__).resolve().parents[2]
+SPEED = Path(os.path.expanduser(os.environ["SHARP_LOOP"])) / "speed.json"
 # The loop's records, each a log that only gains lines, named for the event it records, in the folder
 # sharp/bin/record keeps builds.jsonl in: runs.jsonl holds each finished CI run with its jobs and steps, and
 # targets.jsonl each reading of the targets.
@@ -29,7 +29,7 @@ HISTORY = RECORDS / "targets.jsonl"
 # (log.md, 11-23 14:38). Reading every issue live cost 4.6 s of that limit, and listing the newest 200 runs 4.5 s at a
 # load of 140 on 11-24, when the tick neared the limit.
 GITHUB = RECORDS / "github.json"
-LOOP = Path.home() / ".claude/orchestrate/php-sharp"
+LOOP = Path(os.path.expanduser(os.environ["SHARP_LOOP"]))
 STATE = LOOP / "state.md"
 START = dt.datetime(2026, 11, 6, 1, 17).astimezone()
 CLOSING = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)"
@@ -465,6 +465,10 @@ def goal_board():
                                          "number,headRefName,updatedAt")
              for m in [re.match(r"issue/(\d+)", pr["headRefName"])] if m}
     rows, alarms, undesigned = [], [], []
+    # Each item's stage runs its git commands at once with the others': run one after another, nine items' stages took
+    # 12.9 s of a 24.5 s report at load 200 on 12-14 21:0xZ, each process start slow under that load (TICK INPUT MISSING).
+    staged = dict(zip((n for n in issues if issues[n].get("state") != "CLOSED"),
+                      pool.map(stage, (i for i in issues.values() if i.get("state") != "CLOSED"))))
     for item in items:
         n = item["number"]
         issue, pull = issues.get(n, {}), pulls.get(n)
@@ -485,7 +489,7 @@ def goal_board():
         if why == ["no design", "in no lane's now or first next"] and not pull and not item["due"]:
             undesigned.append(f"#{n}")
             continue
-        where = stage(issue)[1] if issue else "no issue"
+        where = staged[n][1] if issue else "no issue"
         if "ACT FIRST" in where:
             why.append(where.replace(", ACT FIRST", ""))
         if why:
@@ -544,12 +548,12 @@ for kind, (count, wall, cpu_min, peak_gib) in ci_runs.items():
 # The language owner's standing rule of 11-24: every verification loop an agent runs ends within 5 minutes, since an
 # agent can't debug a loop of 20 or 40 minutes. sharp/bin/record logs each local build, test and measurement in
 # builds.jsonl; a top-level run (no parent) of the last 24 hours outside CI is one loop, and the longest one is the target.
-# The lanes build on the Studio, so census.py copies its log beside this one as builds-studio.jsonl.
+# The lanes build on the test host, so census.py copies its log beside this one as builds-host.jsonl.
 day = (now - dt.timedelta(hours=24)).isoformat()
 
 
 def lines_from_end(log, block=1 << 20):
-    """The lines of `log`, last first, read 1 MiB at a time from its end: builds-studio.jsonl reached 212 MB on 12-11,
+    """The lines of `log`, last first, read 1 MiB at a time from its end: builds-host.jsonl reached 212 MB on 12-11,
     and reading it whole each report at load 101 took the report past its 30 s limit."""
     with log.open("rb") as f:
         end = f.seek(0, 2)
@@ -567,10 +571,10 @@ def lines_from_end(log, block=1 << 20):
 def recent_rows(log, since):
     """The rows of `log` written since `since`, read from its end: each log only grows, one row a finished run in the
     order runs end, so a row that started 6 hours before `since` ends the read. Parsing all 46,398 rows of
-    builds-studio.jsonl cost 7.7 of the report's 18.9 s on 12-03."""
+    builds-host.jsonl cost 7.7 of the report's 18.9 s on 12-03."""
     rows = []
     for text in lines_from_end(log):
-        # A row cut short, as the Studio's log held at line 114,341 on 12-11 22:13Z, is printed and left out, as
+        # A row cut short, as the test host's log held at line 114,341 on 12-11 22:13Z, is printed and left out, as
         # Fluent Bit counts a line its parser refuses and reads on, so one bad row never stops the report.
         try:
             row = json.loads(text)
@@ -585,7 +589,7 @@ def recent_rows(log, since):
     return rows
 
 
-ROWS = [row for log in (RECORDS / "builds.jsonl", RECORDS / "builds-studio.jsonl") if log.is_file()
+ROWS = [row for log in (RECORDS / "builds.jsonl", RECORDS / "builds-host.jsonl") if log.is_file()
         for row in recent_rows(log, day)]
 loops = [row for row in ROWS if not row.get("parent") and not row.get("ci") and row.get("start", "") >= day
          and row.get("wall_s")]
@@ -621,10 +625,10 @@ cancelled = sum((p(j["completedAt"]) - p(j["startedAt"])).total_seconds() / 60
                 for j in jobs(r) if on_mac(j) and j.get("conclusion") == "cancelled" and j.get("startedAt") and j.get("completedAt")
                 and p(j["completedAt"]) > p(j["startedAt"]))
 print(f"  Mac minutes cancelled, last 24 h: {cancelled:.0f} min")
-STUDIO_BUILDS = Path.home() / ".claude/orchestrate/php-sharp/studio-builds.json"
-studio = json.loads(STUDIO_BUILDS.read_text()) if STUDIO_BUILDS.is_file() else {}
-print(line("build folders on the Studio", studio.get("gib"), 10, " GiB")
-      + (f", counted {(now.timestamp() - studio["at"]) / 60:.0f} min ago" if studio.get("gib") is not None else ""))
+HOST_BUILDS = LOOP / "host-builds.json"
+host = json.loads(HOST_BUILDS.read_text()) if HOST_BUILDS.is_file() else {}
+print(line("build folders on the test host", host.get("gib"), 10, " GiB")
+      + (f", counted {(now.timestamp() - host["at"]) / 60:.0f} min ago" if host.get("gib") is not None else ""))
 # Merge speed, the language owner's target of 11-25: how fast finished work lands and ships, so merge hell (stacked
 # reruns, superseded and failed runs) shows as a number that must fall. A pull request merged in the last 24 hours is
 # finished when its final commit was pushed, read as the first run GitHub created for that commit; it is merged at

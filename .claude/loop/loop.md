@@ -2,7 +2,7 @@
 
 PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
 
-The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
+The orchestrator owns the architecture, triage, cleanup, every design and decision, and the orchestration, and asks no one's leave: jarvis reviews only specimen proposals. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `$SHARP_LOOP/precedents.md`.
 
 The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, and his question changes nothing: no lane, brief or dispatch moves on it.
 
@@ -13,23 +13,23 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its batch. Each builder's return is read and verified once he is answered.
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
-5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
-6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
+5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, a merged or closed pull request's worktree included, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
+6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
-8. `state.md` updated. `log.md` holds only failed runs' ids.
+8. `state.md` updated.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one commit pushed to `master`.
 
 ## 2. Triage
 
-Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
+Every problem gets an entry in `$SHARP_LOOP/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
 For each entry: file the issue with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
-The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read.
+The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project, `$SHARP_FROZEN`, is run, never read.
 
 ## 3. Design to the bar
 
-Write `proposals/<slug>.md` before deciding, from the code, the spec and the rulings record `/Users/jordan/.claude/jobs/6affb5f6/tmp/specimen-rulings.md`. A design:
+Write `proposals/<slug>.md` before deciding, from the code, the spec and the rulings record `$SHARP_LOOP/specimen-rulings.md`. A design:
 - adds no second way, service locator, cycle or unchecked lookup;
 - reads as C#, TypeScript and Rust write it, never as PHP;
 - copies one whole precedent, each departure with its reason;
@@ -40,7 +40,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 ## 4. Propose a specimen change
 
-The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP# and how strict its types are; Drawbacks; Rationale and alternatives, each alternative's program and why the design beats it, and its attack as an agent that wants a wrong program to compile; Prior art, the same program in C#, TypeScript and Rust, and the one precedents.md system it copies whole. It has no unresolved questions. It goes to a `jarvis` agent, given each correction of his verbatim, until it accepts it; only then does he get the proposal: its Summary, Guide-level explanation and Prior art, quoted, with no word on reviews or revisions. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
+The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP# and how strict its types are; Drawbacks; Rationale and alternatives, each alternative's program and why the design beats it, and its attack as an agent that wants a wrong program to compile; Prior art, the same program in C#, TypeScript and Rust, and the one precedents.md system it copies whole. It has no unresolved questions. It goes to a `jarvis` agent, given each correction of his verbatim, until it accepts it; only then does he get it, in under 20 lines: the user's problem, the program he writes before and after, and the precedent's same program, with no plan, review, measurement, error list or library detail. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
 
 ## 5. Brief a builder
 
@@ -50,7 +50,7 @@ A speed change or a defect goes out as an Agent Brief whose first criterion is t
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws each build one goal item from `laravel-parity.md` or `concurrency-slices.md` at a time: a red check or `blocking` issue goes first, then the goal item, then a consumer's defect, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`. Speed makes CI and our loops faster. Every lane always holds work. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws each build one goal item from `laravel-parity.md` or `concurrency-slices.md` at a time: a red check or `blocking` issue goes first, then the goal item, then a consumer's defect, the rest, and last any plain PHP run through PHP#, such as `PhpGlobals.include`. Speed makes CI and our loops faster. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
