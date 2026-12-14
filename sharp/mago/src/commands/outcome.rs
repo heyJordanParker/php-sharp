@@ -8,6 +8,7 @@ use mago_database::DatabaseReader;
 use mago_database::file::FileId;
 
 use crate::error::Error;
+use crate::extensions::HostsLease;
 
 #[derive(Debug)]
 pub struct CommandOutcome {
@@ -15,6 +16,14 @@ pub struct CommandOutcome {
     pub changed_files: BTreeMap<FileId, u64>,
     /// The line a whole-project compile prints once the run succeeds, which the command that follows prints last.
     pub summary: Option<String>,
+    /// What the run keeps alive for the command that follows it in a `build`.
+    pub(crate) carries: Carries,
+}
+
+/// What an analysis hands the linter and the guard of its `build`, so the build starts the extension hosts once.
+#[derive(Debug, Default)]
+pub(crate) struct Carries {
+    pub(crate) hosts: Option<HostsLease>,
 }
 
 impl CommandOutcome {
@@ -37,6 +46,6 @@ impl CommandOutcome {
 
 impl From<ExitCode> for CommandOutcome {
     fn from(exit_code: ExitCode) -> Self {
-        Self { exit_code, changed_files: BTreeMap::new(), summary: None }
+        Self { exit_code, changed_files: BTreeMap::new(), summary: None, carries: Carries::default() }
     }
 }

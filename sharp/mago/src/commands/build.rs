@@ -65,6 +65,7 @@ impl BuildCommand {
         };
         let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
         let summary = outcome.summary.take();
+        let _hosts = outcome.carries.hosts.take();
         if self.watch || outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }

@@ -96,6 +96,7 @@ use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::extensions::initialize_external_analyzer;
+use crate::extensions::lease_hosts;
 use crate::extensions::start_external_analyzer;
 use crate::service::BaselineIssueProcessor;
 use crate::utils::create_orchestrator;
@@ -548,6 +549,9 @@ impl AnalyzeCommand {
         }
 
         let drop_server_start = trace_enabled.then(Instant::now);
+        if self.keeps_hosts_run {
+            outcome.carries.hosts = lease_hosts(HostsCompile::new(&configuration)?.extension_hosts());
+        }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());
 

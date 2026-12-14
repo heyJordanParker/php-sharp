@@ -33,6 +33,21 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
     Some(hosts.upgrade()?.reads())
 }
 
+/// The hosts this process runs for a configuration, which a run holds after the analyzer that started them is gone, so
+/// the run that follows it, as a `build`'s linter, finds them running and starts none.
+#[derive(Debug)]
+pub(crate) struct HostsLease {
+    _hosts: Arc<Hosts>,
+}
+
+/// The hosts running for `extension_hosts`, held until the lease drops, or none when none run.
+pub(crate) fn lease_hosts(extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>) -> Option<HostsLease> {
+    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (_, hosts) = running.iter().find(|(configuration, _)| configuration == extension_hosts)?;
+
+    Some(HostsLease { _hosts: hosts.upgrade()? })
+}
+
 /// Each host of `hosts`, as the analyzer and the linter call it.
 fn boxed(hosts: &Arc<Hosts>) -> Vec<Box<dyn ExtensionHost>> {
     hosts.hosts().into_iter().map(|host| Box::new(host) as Box<dyn ExtensionHost>).collect()

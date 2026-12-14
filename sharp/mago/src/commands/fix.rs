@@ -190,12 +190,14 @@ mod tests {
     use mago_database::file::FileId;
 
     use super::*;
+    use crate::commands::outcome::Carries;
 
     fn changed(content: u64) -> CommandOutcome {
         CommandOutcome {
             exit_code: ExitCode::SUCCESS,
             changed_files: BTreeMap::from([(FileId::new(b"test.php"), content)]),
             summary: None,
+            carries: Carries::default(),
         }
     }
 
