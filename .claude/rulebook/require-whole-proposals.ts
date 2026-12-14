@@ -1,8 +1,8 @@
 import { readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { defineRule } from '@cmodjs/rulebook'
+import { setting } from '../rulebook-lib/private.ts'
 
-const LOOP = `${homedir()}/.claude/orchestrate/php-sharp`
+const LOOP = setting("SHARP_LOOP")
 const SHOWN = ['Summary', 'Guide-level explanation', 'Prior art']
 const COMPARED = ['C#', 'TypeScript', 'Rust']
 
