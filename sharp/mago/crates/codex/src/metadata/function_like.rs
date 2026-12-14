@@ -194,6 +194,10 @@ pub struct FunctionLikeMetadata {
     /// Used to determine if docblock inheritance should occur implicitly.
     pub has_docblock: bool,
 
+    /// A PHP# `async` method, spec section 34: its call gives an `Async<T>` of the value it returns, and `await` is
+    /// allowed in it.
+    pub is_async: bool,
+
     pub flags: MetadataFlags,
 
     /// PHP version range in which this function-like is available, derived
@@ -269,6 +273,7 @@ impl FunctionLikeMetadata {
             assertions_inferred: false,
             globals_accessed: WordSet::default(),
             has_docblock: false,
+            is_async: false,
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),
         }

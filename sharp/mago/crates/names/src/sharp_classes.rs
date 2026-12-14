@@ -4,7 +4,8 @@
 
 /// The class-likes declared directly in `Sharp`: each public one of the standard library, and each one of the
 /// prelude. Sorted.
-pub(crate) const SHARP_CLASSES: [&str; 49] = [
+pub(crate) const SHARP_CLASSES: [&str; 50] = [
+    "Sharp\\Async",
     "Sharp\\AttributeData",
     "Sharp\\Behavior",
     "Sharp\\BigInteger",
@@ -165,7 +166,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 176] = [
     "abs",
     "acos",
     "addcslashes",
@@ -192,11 +193,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "cos",
     "count",
     "crc32",
-    "curl_error",
-    "curl_exec",
-    "curl_getinfo",
-    "curl_init",
-    "curl_setopt",
     "dechex",
     "dirname",
     "error_clear_last",
@@ -351,16 +347,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
 
 /// The constants of PHP's root namespace the standard library's files read as `global.NAME`, which no `extern
 /// namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 37] = [
-    "CURLINFO_HEADER_SIZE",
-    "CURLINFO_RESPONSE_CODE",
-    "CURLOPT_CUSTOMREQUEST",
-    "CURLOPT_HEADER",
-    "CURLOPT_HTTPHEADER",
-    "CURLOPT_NOBODY",
-    "CURLOPT_POSTFIELDS",
-    "CURLOPT_RETURNTRANSFER",
-    "CURLOPT_TIMEOUT_MS",
+pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 28] = [
     "FILE_APPEND",
     "FILTER_FLAG_HOSTNAME",
     "FILTER_NULL_ON_FAILURE",

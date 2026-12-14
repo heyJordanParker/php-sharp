@@ -50,6 +50,7 @@ impl Fingerprintable for UnaryPrefixOperator<'_> {
         H: std::hash::Hasher,
     {
         use UnaryPrefixOperator::ArrayCast;
+        use UnaryPrefixOperator::Await;
         use UnaryPrefixOperator::BinaryCast;
         use UnaryPrefixOperator::BitwiseNot;
         use UnaryPrefixOperator::BoolCast;
@@ -89,6 +90,7 @@ impl Fingerprintable for UnaryPrefixOperator<'_> {
             PreDecrement(_) => "--".hash(hasher),
             Plus(_) => "+".hash(hasher),
             Negation(_) => "-".hash(hasher),
+            Await(_) => "await".hash(hasher),
         }
     }
 }

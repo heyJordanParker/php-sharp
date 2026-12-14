@@ -346,6 +346,7 @@ impl<'arena> Format<'arena> for UnaryPrefixOperator<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, UnaryPrefixOperator, {
             let space_after = match self {
+                UnaryPrefixOperator::Await(_) => true,
                 UnaryPrefixOperator::ErrorControl(_) => f.settings.space_after_error_control_unary_prefix_operator,
                 UnaryPrefixOperator::Reference(_) => f.settings.space_after_reference_unary_prefix_operator,
                 UnaryPrefixOperator::BitwiseNot(_) => f.settings.space_after_bitwise_not_unary_prefix_operator,

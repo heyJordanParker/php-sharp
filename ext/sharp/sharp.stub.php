@@ -258,6 +258,10 @@ function runFront(string $class, object $context): void {}
 
 function runScoped(\Closure $body): mixed {}
 
+function claim(\Generator $async): \Generator {}
+
+function drive(\Generator $async): mixed {}
+
 function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}

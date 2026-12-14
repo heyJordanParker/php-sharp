@@ -366,6 +366,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
 
             if let Statement::Expression(expression) = self {
                 report_discarded_result(expression.expression, context, artifacts);
+                crate::async_call::report_dropped(context, artifacts, expression.expression);
             }
 
             if let Statement::Expression(expression) = self
@@ -472,6 +473,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for LocalDeclaration<'arena> {
             unpacked_type.is_none().then_some(self.value),
             unpacked_type,
         )?;
+        if let LocalTarget::Name(_) = &self.target {
+            crate::async_call::note_async_assignment(
+                context,
+                block_context,
+                artifacts,
+                variable_ids[0],
+                self.value,
+                self.target.span(),
+            );
+        }
         if self.is_using() {
             report_undisposable_using(context, artifacts, self.value);
         }

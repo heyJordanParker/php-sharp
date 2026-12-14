@@ -512,7 +512,7 @@ ZEND_API zend_execute_data *zend_generator_check_placeholder_frame(zend_execute_
 	return ptr;
 }
 
-static zend_result zend_generator_throw_exception(zend_generator *generator, zval *exception)
+ZEND_API zend_result zend_generator_throw_exception(zend_generator *generator, zval *exception)
 {
 	if (generator->flags & ZEND_GENERATOR_CURRENTLY_RUNNING) {
 		zval_ptr_dtor(exception);
@@ -528,7 +528,13 @@ static zend_result zend_generator_throw_exception(zend_generator *generator, zva
 	generator->execute_data->prev_execute_data = original_execute_data;
 
 	if (exception) {
-		zend_throw_exception_object(exception);
+		/* PHP's graceful exit implements no Throwable, so no catch block matches it, and a program's time limit
+		 * unwinds a paused generator through its finally blocks alone. */
+		if (Z_TYPE_P(exception) == IS_OBJECT && zend_is_graceful_exit(Z_OBJ_P(exception))) {
+			zend_throw_exception_internal(Z_OBJ_P(exception));
+		} else {
+			zend_throw_exception_object(exception);
+		}
 	} else {
 		zend_rethrow_exception(EG(current_execute_data));
 	}
