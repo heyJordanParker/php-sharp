@@ -3648,9 +3648,9 @@ public class Checkout
 {
     public Checkout(private Jobs jobs) { }
 
-    public void paid(int orderId, Money amount)
+    public async void paid(int orderId, Money amount)
     {
-        this.jobs.enqueue(new OrderPaid(orderId, amount));   // its listeners run in a worker
+        await this.jobs.enqueue(new OrderPaid(orderId, amount));   // its listeners run in a worker
     }
 }
 ```
@@ -8094,12 +8094,12 @@ public class Cart
 {
     public Cart(private Sessions sessions) { }
 
-    public void main(HttpContext context)   // compiles
+    public async void main(HttpContext context)   // compiles
     {
         const visitor = context.request.cookies["visitor"] ?? "guest";
         context.response.cookie("visitor", visitor, new CookieOptions(maxAge: Duration.ofDays(30)));
-        const session = this.sessions.of(context);
-        session.set("cart", "3".toBytes());
+        const session = await this.sessions.of(context);
+        await session.set("cart", "3".toBytes());
         context.response.write(`${visitor} has ${session.get("cart")?.toText() ?? "0"} items`);
     }
 }
@@ -8909,17 +8909,19 @@ public class Stock
 {
     public Stock(private Database database, private Mail mail) { }
 
-    public int reserve(string sku)
-        => this.database.transaction(() => {
-            const left = this.database.scalar("SELECT count FROM stock WHERE sku = ?", [sku]) as int ?? 0;
-            this.database.execute("UPDATE stock SET count = ? WHERE sku = ?", [left - 1, sku]);
-            emit new Reserved(sku);                                 // its listeners run once the transaction commits
+    public async int reserve(string sku) => await this.database.transaction(() => this.take(sku));
 
-            return left - 1;
-        });
+    private async int take(string sku)
+    {
+        const left = (await this.database.scalar("SELECT count FROM stock WHERE sku = ?", [sku])) as int ?? 0;
+        await this.database.execute("UPDATE stock SET count = ? WHERE sku = ?", [left - 1, sku]);
+        emit new Reserved(sku);                                     // its listeners run once the transaction commits
 
-    public void announce(string sku, MailMessage message)
-        => this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database and Events
+        return left - 1;
+    }
+
+    public async void announce(string sku, MailMessage message)
+        => await this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database and Events
 }
 ```
 
@@ -8938,7 +8940,7 @@ public class WebhookTarget
 {
     public WebhookTarget(private Dns dns) { }
 
-    public bool isPublic(string host) => this.dns.addresses(host).all(address => !address.isLoopback() && !address.isPrivate());   // compiles: WebhookTarget holds a Dns, so it has the effect Dns
+    public async bool isPublic(string host) => (await this.dns.addresses(host)).all(address => !address.isLoopback() && !address.isPrivate());   // compiles: WebhookTarget holds a Dns, so it has the effect Dns
 }
 ```
 
@@ -8987,14 +8989,14 @@ public class Echo
 {
     public Echo(private Process process) { }
 
-    public string back(string line)
+    public async string back(string line)
     {
         const cat = this.process.start("cat");
-        cat.writeInput(line);
-        cat.closeInput();
-        cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws RuntimeException
+        await cat.writeInput(line);
+        await cat.closeInput();
+        await cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws RuntimeException
 
-        return cat.readOutput();   // compiles: Echo holds a Process, so it has the effect Process
+        return await cat.readOutput();   // compiles: Echo holds a Process, so it has the effect Process
     }
 }
 ```
@@ -9063,7 +9065,7 @@ public class Visitor
     public Visitor(private Files files) { }
 
     public string greet(string name) => "Hello, " + name.trim();    // pure: trim is a standard-library method
-    public void remember(string token) { this.files.write("seen.txt", token); }   // has Files
+    public async void remember(string token) { await this.files.write("seen.txt", token); }   // has Files
 }
 ```
 
@@ -9798,7 +9800,7 @@ public class Worker
 {
     public Worker(private Jobs jobs) { }
 
-    public ExitCode work() => this.jobs.work(new WorkOptions());   // each job gets its own scoped services
+    public async ExitCode work() => await this.jobs.work(new WorkOptions());   // each job gets its own scoped services
 }
 ```
 
@@ -10378,9 +10380,9 @@ public class M20261213153000_CreateUsers : Migration
 {
     public override string id => "M20261213153000_CreateUsers";
 
-    public override void up(Database database)
+    public override async void up(Database database)
     {
-        database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+        await database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
     }
 }
 ```
