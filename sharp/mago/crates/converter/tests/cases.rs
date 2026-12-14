@@ -165,9 +165,9 @@ impl Shared {
 
 /// The PHP# file at `path`, marked as the loader marks a file it reads.
 fn sharp_file(path: &Path, folder: &Path) -> File {
-    let name = Cow::Owned(path.to_string_lossy().into_owned().into_bytes());
+    let name = format!("app/{}", path.strip_prefix(folder).unwrap().to_string_lossy());
     let contents = Cow::Owned(std::fs::read(path).unwrap());
-    let mut file = File::new(name, FileType::Host, Some(path.to_path_buf()), contents);
+    let mut file = File::new(Cow::Owned(name.into_bytes()), FileType::Host, Some(path.to_path_buf()), contents);
     mark_sharp_file(&mut file, folder);
 
     file
@@ -206,7 +206,7 @@ fn case_files(folder: &Path, converted: Option<&Converted>) -> Vec<File> {
         let path = folder.join("AddedExterns.sharp");
         let contents = format!("namespace App;\n\n{}\n", lines.join("\n")).into_bytes();
         let mut file =
-            File::new(Cow::Borrowed(b"AddedExterns.sharp"), FileType::Host, Some(path), Cow::Owned(contents));
+            File::new(Cow::Borrowed(b"app/AddedExterns.sharp"), FileType::Host, Some(path), Cow::Owned(contents));
         mark_sharp_file(&mut file, folder);
         files.push(file);
     }
@@ -221,7 +221,7 @@ fn case_files(folder: &Path, converted: Option<&Converted>) -> Vec<File> {
             ("input.php", Some(converted)) => {
                 let name = format!("{}.sharp", declared(folder));
                 let path = folder.join(&name);
-                let name = Cow::Owned(name.into_bytes());
+                let name = Cow::Owned(format!("app/{name}").into_bytes());
                 let mut file = File::new(name, FileType::Host, Some(path), Cow::Owned(converted.text.clone()));
                 mark_sharp_file(&mut file, folder);
                 file
@@ -239,7 +239,7 @@ fn case_files(folder: &Path, converted: Option<&Converted>) -> Vec<File> {
 fn checked(shared: &mut Shared, folder: &Path, converted: &Converted) -> String {
     shared.analyze(folder, Some(converted));
     let server = &shared.server;
-    let input = FileId::new(format!("{}.sharp", declared(folder)).as_bytes());
+    let input = FileId::new(format!("app/{}.sharp", declared(folder)).as_bytes());
     let file = server.database().get(&input).unwrap();
     let (mut issues, _) = server.analyze_file_with_artifacts(input).expect("the analysis holds the converted file");
     let too_wide =

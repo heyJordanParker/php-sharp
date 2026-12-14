@@ -329,14 +329,15 @@ jobs:
           "$mago" build
 
       # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
-      # binary whose engine wrote it: the mago above compiles the library's trees and writes their code for its own
+      # binary whose engine wrote it: the mago the build made beside it compiles the library's trees and writes their code for its own
       # engine into library-code, which the engine loads from beside the binary.
       - name: Write the standard library's code for this build's engine
         shell: bash
         env:
-          MAGO: ${{ steps.bin.outputs.BIN_PATH }}
+          SHARP: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
-          (cd sharp/composer && "$MAGO" --no-version-check compile && "$MAGO" --no-version-check library-code "$(dirname "$MAGO")/library-code")
+          mago="$(dirname "$SHARP")/mago"
+          (cd sharp/composer && "$mago" --no-version-check compile && "$mago" --no-version-check library-code "$(dirname "$SHARP")/library-code")
 
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
       # test-run sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
@@ -345,11 +346,11 @@ jobs:
         shell: bash
         working-directory: ${{ github.workspace }}
         env:
-          MAGO: ${{ steps.bin.outputs.BIN_PATH }}
+          SHARP: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
           mkdir -p "$RUNNER_TEMP/target/test-run"
-          cp "$MAGO" "$RUNNER_TEMP/target/test-run/sharp"
-          cp -R "$(dirname "$MAGO")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
+          cp "$SHARP" "$RUNNER_TEMP/target/test-run/sharp"
+          cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       - name: create tarball (main binary)
@@ -787,7 +788,7 @@ jobs:
         with:
           end: true
   # Each platform's release sharp and its staging runtime image, tested together before PUBLISH tags the image: the sharp
-  # from RELEASE's draft compiles .github/actions/boot-image's one-class app, an app image built FROM the staging run's
+  # from RELEASE's draft builds .github/actions/boot-image's one-class app, an app image built FROM the staging run's
   # digest for the platform serves its page on 8080, and docker stop ends it with exit 0. IMAGE's matrix uploads
   # linux/amd64's digest as digest-runtime-0 and linux/arm64's as digest-runtime-1.
   BOOT:
@@ -818,6 +819,7 @@ jobs:
             .github/actions
             sharp/bin
             sharp/composer
+            sharp/harness
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install PHP
@@ -844,14 +846,14 @@ jobs:
           path: ${{ runner.temp }}/digest
           run-id: ${{ steps.run.outputs.staging }}
           github-token: ${{ github.token }}
-      - name: Download the platform's mago from the release's draft
-        id: mago
+      - name: Download the platform's sharp from the release's draft
+        id: sharp
         env:
           TARGET: ${{ matrix.target }}
         run: |
           sharp/bin/network gh release download "v$VERSION" --pattern "sharp-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
-          echo "mago=$RUNNER_TEMP/sharp-$VERSION-$TARGET/sharp" >> "$GITHUB_OUTPUT"
+          echo "sharp=$RUNNER_TEMP/sharp-$VERSION-$TARGET/sharp" >> "$GITHUB_OUTPUT"
           digest=$(basename "$RUNNER_TEMP"/digest/*)
           echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
@@ -860,11 +862,11 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      - name: Build an app image on the staging image with the release's mago, request its page and stop it
+      - name: Build an app image on the staging image with the release's sharp, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
-          image: ${{ steps.mago.outputs.image }}
-          mago: ${{ steps.mago.outputs.mago }}
+          image: ${{ steps.sharp.outputs.image }}
+          sharp: ${{ steps.sharp.outputs.sharp }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage

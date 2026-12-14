@@ -145,6 +145,7 @@ pub mod method;
 pub mod method_signature;
 pub mod override_attribute;
 pub mod property;
+pub mod shape;
 pub mod r#struct;
 pub mod unused_members;
 
@@ -1292,6 +1293,7 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
     }
     if class_like_metadata.flags.is_sharp() {
         r#struct::check_family(context, class_like_metadata, name_span.unwrap_or(declaration_span));
+        shape::check_project_shape(context, class_like_metadata, name_span.unwrap_or(declaration_span));
     }
     report_class_like_named_as_a_namespace(context, class_like_metadata, name_span.unwrap_or(declaration_span));
     report_namespace_named_as_a_plain_php_class_like(
