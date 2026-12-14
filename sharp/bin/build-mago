@@ -876,10 +876,10 @@ build_engine() {
   # The cargo build of ext/sharp's Rust library, which make runs, reads CARGO_BUILD_JOBS as its jobs.
   # shellcheck disable=SC2016 # The variables are make's, which make expands.
   read -r -a linked <<< "$(make -s -C "$engine" -f Makefile -f - print-objects <<< 'print-objects: ; @echo $(PHP_GLOBAL_OBJS) $(PHP_SAPI_OBJS)')"
-  # A Linux engine's bin/php links from the engine's objects and the CLI's own, which make builds here and never links.
+  # A release engine's bin/php links from the engine's objects and the CLI's own, which make builds here and never links.
   cli=false
   cli_objects=()
-  if ! $debug && [[ "$(uname -s)" == Linux ]]; then
+  if ! $debug; then
     cli=true
     # shellcheck disable=SC2016 # The variables are make's, which make expands.
     read -r -a cli_objects <<< "$(make -s -C "$engine" -f Makefile -f - print-cli-objects <<<'print-cli-objects: ; @echo $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)')"
@@ -1102,7 +1102,7 @@ build_engine() {
     mv "$library/libphp.a.part.$$" "$library/libphp.a"
   fi
 
-  # bin/php of a Linux engine, linked as PHP links it: every object of the engine and the CLI's own, so a shared
+  # bin/php of a release engine, linked as PHP links it: every object of the engine and the CLI's own, so a shared
   # extension finds each symbol it needs in bin/php, which exports them, then the libraries libphp.a holds, ext/sharp's
   # Rust library, which it leaves out, and the libraries system-libs names. It links at sapi/cli/php, where make's
   # install-pear finds the CLI it installs PEAR and PECL with, into the staged install.
@@ -1122,7 +1122,12 @@ build_engine() {
         system_flags+=("-l$name")
       done < "$library/system-libs"
       temporaries+=("$program.part.$$")
-      "$record" "link bin/php" -- cc -pie -Wl,-O1 -Wl,--export-dynamic -o "$program.part.$$" "${cli_archives[@]}" \
+      if [[ "$(uname -s)" == Linux ]]; then
+        export_flags=("-Wl,-O1" "-Wl,--export-dynamic")
+      else
+        export_flags=("-Wl,-export_dynamic")
+      fi
+      "$record" "link bin/php" -- cc -pie "${export_flags[@]}" -o "$program.part.$$" "${cli_archives[@]}" \
         "$library/libphp.a" "$sharp_archive" "${system_flags[@]}"
       mv "$program.part.$$" "$program"
     fi
