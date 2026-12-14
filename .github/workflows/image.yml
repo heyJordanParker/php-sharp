@@ -95,7 +95,7 @@ jobs:
           sharp/bin/download-artifact "mago-engine-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
       # The standard library's code for that engine, which LIBRARY_CODE's mago wrote, joins the install the image copies
-      # into /usr/local, where the engine's php loads it from its PHP_LIBDIR.
+      # into /usr/local, where the engine's php and php-http load it from library-code beside themselves, in bin.
       - name: Download the standard library's code for the engine
         env:
           GH_TOKEN: ${{ github.token }}

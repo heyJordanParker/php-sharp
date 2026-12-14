@@ -270,7 +270,8 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
-            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/sharp" "$build/mago/debug/mago" sharp/composer/.sharp
+            "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
+            "$build/sapi/http/library-code" "$build/mago/debug/sharp" "$build/mago/debug/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -499,8 +500,8 @@ jobs:
           end: true
 
   # The standard library's code of each platform's engine, which only a mago that links that engine writes: a compiled
-  # file holds one engine build's op arrays, and the engine loads the library's code from its install's PHP_LIBDIR, where
-  # the image copies it. sharp/bin/build-mago --test-run writes it there, as it does for every engine it links, and the
+  # file holds one engine build's op arrays, and the engine loads the library's code from library-code beside its own
+  # executable, so the image copies it into its install's bin. sharp/bin/build-mago --test-run writes it there, as it does for every engine it links, and the
   # folder travels in its own artifact for IMAGE. MAGO_CHECKS builds the x86_64 mago and uploads that platform's code, so
   # this job builds the one mago no other job builds, the aarch64 one.
   LIBRARY_CODE:
@@ -562,7 +563,7 @@ jobs:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/build-mago --test-run
       - name: Pack the standard library's code
-        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install lib/php/php-sharp/library-code
+        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -679,9 +680,9 @@ jobs:
             sharp/build/linux-x86_64/mago/test-run/library-code
           if-no-files-found: error
       # The test-run mago above links BUILD_MAGO_ENGINE's engine and wrote the standard library's code for it into that
-      # engine's PHP_LIBDIR, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
+      # engine's bin, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
       - name: Pack the standard library's code
-        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install lib/php/php-sharp/library-code
+        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install bin/library-code
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

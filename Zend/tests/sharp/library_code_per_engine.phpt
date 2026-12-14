@@ -4,7 +4,7 @@ The standard library's code loads on the engine build it was written for, and th
 <?php
 require __DIR__ . '/project.inc';
 
-$folder = ini_get('sharp.library_code');
+$folder = dirname(PHP_BINARY) . '/library-code';
 $builds = glob("$folder/*", GLOB_ONLYDIR);
 echo count($builds), " build of the engine has library code.\n";
 
