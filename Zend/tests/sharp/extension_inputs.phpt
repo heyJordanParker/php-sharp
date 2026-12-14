@@ -23,7 +23,7 @@ file_put_contents("$root/App/Plain.sharp", PLAIN);
 file_put_contents("$root/App/Helpers.sharp", HELPERS);
 run_mago($root);
 
-$compile = 'echo compiled >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check compile';
+$compile = 'echo compiled >> runs.log && ' . escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build';
 
 // Each run loads the files in one process of its own, and Report before any file that is new, so the compile command
 // that a new file's own load runs comes too late to rewrite a Report the engine already loaded.

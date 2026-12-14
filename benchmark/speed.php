@@ -5,16 +5,16 @@ declare(strict_types=1);
 /*
  * Measures what proving and compiling cost, in counts that don't depend on the machine's load, and compares them with
  * a baseline: each law's Lean heartbeats, which Lean counts the same on every run of the same input, and the
- * instructions mago's own process retires for a one-file edit, on one worker thread, so no scheduling changes its work.
+ * instructions sharp's own process retires for a one-file edit, on one worker thread, so no scheduling changes its work.
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
- * Usage: php benchmark/speed.php <mago> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]
+ * Usage: php benchmark/speed.php <sharp> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]
  *
- * <mago> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
- * benchmark/c2k.php into a temporary folder, has <mago> compile the standard library package each one installed, as a
+ * <sharp> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
+ * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks in
- * place, which no law reaches, for a whole `mago analyze`. With --write, it writes what it measured and the commit it
+ * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
  * --baseline, it prints each rise it finds, and exits 0, since a rise opens an issue for the maintainer and holds no
  * change: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
@@ -23,7 +23,7 @@ declare(strict_types=1);
  * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
  * `rises`, as the SPEED job's step that opens the issue reads them. The edit's counted run sets HEAP_STATS, and the
  * `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which --write writes beside the instructions. Under
- * cachegrind it counts valgrind's process, mago in it. A baseline without peak_rss_bytes compares no memory.
+ * cachegrind it counts valgrind's process, sharp in it. A baseline without peak_rss_bytes compares no memory.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
@@ -33,8 +33,8 @@ declare(strict_types=1);
  * only what the last run changed and gives each folder and file it copies the owner's write bit as it sets its mode, so
  * no folder is read-only when rsync writes into it and no file is when the run or a compile writes it (#2139), deletes
  * its .sharp folder, since a copy keeps each file's modification time and so the stamps an earlier compile recorded,
- * and gives mago an empty cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
- * installed, as a path repository installs it, so mago and its library come from one commit, compiles that package, as
+ * and gives sharp an empty cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
+ * installed, as a path repository installs it, so sharp and its library come from one commit, compiles that package, as
  * a release compiles the one it ships. A cold `compile` on every thread, as the generated projects' cold compiles run,
  * gives each law's heartbeats and their sum: on the frozen project, eight threads against one moved 22 of 792 laws by
  * 1 thousand heartbeats and the sum by 0.0009%, inside LAW_HEARTBEAT_NOISE and CORPUS_GROWTH, and cut the laws phase
@@ -45,7 +45,7 @@ declare(strict_types=1);
  * cpu_s and peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project
  * wrote, by the thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
  * and nothing compares it. Then it appends a newline to the same file five times more, and after each runs
- * `mago compile` as a user does, on every thread with every extension host and its laws, on the warm cache: the median
+ * `sharp build` as a user does, on every thread with every extension host and its laws, on the warm cache: the median
  * of their wall times prints as the edit to feedback, which --write writes as wall_s.
  *
  * With --project, --scenarios names, comma-separated, which of `no-change`, `edit` and `feedback` the run measures, so a
@@ -62,7 +62,7 @@ const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
 // MEMORY_GROWTH is twice the larger move of the edit's peak_rss_bytes between two binaries of one source, as CI's SPEED
-// counts a pull request's mago and its baseline's in one job (#2386). Run 48872944920, on an AMD EPYC 7763, counted
+// counts a pull request's sharp and its baseline's in one job (#2386). Run 48872944920, on an AMD EPYC 7763, counted
 // 435,054,182 and 441,240,781 bytes, 1.014 times, and run 48876903154, on an Intel Xeon 6975P-C, 435,159,040 and
 // 438,829,056 bytes, 1.008 times, for the mago-Linux of push run 48854552869 and of the pull request, which differ in
 // no ELF section's size but .strtab's, by 7 bytes. The larger move is 1.42%. 20,000,000 more bytes held to exit moved
@@ -197,8 +197,8 @@ function measure_generated(string $mago, string $root): array
         $started = microtime(true);
         $project = "{$root}/{$kind}";
         run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project], getcwd());
-        run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY);
-        $log = run_mago($mago, ['compile'], $project);
+        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY);
+        $log = run_mago($mago, ['build'], $project);
         $laws = laws($log);
         if ($laws === []) {
             fwrite(STDERR, "The cold compile of {$kind} logged no law:\n{$log}\n");
@@ -208,10 +208,10 @@ function measure_generated(string $mago, string $root): array
         if ($kind === 'laws') {
             $measured['corpus_heartbeats'] = array_sum(array_column($laws, 'heartbeats'));
         } else {
-            run_mago($mago, ['analyze'], $project);
+            run_mago($mago, ['build'], $project);
             $score = "{$project}/app/M66/Score.sharp";
             file_put_contents($score, str_replace('line.doubled() * tier.weight()', 'tier.weight() * line.doubled()', file_get_contents($score)));
-            $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS);
+            $edit = counted($mago, ['--threads', '1', 'build'], $project, 'edit', HEAP_STATS);
             $measured['instructions'] = [
                 'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
                 'edit' => $edit['instructions'],
@@ -228,7 +228,7 @@ function measure_generated(string $mago, string $root): array
 }
 
 /**
- * What --project measures of `$folder`: a copy of it, with an empty cache, each mago run on one thread, as the header
+ * What --project measures of `$folder`: a copy of it, with an empty cache, each sharp run on one thread, as the header
  * explains, and of the scenarios, only those in `$scenarios`.
  *
  * @param list<string> $scenarios
@@ -243,10 +243,10 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     remove_tree("{$project}/.sharp");
     install_this_library($project);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+    run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
 
     $started = microtime(true);
-    $log = run_mago($mago, ['compile'], $project, $environment);
+    $log = run_mago($mago, ['build'], $project, $environment);
     $laws = laws($log);
     if ($laws === []) {
         fwrite(STDERR, "The cold compile of {$folder} logged no law:\n{$log}\n");
@@ -261,7 +261,7 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     $sharp = null;
     if (in_array('no-change', $scenarios, true)) {
         $started = microtime(true);
-        $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, 'no-change', $environment);
+        $unchanged = counted($mago, ['--threads', '1', 'build'], $project, 'no-change', $environment);
         printf("no-change compile: %s instructions, %.1f s\n", number_format($unchanged['instructions']), microtime(true) - $started);
         $instructions['no_change'] = $unchanged['instructions'];
     }
@@ -269,7 +269,7 @@ function measure_project(string $mago, string $folder, string $root, array $scen
         $sharp ??= first_sharp("{$project}/app");
         file_put_contents($sharp, "\n", FILE_APPEND);
         $started = microtime(true);
-        $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS + $environment);
+        $edit = counted($mago, ['--threads', '1', 'build'], $project, 'edit', HEAP_STATS + $environment);
         printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %s peak RSS bytes, %.1f s\n",
             substr($sharp, strlen($project) + 1), number_format($edit['instructions']), $edit['cpu_s'] ?? 'no',
             $edit['peak_mib'] ?? 'no', number_format($edit['peak_rss_bytes'] ?? 0), microtime(true) - $started);
@@ -318,7 +318,7 @@ function working_copy(string $folder): string
 /**
  * Puts this checkout's `sharp/composer` in place of the standard library package `$project` installed, as a Composer
  * path repository installs it: the package's files, without a `.sharp` folder an earlier compile left, and its
- * `installed.json` entry at a dev version, which names no release, so mago's check of its library's release passes.
+ * `installed.json` entry at a dev version, which names no release, so sharp's check of its library's release passes.
  */
 function install_this_library(string $project): void
 {
@@ -401,7 +401,7 @@ function run(array $command, string $folder): void
 
 /**
  * Runs `$command` in `$folder` with `$environment`, and gives its exit status, its standard output and its standard
- * error. Both go to files while it runs, so a process that writes much to one, as mago's debug log, never waits on a
+ * error. Both go to files while it runs, so a process that writes much to one, as sharp's debug log, never waits on a
  * pipe the script isn't reading yet.
  *
  * @return array{int, string, string}
@@ -423,14 +423,14 @@ function output(array $command, string $folder, array $environment): array
     return [$status, ...$written];
 }
 
-/** Runs `mago $arguments` in `$folder` at MAGO_LOG=debug, with `$environment` over the script's, and gives its log. */
+/** Runs `sharp $arguments` in `$folder` at MAGO_LOG=debug, with `$environment` over the script's, and gives its log. */
 function run_mago(string $mago, array $arguments, string $folder, array $environment = []): string
 {
     return mago($mago, $arguments, $folder, [], $environment)[1];
 }
 
 /**
- * Runs `mago $arguments` in `$folder` under the platform's instruction counter, and gives the instructions mago's own
+ * Runs `sharp $arguments` in `$folder` under the platform's instruction counter, and gives the instructions sharp's own
  * process retired: cachegrind's "I refs" on Linux, and `/usr/bin/time -l`'s "instructions retired" on macOS. On macOS
  * the same report gives the run's user plus system CPU-seconds and its peak memory footprint in MiB, the memory macOS
  * charges the process. The maximum resident set also counts the clean pages mimalloc gave back, which macOS leaves
@@ -480,9 +480,9 @@ function counted(string $mago, array $arguments, string $folder, string $label, 
 }
 
 /**
- * Runs `mago $arguments` in `$folder` as a user does, with no debug log and no counter, with `$environment` over the
+ * Runs `sharp $arguments` in `$folder` as a user does, with no debug log and no counter, with `$environment` over the
  * script's, and gives the seconds from its start to its exit, by `hrtime`. A status other than 0 or 1 stops the script
- * with its output, as `mago` does.
+ * with its output, as `sharp` does.
  */
 function timed(string $mago, array $arguments, string $folder, array $environment): float
 {
@@ -501,7 +501,7 @@ function timed(string $mago, array $arguments, string $folder, array $environmen
 
 /**
  * The edit to feedback of the project in `$folder`: five times, appends a newline to `$sharp` and times a
- * `mago compile` as a user runs it, and gives the median of their seconds, which it prints beside the load.
+ * `sharp build` as a user runs it, and gives the median of their seconds, which it prints beside the load.
  */
 function feedback(string $mago, string $sharp, string $folder, array $environment): float
 {
@@ -509,7 +509,7 @@ function feedback(string $mago, string $sharp, string $folder, array $environmen
     $rounds = [];
     for ($round = 0; $round < $count; $round++) {
         file_put_contents($sharp, data: "\n", flags: FILE_APPEND);
-        $rounds[] = timed($mago, ['compile'], $folder, $environment);
+        $rounds[] = timed($mago, ['build'], $folder, $environment);
     }
     sort($rounds);
     /** @var float $median */
@@ -522,8 +522,8 @@ function feedback(string $mago, string $sharp, string $folder, array $environmen
 }
 
 /**
- * Runs `mago $arguments` in `$folder` at MAGO_LOG=debug, with `$environment` over the script's, after `$counter`, and
- * gives its standard output and its standard error, which holds the log and the counter's report. mago exits 1 when it
+ * Runs `sharp $arguments` in `$folder` at MAGO_LOG=debug, with `$environment` over the script's, after `$counter`, and
+ * gives its standard output and its standard error, which holds the log and the counter's report. sharp exits 1 when it
  * reports issues, as a refused law, which the log's outcomes count, so only another status, a crash or a tool error,
  * stops the script with both.
  *

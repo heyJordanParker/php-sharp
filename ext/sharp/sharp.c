@@ -1714,10 +1714,10 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 
 			refusal = hosts
 				? zend_strpprintf(0, "%s isn't compiled for the extension hosts yet: a host's file runs as its worker "
-					"starts, before mago compiles the files outside the host's code, which is the folder of the host's "
+					"starts, before sharp build compiles the files outside the host's code, which is the folder of the host's "
 					"file and every file named from there. Move it under that folder or name it from the host's code.",
 					name)
-				: zend_strpprintf(0, "%s isn't compiled. Run vendor/bin/mago compile.", name);
+				: zend_strpprintf(0, "%s isn't compiled. Run vendor/bin/sharp build.", name);
 			if (hosts) {
 				zend_string_release(hosts);
 			}
@@ -1731,7 +1731,7 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 			refusal = sharp_native_refusal(ZSTR_VAL(compiled->library_version), ZSTR_LEN(compiled->library_version));
 			break;
 		case SHARP_OUT_OF_DATE:
-			refusal = zend_strpprintf(0, "%s is out of date (%.*s changed). Run vendor/bin/mago compile.",
+			refusal = zend_strpprintf(0, "%s is out of date (%.*s changed). Run vendor/bin/sharp build.",
 				name, (int) compiled->changed_length, compiled->changed);
 			break;
 		EMPTY_SWITCH_DEFAULT_CASE();
@@ -15606,7 +15606,7 @@ ZEND_FUNCTION(Sharp_Internal_startProgram)
 	zend_stat_t status = {0};
 	if (!autoload || VCWD_STAT(ZSTR_VAL(autoload), &status) != 0) {
 		zend_throw_exception_ex(zend_ce_compile_error, 0, "%s runs as a program, and " SHARP_AUTOLOAD
-			", which loads the project's Composer autoloader, is missing. Run vendor/bin/mago compile.",
+			", which loads the project's Composer autoloader, is missing. Run vendor/bin/sharp build.",
 			ZSTR_VAL(file) + (rooted ? root_length + 1 : 0));
 		if (autoload) {
 			zend_string_release(autoload);
@@ -16271,7 +16271,7 @@ static HashTable *sharp_listener_table(const char *path, size_t root_length)
 	} else if (Z_TYPE(table) != IS_ARRAY || EG(exception)) {
 		zend_string_release(table_path);
 		if (!EG(exception)) {
-			zend_throw_exception(zend_ce_compile_error, SHARP_LISTENER_TABLE " is damaged. Run vendor/bin/mago compile.", 0);
+			zend_throw_exception(zend_ce_compile_error, SHARP_LISTENER_TABLE " is damaged. Run vendor/bin/sharp build.", 0);
 		}
 		return NULL;
 	}
@@ -16647,7 +16647,7 @@ static bool sharp_add_extern_attributes(HashTable *attributes, zend_string *key,
 	if (!op_array) {
 		if (!EG(exception)) {
 			zend_throw_exception_ex(zend_ce_compile_error, 0,
-				"%s gives %s attributes and is not compiled. Run vendor/bin/mago compile.", ZSTR_VAL(source), ZSTR_VAL(key));
+				"%s gives %s attributes and is not compiled. Run vendor/bin/sharp build.", ZSTR_VAL(source), ZSTR_VAL(key));
 		}
 		return false;
 	}
@@ -16964,7 +16964,7 @@ static void sharp_listener_table_out_of_date(const zend_string *name)
 		}
 	}
 	zend_throw_exception_ex(zend_ce_compile_error, 0,
-		SHARP_LISTENER_TABLE " is out of date: it lists %s, which no longer exists. Run vendor/bin/mago compile.",
+		SHARP_LISTENER_TABLE " is out of date: it lists %s, which no longer exists. Run vendor/bin/sharp build.",
 		ZSTR_VAL(written));
 	zend_string_release(written);
 }
@@ -16996,7 +16996,7 @@ static HashTable *sharp_family_variants(const zend_class_entry *family, zend_str
 static ZEND_COLD void sharp_family_out_of_date(const zend_string *family)
 {
 	zend_throw_exception_ex(zend_ce_compile_error, 0,
-		SHARP_LISTENER_TABLE " is out of date: it lists no variants of the family %s. Run vendor/bin/mago compile.",
+		SHARP_LISTENER_TABLE " is out of date: it lists no variants of the family %s. Run vendor/bin/sharp build.",
 		ZSTR_VAL(family));
 }
 
@@ -17916,7 +17916,7 @@ static zend_string *sharp_ring_key(const char *id, size_t id_length, zend_string
 	if (!ring || !*ring) {
 		zend_throw_exception(spl_ce_RuntimeException,
 			"a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with "
-			"`vendor/bin/mago generate-key`.", 0);
+			"`vendor/bin/sharp new key`.", 0);
 		if (ring) {
 			efree(ring);
 		}

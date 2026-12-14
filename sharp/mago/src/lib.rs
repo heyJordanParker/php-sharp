@@ -55,6 +55,10 @@ use tracing::trace;
 
 use crate::commands::CliArguments;
 use crate::commands::MagoCommand;
+use crate::commands::sharp::DebugCommand;
+use crate::commands::sharp::DebugSubcommand;
+use crate::commands::sharp::SharpArguments;
+use crate::commands::sharp::SharpCommand;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
 use crate::config::process_environment;
@@ -235,6 +239,129 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
         }
         MagoCommand::Outline(_) => {
             unreachable!("The outline command should have been handled before this point.")
+        }
+    };
+
+    if let Some(start) = command_start {
+        trace!("Command finished in {:?}.", start.elapsed());
+        trace!("Total time spent inside main so far: {:?}.", main_start.elapsed());
+    }
+    commands::compile::clean_hosts(&environment, SystemTime::now());
+
+    result
+}
+
+/// The core of the `sharp` command, as [`run`] is the core of `mago`: it parses `sharp`'s arguments, loads the
+/// project's configuration and dispatches to the command.
+#[inline(always)]
+pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
+    // The tracing subscriber isn't set up until `initialize_logger` runs, so
+    // any `enabled!(Level::TRACE)` checks *before* that point resolve against
+    // the default (off) subscriber and elide their work as intended. Once the
+    // logger is configured, subsequent checks in this function correctly
+    // reflect the user's `MAGO_LOG` setting.
+
+    let clap_start = Instant::now();
+    let arguments = SharpArguments::parse();
+    let clap_duration = clap_start.elapsed();
+
+    if let Some(result) = arguments.command.execute_without_a_project() {
+        return result;
+    }
+
+    // Configure global color settings based on the color choice.
+    // This must be done before initializing the logger or any other
+    // component that uses colors.
+    configure_colors(arguments.colors);
+
+    let logger_start = Instant::now();
+    initialize_logger(LevelFilter::INFO, "MAGO_LOG", arguments.colors);
+    let logger_duration = logger_start.elapsed();
+
+    // From here on `enabled!(Level::TRACE)` reflects the real subscriber.
+    let trace_enabled = enabled!(Level::TRACE);
+    let pre_logger_elapsed =
+        if trace_enabled { main_start.elapsed() - clap_duration - logger_duration } else { Duration::ZERO };
+
+    let php_version = arguments.get_php_version()?;
+    let SharpArguments {
+        workspace,
+        config,
+        threads,
+        allow_unsupported_php_version,
+        no_version_check,
+        no_extensions,
+        command,
+        ..
+    } = arguments;
+
+    let config_load_start = trace_enabled.then(Instant::now);
+    let configuration = Configuration::load(
+        CliOverrides {
+            workspace,
+            config,
+            php_version,
+            threads,
+            allow_unsupported_php_version,
+            no_version_check,
+            no_extensions,
+        },
+        process_environment(),
+    )?;
+    let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
+
+    // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.
+    if let SharpCommand::Debug(DebugCommand { command: DebugSubcommand::Outline(command) }) = &command {
+        return Ok(command.execute(&configuration, threads));
+    }
+
+    configuration.check_versions()?;
+
+    let rayon_init_start = trace_enabled.then(Instant::now);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(configuration.threads)
+        .stack_size(configuration.stack_size)
+        .build_global()?;
+    let rayon_init_duration = rayon_init_start.map(|s| s.elapsed()).unwrap_or_default();
+
+    if trace_enabled {
+        trace!("Process startup (dyld and runtime init) took {:?}.", pre_logger_elapsed);
+        trace!("CLI arguments parsed in {:?}.", clap_duration);
+        trace!("Logger initialized in {:?}.", logger_duration);
+        trace!("Configuration loaded in {:?}.", config_load_duration);
+        trace!("Rayon thread pool built in {:?}.", rayon_init_duration);
+        trace!("Ready to dispatch command after {:?}.", main_start.elapsed());
+    }
+
+    let command_start = trace_enabled.then(Instant::now);
+    let environment = configuration.environment.clone();
+    let result = match command {
+        SharpCommand::Init(cmd) => cmd.execute(configuration, None),
+        SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Debug(DebugCommand { command }) => match command {
+            DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Effects(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Extension(cmd) => cmd.execute(configuration),
+            DebugSubcommand::ListFiles(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::Outline(_) => {
+                unreachable!("The outline command should have been handled before this point.")
+            }
+        },
+        SharpCommand::Completions(_)
+        | SharpCommand::New(_)
+        | SharpCommand::Run(_)
+        | SharpCommand::Watch(_)
+        | SharpCommand::Migrations(_)
+        | SharpCommand::Database(_)
+        | SharpCommand::Test(_)
+        | SharpCommand::Restore(_)
+        | SharpCommand::Add(_) => {
+            unreachable!("A command that reads no project should have been handled before this point.")
         }
     };
 

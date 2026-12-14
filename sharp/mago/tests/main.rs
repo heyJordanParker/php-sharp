@@ -19,6 +19,7 @@ mod outline;
 mod scoped_check;
 mod server_engine;
 mod sharp;
+mod sharp_command;
 mod stdin_input;
 
 use std::fs;

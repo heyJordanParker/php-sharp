@@ -60,7 +60,7 @@ RUN apt-get update \
       zstd \
  && rm -rf /var/lib/apt/lists/*
 
-# The image the Linux test jobs run in: the base layer and the Lean modules a law proof reads, in ELAN_HOME, where mago
+# The image the Linux test jobs run in: the base layer and the Lean modules a law proof reads, in ELAN_HOME, where sharp
 # finds them. It has no C++ compiler, no cmake, no library headers, no Rust and no Go, which only the build jobs run.
 FROM base AS test
 ENV ELAN_HOME=/opt/elan
@@ -69,8 +69,8 @@ COPY --from=lean /opt/elan/ /opt/elan/
 # The image the build jobs run in.
 FROM base AS build
 
-# autoconf, bison, build-essential, cmake, pkg-config and re2c build the engine. cmake builds the libzip mago's engine
-# links from its archive, and mago's engine runs readline on libedit and links libxml2's archive, which needs liblzma's.
+# autoconf, bison, build-essential, cmake, pkg-config and re2c build the engine. cmake builds the libzip sharp's engine
+# links from its archive, and sharp's engine runs readline on libedit and links libxml2's archive, which needs liblzma's.
 # The lib*-dev packages are the headers it builds against. actionlint checks each workflow's scripts with shellcheck when
 # it finds one. gh publishes each library package sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
 # elan and rustup install the toolchains below.
@@ -103,7 +103,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
-# actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where mago finds it,
+# actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where sharp finds it,
 # and the Rust the repository's rust-toolchain.toml pins, in
 # RUSTUP_HOME, which every cargo of the engine and of sharp/bin/build-mago runs. Every user reads and writes ELAN_HOME,
 # and reads RUSTUP_HOME, so a container run with sharp/docker/run's --user finds both. A Rust pin that moves without
@@ -117,7 +117,7 @@ RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"
 
 # rustc links aarch64-unknown-linux-gnu through cc and GNU ld.bfd, and x86_64-unknown-linux-gnu through its own rust-lld,
-# so the arm64 build links with that lld too, through the toolchain's gcc-ld wrapper: the mago bin's link took 24.7 s
+# so the arm64 build links with that lld too, through the toolchain's gcc-ld wrapper: the sharp bin's link took 24.7 s
 # with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669). Cargo takes a target's rustflags from one source
 # only, and the CARGO_TARGET_<triple>_RUSTFLAGS variable comes before every config file's, so a variable here left out the
 # rpath sharp/docker/run's config names. Each part of the link is a Cargo config file's instead, which Cargo joins as one

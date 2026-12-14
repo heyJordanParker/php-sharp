@@ -1,7 +1,7 @@
 name: Set up Lean
 description: >-
   Installs elan and the Lean version pinned in sharp/mago/crates/sharp-lean/lean/lean-toolchain, checks that its lake and lean
-  run, and puts them on PATH. mago compile proves laws with Lean, and installing the pinned version up front keeps the
+  run, and puts them on PATH. sharp build proves laws with Lean, and installing the pinned version up front keeps the
   tests that run lake in parallel from each installing it. A runner that keeps them, as the self-hosted Macs do, runs
   them with no download: elan's installer downloaded on every run, though the pinned Lean was installed (#721).
 
