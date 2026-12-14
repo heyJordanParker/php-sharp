@@ -795,7 +795,7 @@ impl Configuration {
 impl Configuration {
     /// Returns a filtered version of the configuration suitable for display.
     ///
-    /// This method excludes linter rules that don't match the configured integrations,
+    /// This method excludes linter rules that don't match the configured PHP version,
     /// so that only applicable rules are shown in the output.
     #[must_use]
     pub fn to_filtered_value(&self) -> Value {

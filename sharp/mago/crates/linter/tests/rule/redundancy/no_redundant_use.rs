@@ -1,8 +1,5 @@
 use indoc::indoc;
-use mago_linter::integration::Integration;
-use mago_linter::integration::IntegrationSet;
 use mago_linter::rule::NoRedundantUseRule;
-use mago_linter::settings::Settings;
 
 use crate::harness::test_lint_failure;
 use crate::harness::test_lint_success;
@@ -77,25 +74,6 @@ test_lint_success! {
 
             $_ = PHP_VERSION;
         "}
-}
-
-test_lint_success! {
-    name = tempest_inline_usage,
-    rule = NoRedundantUseRule,
-    filename = "test.view.php",
-    settings = |settings: &mut Settings| {
-        settings.integrations = IntegrationSet::only(Integration::Tempest);
-    },
-    code = indoc! {r#"
-            <?php
-
-            use Tests\Tempest\Fixtures\Modules\Home\HomeController;
-            use function Tempest\Router\uri;
-
-            ?>
-
-            {{ uri(HomeController::class) }}
-        "#}
 }
 
 test_lint_failure! {

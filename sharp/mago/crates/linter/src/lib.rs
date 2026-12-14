@@ -32,7 +32,6 @@ pub mod category;
 pub mod context;
 pub mod external;
 pub mod import_tracker;
-pub mod integration;
 pub mod registry;
 pub mod requirements;
 pub mod rule;
