@@ -966,10 +966,14 @@ def main():
         # #2173, #2161 and #2175, and sop/ pull request #2164 sat 4 h 46 min, so the retro's fixes reached no builder
         # (retro 12-08 17:3xZ, findings 1 and 2).
         prs = json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
-                                         "--json", "number,headRefOid,statusCheckRollup"],
+                                         "--json", "number,headRefOid,statusCheckRollup,commits"],
                                         capture_output=True, text=True, timeout=60).stdout or "[]")
+        # A pull request stacked on another open one is REVIEWed once its base lands, as intake_gate.py's REVIEW check
+        # refuses it before then: on 12-14 PR #2619, holding #2618's head, was asked for here and refused there.
+        heads = {pr["headRefOid"]: pr["number"] for pr in prs}
         unreviewed = [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
-                      if pr["statusCheckRollup"]
+                      if not any(heads.get(commit.get("oid"), pr["number"]) != pr["number"] for commit in pr["commits"])
+                      and pr["statusCheckRollup"]
                       and not any((check.get("context") or check.get("name")) == "REVIEW" for check in pr["statusCheckRollup"])
                       and all((check.get("conclusion") or check.get("state")) in ("SUCCESS", "SKIPPED", "NEUTRAL")
                               for check in pr["statusCheckRollup"])]
