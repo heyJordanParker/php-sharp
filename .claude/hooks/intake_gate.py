@@ -366,8 +366,10 @@ def require_shippable(head: str) -> None:
     with no `## Changelog` section, which queue.yml releases nothing for (0.9.6 held 94 minutes on 12-01, #1414 and
     #1416), or a closing keyword, which closes its issue on merge however far off its target still is (#903 closed by
     #1408 and #1414 on 12-01). The retro of 12-01 14:2xZ found both read past in review."""
+    # The pull request whose head is `head`, since a stacked one holds the same commit (#2653 holds #2656's on 12-14).
     out = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/commits/{head}/pulls", "--jq",
-                          ".[0].number"], capture_output=True, text=True, timeout=30).stdout.strip()
+                          f'([.[] | select(.head.sha | startswith("{head}"))] + .)[0].number'],
+                         capture_output=True, text=True, timeout=30).stdout.strip()
     if not out.isdigit():
         return
     pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
