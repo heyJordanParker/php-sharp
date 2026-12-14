@@ -8956,9 +8956,9 @@ module
 ```
 <!-- run dns
 public ExampleRun(private WebhookTarget target) { }
-this.target.isPublic("localhost");          // false
-this.target.isPublic("nothing.invalid");    // throws RuntimeException
-this.target.isPublic("not a host");         // throws ValueError
+await this.target.isPublic("localhost");          // false
+await this.target.isPublic("nothing.invalid");    // throws RuntimeException
+await this.target.isPublic("not a host");         // throws ValueError
 -->
 
 **`IpAddress`, in `Sharp.Net`, is an IPv4 or IPv6 address.** `IpAddress.parse(text)` reads either family into a `Result`, and `family` gives `IpFamily.V4` or `IpFamily.V6`. `isLoopback()` is true for `127.0.0.0/8` and `::1`, and `isPrivate()` for RFC 1918's `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` and IPv6's unique local `fc00::/7`. `toString()` writes RFC 5952's form, and two addresses are `==` when they are one address, however each was written:
@@ -9013,7 +9013,7 @@ module
 ```
 <!-- run process-start
 public ExampleRun(private Echo echo) { }
-this.echo.back("one line");   // "one line"
+await this.echo.back("one line");   // "one line"
 -->
 
 **`ZipArchive`, in `Sharp.IO`, reads and writes a ZIP archive.** `ZipArchive.open(path)` opens one to read and to add to, and `ZipArchive.create(path)` makes a new one in place of any file at `path`. `list()` gives each entry's name in the archive's order, and `read(name)` gives an entry's text, or null when the archive has none. `write(name, text)` adds an entry from text and `addFile(file, name)` one from a file, each in place of an entry of that name, and `extractTo(directory)` writes every entry into a folder. A `ZipArchive` is `Disposable` (section 2), and the changes reach the file when its owner disposes it, as a `using` local does when its block ends. An archive with no entries is written too. Each member reads or writes files, so code that calls one has the effect `Files`. A failure throws `RuntimeException` with the path and libzip's reason, as `ZipArchive.open: "report.csv" cannot be opened: Not a zip archive`:
