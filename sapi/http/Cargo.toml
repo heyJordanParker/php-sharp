@@ -15,6 +15,8 @@ h2 = "0.4"
 http = "1"
 # The HTTP/1.1 request parser hyper uses, which the connection loop runs itself.
 httparse = "1"
+# The decimal digits of each response's content-length, the formatter hyper writes it with.
+itoa = "1"
 # The SIGTERM and SIGINT a dedicated thread waits for with sigwait, which every other thread blocks.
 libc = "0.2"
 # The TLS session of each HTTPS connection, on ring's provider, as mago's ureq runs it: sans-I/O, so the connection's
