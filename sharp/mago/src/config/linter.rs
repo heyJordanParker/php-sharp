@@ -6,8 +6,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
-use mago_linter::integration::Integration;
-use mago_linter::integration::IntegrationSet;
 use mago_linter::rule::filter_rules_settings;
 use mago_linter::settings::RulesSettings;
 use mago_php_version::PHPVersion;
@@ -17,9 +15,6 @@ use mago_php_version::PHPVersion;
 pub struct LinterConfiguration {
     /// A list of patterns to exclude from linting.
     pub excludes: Vec<String>,
-
-    /// Integrations to enable during linting.
-    pub integrations: Vec<Integration>,
 
     /// Settings for various linting rules.
     #[serde(deserialize_with = "rules_from_table")]
@@ -53,7 +48,6 @@ impl Default for LinterConfiguration {
     fn default() -> Self {
         Self {
             excludes: vec![],
-            integrations: vec![],
             rules: RulesSettings::default(),
             baseline: None,
             baseline_variant: BaselineVariant::default(),
@@ -65,16 +59,14 @@ impl Default for LinterConfiguration {
 impl LinterConfiguration {
     /// Returns a filtered version of the configuration suitable for display.
     ///
-    /// This method excludes rules that don't match the configured integrations,
+    /// This method excludes rules that don't match the configured PHP version,
     /// so that only applicable rules are shown in the output.
     #[must_use]
     pub fn to_filtered_value(&self, php_version: PHPVersion) -> serde_json::Value {
-        let integrations = IntegrationSet::from_slice(&self.integrations);
-        let filtered_rules = filter_rules_settings(&self.rules, php_version, integrations);
+        let filtered_rules = filter_rules_settings(&self.rules, php_version);
 
         serde_json::json!({
             "excludes": self.excludes,
-            "integrations": self.integrations,
             "rules": filtered_rules,
             "baseline": self.baseline,
             "baseline-variant": self.baseline_variant,

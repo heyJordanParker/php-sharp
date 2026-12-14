@@ -1,7 +1,6 @@
 pub mod ambiguous_constant_access;
 pub mod ambiguous_function_call;
 pub mod array_style;
-pub mod assertion_style;
 pub mod block_statement;
 pub mod braced_string_interpolation;
 pub mod class_name;
@@ -40,7 +39,6 @@ fn is_valid_identifier(identifier: &[u8]) -> bool {
 pub use ambiguous_constant_access::*;
 pub use ambiguous_function_call::*;
 pub use array_style::*;
-pub use assertion_style::*;
 pub use block_statement::*;
 pub use braced_string_interpolation::*;
 pub use class_name::*;
