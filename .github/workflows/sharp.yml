@@ -1492,7 +1492,7 @@ jobs:
   # The checks that keep the release pipeline on pinned code, which sharp/bin/check workflows runs: an action that is not
   # ours runs only at a full commit SHA, so a moved tag can't change what runs, no Dockerfile under sharp/docker names a
   # `# syntax=` frontend, which BuildKit pulls from Docker Hub with no login (#86), and actionlint, at the version
-  # sharp/docker/tools/Dockerfile pins, passes over every workflow, with the runner labels .github/actionlint.yaml sets.
+  # sharp/docker/tools/Dockerfile pins, passes over every workflow.
   # It runs in the sharp/docker image, which carries that actionlint and shellcheck, which actionlint checks each
   # workflow's scripts with.
   WORKFLOWS:
@@ -1505,8 +1505,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
     steps:
-      # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint's configuration,
-      # greps sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check
+      # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint, greps
+      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check
       # reads sharp/mago/Cargo.toml.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1516,7 +1516,6 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /.github/workflows/
-            /.github/actionlint.yaml
             /sharp/bin/
             /sharp/docker/
             /sharp/mago/Cargo.toml
@@ -1543,7 +1542,7 @@ jobs:
   MAC_TESTS:
     needs: CHANGES
     if: github.event_name != 'pull_request'
-    runs-on: macos-arm64-local
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
     # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
     # where GitHub's default of 360 minutes held every landing behind it (#1387).
     timeout-minutes: 30
