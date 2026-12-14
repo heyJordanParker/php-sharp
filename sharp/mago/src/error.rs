@@ -374,9 +374,10 @@ impl std::fmt::Display for Error {
             Self::GitFailed { command, status, reason } => write!(f, "`git {command}` failed ({status}): {reason}"),
             Self::GitFolderMissing { file, target } => write!(
                 f,
-                "{} names the git folder {}, which doesn't exist here, as in a container that mounts a git worktree alone. mago convert converts only files git holds, so mount the main repository's .git folder at the path it has where the worktree was made, so that folder exists, or run mago convert in a plain clone.",
+                "{} names the git folder {}, which doesn't exist here, as in a container that mounts a git worktree alone. {program} convert converts only files git holds, so mount the main repository's .git folder at the path it has where the worktree was made, so that folder exists, or run {program} convert in a plain clone.",
                 file.display(),
                 target.display(),
+                program = program_name(),
             ),
             Self::Analysis(error) => write!(f, "Failed to analyze the source code: {error}"),
             Self::ThreadPoolBuildError(error) => {
@@ -583,4 +584,12 @@ impl From<VersionPinParseError> for Error {
     fn from(error: VersionPinParseError) -> Self {
         Self::InvalidProjectVersionPin(error)
     }
+}
+
+/// The name this process runs as, `sharp` or `mago`, which a message that names the command a user typed prints.
+fn program_name() -> String {
+    let argument = std::env::args_os().next().unwrap_or_default();
+    let name = std::path::Path::new(&argument).file_stem();
+
+    name.map_or_else(|| "sharp".to_owned(), |name| name.to_string_lossy().into_owned())
 }

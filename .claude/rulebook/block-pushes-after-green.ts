@@ -62,9 +62,9 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
 }
 
 export default defineRule({
-  description: "Don't push to a pull request whose head passed CI.",
+  description: "Don't push to a pull request whose head passed CI and can still land.",
   message:
-    'Its head passed CI, so this push would start a new run and discard the green one. A next cut waits for this pull request to merge, and a merge of master waits for a conflict GitHub reports.',
+    'Its head passed CI and can still land, so this push would start a new run and discard the green one. A next cut waits for this pull request to merge, and a merge of master waits for a conflict GitHub reports. A head whose REVIEW failed, or that staging failed alone, takes the push: push the fix to this pull request, never a new one.',
   files: ['@command'],
   create(context) {
     const folder = context.call?.cwd ?? process.cwd()

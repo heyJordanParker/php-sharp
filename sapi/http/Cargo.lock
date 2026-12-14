@@ -362,6 +362,7 @@ dependencies = [
  "h2",
  "http",
  "httparse",
+ "itoa",
  "libc",
  "rustls",
  "serde",

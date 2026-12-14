@@ -266,7 +266,7 @@ GUEST
 }
 
 lean() {
-  # The Lean the checkout this script runs from pins, since MAC_TESTS builds mago, whose law checker's build script
+  # The Lean the checkout this script runs from pins, since MAC_TESTS builds sharp, whose law checker's build script
   # requires that Lean, before its step that installs Lean.
   guest "HOME=/Volumes/Work/toolchain/home /opt/homebrew/bin/elan toolchain install $(cat "$(dirname "$0")/../mago/crates/sharp-lean/lean/lean-toolchain")"
 }

@@ -56,12 +56,12 @@ remove_project($root);
 ?>
 --EXPECT--
 ran
-CompileError: Report.sharp is out of date (Pdf.php changed). Run vendor/bin/mago compile.
+CompileError: Report.sharp is out of date (Pdf.php changed). Run vendor/bin/sharp build.
 the clean compile refuses Report.sharp
 ran
-CompileError: Report.sharp is out of date (Pdf.php changed). Run vendor/bin/mago compile.
+CompileError: Report.sharp is out of date (Pdf.php changed). Run vendor/bin/sharp build.
 the clean compile refuses Report.sharp
 ran
-CompileError: Report.sharp is out of date (version.php changed). Run vendor/bin/mago compile.
+CompileError: Report.sharp is out of date (version.php changed). Run vendor/bin/sharp build.
 the clean compile refuses Report.sharp
 ran

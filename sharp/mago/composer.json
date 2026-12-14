@@ -13,7 +13,7 @@
     "dev"
   ],
   "bin": [
-    "composer/bin/mago"
+    "composer/bin/sharp"
   ],
   "autoload": {
     "psr-4": {

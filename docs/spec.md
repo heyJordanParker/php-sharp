@@ -5622,7 +5622,7 @@ App\Priced::CURRENCY;                  // "USD"
 - An interface's law is proved by each PHP# class that implements it, and a plain PHP class that implements an interface with laws is a compile error, since plain PHP proves nothing (section 28).
 - An interface's operator applies to every implementer, a plain PHP class included, as section 19 chooses every operator: from the types of both sides, the most specific one runs.
 - A plain PHP class that implements an interface with default bodies uses `<Interface>\Defaults`, or it is a compile error that names the trait.
-- A plain PHP class that extends or implements a PHP# type satisfies it as PHP links it: each method it declares or inherits, from the project or a package, fits the PHP declaration of the member it implements or overrides, by PHP's rules and without docblocks, or `mago compile` refuses the class's file. The next rule names the one exception: a method with no return type under an interface's member. That declaration erases the PHP# types, so `Self` is `static`, a `List` is `array`, a `Map` or a `Set` parameter, and such a result a plain PHP caller gets as its array, is `\Sharp\Map|array` or `\Sharp\Set|array`, a `Bytes` parameter, and such a result a plain PHP caller gets as its string, is `\Sharp\Bytes|string`, and `Any`, `Any?` and a type parameter without a bound declare no type. `mago compile` checks a plain PHP file only there, where it meets a PHP# declaration, and every other error in the file stays `mago analyze`'s, as in a plain PHP project.
+- A plain PHP class that extends or implements a PHP# type satisfies it as PHP links it: each method it declares or inherits, from the project or a package, fits the PHP declaration of the member it implements or overrides, by PHP's rules and without docblocks, or `sharp build` refuses the class's file. The next rule names the one exception: a method with no return type under an interface's member. That declaration erases the PHP# types, so `Self` is `static`, a `List` is `array`, a `Map` or a `Set` parameter, and such a result a plain PHP caller gets as its array, is `\Sharp\Map|array` or `\Sharp\Set|array`, a `Bytes` parameter, and such a result a plain PHP caller gets as its string, is `\Sharp\Bytes|string`, and `Any`, `Any?` and a type parameter without a bound declare no type. `sharp build` checks a plain PHP file only there, where it meets a PHP# declaration, and every other error in the file stays `sharp build`'s, as in a plain PHP project.
 - Each PHP# call of an interface's member checks the result, so a plain PHP method that declares no return type implements the member, whether the class declares it or inherits it from a package, as Eloquent's `Model` declares `getMorphClass()`. The member keeps the type it states, and a result of another type throws a `TypeError` that names the member and the type it states as PHP# writes them. A `void` or `never` member has no result to check. A call of such a method on the class, or on `this` in a PHP# subclass, is a call of the member: it has the member's type and checks its result. The class takes one type for the method, so members of its interfaces that state different results are a compile error. The check reads each collection in the result, a tuple's included, but none of its elements, so a call costs the same however many the result holds, unless the type holds a `float`, an `Any` or an `Object`, which section 24 checks wherever a value enters from plain PHP. A method that declares a return type still fits the member's PHP declaration, and a plain PHP method that overrides a PHP# class's method still declares one, since a call of a class's method checks nothing.
 - A check inside a generic method reads the method's type parameter as any type, and one inside a generic class's static method reads the class's so too. So a call that gives a generic method, or a generic class's static method, the type argument its result names checks the result against that type: `Repository.first<Order>(source)` checks for an `Order`, and the error names the call, `App.Repository.first()`. A call that gives such a method a type parameter of its own leaves the check to the call that gives that one.
 
@@ -6699,7 +6699,7 @@ Json.encode(Math.asin(2.0));                                                    
 Json.encode([1.5, Math.log(0.0)]);                                                 // "[1.5,null]": negative infinity
 ```
 
-**`Secret<T>` and `Hashed<T>`, in `Sharp.Security`, keep a password, a token or a key out of plain sight.** A `Secret` holds its value in memory, and `value` gives it back. Its stored form, which `Json.encode` and `serialize` write and a field `parse` reads (section 10), is `{"encrypted": "…"}`: the value's own stored form encrypted with XChaCha20-Poly1305 under the newest key of the key ring `SHARP_KEYS`, bound to the type and field that hold it, as `App.SmtpAccount.password`, so it decrypts in no other field. `SHARP_KEYS` holds comma-separated `<id>:<base64 of 32 bytes>` keys, newest first, and `vendor/bin/mago generate-key` prints a new one. A new key put first encrypts each new `Secret`, and text under an older key still decrypts while the ring holds that key. A field reads an object whose one key is `encrypted` as the encrypted form and any other value as the plain value, read as `T`, so `T` is any type with a stored form. A missing `SHARP_KEYS` throws `RuntimeException` "a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/mago generate-key`.", and a `Secret` stored outside a field, as `Json.encode(new Secret<string>("x"))`, throws the `Error` a type with no stored form throws. A `Hashed` keeps only the Argon2id hash of its value's stored form, so it gives no value back, and `verify(value)` checks a value against it. Its stored form is `{"hashed": "<PHC string>"}`, and a field reads an object whose one key is `hashed` as the hash and any other value as the value to hash. Both show as `**********`, in a template and in a plain PHP dump such as `var_dump`:
+**`Secret<T>` and `Hashed<T>`, in `Sharp.Security`, keep a password, a token or a key out of plain sight.** A `Secret` holds its value in memory, and `value` gives it back. Its stored form, which `Json.encode` and `serialize` write and a field `parse` reads (section 10), is `{"encrypted": "…"}`: the value's own stored form encrypted with XChaCha20-Poly1305 under the newest key of the key ring `SHARP_KEYS`, bound to the type and field that hold it, as `App.SmtpAccount.password`, so it decrypts in no other field. `SHARP_KEYS` holds comma-separated `<id>:<base64 of 32 bytes>` keys, newest first, and `vendor/bin/sharp generate-key` prints a new one. A new key put first encrypts each new `Secret`, and text under an older key still decrypts while the ring holds that key. A field reads an object whose one key is `encrypted` as the encrypted form and any other value as the plain value, read as `T`, so `T` is any type with a stored form. A missing `SHARP_KEYS` throws `RuntimeException` "a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp generate-key`.", and a `Secret` stored outside a field, as `Json.encode(new Secret<string>("x"))`, throws the `Error` a type with no stored form throws. A `Hashed` keeps only the Argon2id hash of its value's stored form, so it gives no value back, and `verify(value)` checks a value against it. Its stored form is `{"hashed": "<PHC string>"}`, and a field reads an object whose one key is `hashed` as the hash and any other value as the value to hash. Both show as `**********`, in a template and in a plain PHP dump such as `var_dump`:
 
 <!-- example secret-values: statements
 import Sharp.Encoding.Json;
@@ -8060,7 +8060,7 @@ public class Report
 
 **A response body is bytes.** `context.response.write(content)` takes a `string`, a `Component` or `Bytes`: a `string` goes out as its UTF-8 bytes, `Bytes` go out as they are, so a ZIP, a PDF or an image arrives unchanged, and a `Component` sets `content-type: text/html; charset=utf-8` and writes its markup. A plain PHP string that crosses into a `Bytes` place keeps its bytes (section 18), so a plain PHP library's output reaches the client as it is. `HttpResponseFeature.write(Bytes data)` is the feature's one write, as ASP.NET Core's `IHttpResponseBodyFeature` writes bytes: `SystemHttpResponseFeature` sends them, and `Sharp.Testing.FakeHttpResponseFeature` keeps them as `Bytes`, which `TestServer` gives as the `HttpResponse`'s body.
 
-A web front controller reads a request's cookies through `context.request.cookies`, writes a cookie with `context.response.cookie`, which sends it Secure, HttpOnly and SameSite=Lax on Path=/ unless a `CookieOptions` says otherwise, and keeps each visitor's values across requests in the `Session` that `Sessions.of(context)` gives, which the app's `Cache` holds for 20 minutes after its last write:
+A web front controller reads a request's cookies through `context.request.cookies`, writes a cookie with `context.response.cookie`, which sends it Secure, HttpOnly and SameSite=Lax on Path=/ unless a `CookieOptions` says otherwise, and keeps each visitor's values across requests in the `Session` that `Sessions.of(context)` gives, which the app's `Cache` holds for the `idleTimeout` of the `SessionOptions` that `new Sessions(cache, random, options)` takes, 20 minutes by default, after its last write:
 
 <!-- example web-session -->
 ```csharp
@@ -8105,7 +8105,79 @@ public class Cart
 }
 ```
 
-A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user and the end of the sign-in, 14 days on, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended, and it signs the visitor in again once fewer than 7 days are left. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
+A web front controller signs a visitor in through `Authentication`, which a module binds `singleton Authentication(Clock clock) = new Authentication(clock)`, beside `Sessions`. `signIn(context, user)` sends the cookie `.Sharp.Auth`, which holds the user, when the sign-in was issued and when it ends, and whether it persists, stored encrypted under `SHARP_KEYS` as a `Secret` field is. `user(context)` gives the signed-in user, or null for a request with no cookie, a cookie the key ring did not encrypt or cannot decrypt, or a sign-in that has ended. `signOut(context)` deletes the cookie, and `required` is a route group's filter that answers 401 to a request with no user, as `routes.group("/account", this.authentication.required, …)` takes it.
+
+An app sets how long a sign-in and a session last, and offers "Remember me", through three structs in `Sharp.Net`, with ASP.NET Core's names and defaults. `AuthenticationOptions` is the second argument of `new Authentication(clock, options)`: its `expireTimeSpan` is how long a sign-in lasts, 14 days by default, and with `slidingExpiration`, true by default, `user` signs the visitor in again for the same span, with the same persistence, once more than half of the span is gone. `SessionOptions` is the third argument of `new Sessions(cache, random, options)`: its `idleTimeout` is how long a session keeps its values after its last write, 20 minutes by default. `AuthenticationProperties` is the third argument of `signIn(context, user, properties)`: a sign-in with `isPersistent` true sends a cookie that outlives the browser session, up to its end, and one without it, the default, sends a browser-session cookie, with no `Max-Age` and no `Expires`. A sign-in ends at the `expiresUtc` of its properties, or the `expireTimeSpan` after it when that is null.
+
+<!-- example web-sign-in -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+import Sharp.Data.Cache;
+import Sharp.Data.SystemCache;
+import Sharp.Net.Authentication;
+import Sharp.Net.AuthenticationOptions;
+import Sharp.Net.SessionOptions;
+import Sharp.Net.Sessions;
+import Sharp.Random;
+import Sharp.System.Environment;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+module
+{
+    singleton Cache(Environment environment) = new SystemCache(environment.require("SESSION_CACHE"));
+    singleton Authentication(Clock clock) = new Authentication(clock, new AuthenticationOptions(
+        expireTimeSpan: Duration.ofMinutes(720),
+        slidingExpiration: true,
+    ));   // compiles
+    singleton Sessions(Cache cache, Random random) = new Sessions(cache, random, new SessionOptions(
+        idleTimeout: Duration.ofMinutes(720),
+    ));   // compiles
+}
+```
+
+<!-- example web-sign-in -->
+```csharp
+// app/SignInForm.sharp
+namespace App;
+
+public struct SignInForm
+{
+    public SignInForm(
+        public string user { get; },
+        public bool rememberMe { get; } = false,
+    ) {}
+}
+```
+
+<!-- example web-sign-in -->
+```csharp
+// app/SignIn.sharp
+namespace App;
+
+import Sharp.Net.Authentication;
+import Sharp.Net.AuthenticationProperties;
+import Sharp.Net.Form;
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class SignIn
+{
+    public SignIn(private Authentication authentication, private Clock clock) { }
+
+    public void main(HttpContext context)   // compiles
+    {
+        const form = Form.parse<SignInForm>(context.request).unwrap();
+        this.authentication.signIn(context, form.user, new AuthenticationProperties(
+            isPersistent: form.rememberMe,
+            expiresUtc: form.rememberMe ? this.clock.now().plus(Duration.ofDays(90)) : null,
+        ));
+    }
+}
+```
 
 A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and it may read data, as who the admins are. The app passes the function itself, so a policy that doesn't exist is a compile error. `requires(context, next, policy)` is called from a filter method of the app's own, as `authentication.required` is a route group's filter: it answers 401 to a request with no user, 403 to a user the policy refuses, and runs `next` for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
 
@@ -8328,61 +8400,61 @@ Log.info("charged", ["class": typeof(Order)]);                   // compiles: re
 public int total() => "one";                                    // compile error: a comment hides no error
 ```
 
-**`vendor/bin/mago compile` compiles the project.** It checks every `.sharp` file, vendor packages included, and proves every law they state (section 28).
+**`vendor/bin/sharp build` compiles the project.** It checks every `.sharp` file, vendor packages included, and proves every law they state (section 28).
 
 - **A `.sharp` file that isn't compiled, or is out of date, is refused,** and the refusal names the fix:
 
 ```text
-app/Orders/Order.sharp isn't compiled. Run vendor/bin/mago compile.
-app/Orders/Order.sharp is out of date (app/Shared/Money.sharp changed). Run vendor/bin/mago compile.
+app/Orders/Order.sharp isn't compiled. Run vendor/bin/sharp build.
+app/Orders/Order.sharp is out of date (app/Shared/Money.sharp changed). Run vendor/bin/sharp build.
 app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.
 ```
 
 - php-http runs the newest generation in `.sharp/generations/`. For each next one a compile publishes, it starts new workers on it, sends them every new connection once each has started, and lets the old workers finish their connections. A request that loads a file the compile refused gets that file's refusal, as the CLI does. It never compares a running build with its sources.
 - Each worker's app builds its front controller's services when it starts, before the worker serves a request on it, so a service that fails to build fails the worker's start. php-http prints `Now listening on:` once every worker has run its start.
 - **An edit that keeps a file's declarations keeps every file that reads it current.** A compiled file names the hash of its file's declarations: each type's and member's name and signature, a method's without its body. A file that reads another `.sharp` file of the project, through its declarations as `typeof(Money)` does or by calling its methods as `money.amount()` does, records that hash beside the other file's stamp. After an edit of a method body, the engine runs it while the other file's compiled file names the hash it recorded, reading that compiled file's header and never the edited source, and the next compile leaves its compiled file as it is, unless a return or an effect it took from the edited body changed. The edited file itself is out of date until it compiles. A file keeps the stamp of each plain PHP file and each file in `vendor/` it reads, of each source its laws reach, and of a `.sharp` file that states an `extern` line or declares an event or a struct, so any change to one makes it out of date.
-- **A deploy's build stage runs `vendor/bin/mago publish` and `composer install --no-dev`, and its runtime image copies the app, so the server never compiles:**
+- **A deploy's build stage runs `vendor/bin/sharp publish` and `composer install --no-dev`, and its runtime image copies the app, so the server never compiles:**
 
 ```text
 FROM ghcr.io/heyjordanparker/php-sharp:0.13-dev AS build
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 COPY . .
-RUN composer install && vendor/bin/mago publish && composer install --no-dev --classmap-authoritative
+RUN composer install && vendor/bin/sharp publish && composer install --no-dev --classmap-authoritative
 
 FROM ghcr.io/heyjordanparker/php-sharp:0.13
 COPY --from=build /app /app
 ```
 
-- **`vendor/bin/mago publish` compiles as `vendor/bin/mago compile` does, and keeps only what the runtime reads.** When every file is accepted, it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack per store with only the objects that generation reaches, and exits 0. When any file is refused, it prints the refusals as `mago compile` does, exits 1 and deletes nothing. `composer install --no-dev` then drops `mago-sharp`, which an app requires in `require-dev`.
+- **`vendor/bin/sharp publish` compiles as `vendor/bin/sharp build` does, and keeps only what the runtime reads.** When every file is accepted, it leaves `.sharp/` holding `autoload.php`, `classes.php`, `exports.php`, the newest generation's ref and one pack per store with only the objects that generation reaches, and exits 0. When any file is refused, it prints the refusals as `sharp build` does, exits 1 and deletes nothing. `composer install --no-dev` then drops `mago-sharp`, which an app requires in `require-dev`.
 - **A compile with nothing to do returns at once.** A compile keeps `.sharp/inputs.json`, a record of everything it read and wrote and of what it printed: each `.php` and `.sharp` file under the configured paths, includes and patches with its real path, but for the folders the configuration excludes and the plain PHP files of the vendor folder, which `composer.lock`, Composer's `installed.json` and its autoload maps stand for, every `composer.json` the loader reads, Composer's `installed.json` and its autoload maps in `vendor/composer`, the baseline, the configuration, the checker build, and each file it wrote. The next compile checks the record before it analyzes anything, and when nothing in it changed, it prints the same outcome, a refused file's errors included, exits as the compile did, and stops. A project copied or moved with its `.sharp` folder has nothing to do in its new folder when nothing in it changed, since the record names each file by its path in the project. A file whose size, times, inode or device changed is hashed. On a filesystem whose change time records every write, as APFS, ext4 and most others do, that sees a rewrite that keeps the size and sets the time back. On FAT and exFAT, and on a system other than macOS and Linux, the compile hashes every file. A compile that warns keeps no record, so the next one prints the same warnings. A law that isn't proven is a refused file's error like any other, since its heartbeats fix how its proof ends, so the record keeps it. A compile whose law checker couldn't be installed, or whose law a generated module refused, keeps no record, so the next one checks that law again. A project with an extension host enabled records each file and environment variable its hosts read, and a compile whose recorded files and variables are all unchanged runs no hook. A host's hooks give the same answer from the same files, variables and codebase. The compile for the hosts keeps the same record in its own folder, whatever it logs, since the run that follows it reports what the project's files hold.
 - **A compile lowers again only the files an edit changes.** A `.sharp` file keeps its compiled file while its key holds: its source, and the declarations, inferred returns, sets of names, library forms and effects its check read. `.sharp/compiled.bin` keeps what each file read, so the next compile checks that without lowering it, and is set aside once the configuration or the checker changes. A law is proved once while its key holds: its statement and proof, those of each law it calls, and the text of every declaration they reach. `.sharp/proofs.json` keeps how each proof ended, proven or not, so an edit no law reaches proves nothing again, and an unproven law is reported again without Lean.
 - **In development, the engine compiles a file that isn't current when it loads,** so a request always runs the code on disk. The engine's `sharp.compile_command` setting names the command, in a dev `php.ini`:
 
 ```text
-sharp.compile_command = "vendor/bin/mago --no-version-check --no-extensions compile"
+sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions build"
 ```
 
 - **A request runs the command at most once,** in the project root, waits for it, and loads what it wrote. The root is the nearest folder above the file that holds `.sharp/`, so a project's first compile is by hand.
 - **A project compiles once at a time.** A request holds the lock of `.sharp/compile.lock` while it runs the command. A request that finds a file stale while a compile runs waits for it, checks its file again, and runs the command only when the file is still stale, so after a refused compile it gets the refusal from the record.
-- **Runs of `mago` that write `.sharp/` take turns.** Each holds the lock of `.sharp/write.lock` from before it reads the folder's record to after it deletes what it did not write, so a `mago compile` and a `mago analyze` started together on one tree each pass, and the second reads the record the first wrote. The command a request runs takes this lock while the request holds `.sharp/compile.lock`.
+- **Runs of `sharp` that write `.sharp/` take turns.** Each holds the lock of `.sharp/write.lock` from before it reads the folder's record to after it deletes what it did not write, so a `sharp build` and a `sharp build` started together on one tree each pass, and the second reads the record the first wrote. The command a request runs takes this lock while the request holds `.sharp/compile.lock`.
 - **The command ends with the request.** It runs in a process group of its own, and each process of the group still running once the command exits is killed, as is the whole group when the request ends first.
-- **`--no-extensions` leaves the extension hosts' rules out of the compile a request waits for.** They run in `mago analyze` and in CI.
+- **`--no-extensions` leaves the extension hosts' rules out of the compile a request waits for.** They run in `sharp build` and in CI.
 
-- **`mago analyze` of the whole project compiles it before it analyzes with the hosts.** It writes the `.sharp` folder as `mago --no-extensions compile` writes it, laws proven, and the hosts' folder, from one analysis without the hosts and one lowering, then analyzes with the hosts and reports each issue of both once. So a save needs `mago analyze` alone. A `mago analyze` of named files, of staged files or of standard input, or with `--scan-only`, compiles only the hosts' folder.
-- **A compile never starts another.** The command runs with `SHARP_COMPILING=1`, and so do `mago` itself and every process it starts. A process that has it set never runs the command and never waits for a compile.
+- **`sharp build` of the whole project compiles it before it analyzes with the hosts.** It writes the `.sharp` folder as `sharp build` writes it, laws proven, and the hosts' folder, from one analysis without the hosts and one lowering, then analyzes with the hosts and reports each issue of both once. So a save needs `sharp build` alone. A `sharp build` of named files, of staged files or of standard input, or with `--scan-only`, compiles only the hosts' folder.
+- **A compile never starts another.** The command runs with `SHARP_COMPILING=1`, and so do `sharp` itself and every process it starts. A process that has it set never runs the command and never waits for a compile.
 - **A command that fails adds how it ended to the refusal,** with its last lines of stderr:
 
 ```text
-app/Orders/Order.sharp is out of date (app/Shared/Database/BaseModel.php changed). Run vendor/bin/mago compile. `vendor/bin/no-such-mago compile` failed with exit 127: /bin/sh: 1: vendor/bin/no-such-mago: not found
+app/Orders/Order.sharp is out of date (app/Shared/Database/BaseModel.php changed). Run vendor/bin/sharp build. `vendor/bin/no-such-mago compile` failed with exit 127: /bin/sh: 1: vendor/bin/no-such-mago: not found
 ```
 
 - **Production leaves the setting empty,** as the runtime images do. A stale deploy is then refused by the CLI, and php-http serves the build it was given.
 - **A type error stops the file from running, an import its module's `imports` line leaves out included.** So does a law the checker cannot prove, a compile error that names the law and what is still to show.
-- **A plain PHP class that doesn't satisfy a PHP# type it extends or implements stops `mago compile`** (section 22), and `mago compile` still writes every accepted `.sharp` file.
-- **`mago compile` hides exactly what `mago analyze` hides:** the same `ignore` entries and baseline hide a host rule's error from both, so the two commands report the same errors.
-- **An extension host loads the project's own classes, on a fresh or read-only tree and after any change.** Before a command starts its hosts, `mago compile`, `mago analyze` (`--watch` too) and `mago lint` compile the project for the hosts into a folder of mago's cache, outside the project, which only the hosts' engine reads, so the project's `.sharp` folder holds only what `mago compile` accepted. That compile lowers every file that lowers, whatever the checker says of it, so a host still loads the project while it has type errors: a host that loads a file with a type error gets the error the code raises when it runs, and a host that loads a file that doesn't lower gets the checker's errors. PHP declares a class once, so a watch starts a host's worker again when the compiled file of a class the worker loaded, or asked for and never declared, changes, and checks again each file whose hooks or providers ran in that worker after it loaded the class. Any other edit is checked as an edit without hosts is, by the workers already running.
-- **A rule that reads the whole project's structure can lag in development** until the next full compile. At deploy, `mago compile` checks every rule exactly.
+- **A plain PHP class that doesn't satisfy a PHP# type it extends or implements stops `sharp build`** (section 22), and `sharp build` still writes every accepted `.sharp` file.
+- **`sharp build` hides exactly what `sharp build` hides:** the same `ignore` entries and baseline hide a host rule's error from both, so the two commands report the same errors.
+- **An extension host loads the project's own classes, on a fresh or read-only tree and after any change.** Before a command starts its hosts, `sharp build`, `sharp build` (`--watch` too) and `sharp build` compile the project for the hosts into a folder of sharp's cache, outside the project, which only the hosts' engine reads, so the project's `.sharp` folder holds only what `sharp build` accepted. That compile lowers every file that lowers, whatever the checker says of it, so a host still loads the project while it has type errors: a host that loads a file with a type error gets the error the code raises when it runs, and a host that loads a file that doesn't lower gets the checker's errors. PHP declares a class once, so a watch starts a host's worker again when the compiled file of a class the worker loaded, or asked for and never declared, changes, and checks again each file whose hooks or providers ran in that worker after it loaded the class. Any other edit is checked as an edit without hosts is, by the workers already running.
+- **A rule that reads the whole project's structure can lag in development** until the next full compile. At deploy, `sharp build` checks every rule exactly.
 
 ## 28. Verification
 
@@ -8764,7 +8836,7 @@ extern now uses Clock;               // compile error: a bare name names a class
 - **Reflection has the effects of the code it runs** (section 25). `Property.get` and `Property.set` run an accessor no `uses` can name, so each may have every effect. Building an object has no effect, so `new (type)(…)` of a class PHP# constructors build is pure, as `new T(…)` is, whichever subclass the class value holds, and a class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines. `createInstance` and `Class<T>.parse` build only a class whose construction is pure, so each is pure. `Parameter.defaultValue()` reads only a default that runs no code and refuses any other, so it is pure. `Property.defaultValue()` and `Field.defaultValue()` run the initial value they read, so they have the effects of each one the program declares that is not constant. A constant initial value, as `null`, `0`, `[]` or an enum case, runs no code, so in a program whose initial values are all constant a method held to `uses Database` reads one. `Method.createDelegate` and `Method.createInvoker` are pure, and a call of the value each gives has the effects its function type lists, which the method's own must fit. `Field.get`, `Field.set` and every `isInitialized` run no code a project wrote, so each is pure. `attributes<T>()` creates attributes, so it is pure when `T` is a PHP# class that no plain PHP class extends, whose constructor and initial values have no effects (section 1), and may have every effect for a plain PHP `T` or for `Object`. `attributeData<T>()` builds no attribute, so it is pure.
 - **A constructor has no effects,** so building an object never has one. A PHP# constructor body, a named constructor, the property initial values and `: super(…)` and `: this(…)` arguments a constructor runs, and a type's own declared `parse` may store an effect object they are given, but call none, call no plain PHP whose `extern` line gives the member an effect, and emit no event. The refusal is at the first call that reaches the effect: "`Order.Order` calls `Clock.now`, which has the effect `Clock`, and a constructor has no effects.", with "Take the value as a parameter, or build it in a static method." as the help. A static method keeps its effects, so `Order.place(clock)`, which calls `clock.now()` and passes the `Instant` to `new Order(…)`, has the effect `Clock`. A `: super(…)` to a plain PHP class runs that class's constructor line, so `extern Model.__construct uses none;` makes it pure, and with only `extern Model uses Database;` it is refused, with the constructor line to write as the help. `new` of a PHP# class is pure, since its constructor is refused where it has an effect. An effect class's constructor has none either, so `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase` each connect on their first query, as Doctrine DBAL's `Connection` does.
 - **A property's read and write have no effects** (section 6.1). A `get`, a `lazy` body, a `set`, an `init`, a behavior's `get` and `set`, a `willSet` and a `didSet` that reach an effect are refused at the call that leads to it, and a read or a write gives its caller none.
-- **A project declares the effects of every library it uses,** conventionally in `app/Stubs`. PHP# ships declarations for no framework, so every library is declared the same way. `mago convert` writes `extern X uses any;` there for each plain PHP class a converted file reaches that has no line, so the converted file compiles, and the project narrows each `uses any` to the effects it knows.
+- **A project declares the effects of every library it uses,** conventionally in `app/Stubs`. PHP# ships declarations for no framework, so every library is declared the same way. `sharp convert` writes `extern X uses any;` there for each plain PHP class a converted file reaches that has no line, so the converted file compiles, and the project narrows each `uses any` to the effects it knows.
 - **An `extern` line takes any attribute, which the class, method or function it declares carries as its own,** as every declaration takes one (section 1). The checker reads it as the declaration's, so a `[DynamicallyAccessed]` written on a class's line marks a library's attribute class or base class whose source carries no mark, as `[DynamicallyAccessed] extern Model uses Database;` marks Eloquent's `Model` (section 5). At run time PHP#'s `typeof(X).attributes<T>()` and `Method.attributes<T>()`, and plain PHP's `ReflectionClass`, `ReflectionMethod` and `ReflectionFunction` `getAttributes()`, give the declaration's own attributes and then the line's, though no code loads the file that holds the line. A method takes them on the line of the class that declares it, so an attributed line of a method the class only inherits is a compile error that names that class. An `extern namespace` line (section 23) declares nothing, so an attribute on it is a compile error. `import` and `extern` stay separate lines.
 
 <!-- example extern-attributes -->
@@ -10282,6 +10354,34 @@ public async string name()
 ```
 
 **When a program's time limit passes while it awaits a call,** the call stops at its `await`. Its `finally` blocks and its `dispose()` run, as for any other exit, and its `catch` blocks don't, so no code of the program answers the limit. An `await` in that cleanup runs to its end, and the request then ends with the time-limit error.
+
+## 35. Project shape
+
+A project is a Composer package whose `composer.json` says `"type": "project"`. Its PHP# files sit in one shape, which `sharp new` writes, so any project reads like any other.
+
+- **A project's PHP# files are under `app/` or `tests/`.** `vendor/` is no part of the project. A file anywhere else is a compile error that names its place: ``src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.``
+- **The app has one web entry, `app/Web.sharp`.** A class whose `main` takes an `HttpContext` anywhere else is a compile error: ``app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.``
+- **Migrations are the classes of `app/Migrations/`.** Each is named `M<yyyyMMddHHmmss>_<Name>`, the UTC time `sharp migrations add <Name>` writes, so the names sort in the order the migrations apply. A migration outside the folder is a compile error, ``database/M1_Users.sharp` is a migration outside app/Migrations/.``, and so is one with no timestamp, ``app/Migrations/Users.sharp` is a migration named Users. Name it M<yyyyMMddHHmmss>_Users, as sharp migrations add does.``
+- **The compiler binds `List<Migration>` to those classes, in the order of their names,** in the app's module, `app/Module.sharp`, so a binding of `Migrations` takes the list as any service. A module that binds `List<Migration>` itself is a compile error: ``app/Module.sharp` binds List<Migration>. The migrations are the classes in app/Migrations/, in name order.``
+
+<!-- example project-migration -->
+```csharp
+// app/Migrations/M20261213153000_CreateUsers.sharp
+namespace App.Migrations;
+
+import Sharp.Data.Database;
+import Sharp.Data.Migration;
+
+public class M20261213153000_CreateUsers : Migration
+{
+    public override string id => "M20261213153000_CreateUsers";
+
+    public override void up(Database database)
+    {
+        database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+    }
+}
+```
 
 ## Undecided, in order
 

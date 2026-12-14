@@ -33,7 +33,7 @@ cp "$here/composer.json" "$work/source/composer.json"
 docker create --name "$name-compile" -w /app "$image-dev" sh -c "
     php -r 'copy(\"https://getcomposer.org/download/latest-stable/composer.phar\", \"/tmp/composer.phar\");' &&
     php /tmp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version heyjordanparker/mago-sharp:$version &&
-    vendor/bin/mago compile" >/dev/null
+    vendor/bin/sharp build" >/dev/null
 docker cp -q "$work/source/." "$name-compile:/app"
 docker start -a "$name-compile" >&2
 docker cp -q "$name-compile:/app/." "$work/project"

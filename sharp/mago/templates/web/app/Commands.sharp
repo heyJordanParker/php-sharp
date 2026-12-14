@@ -1,0 +1,8 @@
+namespace App;
+
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public ExitCode main() => ExitCode.success;
+}

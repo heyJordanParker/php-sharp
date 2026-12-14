@@ -339,7 +339,7 @@ WORKDIR /app
 
 ENV XDG_CACHE_HOME=/var/cache
 
-# The image holds php-http and no app. An app's image copies its project, compiled with vendor/bin/mago compile, into
+# The image holds php-http and no app. An app's image copies its project, compiled with vendor/bin/sharp build, into
 # /app, and names its front controller, the .sharp class whose main() runs each request, in its own
 # CMD ["php-http", "/app/<folder>/<Front>.sharp", "--listen", "0.0.0.0:8080"], which serves plain HTTP on every address of
 # the container. SIGTERM, which docker stop sends, stops the server: it takes no new connection, lets each request in
@@ -358,7 +358,7 @@ COPY --link --from=http /usr/local/bin/php-http /usr/local/bin/php-http
 RUN php-http --help && \
 	php --ri sharp
 
-# The Lean the law checker runs, where mago reads it: `lean/<archive>/` in Mago's cache folder, named as Lean's release
+# The Lean the law checker runs, where sharp reads it: `lean/<archive>/` in Mago's cache folder, named as Lean's release
 # archive for the platform is, which sharp/mago/crates/sharp-lean/src/library.rs pins. It is the tools stage's elan
 # toolchain of the Lean version sharp/mago/crates/sharp-lean/lean/lean-toolchain pins, so a new Lean version fails here
 # until sharp/docker/tools/Dockerfile pins it too. It keeps the files a law proof reads, as sharp/docker/Dockerfile's

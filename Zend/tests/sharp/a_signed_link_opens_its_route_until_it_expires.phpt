@@ -9,9 +9,9 @@ require __DIR__ . '/signed_links.inc';
 $root = signed_links_project('signed-links', <<<'SHARP'
 namespace App.Console;
 
-import App.Web.Routes.FileRoute;
-import App.Web.Front;
-import App.Web.Paths;
+import App.Pages.Routes.FileRoute;
+import App.Web;
+import App.Pages.Paths;
 import Sharp.IO.Console;
 import Sharp.Net.SignedLinks;
 import Sharp.Testing.FakeClock;
@@ -28,7 +28,7 @@ public class Probe
 
     public void main()
     {
-        const server = new TestServer<Front>();
+        const server = new TestServer<Web>();
         const link = this.links.path(Paths.file, new FileRoute(7, "a"), Duration.ofMinutes(5));
         this.console.writeLine(`signed: ${link.startsWith("/files/7?note=a&signature=")}`);
         this.clock.advance(Duration.ofMinutes(4));

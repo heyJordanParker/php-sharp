@@ -178,6 +178,10 @@ pub struct AnalyzeCommand {
     #[arg(long, default_value_t = false, conflicts_with = "substitutions")]
     pub watch: bool,
 
+    /// Keep the extension hosts' run in the `.sharp` folder, as `compile` does, which `build` sets.
+    #[arg(skip)]
+    pub keeps_hosts_run: bool,
+
     /// List all available analyzer issue codes in JSON format.
     ///
     /// Outputs a JSON array of all issue code strings that the analyzer
@@ -325,6 +329,7 @@ impl AnalyzeCommand {
         // compile reads them, without `--no-stubs` or `--substitute`, reports that analysis. Otherwise the hosts start
         // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
         // files or standard input, or one that only scans, compiles only the hosts' folder.
+        let mut compile_summary = None;
         let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input || self.scan_only {
             let extension_hosts = compile_for_hosts(&configuration)?.0;
             let external_analyzer = start_external_analyzer(
@@ -337,10 +342,12 @@ impl AnalyzeCommand {
             (external_analyzer, None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs && substitutions.is_empty();
-            let (external_analyzer, outcome, loaded) = compile_with_hosts(&configuration, color_choice, analysis)?;
+            let (external_analyzer, outcome, loaded) =
+                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
             if let Some(refused) = outcome.report_library_refusal() {
                 return Ok(refused);
             }
+            compile_summary = Some(outcome.summary().to_owned());
             (external_analyzer, Some(outcome.into_parts()), loaded)
         };
 
@@ -532,7 +539,8 @@ impl AnalyzeCommand {
             tracing::error!("{error}");
             exit_code = ExitCode::FAILURE;
         }
-        let outcome = CommandOutcome::with_changes(exit_code, database, changed_file_ids.iter().copied())?;
+        let mut outcome = CommandOutcome::with_changes(exit_code, database, changed_file_ids.iter().copied())?;
+        outcome.summary = compile_summary.filter(|_| exit_code == ExitCode::SUCCESS);
         report.end();
 
         if self.staged && !changed_file_ids.is_empty() {

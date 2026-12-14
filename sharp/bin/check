@@ -183,7 +183,7 @@ CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")"
 export CARGO_BUILD_JOBS
 
 # A release publishes three parts, each once, and a published one stays: assets, the GitHub release v<version> with
-# mago's files, images, the runtime image ghcr.io/heyjordanparker/php-sharp:<version> and its <version>-dev, and
+# sharp's files, images, the runtime image ghcr.io/heyjordanparker/php-sharp:<version> and its <version>-dev, and
 # composer, tag v<version> of heyJordanParker/php-sharp-composer and heyJordanParker/mago-sharp. A release run of the
 # commit the tag names publishes what an earlier attempt left missing, since it builds its own assets and tags the
 # images its staging run built. Run
@@ -347,13 +347,13 @@ release() {
 # commit itself. A commit no push ran on, as the merge that brought the queue in (#843), counts its newest ancestor's,
 # and a staging batch that never landed counts none: run 45671195524's SPEED failed when only master's tip counted,
 # while the tip's own run hadn't ended. The artifact names the run, whichever workflow ran SPEED, which moved into
-# sharp.yml with the rest of Mago's jobs (#853). The baseline run's mago artifact is always downloaded beside its
-# speed.json, and the SPEED gate counts that mago on this checkout's benchmark in the job that counts the pull
+# sharp.yml with the rest of Mago's jobs (#853). The baseline run's sharp artifact is always downloaded beside its
+# speed.json, and the SPEED gate counts that sharp on this checkout's benchmark in the job that counts the pull
 # request's, as rustc-perf compares two compilers on one benchmark and one machine: two runners' counts of one source
 # differ by 0.13 to 0.14%, more than the bar's margin, and a changed benchmark has no cost of its own to charge to
-# mago's (#2329, #2386). A baseline is the baseline commit as it builds, so the commit is checked out beside them as
-# `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its mago with its own `sharp/composer`: a
-# commit that adds a library member its compiler knows would otherwise give master's mago a library it can't compile
+# sharp's (#2329, #2386). A baseline is the baseline commit as it builds, so the commit is checked out beside them as
+# `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its sharp with its own `sharp/composer`: a
+# commit that adds a library member its compiler knows would otherwise give master's sharp a library it can't compile
 # (#2403).
 speed_baseline() {
   local base found commit run
@@ -372,7 +372,7 @@ speed_baseline() {
   read -r commit run <<< "$found"
   (cd "$root" && gh run download "$run" --name speed --dir "$1")
   echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
-  (cd "$root" && gh run download "$run" --name mago-Linux --dir "$1")
+  (cd "$root" && gh run download "$run" --name sharp-Linux --dir "$1")
   (cd "$root" && git fetch --quiet --no-tags --depth=1 origin "$commit" && git worktree add --quiet --detach "$1/tree" "$commit")
 }
 
@@ -794,14 +794,14 @@ relocation() {
     return 1
   fi
 }
-# A pull request gets the baseline run's mago and a checkout of the baseline commit beside its speed.json (#2329, #2386,
+# A pull request gets the baseline run's sharp and a checkout of the baseline commit beside its speed.json (#2329, #2386,
 # #2403). The folder under
 # sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), the
 # commits before it (`commits`), the push runs that succeeded (`runs`), and the speed artifacts as `<commit> <run>`
 # (`artifacts`), and its `tree` folder is the checkout of the baseline commit. A gh on the PATH answers each call from
 # them and writes a downloaded artifact as a file of its name, and a git there fetches nothing and adds `tree` as the
 # worktree.
-speed_baseline_downloads_the_baseline_mago() {
+speed_baseline_downloads_the_baseline_sharp() {
   local folder printed
   mkdir -p "$TMPDIR/speed-baseline-bin"
   cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
@@ -847,8 +847,8 @@ GIT
   mkdir -p "$folder"
   printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
     "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-  if [[ ! -e $folder/speed || ! -e $folder/mago-Linux || ! -e $folder/tree/benchmark/speed.php ]]; then
-    echo "speed_baseline_downloads_the_baseline_mago: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed, mago-Linux and tree belong, and printed:" >&2
+  if [[ ! -e $folder/speed || ! -e $folder/sharp-Linux || ! -e $folder/tree/benchmark/speed.php ]]; then
+    echo "speed_baseline_downloads_the_baseline_sharp: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed, sharp-Linux and tree belong, and printed:" >&2
     echo "$printed" >&2
     return 1
   fi
@@ -886,7 +886,7 @@ RUSTUP
   cat > "$fake/tools/cargo" <<'CARGO'
 #!/usr/bin/env bash
 case $1 in
-  metadata) echo '{"packages":[{"name":"mago","version":"0.0.0"}]}' ;;
+  metadata) echo '{"packages":[{"name":"sharp","version":"0.0.0"}]}' ;;
   tree) echo "serde v1.0.0 default" ;;
   build)
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
@@ -956,7 +956,7 @@ gate_workflows() {
   step declared_test_parts
   step ci_cost_package_builds
   step ci_cost_wall_is_reported
-  step speed_baseline_downloads_the_baseline_mago
+  step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
 }
@@ -1020,7 +1020,7 @@ gate_spec_guard() {
 }
 
 # MAGO_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
-# runner, then the Linux or macOS mago in the test-run profile, which plain-php runs.
+# runner, then the Linux or macOS sharp in the test-run profile, which plain-php runs.
 # The bridge's normal dependency tree is what php links, so a notify line in it means php would link a file watcher. A
 # notify a dev-dependency's build script reaches, as mago-prelude's, links into no php (#1555).
 no_notify() {
@@ -1033,7 +1033,7 @@ no_notify() {
 }
 # Every workspace crate keeps version 0.0.0, which a release never changes, so a release's checkout rebuilds only the
 # root package, whose version it writes, and mago-build-id, which only the root package reads. A crate's own
-# CARGO_PKG_VERSION is that 0.0.0, so a crate takes the release version from the mago binary instead.
+# CARGO_PKG_VERSION is that 0.0.0, so a crate takes the release version from the sharp binary instead.
 no_crate_version() {
   if grep -rn --include='*.rs' CARGO_PKG_VERSION crates docs; then
     echo "A workspace crate reads its own version, always 0.0.0. Pass it the binary's version, crate::consts::VERSION." >&2
@@ -1084,7 +1084,7 @@ misspellings() {
   (cd "$root/sapi/http" && "$typos")
 }
 # No crate either Cargo.lock pins has a RustSec vulnerability, unsound or yanked advisory: cargo deny checks each against
-# the advisory database, by the deny.toml beside it, which allows no advisory by its id. mago's downloads and
+# the advisory database, by the deny.toml beside it, which allows no advisory by its id. sharp's downloads and
 # self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug (#786). An unmaintained
 # advisory names no defect and no fixed version, so it prints as a warning and passes. cargo deny finds the folder cargo
 # keeps installed tools in as typos does.
@@ -1123,13 +1123,13 @@ gate_mago_checks() {
   step workspace_hack
   step composer install --no-interaction --no-progress --quiet
   step vendor/bin/phpunit --configuration composer/phpunit.xml
-  # heyjordanparker/php-sharp-composer installs mago's binary, so the tests of its download, SHA-256 check and extract
+  # heyjordanparker/php-sharp-composer installs sharp's binary, so the tests of its download, SHA-256 check and extract
   # run here too, from the vendor folder its composer.json keeps in sharp/build.
   step composer install --no-interaction --no-progress --quiet --working-dir="$root/sharp/composer"
   step "$root/sharp/build/php-sharp-composer/vendor/bin/phpunit" --configuration "$root/sharp/composer/phpunit.xml"
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
-  # test-run build compiles the default features of each crate mago depends on, the code only a build without
-  # mago-word's sso or mago's dhat-heap holds (#957). mago-documentation, the one member mago doesn't depend on, has no
+  # test-run build compiles the default features of each crate sharp depends on, the code only a build without
+  # mago-word's sso or sharp's dhat-heap holds (#957). mago-documentation, the one member sharp doesn't depend on, has no
   # features. No cargo check of the bridge alone runs either, since the test build lints it: no_notify's cargo tree
   # of the bridge alone shows what php links, and its --locked fails when Cargo.lock no longer matches any member's
   # manifest.
@@ -1143,11 +1143,11 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The test-run binary, which behaves as release's without its fat LTO, where the dev mago logs at DEBUG and reports a
+  # The test-run binary, which behaves as release's without its fat LTO, where the dev sharp logs at DEBUG and reports a
   # missing code that release never prints, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago --test-run builds
   # it into the checkout's one build folder.
   if "$root/sharp/bin/build-mago" --test-run; then
-    # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. mago
+    # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. sharp
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
     # the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside a copy
     # of the harness its includes name, and leaves the source tree as it found it.
@@ -1164,7 +1164,7 @@ gate_mago_checks() {
 }
 
 # The PHP# suite on the thread-safe engine, in the sharp/docker image, in the four modes, with the census, the
-# differential, PHPUnit, the whole-project proof of mago convert, and every rule and example of sharp/bin/spec, which
+# differential, PHPUnit, the whole-project proof of sharp convert, and every rule and example of sharp/bin/spec, which
 # CI's LINUX and SPEC jobs share.
 gate_linux() {
   step sharp/bin/build --linux
@@ -1211,7 +1211,7 @@ sharp_kinds() {
   sharp/docker/run php sharp/mago/scripts/regen-sharp-kinds.php Zend/zend_ast.h Zend/zend_language_parser.h \
     | diff -u sharp/mago/crates/sharp-bridge/src/kind.rs -
 }
-# The build reuses every unit of the mago sharp/bin/test built, and its build.json names the out_dir of the bridge it links.
+# The build reuses every unit of the sharp sharp/bin/test built, and its build.json names the out_dir of the bridge it links.
 # `-p mago-sharp-bridge` resolves other features, so it built a second bridge and its dependencies beside it. A
 # MAGO_ENGINE in the environment names the engine that build linked, as BUILD_LINUX builds it first with --engine, so
 # build-mago links that one, where it would build the engine from nothing in a job that holds only its install.
@@ -1291,14 +1291,14 @@ gate_mago_tests() {
   step sharp/bin/test --linux --mago
 }
 
-# PLAIN_PHP on this machine's own PHP, with the test-run mago mago-checks built, or that CI's PLAIN_PHP downloads
+# PLAIN_PHP on this machine's own PHP, with the test-run sharp mago-checks built, or that CI's PLAIN_PHP downloads
 # there. It installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
 # heyjordanparker/php-sharp-composer from sharp/composer. A package that requires upstream's carthage-software/mago at
 # the release this checker left from, as an extension host does, installs no second checker, and one that requires a
-# later release installs nothing. Then mago runs on a one-class .sharp project, and sharp/phpunit's tests stop before a
+# later release installs nothing. Then sharp runs on a one-class .sharp project, and sharp/phpunit's tests stop before a
 # .sharp test file's source prints.
 composer_install() {
-  local mago="$target/test-run/mago" version tree triple package="$TMPDIR/mago-sharp-package" project="$TMPDIR/project"
+  local mago="$target/test-run/sharp" version tree triple package="$TMPDIR/mago-sharp-package" project="$TMPDIR/project"
   local output status
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
@@ -1323,8 +1323,8 @@ composer_install() {
   done
   tree=$output
   git -C "$root" archive "$tree" sharp/mago | tar -x -C "$package" --strip-components 2
-  # The tree's version has no release to download, so the package carries the test-run mago at
-  # composer/bin/<triple>/mago, where php-sharp-composer's plugin installs a release's binary for this platform, and the
+  # The tree's version has no release to download, so the package carries the test-run sharp at
+  # composer/bin/<triple>/sharp, where php-sharp-composer's plugin installs a release's binary for this platform, and the
   # plugin finds it in place.
   # shellcheck disable=SC2016 # The program is PHP's, whose $argv the shell must not expand.
   triple="$(php -r 'require $argv[1]; echo PhpSharp\Composer\MagoBinary::triple();' "$root/sharp/composer/src/MagoBinary.php")" || {
@@ -1334,7 +1334,7 @@ composer_install() {
     return 1
   }
   mkdir -p "$package/composer/bin/$triple"
-  install -m 755 "$mago" "$package/composer/bin/$triple/mago"
+  install -m 755 "$mago" "$package/composer/bin/$triple/sharp"
   cd "$project"
   cat > composer.json << JSON
 {
@@ -1383,7 +1383,7 @@ JSON
   composer config repositories.upstream-host path "$TMPDIR/upstream-host"
   composer require --no-interaction --dev probe/upstream-host:0.1.0
   if [[ -e vendor/carthage-software/mago ]]; then
-    echo "A host that requires carthage-software/mago ^1.50 installed upstream's mago beside mago-sharp." >&2
+    echo "A host that requires carthage-software/mago ^1.50 installed upstream's sharp beside mago-sharp." >&2
     return 1
   fi
   # A host that needs a later upstream release than the one this checker left from gets no install.
@@ -1400,13 +1400,13 @@ JSON
     echo "A host that requires carthage-software/mago ^1.57 installed beside mago-sharp." >&2
     return 1
   fi
-  output=$(vendor/bin/mago --version 2>&1)
+  output=$(vendor/bin/sharp --version 2>&1)
   echo "$output"
-  if [[ $output != "mago $version" ]]; then
-    echo "vendor/bin/mago --version printed \"$output\", not \"mago $version\"." >&2
+  if [[ $output != "sharp $version" ]]; then
+    echo "vendor/bin/sharp --version printed \"$output\", not \"sharp $version\"." >&2
     return 1
   fi
-  vendor/bin/mago analyze && vendor/bin/mago compile
+  vendor/bin/sharp build
 }
 # Plain PHP prints a .sharp file's source, and PHPUnit includes the fixture's .sharp test file itself, past the
 # plugin's loader. The fixture's bootstrap, sharp/composer/require-engine.php, stops the run before it does.
@@ -1436,16 +1436,16 @@ gate_plain_php() {
 
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
-# benchmark/speed.php explains. It measures the test-run mago that mago-checks builds, or that CI's SPEED downloads
+# benchmark/speed.php explains. It measures the test-run sharp that mago-checks builds, or that CI's SPEED downloads
 # from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its fat LTO, as
 # sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
-# folder's mago is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
+# folder's sharp is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
 # baseline, so both counts come from one runner, whose CPU model the gate prints first, and each side is its commit as
 # it builds, with its own library. The checkout is removed after the count.
 speed() {
-  local mago="$target/test-run/mago" baseline="${SPEED_BASELINE:-}"
+  local mago="$target/test-run/sharp" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
     return 1
@@ -1457,20 +1457,20 @@ speed() {
     baseline="$TMPDIR/speed-baseline"
     speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
   fi
-  if [[ ! -f $baseline/mago ]]; then
-    echo "$baseline holds no baseline mago, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
+  if [[ ! -f $baseline/sharp ]]; then
+    echo "$baseline holds no baseline sharp, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
     return 1
   fi
   if [[ ! -f $baseline/tree/benchmark/speed.php ]]; then
     echo "$baseline holds no checkout of the baseline commit, which sharp/bin/check --speed-baseline makes as tree." >&2
     return 1
   fi
-  chmod +x "$baseline/mago"
-  echo "The baseline is the baseline run's mago, counted by the benchmark of the baseline commit's own checkout."
-  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/mago" --write "$baseline/speed.json"
+  chmod +x "$baseline/sharp"
+  echo "The baseline is the baseline run's sharp, counted by the benchmark of the baseline commit's own checkout."
+  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/sharp" --write "$baseline/speed.json"
   rm -r "$baseline/tree"
   git -C "$root" worktree prune
-  echo "The pull request's mago, on its own benchmark:"
+  echo "The pull request's sharp, on its own benchmark:"
   php "$root/benchmark/speed.php" "$mago" --baseline "$baseline/speed.json" ${SPEED_WRITE:+--write "$SPEED_WRITE"}
 }
 gate_speed() {
