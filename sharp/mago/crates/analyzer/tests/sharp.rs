@@ -26688,6 +26688,23 @@ fn only_the_apps_top_module_binds_the_dispatcher() {
     }
 }
 
+/// Spec section 32: PHPUnit 13's `TestCase::__construct` is final, so a test class's main constructor, which the
+/// container fills and PHP never runs, replaces nothing: the checker accepts it.
+#[test]
+fn a_test_class_declares_a_main_constructor_beside_a_final_test_case_constructor() {
+    let test_case = (
+        "vendor/phpunit/phpunit/src/Framework/TestCase.php",
+        "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n    final public function __construct(string $name)\n    {\n    }\n}\n",
+    );
+    let checkout = ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic class Checkout\n{\n}\n");
+    let test = (
+        "tests/Shop/CheckoutTest.sharp",
+        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n}\n",
+    );
+
+    assert_eq!(issues(test, &[test_case, checkout]), Vec::<String>::new());
+}
+
 /// The standard library's `Dispatcher`, as `sharp/composer/` ships it.
 const DISPATCHER: (&str, &str) = (
     "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp",
