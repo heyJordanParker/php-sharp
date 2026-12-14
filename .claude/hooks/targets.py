@@ -415,7 +415,7 @@ def goal_items():
     slices = (LOOP / "proposals/concurrency-slices.md").read_text().split("\n")
     items = []
     for text in parity[missing_at:left_at]:
-        found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.", text)
+        found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.$", text)
         if found:
             design = re.search(r"design: (proposals/\S+\.md)", text)
             items.append({"number": int(found[1] or found[3]), "name": found[2][:60], "due": None,
