@@ -13,9 +13,21 @@
 #include <Zend/zend_observer.h>
 #include <ext/spl/spl_exceptions.h>
 
-#include <pthread.h>
-
 _Static_assert(sizeof(zval) == 16, "mago-engine's Zval holds a zval in 16 bytes");
+
+/* A sanitizer build frees the module at exit, so LeakSanitizer reports only real leaks. Every other build leaves it to the
+ * process's end, which gives the memory back, as a release clang does. */
+#if defined(__SANITIZE_ADDRESS__)
+#define ENGINE_FREES_AT_EXIT 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ENGINE_FREES_AT_EXIT 1
+#endif
+#endif
+
+#ifdef ENGINE_FREES_AT_EXIT
+#include <pthread.h>
+#endif
 
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -337,6 +349,20 @@ static void engine_observe_error(int type, zend_string *file, uint32_t line, zen
 	}
 }
 
+static int engine_boot(void)
+{
+	if (php_embed_init(0, NULL) == FAILURE) {
+		return -1;
+	}
+
+	engine_caller.type = ZEND_INTERNAL_FUNCTION;
+	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
+	zend_observer_error_register(engine_observe_error);
+	php_request_shutdown(NULL);
+	return 0;
+}
+
+#ifdef ENGINE_FREES_AT_EXIT
 enum engine_owner_state { ENGINE_STARTING, ENGINE_RUNNING, ENGINE_FAILED, ENGINE_STOPPING };
 
 static pthread_t engine_owner;
@@ -358,17 +384,12 @@ static void engine_owner_set(enum engine_owner_state state)
 static void *engine_own(void *unused)
 {
 	(void) unused;
-	if (php_embed_init(0, NULL) == FAILURE) {
+	if (engine_boot() != 0) {
 		engine_owner_set(ENGINE_FAILED);
 		return NULL;
 	}
 
-	engine_caller.type = ZEND_INTERNAL_FUNCTION;
-	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
-	zend_observer_error_register(engine_observe_error);
-	php_request_shutdown(NULL);
 	engine_owner_set(ENGINE_RUNNING);
-
 	pthread_mutex_lock(&engine_owner_lock);
 	while (engine_owner_state != ENGINE_STOPPING) {
 		pthread_cond_wait(&engine_owner_changed, &engine_owner_lock);
@@ -387,18 +408,8 @@ static void engine_stop(void)
 	pthread_join(engine_owner, NULL);
 }
 
-int engine_start(const char *library_code)
+static int engine_boot_owned(void)
 {
-	engine_library_code = library_code ? strdup(library_code) : NULL;
-	php_embed_module.startup = engine_module_startup;
-	php_embed_module.ub_write = engine_write;
-	php_embed_module.log_message = engine_log;
-	php_embed_module.ini_defaults = engine_ini_defaults;
-	php_embed_module.php_ini_ignore = 1;
-	php_embed_module.getenv = engine_getenv;
-	engine_observe_files();
-	engine_process_variables = php_import_environment_variables;
-	php_import_environment_variables = engine_import_variables;
 	if (pthread_create(&engine_owner, NULL, engine_own, NULL) != 0) {
 		return -1;
 	}
@@ -416,6 +427,26 @@ int engine_start(const char *library_code)
 
 	atexit(engine_stop);
 	return 0;
+}
+#endif
+
+int engine_start(const char *library_code)
+{
+	engine_library_code = library_code ? strdup(library_code) : NULL;
+	php_embed_module.startup = engine_module_startup;
+	php_embed_module.ub_write = engine_write;
+	php_embed_module.log_message = engine_log;
+	php_embed_module.ini_defaults = engine_ini_defaults;
+	php_embed_module.php_ini_ignore = 1;
+	php_embed_module.getenv = engine_getenv;
+	engine_observe_files();
+	engine_process_variables = php_import_environment_variables;
+	php_import_environment_variables = engine_import_variables;
+#ifdef ENGINE_FREES_AT_EXIT
+	return engine_boot_owned();
+#else
+	return engine_boot();
+#endif
 }
 
 int engine_interpreter_start(void)
