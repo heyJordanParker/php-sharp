@@ -335,6 +335,16 @@ static void engine_observe_error(int type, zend_string *file, uint32_t line, zen
 	}
 }
 
+/* The end of php's own command line, which shuts the module and its SAPI down after the last request. */
+static void engine_stop(void)
+{
+	ts_resource(0);
+	ZEND_TSRMLS_CACHE_UPDATE();
+	php_module_shutdown();
+	sapi_shutdown();
+	tsrm_shutdown();
+}
+
 int engine_start(const char *library_code)
 {
 	engine_library_code = library_code ? strdup(library_code) : NULL;
@@ -355,6 +365,7 @@ int engine_start(const char *library_code)
 	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
 	zend_observer_error_register(engine_observe_error);
 	php_request_shutdown(NULL);
+	atexit(engine_stop);
 	return 0;
 }
 
