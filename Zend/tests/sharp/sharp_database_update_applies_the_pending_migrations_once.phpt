@@ -33,9 +33,9 @@ public class M20261213153000_CreateUsers : Migration
 {
     public override string id => "M20261213153000_CreateUsers";
 
-    public override void up(Database database)
+    public override async void up(Database database)
     {
-        database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+        await database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
     }
 }
 SHARP,

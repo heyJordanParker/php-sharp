@@ -33,9 +33,9 @@ public class M20261213153000_Seed : Migration
 {
     public override string id => "M20261213153000_Seed";
 
-    public override void up(Database database)
+    public override async void up(Database database)
     {
-        database.execute("CREATE TABLE seeds (id INTEGER PRIMARY KEY)");
+        await database.execute("CREATE TABLE seeds (id INTEGER PRIMARY KEY)");
     }
 }
 SHARP,

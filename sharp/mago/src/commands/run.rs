@@ -205,7 +205,7 @@ impl RunCommand {
 /// own tree never holds it, whether the run ends or is killed.
 const DATABASE_UPDATE_FILE: &str = ".sharp/database-update/SharpDatabaseUpdate.sharp";
 
-const DATABASE_UPDATE: &str = "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{\n    public SharpDatabaseUpdate(private Migrations migrations) {}\n\n    public ExitCode main() => this.migrations.migrate(new MigrateOptions());\n}\n";
+const DATABASE_UPDATE: &str = "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{\n    public SharpDatabaseUpdate(private Migrations migrations) {}\n\n    public async ExitCode main() => await this.migrations.migrate(new MigrateOptions());\n}\n";
 
 /// Builds the app with one more class, which `sharp database update` writes into the compiled folder for the build and
 /// the run alone and removes after them, then runs that class as the app's program: `Migrations.migrate`, with `Migrations` from the app's module,
