@@ -16,7 +16,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
 6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
-8. `state.md` updated, and a `target <name>: #<issue or PR>` line in `log.md` once per change against a `ROSE` target.
+8. `state.md` updated, and a `target <name>: #<issue or PR>` line in `log.md` once per change against a `ROSE` target. `log.md` holds only those lines and failed runs' ids, since GitHub records each review, merge, close and comment.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one commit pushed to `master`.
 
