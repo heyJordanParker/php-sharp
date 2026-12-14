@@ -1059,6 +1059,13 @@ function read(?object $receiver, string $class, string $property): mixed {}
 function write(?object $receiver, string $class, string $property, mixed $value): void {}
 
 /**
+ * Writes `$value` into the instance property `$property` that `$class` declares on `$receiver`, from the scope of
+ * `$class`, so that `Sharp.Data.DbContext` fills the `late` key and foreign key of an entity, which declare a
+ * `private set`. Only the code of `Sharp.Data` calls it.
+ */
+function fill(object $receiver, string $class, string $property, mixed $value): void {}
+
+/**
  * The value the storage of the field or auto-property `$field` that `$class` declares holds on `$receiver`, or the
  * static `$field`'s, reached as a direct read from the caller's code would reach it, with no accessor, no initializer
  * of a lazy object and no initial value of statics run. The standard library's `Field.get` returns it.
