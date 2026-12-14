@@ -30,6 +30,7 @@ pub const WEB: &[(&str, &[u8])] = &[
     ("app/Module.sharp", include_bytes!("../../templates/web/app/Module.sharp")),
     ("app/Web.sharp", include_bytes!("../../templates/web/app/Web.sharp")),
     ("composer.json", include_bytes!("../../templates/web/composer.json")),
+    ("mago.toml", include_bytes!("../../templates/web/mago.toml")),
     ("public/favicon.ico", include_bytes!("../../templates/web/public/favicon.ico")),
     ("tests/Home/HomeTest.sharp", include_bytes!("../../templates/web/tests/Home/HomeTest.sharp")),
     ("tests/phpunit.xml", include_bytes!("../../templates/web/tests/phpunit.xml")),
@@ -44,6 +45,7 @@ pub const CONSOLE: &[(&str, &[u8])] = &[
     ("app/Commands.sharp", include_bytes!("../../templates/console/app/Commands.sharp")),
     ("app/Module.sharp", include_bytes!("../../templates/console/app/Module.sharp")),
     ("composer.json", include_bytes!("../../templates/console/composer.json")),
+    ("mago.toml", include_bytes!("../../templates/console/mago.toml")),
     ("tests/CommandsTest.sharp", include_bytes!("../../templates/console/tests/CommandsTest.sharp")),
     ("tests/phpunit.xml", include_bytes!("../../templates/console/tests/phpunit.xml")),
 ];

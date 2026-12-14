@@ -232,6 +232,7 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
             "app/Module.sharp",
             "app/Web.sharp",
             "composer.json",
+            "mago.toml",
             "public/favicon.ico",
             "tests/Home/HomeTest.sharp",
             "tests/phpunit.xml",
