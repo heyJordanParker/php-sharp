@@ -988,10 +988,10 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
-        # Nor while the process files in this checkout differ from origin/master's: every builder's session runs in this
-        # checkout and reads them as saved, and a change is committed and pushed straight to master the same tick, the
-        # repository admin bypassing the merge gate, so its history holds every rule a session ran under (12-13, the
-        # language owner: no pull request or CI wait for text).
+        # Nor while the process files in this checkout differ from origin/master's and from every open chore/ pull
+        # request: every builder's session runs in this checkout and reads them as saved, so each change is committed the
+        # same tick and goes through queue.yml as a chore(loop) pull request, since a push straight to master moved it
+        # under four green staging runs on 12-14 (retro 14:47Z, finding 2, accepted by jarvis).
         # The hooks run from the main checkout, the project folder settings.json's `$CLAUDE_PROJECT_DIR` names. A process
         # file drifts when it is changed or new and uncommitted, or committed and not on origin/master.
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1001,10 +1001,17 @@ def main():
                                      capture_output=True, text=True, timeout=30).stdout.splitlines()
         unpushed = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", *paths],
                                   capture_output=True, text=True, timeout=30).stdout.split()
+        heads = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
+                                "head:chore/", "--json", "headRefOid", "--jq", ".[].headRefOid"],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+        for head in heads:
+            unpushed = [path for path in unpushed if subprocess.run(
+                ["git", "-C", repo, "diff", "--quiet", head, "HEAD", "--", path], capture_output=True, timeout=30).returncode]
         drift = sorted({line[3:] for line in uncommitted} | set(unpushed))
         if drift:
-            held = (f"PROCESS NOT PUSHED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}). "
-                    "Commit them on master in this checkout and `git push origin master`.\n" + held)
+            held = (f"PROCESS NOT PUSHED: {len(drift)} process files differ from origin/master and every open chore/ pull "
+                    f"request ({', '.join(drift[:4])}). Commit them on master in this checkout, push them to a `chore/` "
+                    "branch and open its chore(loop) pull request with auto-merge.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
