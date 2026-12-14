@@ -388,6 +388,25 @@ class TrueMerges(unittest.TestCase):
         self.assertIn("is not on master", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
 
+class Closes(unittest.TestCase):
+    def refusal(self, command):
+        event = {"tool_name": "Bash", "tool_input": {"command": command}}
+        out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                             timeout=60).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def test_a_close_whose_comment_names_the_release_on_a_later_line_goes_through(self):
+        # 12-14 18:2xZ: #2755's close was refused three times, its release and rerun on the comment's third line.
+        self.assertEqual("", self.refusal('gh issue close 2755 --comment "Run 1 failed.\n\nShipped in v0.16.9: '
+                                          '`gh run view 2` printed `success`."'))
+
+    def test_a_close_with_no_release_is_refused(self):
+        self.assertIn("v<version>", self.refusal('gh issue close 2755 --comment "Fixed.\nIt works."'))
+
+    def test_a_close_named_inside_another_commands_argument_is_no_close(self):
+        self.assertEqual("", self.refusal("grep -n 'gh issue close' messages.txt"))
+
+
 class ResearchLimit(unittest.TestCase):
     def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
         # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.

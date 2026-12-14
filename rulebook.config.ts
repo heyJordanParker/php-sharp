@@ -35,5 +35,8 @@ export default defineConfig({
     'sharp/block-edit-last-comments': 'error',
     'sharp/block-release-titles-on-ci': 'error',
     'sharp/require-whole-proposals': 'error',
+    'sharp/block-cat-without-input': 'error',
+    'sharp/block-builder-main-checkout-git': 'error',
+    'sharp/require-reviewed-proposals': 'error',
   },
 })

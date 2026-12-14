@@ -336,33 +336,41 @@ def next_version():
 flight_f = pool.submit(next_version)
 since_last = (now - p(releases[-1]["publishedAt"])).total_seconds() / 3600 if releases else 0
 
-# Each open blocking issue's place on its way to users: its newest commit that names it, on the checkout's local master or on
-# its own blocking/<n> branch off origin/master (SHIP.md), and whether that commit passed, landed on master and shipped in a
-# release. The first stage it hasn't reached is what blocks it.
-# origin/blocking/<n> is the remote-tracking ref every lane's `git fetch` already updates, so no fetch runs here.
+# Each open blocking issue's, and each goal item's, place on its way to users: its newest commit that names it, on the
+# checkout's local master, origin/master or its own issue/<n> branch, and whether that commit passed, landed on
+# master and shipped in a release. The first stage it hasn't reached is what blocks it.
+# origin/issue/<n> is the remote-tracking ref every lane's `git fetch` already updates, so no fetch runs here.
 tags = [r["tagName"] for r in releases]
-def stage_of(issue):
+def stage(issue):
     n = issue["number"]
-    own = f"origin/blocking/{n}"
-    refs = ["master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
+    own = f"origin/issue/{n}"
+    refs = ["master", "origin/master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
     sha = git("log", "-1", "--format=%H", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).strip()
     if not sha:
-        # SKILL.md section 1 step 6: a blocking issue with no commit leads its lane's batch; #375 sat in none from 11-17.
-        queued = re.search(rf"#{n}\b", STATE.read_text()) if STATE.is_file() else None
-        return f"  #{n}: no commit" + ("" if queued else ", ACT FIRST: no lane in state.md holds it; it leads a lane's batch")
-    runs_of = runs_by_sha.get(sha, [])
+        return "", "no commit"
     green = green_at(sha)
     landed = subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", sha, "origin/master"]).returncode == 0
     released = subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", sha, tags[-1]]).returncode == 0 if tags else False
     release_tag = git("tag", "--contains", sha, "--sort=v:refname", "--list", "v*").split()[0] if released else None
-    stage = f"shipped in {release_tag}" if release_tag else "landed, not released" if landed else "green, NOT LANDED" if green else "committed, not green"
-    # A blocking issue whose newest commit shipped and that is still open is either fixed, so it closes, or not, so its
-    # next cost needs a commit: on 11-25 #373, #516 and #685 sat open as "shipped" for days (session review).
+    where = f"shipped in {release_tag}" if release_tag else "landed, not released" if landed else "green, NOT LANDED" if green else "committed, not green"
+    # An issue whose newest commit shipped and that is still open is either fixed, so it closes, or not, so its next
+    # cost needs a commit: on 11-25 #373, #516 and #685 sat open as "shipped" for days (session review), and on 12-14
+    # goal item #2590 shipped in v0.16.9 at 17:56Z while the goal board called it past due in no lane until 18:54Z.
     # An issue updated after that release was verified and briefed on it, as #373 was on 0.7.5 at 11-25 02:34.
     shipped = next((r["publishedAt"] for r in releases if r["tagName"] == release_tag), None)
     act = ", ACT FIRST: verify it on that release, then close it or brief what is left" if release_tag and (
         not shipped or p(issue["updatedAt"]) <= p(shipped)) else ""
-    return f"  #{n} {sha[:11]}: {stage}{act}"
+    return sha, where + act
+
+
+def stage_of(issue):
+    n = issue["number"]
+    sha, where = stage(issue)
+    if not sha:
+        # SKILL.md section 1 step 6: a blocking issue with no commit leads its lane's batch; #375 sat in none from 11-17.
+        queued = re.search(rf"#{n}\b", STATE.read_text()) if STATE.is_file() else None
+        return f"  #{n}: no commit" + ("" if queued else ", ACT FIRST: no lane in state.md holds it; it leads a lane's batch")
+    return f"  #{n} {sha[:11]}: {where}"
 
 
 critical = list(pool.map(stage_of, sorted(blocking, key=lambda i: i["number"])))
@@ -413,10 +421,16 @@ print(f"  Laravel left in the app: {'; '.join(left) or 'none'}")
 # and concurrency slice 1 passed its due time with no alarm (process review 12-14, P2, approved by jarvis).
 def goal_items():
     slices = (LOOP / "proposals/concurrency-slices.md").read_text().split("\n")
-    items = []
+    items, unread = [], []
     for text in parity[missing_at:left_at]:
+        if not re.match(r"\d+\. ", text):
+            continue
+        # A numbered line the pattern can't read is named on the board, never dropped or raised: on 12-14 a parity line
+        # without its issue number raised a TypeError here, and the whole tick report printed nothing.
         found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.$", text)
-        if found:
+        if not found or not (found[1] or found[3]):
+            unread.append(text[:70])
+        else:
             # A design small enough to decide in its brief is that brief, as #2725's forwarded headers were on 12-14.
             design = re.search(r"design: (proposals/\S+\.md|the Agent Brief on #\d+)", text)
             items.append({"number": int(found[1] or found[3]), "name": found[2][:60], "due": None,
@@ -428,11 +442,11 @@ def goal_items():
                               second=0, microsecond=0)
             items.append({"number": int(found[3]), "name": f"concurrency {found[1]}: {found[2]}"[:60], "due": due,
                           "design": "proposals/concurrency-slices.md"})
-    return items
+    return items, unread
 
 
 def goal_board():
-    items = goal_items()
+    items, unread = goal_items()
     lanes = {}
     for text in STATE.read_text().splitlines():
         lane = re.match(r"- (engine|laws|speed):", text)
@@ -446,7 +460,7 @@ def goal_board():
                 lanes.setdefault(int(first_next[1]), f"{lane[1]} next")
     issues = {i["number"]: i for i in gh("issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all",
                                          "--limit", "300", "--search", " ".join(f"#{i['number']}" for i in items) or "#0",
-                                         "--json", "number,state,updatedAt")}
+                                         "--json", "number,state,createdAt,updatedAt")}
     pulls = {int(m[1]): pr for pr in gh("pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--json",
                                          "number,headRefName,updatedAt")
              for m in [re.match(r"issue/(\d+)", pr["headRefName"])] if m}
@@ -471,11 +485,16 @@ def goal_board():
         if why == ["no design", "in no lane's now or first next"] and not pull and not item["due"]:
             undesigned.append(f"#{n}")
             continue
+        where = stage(issue)[1] if issue else "no issue"
+        if "ACT FIRST" in where:
+            why.append(where.replace(", ACT FIRST", ""))
         if why:
             alarms.append(f"#{n} {', '.join(why)}")
         rows.append(f"    #{n} {item['name']} | due {item['due']:%m-%d %H:%M}Z" if item["due"] else f"    #{n} {item['name']} | no due date")
         rows[-1] += (f" | design {item['design'] or 'none'} | {lanes.get(n, 'no lane')}"
-                     f" | {f'PR #{pull['number']}' if pull else 'no PR'}")
+                     f" | {f'PR #{pull['number']}' if pull else 'no PR'} | {where}")
+    alarms[:0] = [f"laravel-parity.md has a numbered line with no issue number, so the board can't read it: {text}"
+                  for text in unread]
     # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
         alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR, one designed per tick: {' '.join(undesigned)}")
