@@ -13,6 +13,8 @@ use clap::ColorChoice;
 use clap::Parser;
 use clap::Subcommand;
 
+use mago_database::process;
+
 use crate::commands::build::BuildCommand;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -241,7 +243,7 @@ impl TestCommand {
             command.args(["--filter", filter]);
         }
 
-        match command.status() {
+        match process::status(&mut command) {
             Ok(status) if status.success() => Ok(ExitCode::SUCCESS),
             Ok(_) => Ok(ExitCode::FAILURE),
             Err(error) => {
