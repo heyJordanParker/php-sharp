@@ -330,7 +330,7 @@ jobs:
 
       # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
       # binary whose engine wrote it. sharp/bin/build-mago writes it for the engine it links, as sharp.yml's LIBRARY_CODE
-      # and MAC_TESTS write it, into that engine's install, and the release's binary reads it from beside itself, so the
+      # and MAC_TESTS write it, beside the mago it builds, and the release's binary reads it from beside itself, so the
       # step copies it there. The engine is the one the step above built, whose build id is the release binary's.
       - name: Write the standard library's code for this build's engine
         shell: bash
@@ -338,9 +338,9 @@ jobs:
         env:
           SHARP: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
-          engine="sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)-engine/install"
-          MAGO_ENGINE="$GITHUB_WORKSPACE/$engine" sharp/bin/build-mago --test-run
-          cp -R "$engine/bin/library-code" "$(dirname "$SHARP")/library-code"
+          platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --test-run
+          cp -R "sharp/build/$platform/mago/test-run/library-code" "$(dirname "$SHARP")/library-code"
 
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
       # test-run sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
