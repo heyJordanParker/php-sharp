@@ -26699,7 +26699,7 @@ fn a_test_class_declares_a_main_constructor_beside_a_final_test_case_constructor
     let checkout = ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic class Checkout\n{\n}\n");
     let test = (
         "tests/Shop/CheckoutTest.sharp",
-        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n}\n",
+        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = Checkout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n",
     );
 
     assert_eq!(issues(test, &[test_case, checkout]), Vec::<String>::new());

@@ -966,8 +966,9 @@ fn a_test_class_with_a_main_constructor_declares_no_php_constructor() {
             "<?php namespace PHPUnit\\Framework; abstract class TestCase { final public function __construct(string $name) {} }",
         ),
     ];
-    let code = "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n}\n";
+    let code = "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = Checkout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n";
     let lowered = Lowered(common::checked("tests/Shop/CheckoutTest.sharp", code, &library, lower));
+    assert_eq!(lowered.diagnostics(), Vec::<String>::new(), "the source lowers");
     let methods: Vec<String> = lowered
         .nodes()
         .iter()
