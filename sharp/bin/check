@@ -1457,7 +1457,7 @@ speed() {
     baseline="$TMPDIR/speed-baseline"
     speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
   fi
-  if [[ ! -f $baseline/mago ]]; then
+  if [[ ! -f $baseline/sharp ]]; then
     echo "$baseline holds no baseline sharp, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
     return 1
   fi
@@ -1465,9 +1465,9 @@ speed() {
     echo "$baseline holds no checkout of the baseline commit, which sharp/bin/check --speed-baseline makes as tree." >&2
     return 1
   fi
-  chmod +x "$baseline/mago"
+  chmod +x "$baseline/sharp"
   echo "The baseline is the baseline run's sharp, counted by the benchmark of the baseline commit's own checkout."
-  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/mago" --write "$baseline/speed.json"
+  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/sharp" --write "$baseline/speed.json"
   rm -r "$baseline/tree"
   git -C "$root" worktree prune
   echo "The pull request's sharp, on its own benchmark:"
