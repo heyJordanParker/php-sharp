@@ -1531,14 +1531,20 @@ mod tests {
     /// PSR-4 folder of `Generated\`, all committed to git. It is a library so that spec section 5's strict rules, which
     /// run on a project, stay out of the tests about something else.
     fn project(root: &Path, files: &[(String, String)]) -> Configuration {
-        std::fs::write(root.join("mago.toml"), "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n").unwrap();
+        project_of(root, "library", "src", files)
+    }
+
+    /// [`project`] of the Composer package type `kind`, whose PHP is under the folder `folder` of `root`.
+    fn project_of(root: &Path, kind: &str, folder: &str, files: &[(String, String)]) -> Configuration {
+        std::fs::write(root.join("mago.toml"), format!("php-version = \"8.5\"\n\n[source]\npaths = [\"{folder}\"]\n"))
+            .unwrap();
         std::fs::write(
             root.join("composer.json"),
-            r#"{"type": "library", "autoload": {"psr-4": {"Generated\\": "src/"}}}"#,
+            format!(r#"{{"type": "{kind}", "autoload": {{"psr-4": {{"Generated\\": "{folder}/"}}}}}}"#),
         )
         .unwrap();
         for (path, code) in files {
-            let path = root.join("src").join(path);
+            let path = root.join(folder).join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, code).unwrap();
         }
@@ -2183,15 +2189,8 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
             "Shop/Counter.php".to_owned(),
             "<?php\n\nnamespace Generated\\Shop;\n\nuse Generated\\Contracts\\Box;\n\nfinal class Counter\n{\n    public function count(Box $box): int\n    {\n        return $box->size();\n    }\n}\n".to_owned(),
         );
-        let configuration = project(root, &[boxed, counter]);
         // A project's public PHP# member that nothing outside its namespace uses is an error, and a library's never.
-        std::fs::write(
-            root.join("composer.json"),
-            r#"{"type": "project", "autoload": {"psr-4": {"Generated\\": "src/"}}}"#,
-        )
-        .unwrap();
-
-        configuration
+        project_of(root, "project", "app", &[boxed, counter])
     }
 
     /// `Box` once converted: `item`, which only `Box` reads, is `private`, `size`, which `Counter` of another namespace
@@ -2206,7 +2205,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         let root = directory.path().canonicalize().unwrap();
         let configuration = boxed(&root);
 
-        let (_, outcome) = ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: true }
+        let (_, outcome) = ConvertCommand { paths: vec![root.join("app/Contracts")], dry_run: true }
             .run(configuration, ColorChoice::Never)
             .unwrap();
 
@@ -2224,12 +2223,12 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         let root = directory.path().canonicalize().unwrap();
         let configuration = boxed(&root);
 
-        let (exit_code, outcome) = ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: false }
+        let (exit_code, outcome) = ConvertCommand { paths: vec![root.join("app/Contracts")], dry_run: false }
             .run(configuration, ColorChoice::Never)
             .unwrap();
 
         assert_eq!(exit_code, ExitCode::SUCCESS, "{:#?}", outcome.refused);
-        assert_eq!(std::fs::read_to_string(root.join("src/Contracts/Box.sharp")).unwrap(), BOXED);
+        assert_eq!(std::fs::read_to_string(root.join("app/Contracts/Box.sharp")).unwrap(), BOXED);
         let expected: Vec<&str> = outcome.expected.iter().map(|found| found.written.as_str()).collect();
         assert!(expected.is_empty(), "{expected:#?}");
     }

@@ -242,7 +242,7 @@ fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
     write(
         directory.path(),
         "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"vendor/heyjordanparker\"]\nincludes = [\"vendor\"]\nextensions = [\"php\", \"sharp\"]\n",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"app\", \"vendor/heyjordanparker\"]\nincludes = [\"vendor\"]\nextensions = [\"php\", \"sharp\"]\n",
     );
     write(
         &directory.path().join("vendor/heyjordanparker/php-sharp-composer"),
@@ -255,12 +255,12 @@ fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
         "vendor/acme/events/src/Listen.php",
         "<?php\n\nnamespace Acme\\Events;\n\n#[\\Attribute(\\Attribute::TARGET_METHOD)]\n#[\\Sharp\\DynamicallyAccessed]\nfinal class Listen\n{\n}\n",
     );
-    write(directory.path(), "src/App/Payments/Hooks.sharp", hooks);
+    write(directory.path(), "app/Payments/Hooks.sharp", hooks);
 
     let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    assert_eq!(issues_in(&stdout, "src/App/Payments/Hooks.sharp"), ["10:17 too-wide-member"], "{stdout}");
+    assert_eq!(issues_in(&stdout, "app/Payments/Hooks.sharp"), ["10:17 too-wide-member"], "{stdout}");
 }
 
 /// A semantic error stops a PHP# file from running, so the analyzer issues its refused code causes add nothing:
