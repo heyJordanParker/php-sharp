@@ -28,8 +28,8 @@ const DATABASE_IMPORT: &str = "import Sharp.Data.Database;";
 /// Proposes the fix for a migration written before `up` took a `MigrationBuilder`: a class that extends `Migration` and
 /// declares `up(Database database)`. The fix takes a `MigrationBuilder` named `schema`, writes each `database.execute(x)`
 /// as `schema.sql(x)`, and adds the empty `down` that undoes nothing, which the migration then fills in.
-pub(crate) fn propose_migration_signature_fix<'ctx, 'arena>(
-    context: &mut Context<'ctx, 'arena>,
+pub(crate) fn propose_migration_signature_fix<'arena>(
+    context: &mut Context<'_, 'arena>,
     class_like: &ClassLikeMetadata,
     method: &MethodParts<'_, 'arena>,
     body: FunctionLikeBody<'_, 'arena>,
