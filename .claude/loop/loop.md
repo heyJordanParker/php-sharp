@@ -4,7 +4,7 @@ PHP# makes the correct way the easy way for an agent, and every incorrect way im
 
 The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
 
-The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, as Kanban's manager serves the customer while workers pull from the ready column.
+The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, and his question changes nothing: no lane, brief or dispatch moves on it.
 
 ## 1. Each tick
 
