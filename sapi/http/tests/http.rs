@@ -2338,6 +2338,14 @@ fn a_client_that_leaves_a_full_socket_aborts_its_request() {
     assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
 }
 
+/// A temporary check of #2674's fix: the full-socket test 20 times in a row.
+#[test]
+fn a_client_that_leaves_a_full_socket_aborts_its_request_twenty_times_in_a_row() {
+    for run in 0..20 {
+        assert_eq!(leave_during("fill"), "/1", "connection_aborted() read on run {run}");
+    }
+}
+
 /// Sends a GET of `action` to the front controller, reads the response's head, and leaves once the front controller
 /// reports it sent what it sends first. Gives the path of the front controller's last report.
 fn leave_during(action: &str) -> String {
