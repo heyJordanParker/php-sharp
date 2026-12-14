@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { defineRule } from '@cmodjs/rulebook'
+import { setting } from '../rulebook-lib/private.ts'
 
 // The text of the last prompt a person or a cron typed in the transcript, skipping tool results.
 function lastPrompt(transcript: string): string {
@@ -26,7 +26,7 @@ function lastPrompt(transcript: string): string {
 // The decisions waiting on the language owner: each `- waiting:` line of state.md.
 function waiting(): number {
   try {
-    const state = readFileSync(`${homedir()}/.claude/orchestrate/php-sharp/state.md`, 'utf8')
+    const state = readFileSync(`${setting("SHARP_LOOP")}/state.md`, 'utf8')
     return (state.match(/^- waiting: /gm) ?? []).length
   } catch {
     return 0
@@ -37,7 +37,7 @@ function waiting(): number {
 // in the same repository, and on 12-13 from 19:3xZ their reports opened with the orchestrator's waiting line.
 function fromOrchestrator(session: string | undefined): boolean {
   try {
-    const state = readFileSync(`${homedir()}/.claude/orchestrate/php-sharp/state.md`, 'utf8')
+    const state = readFileSync(`${setting("SHARP_LOOP")}/state.md`, 'utf8')
     const id = state.match(/^- orchestrator: session ([0-9a-f]{8})/m)?.[1]
     return !id || !session || session.startsWith(id)
   } catch {

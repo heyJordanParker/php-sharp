@@ -2,7 +2,7 @@
 
 PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
 
-The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `~/.claude/orchestrate/php-sharp/precedents.md`.
+The orchestrator owns the architecture, triage, every design and decision, and the orchestration. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `$SHARP_LOOP/precedents.md`.
 
 The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, and his question changes nothing: no lane, brief or dispatch moves on it.
 
@@ -14,7 +14,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 3. Each idle lane gets its batch. Each builder's return is read and verified once he is answered.
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
 5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
-6. A `Monitor` of `~/.claude/orchestrate/php-sharp/monitor.sh`, 30 minutes.
+6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed and pushed straight to `master` that tick.
 8. `state.md` updated. `log.md` holds only failed runs' ids.
 
@@ -22,14 +22,14 @@ A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` 
 
 ## 2. Triage
 
-Every problem gets an entry in `~/.claude/orchestrate/php-sharp/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
+Every problem gets an entry in `$SHARP_LOOP/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
 For each entry: file the issue with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
-The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project `/Volumes/PHPSharpScratch/frozen` is run, never read.
+The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project, `$SHARP_FROZEN`, is run, never read.
 
 ## 3. Design to the bar
 
-Write `proposals/<slug>.md` before deciding, from the code, the spec and the rulings record `/Users/jordan/.claude/jobs/6affb5f6/tmp/specimen-rulings.md`. A design:
+Write `proposals/<slug>.md` before deciding, from the code, the spec and the rulings record `$SHARP_LOOP/specimen-rulings.md`. A design:
 - adds no second way, service locator, cycle or unchecked lookup;
 - reads as C#, TypeScript and Rust write it, never as PHP;
 - copies one whole precedent, each departure with its reason;
