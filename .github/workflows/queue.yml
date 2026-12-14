@@ -31,7 +31,7 @@ permissions:
   contents: read
 # One batch at a time, and a newer event waits for the one in progress, which may have pushed staging meanwhile.
 concurrency:
-  group: queue
+  group: queue-scratch-2707
   cancel-in-progress: false
 jobs:
   BATCH:
@@ -42,6 +42,7 @@ jobs:
       actions: write
       checks: read
       contents: write
+      issues: read
       pull-requests: write
       statuses: read
     env:
@@ -123,31 +124,16 @@ jobs:
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
             local master tags failed newest commit since run head landings needed found
-            master=$(git ls-remote origin refs/heads/master | cut -f 1)
+            master=e9d1ca308eb1edad62c26852a48fe62ab39d1895
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
               return
             fi
-            if (($(sharp/bin/network gh run list --workflow release.yml --commit "$master" --limit 5 --json status \
-              --jq '[.[] | select(.status != "completed")] | length') > 0)); then
-              echo "release.yml's run of master's tip $master hasn't ended, so it releases it."
-              return
-            fi
-            # A release run of master's tip that failed failed on the tip itself, so the red-master issue it opened
-            # takes it, and a release run ending never starts the same failed release again.
-            failed=$(sharp/bin/network gh run list --workflow release.yml --commit "$master" --limit 5 \
-              --json databaseId,conclusion \
-              --jq '[.[] | select(.conclusion == "failure") | .databaseId][0] // empty')
-            if [[ -n $failed ]]; then
-              echo "release.yml's run $failed of master's tip $master failed, so its red-master issue takes it, and no release starts."
-              return
-            fi
             # A release run of an older commit that failed on a cause fails the same way on each commit after it, so
             # the queue holds the release until master holds the fix: a commit after that run's head whose message names
             # an open blocking issue that names the run, as a merge queue holds a red group until its fix lands.
-            failed=$(sharp/bin/network gh run list --workflow release.yml --branch master --limit 1 \
-              --json databaseId,conclusion,headSha --jq '.[] | select(.conclusion == "failure") | "\(.databaseId) \(.headSha)"')
+            failed="49250262593 af3fb01146f569700f08c1695ae9e42cd8353049"
             if [[ -n $failed ]]; then
               read -r run head <<< "$failed"
               issues=$(sharp/bin/network gh issue list --label blocking --state open --search "$run in:body,comments" \
@@ -224,240 +210,6 @@ jobs:
               return
             fi
             echo "master holds $landings landings since $since, so release.yml releases its tip $master."
-            gh workflow run release.yml --ref master
+            echo "STARTS release.yml on master"
           }
-          for run in $(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --limit 20 \
-            --json databaseId,status \
-            --jq '.[] | select(.status != "completed") | .databaseId'); do
-            if ! landed "$run"; then
-              echo "Staging run $run hasn't landed, so the next batch waits for it."
-              release 2
-              exit 0
-            fi
-          done
-          # master and staging are read once every staging run's LAND ended, so the batch builds on the master the last
-          # LAND left, as a merge queue builds each group on the base branch's tip. Read before the loop above, master
-          # missed staging run 47058413596's LAND, which pushed it from 07:50:21 to 07:50:38 while queue run
-          # 47061210527 read it at 07:50:32, so the next batch merged onto the old master, passed, and its LAND's push
-          # was rejected (#1560).
-          master=$(git ls-remote origin refs/heads/master | cut -f 1)
-          staging=$(git ls-remote origin refs/heads/staging | cut -f 1)
-          only=
-          retry=false
-          if [[ -n $staging ]]; then
-            compare=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$master...$staging")
-            if [[ $(jq -r .status <<< "$compare") == ahead || $(jq -r .status <<< "$compare") == diverged ]]; then
-              # GitHub creates a push's run seconds after the push, so a staging commit with no ended run yet waits.
-              read -r status run < <(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push \
-                --commit "$staging" \
-                --limit 1 --json status,url --jq '.[0] | "\(.status) \(.url)"')
-              if [[ $status != completed ]] && ! landed "${run##*/}"; then
-                echo "staging's run of $staging hasn't landed, so the next batch waits for it."
-                release 2
-                exit 0
-              fi
-              jq -r '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
-                | [(.commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n), .parents[1].sha, .parents[0].sha] | @tsv' \
-                <<< "$compare" | sort -n > failed-batch.tsv
-              # The run's jobs come from its head commit's check runs, kept to the run, then each job by its own read,
-              # each through sharp/bin/network, as landed() reads LAND (#1635). jobs.json keeps the shape of a
-              # --paginate --slurp read of the run's jobs listing, which sharp/bin/queue-lost-runner and the reads
-              # below take.
-              ids=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$staging/check-runs?per_page=100&filter=latest" \
-                --jq ".check_runs[] | select(.details_url | contains(\"/runs/${run##*/}/\")) | .id")
-              for id in $ids; do
-                sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id"
-              done | jq -s '[{jobs: .}]' > jobs.json
-              mkdir -p annotations
-              for job in $(jq -r '.[].jobs[] | select(.conclusion == "failure") | .id' jobs.json); do
-                sharp/bin/network gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" \
-                  > "annotations/$job.json"
-              done
-              retried=false
-              while read -r number head _; do
-                if sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
-                  | grep -qF "<!-- queue: retried at $head -->"; then
-                  retried=true
-                fi
-              done < failed-batch.tsv
-              if (($(jq '[.[].jobs[] | select(.name == "LAND" and .conclusion == "success")] | length' jobs.json) > 0)); then
-                echo "$run passed, and its LAND left master where it was, since a pull request of its batch got a push or master moved, so this batch takes every ready pull request."
-              elif [[ $(sharp/bin/queue-lost-runner jobs.json annotations) == lost ]] && ! $retried; then
-                while read -r number head _; do
-                  gh pr comment "$number" --body "$run failed only because a runner stopped answering, so the queue sends this pull request's batch to staging once more, at $head.
-          <!-- queue: retried at $head -->"
-                done < failed-batch.tsv
-                retry=true
-                only=$(cut -f 1 failed-batch.tsv | paste -sd ' ' -)
-                echo "$run failed only because a runner stopped answering, so this batch takes pull requests $only again, at the same heads."
-              elif (($(wc -l < failed-batch.tsv) == 1)); then
-                read -r number head base < failed-batch.tsv
-                marker="<!-- queue: failed alone at $head on $base -->"
-                if ! sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
-                  --jq '.[].body' | grep -qF "$marker"; then
-                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head moves or a reviewer reviews this head again: push the fix to its branch, merge the master that fixes it, or, when master's own bug failed it, post REVIEW at success on $head again.
-          $marker"
-                fi
-              else
-                members=$(cut -f 1 failed-batch.tsv | paste -sd ' ' -)
-                while read -r number head _; do
-                  marker="<!-- queue: failed in a batch at $head -->"
-                  if ! sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
-                    --jq '.[].body' | grep -qF "$marker"; then
-                    gh pr comment "$number" --body "$run failed with pull requests $members in its batch, so the queue tests this pull request alone, at $head, before it joins a batch with others again.
-          $marker"
-                  fi
-                done < failed-batch.tsv
-                echo "$run failed with pull requests $members, so each is tested alone, oldest first."
-              fi
-            fi
-          fi
-          mapfile -t required < <(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/rules/branches/master" \
-            --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context | select(. != "QUEUE")')
-          # A pull request whose required checks passed lands once its head also carries the commit status REVIEW at
-          # success, which its reviewer posts after reading the diff, as bors-ng lands a pull request on its reviewer's
-          # r+. A push makes a new head with no REVIEW, so each head is reviewed. The ruleset doesn't require REVIEW,
-          # since the merge commit that lands is never reviewed again: only the queue reads it (#1328).
-          sharp/bin/network gh pr list --base master --state open --limit 200 \
-            --json number,headRefOid,headRefName,headRepositoryOwner,title,isDraft,autoMergeRequest,statusCheckRollup \
-            > pulls.json
-          # A check run not yet completed has an empty conclusion, so its status names its state.
-          # shellcheck disable=SC2016 # checks is a jq program, whose $ names are jq's.
-          checks='def state: if (.conclusion // "") != "" then .conclusion else .state // .status end;
-            def states($checks; $name): [$checks[] | select((.name // .context) == $name) | state];
-            def passed($checks; $name): states($checks; $name) | length > 0 and all(. == "SUCCESS");
-            def unmet($checks): [$ARGS.positional[] as $name | states($checks; $name)
-              | if length == 0 then "\($name) has no run"
-                elif all(. == "SUCCESS") then empty
-                else "\($name) is \(map(select(. != "SUCCESS")) | unique | join(" and "))" end];
-            sort_by(.number) | .[] | select(.autoMergeRequest != null and (.isDraft | not)) | .statusCheckRollup as $checks'
-          jq -r --args "$checks"' | select(unmet($checks) == [])
-            | [.number, .headRefOid, .headRepositoryOwner.login, .headRefName,
-                (if passed($checks; "REVIEW") then "reviewed" else "unreviewed" end), .title] | @tsv' \
-            "${required[@]}" < pulls.json > checked.tsv
-          while IFS= read -r line; do
-            leaves_out "$line"
-          done < <(jq -r --args "$checks"' | unmet($checks) as $unmet | select($unmet != [])
-            | "#\(.number) waits: \($unmet | join(", ")) at \(.headRefOid)."' "${required[@]}" < pulls.json
-            awk -F '\t' '$5 != "reviewed" { print "#" $1 " waits for its review at " $2 "." }' checked.tsv)
-          awk -F '\t' -v OFS='\t' '$5 == "reviewed" { print $1, $2, $3, $4, $6 }' checked.tsv > ready.tsv
-          if $retry; then
-            only=$(awk -F '\t' 'NR == FNR { held[$1] = $2; next } held[$1] == $2 { print $1 }' failed-batch.tsv ready.tsv \
-              | paste -sd ' ' -)
-            if [[ -z $only ]]; then
-              echo "No pull request of the batch that lost its runner is ready at the head it held, so this batch takes every ready pull request."
-            fi
-          fi
-          # A ready pull request whose head branch starts with blocking/ is a batch alone, the oldest first, ahead of every
-          # other ready one, as bors-ng's rollup=never with priority, or GitHub's merge queue jumping a pull request to
-          # the front in a group of one. A retry of a batch that lost its runner keeps its heads, and one that failed alone
-          # at its head waits for a new head, as any pull request does (#1264). A pull request a failed batch marked goes
-          # next.
-          if ! $retry; then
-            while IFS=$'\t' read -r number head _ branch _; do
-              if [[ $branch == blocking/* ]] && ! left_out "$number" "$head"; then
-                only=$number
-                echo "#$number is a blocking/ pull request, so this batch takes it alone."
-                break
-              fi
-            done < ready.tsv
-          fi
-          if ! $retry && [[ -z $only ]]; then
-            # A ready pull request a failed batch of several marked at its current head, or that failed alone there and
-            # a reviewer re-added, and that isn't left out, is a batch alone, the oldest first, ahead of every other ready
-            # pull request but a blocking/ one, so it never rejoins a batch untested (#1947, #1958).
-            while IFS=$'\t' read -r number head _; do
-              comments=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
-                --jq '.[].body')
-              if grep -qF -e "<!-- queue: failed in a batch at $head -->" -e "<!-- queue: failed alone at $head on " \
-                <<< "$comments" && ! left_out "$number" "$head"; then
-                only=$number
-                echo "#$number was in a failed batch at $head, so this batch takes it alone."
-                break
-              fi
-            done < ready.tsv
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          batch=()
-          while IFS=$'\t' read -r number head owner branch title; do
-            if [[ -n $only && " $only " != *" $number "* ]]; then
-              continue
-            fi
-            if left_out "$number" "$head"; then
-              leaves_out "#$number failed alone at $head, so it waits for a new head."
-              continue
-            fi
-            # The merge runs against the merge base GitHub computes on its servers, with git merge-tree, the merge
-            # GitHub built --write-tree (git 2.38) and --merge-base (git 2.40) for, so it needs master, the head and
-            # that base at depth 1 and no history. git merge found the base itself in a shallow history, where history
-            # a pull request merged ahead of it brought in hid that one base was an ancestor of the other: #1008's
-            # merge in the 03:27 batch found 8255a3ea51f and 59d1d960acb, where full history has 8255a3ea51f alone,
-            # and it conflicted in files no other pull request of the batch changed (#1002).
-            base=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$master...$head" --jq .merge_base_commit.sha)
-            git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
-              "+refs/pull/$number/head:refs/queue/$number" "$base"
-            if [[ $(git rev-parse "refs/queue/$number") != "$head" ]]; then
-              leaves_out "#$number's head moved past $head, the commit its checks passed on, so it waits for its new checks."
-              continue
-            fi
-            if ((${#batch[@]} == 0)); then
-              git checkout --quiet --detach "$master"
-            fi
-            # merge-tree exits 0 with the merged tree and 1 with a conflict, and any other exit is git's own failure.
-            status=0
-            tree=$(git merge-tree --write-tree --merge-base="$base" HEAD "$head") || status=$?
-            # Each merge names the version it releases at in its message's Version trailer, which image.yml builds the
-            # staging run's images with and sharp/bin/check --release reads, so the images a staging run built are the
-            # release's (#1454): sharp/bin/next-version's, the newest version master's history holds plus one (#2611).
-            if ((status == 0)); then
-              version=$(sharp/bin/next-version "$title")
-              merged=$(git commit-tree "$tree" -p HEAD -p "$head" \
-                -m "Merge pull request #$number from $owner/$branch" -m "$title" -m "Version: $version")
-              git checkout --quiet --detach "$merged"
-              batch+=("$number")
-              continue
-            fi
-            if ((status != 1)); then
-              echo "git merge-tree failed on #$number with exit $status." >&2
-              exit "$status"
-            fi
-            leaves_out "#$number conflicts at $head with master or a pull request merged ahead of it, so this batch leaves it out."
-            marker="<!-- queue: conflicts at $head -->"
-            if ! sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
-              | grep -qF "$marker"; then
-              gh pr comment "$number" --body "This pull request conflicts with master or with a pull request merged ahead of it in the queue's batch, so the queue left it out. Make it again on master.
-          $marker"
-            fi
-          done < ready.tsv
-          if ((${#batch[@]} == 0)); then
-            echo "No pull request is ready to land."
-            release 1
-            exit 0
-          fi
-          git push --force origin HEAD:refs/heads/staging
-          echo "staging is $(git rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
-          # The one Mac hands its queued jobs out in arrival order, so a try dispatch that holds it keeps staging's MAC_TESTS
-          # waiting (#2679): each try dispatch not yet ended is cancelled, and TRY dispatches it again once staging's run ends.
-          sharp/bin/queue-try cancel
-          release 2
-  # A try dispatch the queue cancelled for staging's run starts again once that run ended, and a queue run follows each
-  # staging run's end. It reads staging, so it runs after BATCH, which may have pushed it (#2679).
-  TRY:
-    needs: BATCH
-    if: ${{ always() && github.event_name != 'status' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: master
-      - name: Dispatch the try runs the queue cancelled, once staging's run ended
-        run: sharp/bin/queue-try again
+          release 1
