@@ -121,6 +121,13 @@ pub const DISPATCHES_EMITS: &str = "Sharp\\Internal\\DispatchesEmits";
 /// type argument holds.
 pub const PARSES_TYPE_ARGUMENT: &str = "Sharp\\Internal\\ParsesTypeArgument";
 
+/// The library's one class that keeps a struct of `Secret` fields in a cookie value, whose `protect` and `unprotect`
+/// take only such a struct.
+pub const PROTECTED_COOKIE: &str = "Sharp\\Net\\ProtectedCookie";
+
+/// The library's struct that holds a value in memory and stores it encrypted.
+pub const SECRET: &str = "Sharp\\Security\\Secret";
+
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
 /// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an

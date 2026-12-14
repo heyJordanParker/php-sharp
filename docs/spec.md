@@ -8202,6 +8202,44 @@ public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContex
 
 A web app signs a link and refuses a link that was changed or has expired through `SignedLinks`, in `Sharp.Net`, which a module binds `singleton SignedLinks(Clock clock) = new SignedLinks(clock)`, as it binds `Authentication`. `links.path(paths.order, route, Duration.ofMinutes(5))` gives the path of `route` as `RoutePath.path` builds it, with one more query field, `signature`, which holds the path with its query and the second the link expires, stored encrypted under `SHARP_KEYS` as a `Secret` field is, so a link signed under an older key of the ring still opens after a new key is put first. `links.required` is a route group's filter, named as `Authentication.required` is: it answers 403 as problem details to a request with no `signature`, one the key ring does not decrypt, one whose path or query, the `signature` field left out, differs from the signed one, and one whose expiry has passed, and runs `next` for any other. Every signed link expires, since a link that never does can't be revoked short of rotating the ring. A test binds `Sharp.Testing.FakeClock` as the `Clock`, and advances it.
 
+An app keeps its own values in a cookie that the key ring encrypts through `ProtectedCookie`, in `Sharp.Net`, the class `Sessions` and `Authentication` use: `protect(value)` gives the cookie's value for a struct whose every field is a `Secret`, and `unprotect<T>(cookie)` gives the struct, or null for a value the key ring did not encrypt as a `T`, so each struct is its own purpose, and any other `T` is a compile error that names the field.
+
+<!-- example protected-cookie -->
+```csharp
+// app/DraftCookie.sharp
+namespace App;
+
+import Sharp.Security.Secret;
+
+internal struct DraftCookie
+{
+    internal DraftCookie(
+        internal Secret<string> draft { get; },
+    ) {}
+}
+```
+
+<!-- example protected-cookie -->
+```csharp
+// app/Drafts.sharp
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.ProtectedCookie;
+import Sharp.Security.Secret;
+
+public class Drafts
+{
+    public Drafts(private Console console) { }
+
+    public void main()
+    {
+        const cookie = ProtectedCookie.protect(new DraftCookie(new Secret<string>("my draft")));   // compiles
+        this.console.writeLine(ProtectedCookie.unprotect<DraftCookie>(cookie)?.draft.value ?? "none");   // compiles
+    }
+}
+```
+
 A web app shows its text in the request's language through `Localizer`, in `Sharp.Globalization`. Each culture has one JSON file, `<folder>/<culture>.json`, that holds a `Map<string, string>` of message keys to ICU messages, and `Localizer.read(files, folder, cultures, fallback)` reads them all with `files.read`, so a module binds it `singleton Localizer(Files files) = Localizer.read(files, "lang", ["en", "fr"], "en");` and the files are read once as the module builds it, a path relative to the server's working directory. A culture whose file doesn't exist throws a `RuntimeException` that names its path. `localizer.culture(request)` gives the culture of `cultures` that the request's `Accept-Language` header asks for first, each tag ordered by its `q` quality and then by its place in the header, matched as PHP's `locale_lookup` matches (`fr-BE` asks for `fr`, and `fr-CH` for `fr_CH` when `cultures` holds it), and spelled as `cultures` spells it. A request with no header, or with no tag that matches, gets `fallback`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so a request finds the header however it was written, and two header names that differ only in case throw `ValueError`. `localizer.text(culture, key, arguments)` formats the message `key` of `culture` in ICU's message syntax, so `{count, plural, one {# order} other {# orders}}` and `{name}` take their values from `arguments`, a `Map<string, Any?>`. A key `culture` has no message for takes the message of `fallback`. A key in neither throws an `OutOfBoundsException` that names the key and both cultures, and a message ICU can't format throws a `ValueError` that names the key.
 
 A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `SystemHttpResponseFeature` under php-http and `Sharp.Testing.FakeHttpResponseFeature` under `TestServer`, so a cookie is the header `set-cookie` in both.
