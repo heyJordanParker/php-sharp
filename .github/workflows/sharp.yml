@@ -1227,6 +1227,78 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
+  # .github/actions/boot-image runs in release.yml's BOOT alone, after a release's draft exists, so a change to the action
+  # reached the first release that runs it: v0.14.0's BOOT jobs failed on the action's mago command, which sharp lacks.
+  # A pull request that changes the action runs it here, with the test-run sharp MAGO_CHECKS built and the runtime image
+  # of the newest release, since a pull request's run builds no image (image.yml explains). A pull request that changes
+  # nothing under the action ends this job after its first step.
+  BOOT_IMAGE:
+    needs: [CHANGES, MAGO_CHECKS]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # As CHANGES' checkout explains: the action, sharp/bin/package-library, and the library the action compiles.
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/composer/
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Find whether the pull request changes the boot-image action
+        id: changed
+        env:
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --paginate --jq '.[].filename')
+          if grep -q '^\.github/actions/boot-image/' <<< "$files"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No file of .github/actions/boot-image changes, so this job runs nothing."
+          fi
+      - name: Install PHP
+        if: steps.changed.outputs.changed == 'true'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          tools: "composer:v2"
+      - name: Log in to ghcr.io
+        if: steps.changed.outputs.changed == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      - name: Download the test-run sharp MAGO_CHECKS built, and find the newest release's runtime image
+        id: inputs
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/test-run"
+          chmod +x "$RUNNER_TEMP/test-run/sharp"
+          tag=$(sharp/bin/network gh release view --json tagName --jq .tagName)
+          echo "sharp=$RUNNER_TEMP/test-run/sharp" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/heyjordanparker/php-sharp:${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Build an app image on the newest release's runtime image with this head's sharp, request its page and stop it
+        if: steps.changed.outputs.changed == 'true'
+        uses: ./.github/actions/boot-image
+        with:
+          image: ${{ steps.inputs.outputs.image }}
+          sharp: ${{ steps.inputs.outputs.sharp }}
+      - *cancel-failed-run
+      - *write-usage
   # The checks that keep the release pipeline on pinned code, which sharp/bin/check workflows runs: an action that is not
   # ours runs only at a full commit SHA, so a moved tag can't change what runs, no Dockerfile under sharp/docker names a
   # `# syntax=` frontend, which BuildKit pulls from Docker Hub with no login (#86), and actionlint, at the version
@@ -1404,6 +1476,7 @@ jobs:
       - UPSTREAM_AND_HOSTS
       - SPEC
       - WORKFLOWS
+      - BOOT_IMAGE
       - MAC_TESTS
       - IMAGE
     runs-on: ubuntu-24.04
