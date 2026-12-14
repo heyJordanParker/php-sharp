@@ -598,11 +598,20 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             ),
         ],
     );
-    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
 
+    let printed = stops_before_listening(&project.root.join("app/Web.sharp"), &[]);
+
+    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+}
+
+/// php-http on the front controller `front`, with `variables` set, which exits within 30 s before it says it is
+/// listening: what it printed to standard output and standard error.
+fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
+    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
     let mut child = Command::new(binary)
-        .arg(project.root.join("app/Web.sharp"))
+        .arg(front)
         .args(["--listen", "127.0.0.1:0"])
+        .envs(variables.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -621,7 +630,8 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     assert!(stopped, "php-http still runs 30 s after it started: {printed}");
     assert!(!output.status.success(), "{printed}");
     assert!(!printed.contains("Now listening on"), "{printed}");
-    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+
+    printed
 }
 
 /// Spec section 27: a compile's new generation gets workers of its own, each of which builds its app before a request
@@ -1849,20 +1859,36 @@ fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
     assert!(!stderr.contains("order detail"), "{stderr}");
 }
 
+/// Spec section 32: an unknown `LOG_LEVEL` stops php-http's start, before it says it is listening, with the error of
+/// the `Logger` singleton, which names the six levels.
 #[test]
-fn an_unknown_log_level_names_the_six_levels() {
-    let server = logging("Verbose");
+fn an_unknown_log_level_stops_the_start_and_names_the_six_levels() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));
 
-    let reply = server.get("/", &[]);
+    let printed = stops_before_listening(front, &[("LOG_LEVEL", "Verbose")]);
 
-    assert_eq!(reply.status, 500);
+    assert!(printed.contains("Logger") && printed.contains("ValueError"), "{printed}");
     assert!(
-        server.writes_to_stderr(
+        printed.contains(
             r#"Logger: the log level "Verbose" is not one of Trace, Debug, Information, Warning, Error and Critical"#
         ),
-        "{}",
-        server.stderr.lock().expect("the stderr buffer")
+        "{printed}"
     );
+}
+
+#[test]
+fn a_known_log_level_and_no_log_level_both_serve() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));
+
+    let replies: Vec<u16> = [Some("Information"), None]
+        .iter()
+        .map(|level| {
+            let variables: Vec<(&str, &str)> = level.map(|level| ("LOG_LEVEL", level)).into_iter().collect();
+            Server::serving(front, &variables).get("/", &[]).status
+        })
+        .collect();
+
+    assert_eq!(replies, [200, 200]);
 }
 
 #[test]
