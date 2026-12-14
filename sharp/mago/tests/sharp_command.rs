@@ -235,6 +235,7 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
             "mago.toml",
             "public/favicon.ico",
             "tests/Home/HomeTest.sharp",
+            "tests/PHPUnit.sharp",
             "tests/phpunit.xml",
         ]
     );
