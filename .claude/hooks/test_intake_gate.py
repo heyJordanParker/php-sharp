@@ -43,6 +43,32 @@ class RulingStamps(unittest.TestCase):
         self.assertNotIn("never ran it", refused)
         self.assertNotIn("newest ruling holds no", refused)
 
+    def test_a_new_ruling_is_stamped_no_later_than_now_and_copies_its_precedent_whole(self):
+        # 12-14: ten rulings carried the next ten minutes' stamp, and six a rustc-perf line written from memory, which
+        # require_ruling then counted as no ruling (retro 06:47Z, finding 3).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        later = now + datetime.timedelta(minutes=10)
+        line = "speed measurement: rustc-perf: instruction counts of fixed benchmarks on every change"
+        with tempfile.TemporaryDirectory() as home:
+            gate["INTAKE"], gate["PRECEDENTS"] = Path(home, "intake.md"), Path(home, "precedents.md")
+            gate["INTAKE"].write_text("## A brief\n- [x] issue: #1\n")
+            gate["PRECEDENTS"].write_text(f"- {line}\n")
+            for stamp, precedent, refused in ((now, line, None), (later, line, "later than now"),
+                                              (now, "speed measurement: rustc-perf: every merged commit is counted",
+                                               "no line of precedents.md")):
+                ruling = (f"- [x] ruling {stamp:%m-%d %H}:{stamp.minute // 10}x (#1): read: `git log` a; options: a; "
+                          f"precedent: {precedent}; copied: a\n")
+                event = {"tool_name": "Edit", "tool_input": {"old_string": "- [x] issue: #1\n",
+                                                             "new_string": f"- [x] issue: #1\n{ruling}"}}
+                try:
+                    gate["require_one_in_progress"](event)
+                    self.assertIsNone(refused, ruling)
+                except gate["Refused"]:
+                    self.assertIn(refused or "no refusal", gate["REFUSALS"][-1], ruling)
+
 
 class BuilderPosts(unittest.TestCase):
     def test_a_builders_results_that_quote_a_brief_update_go_through(self):
@@ -150,13 +176,14 @@ class ToolNames(unittest.TestCase):
 
 
 class WorkflowBriefs(unittest.TestCase):
-    def test_a_brief_that_changes_a_workflow_needs_a_scratch_pull_request_criterion(self):
-        # 12-12: #2403's PR #2406 passed locally and merged, and SPEED still failed (retro 03:05Z, finding 1).
+    def test_a_brief_that_changes_a_workflow_needs_a_try_dispatch_criterion(self):
+        # 12-14: #2634's scratch pull request passed, and its staging run failed CI_PASSED (retro 06:47Z, finding 4).
         source = GATE.read_text()
         gate = {"__name__": "gate", "__file__": str(GATE)}
         exec(source[:source.index("EVENT = json.load")], gate)
         for criterion, refused in (("1. The pull request's checks pass.", True),
-                                   ("1. A scratch pull request with an acknowledged line passes SPEED.", False)):
+                                   ("1. A scratch pull request with an acknowledged line passes SPEED.", True),
+                                   ("1. `gh workflow run sharp.yml --ref scratch/1 -f try=true` passes CI_PASSED.", False)):
             text = f"## Agent Brief\n\n**Files:**\n- `.github/workflows/sharp.yml`\n\n**Acceptance criteria:**\n{criterion}\n"
             try:
                 gate["require_ci_repro"]("1", text)
@@ -219,8 +246,11 @@ class StudioOutage(unittest.TestCase):
         exec(source[:source.index("EVENT = json.load")], gate)
         with tempfile.NamedTemporaryFile() as down:
             gate["STUDIO_DOWN"] = Path(down.name)
-            for body, waits in ((f"{LINE}\n\n## Agent Brief\n\n- [ ] `benchmark/speed.php` prints every count", True),
-                                (f"{LINE}\n\n## Agent Brief\n\n- [ ] the phpt test passes", False)):
+            for body, waits in ((f"{LINE}\n\n## Agent Brief\n\n- [ ] `benchmark/speed.php` on "
+                                 "/Volumes/PHPSharpScratch/frozen prints every count", True),
+                                (f"{LINE}\n\n## Agent Brief\n\n- [ ] the phpt test passes", False),
+                                (f"{LINE}\n\n## Agent Brief\n\n- [ ] staging's SPEED (`benchmark/speed.php`) and its "
+                                 "callgrind profile show the cut", False)):
                 newest = [{"createdAt": "2026-12-09T15:12:00Z", "body": body}]
                 maintain_tick.comments_of = lambda issue: newest
                 gate["issue_of"] = lambda issue: {"comments": newest}
@@ -277,14 +307,16 @@ class StackedReviews(unittest.TestCase):
         for base, refused in (("bbb", True), ("ccc", False)):
             replies = {"api": "2", "view": json.dumps({"title": "fix: x", "body": "## Changelog\nx", "files": [],
                                                        "commits": [{"oid": "bbb"}, {"oid": "aaa"}]}),
-                       "list": json.dumps([{"number": 2, "headRefOid": "aaa"}, {"number": 1, "headRefOid": base}])}
+                       "list": json.dumps([{"number": 2, "headRefOid": "aaa"}, {"number": 1, "headRefOid": base}]),
+                       "files": "", "grep": ""}
 
             class Done:
                 def __init__(self, stdout):
                     self.stdout = stdout
 
-            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done(
-                replies["api" if argv[1] == "api" else argv[2]]))})
+            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done(replies[
+                "grep" if "grep" in argv else "files" if argv[-1].startswith(".[] | {") else
+                "api" if argv[1] == "api" else argv[2]]))})
             try:
                 gate["require_shippable"]("aaa")
                 self.assertFalse(refused, base)
@@ -298,16 +330,28 @@ class BreakingTitles(unittest.TestCase):
         source = GATE.read_text()
         gate = {"__name__": "gate", "__file__": str(GATE)}
         exec(source[:source.index("EVENT = json.load")], gate)
+        code = "sharp/mago/crates/analyzer/src/code.rs"
+        settings = "sharp/mago/crates/linter/src/settings.rs"
         added = "@@ -306,6 +306,7 @@ pub enum IssueCode {\n     PossiblyUndefinedVariable,\n+    ProjectShape,\n" \
                 "+            Self::ProjectShape => \"project-shape\",\n"
-        for title, patch, refused in (("feat: a project's shape is enforced", added, True),
-                                      ("feat!: a project's shape is enforced", added, False),
-                                      ("fix: a refusal's message names the file", "-    Old,\n+    // new\n", False)):
+        # 12-14: #2652 dropped the linter's `integrations` key under `refactor:` (retro 06:47Z, finding 5).
+        dropped = "@@ -244,7 +244,6 @@ pub struct RulesSettings {\n-    pub integrations: IntegrationSet,\n" \
+                  "     pub no_only: RuleSettings<NoOnlyConfig>,\n"
+        retyped = "-    pub level: Level,\n+    pub level: Severity,\n"
+        for title, path, patch, refused in (("feat: a project's shape is enforced", code, added, True),
+                                            ("feat!: a project's shape is enforced", code, added, False),
+                                            ("fix: a refusal's message names the file", code, "-    Old,\n+    // new\n", False),
+                                            ("refactor: the linter drops its integrations", settings, dropped, True),
+                                            ("refactor!: the linter drops its integrations", settings, dropped, False),
+                                            ("refactor: a rule's level takes a severity", settings, retyped, False)):
 
-            class Done:
-                stdout = patch
+            def run(argv, path=path, patch=patch, **kw):
+                class Done:
+                    stdout = (f"origin/master:{settings}\n" if "grep" in argv
+                              else json.dumps({"filename": path, "patch": patch}) + "\n")
+                return Done()
 
-            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done())})
+            gate["subprocess"] = type("S", (), {"run": staticmethod(run)})
             try:
                 gate["require_breaking_title"]("2610", title)
                 self.assertFalse(refused, title)

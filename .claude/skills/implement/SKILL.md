@@ -42,7 +42,7 @@ Before your first check, read [checks.md](references/checks.md): it names the ch
 
 ## 4. Work in your lane's folders
 
-Every build, test and measurement runs on the Mac Studio, as [studio.md](references/studio.md) says: read it on each dispatch.
+Build, test and measure on the Mac Studio, and on CI while it refuses ssh, as [studio.md](references/studio.md) says: read it on each dispatch.
 - Change only the files the brief lists, plus any test file, fixture or `[dev-dependencies]` line a criterion's test needs. A change that needs any other file is a question for the maintainer, and so is a command, tool or measurement the maintainer named that can't run: a builder never substitutes another.
 - Never edit `docs/spec.md` beyond the spec text the brief quotes. The spec is the language owner's: a rule it seems to need is a question for the maintainer.
 - Make no branch but the brief's, `issue/<issue>` or `blocking/<issue>`, and never make another copy of the repository beyond your lane's Studio tree and one MacBook worktree per open pull request.
