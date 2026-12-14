@@ -55,7 +55,7 @@ function fromOrchestrator(session: string | undefined): boolean {
 // Every session reads the description, so it names the orchestrator: on 12-14 from 03:0xZ the builders opened each
 // report with state.md's waiting lines and the laws builder printed the tick report (retro 06:47Z, finding 2).
 export default defineRule({
-  description: 'As the PHP# orchestrator, open every reply with each decision waiting on the language owner, and give the tick report in every reply to a Loop tick or to his own prompt.',
+  description: 'As the PHP# orchestrator, and never as a lane builder, open every reply with each decision waiting on the language owner, and give the tick report in every reply to a Loop tick or to his own prompt.',
   message:
     'Open the reply with one `Waiting on you:` line per `- waiting:` line of state.md, and in a reply to a `Loop tick` or to his own prompt give what `python3 .claude/hooks/maintain_tick.py report` prints, every line, its bars as `<progress>` lines (loop.md section 9).',
   files: ['@reply'],
