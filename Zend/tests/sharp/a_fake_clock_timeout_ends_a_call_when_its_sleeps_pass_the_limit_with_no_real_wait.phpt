@@ -57,7 +57,7 @@ public class Probe
             const result = await this.clock.timeout(Duration.ofSeconds(2), this.napper.nap(seconds));
             match (result) {
                 Result.Ok(string text) => this.console.writeLine(text),
-                Result.Err(TimedOut) => this.console.writeLine(`${seconds}: timed out`),
+                Result.Err(TimedOut failure) => this.console.writeLine(`${seconds}: timed out`),
             }
         }
 

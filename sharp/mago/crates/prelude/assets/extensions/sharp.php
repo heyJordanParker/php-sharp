@@ -1127,6 +1127,19 @@ function runScoped(\Closure $body): mixed {}
 function drive(\Generator $async): mixed {}
 
 /**
+ * Runs the Async a `Clock.timeout` was given under its limit, `$nanoseconds` of the machine's clock, or under the limit
+ * a fake clock ends, when it is negative. It gives `true` and what the call returned, or `false` and null when the limit ended
+ * the call, once the cleanup of the call ran to its end.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $async
+ *
+ * @return array{0: bool, 1: T}
+ */
+function timeout(\Generator $async, int $nanoseconds): array {}
+
+/**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
  * $request`, which hands the request to the program's driver, and the call's value is the driver's answer.
  */

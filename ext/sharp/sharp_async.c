@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <poll.h>
 
+#include "zend_hrtime.h"
 #include "sharp_async.h"
 
 /* Whether `generator` has run nothing yet. A generator that has yielded, runs now, waits in a `yield from` or has ended
@@ -64,28 +65,82 @@ ZEND_API zend_atomic_bool *sharp_async_unwinding_flag(void)
 	return &sharp_async_unwinding;
 }
 
-/* The start, the answer and the stop of the HTTP exchange of ext/sharp's Rust client, whose bytes each cross as one
- * string, src/http.rs. */
-typedef struct { const char *ptr; size_t len; } sharp_http_str;
-extern void *sharp_http_start(sharp_http_str payload, int *read_end);
-extern sharp_http_str sharp_http_finish(void *exchange, bool *ok);
-extern void sharp_http_cancel(void *exchange);
-extern void sharp_native_str_free(sharp_http_str string);
+/* The start, the answer and the stop of a call to an I/O driver of ext/sharp's Rust runtime, whose bytes each cross as
+ * one string, src/io.rs. */
+typedef struct { const char *ptr; size_t len; } sharp_io_str;
+extern void *sharp_io_start(sharp_io_str payload, int *read_end);
+extern sharp_io_str sharp_io_finish(void *exchange, bool *ok);
+extern void sharp_io_cancel(void *exchange);
+extern void sharp_native_str_free(sharp_io_str string);
 
-/* Waits until the exchange wrote its answer, true, or until the request's time limit fired while the worker was not
- * unwinding, false. A signal the server's heartbeat sends makes the wait return at once, and the wait returns each 50
- * milliseconds besides, since the timer of PHP's own limit raises no signal on every platform. */
-static bool sharp_async_wait(int read_end, bool unwinding)
+/* A `timeout` a call runs under: the monotonic time it ends at, 0 for one that ends when a fake clock says so, and
+ * whether it ended. The frames of a thread nest, the innermost last. */
+typedef struct sharp_deadline {
+	struct sharp_deadline *outer;
+	zend_hrtime_t at;
+	bool expired;
+} sharp_deadline;
+
+ZEND_TLS sharp_deadline *sharp_deadlines;
+
+/* The soonest frame of the chain whose time has passed, or NULL. */
+static sharp_deadline *sharp_async_passed(void)
+{
+	zend_hrtime_t now = zend_hrtime();
+	sharp_deadline *passed = NULL;
+	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
+		if (frame->at != 0 && !frame->expired && frame->at <= now) {
+			passed = frame;
+		}
+	}
+
+	return passed;
+}
+
+/* The milliseconds until the soonest frame of the chain ends, at least 1, or a large number when none has a time. */
+static int sharp_async_next_wait(void)
+{
+	zend_hrtime_t now = zend_hrtime();
+	zend_hrtime_t soonest = 0;
+	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
+		if (frame->at != 0 && !frame->expired && (soonest == 0 || frame->at < soonest)) {
+			soonest = frame->at;
+		}
+	}
+	if (soonest == 0) {
+		return 50;
+	}
+	zend_hrtime_t left = soonest > now ? (soonest - now) / 1000000 + 1 : 1;
+
+	return left < 50 ? (int) left : 50;
+}
+
+typedef enum { SHARP_WAIT_ANSWERED, SHARP_WAIT_TIME_LIMIT, SHARP_WAIT_DEADLINE } sharp_wait_result;
+
+/* Waits until the call wrote its answer, until the request's time limit fired while the worker was not unwinding, or
+ * until a frame of the chain ended, and marks that frame. A signal the server's heartbeat sends makes the wait return
+ * at once, and the wait returns each 50 milliseconds besides, since the timer of PHP's own limit raises no signal on
+ * every platform. */
+static sharp_wait_result sharp_async_wait(int read_end, bool unwinding)
 {
 	struct pollfd watched = { .fd = read_end, .events = POLLIN, .revents = 0 };
 
 	for (;;) {
-		int ready = poll(&watched, 1, 50);
+		int ready = poll(&watched, 1, unwinding ? 50 : sharp_async_next_wait());
 		if (ready > 0 || (ready < 0 && errno != EINTR)) {
-			return true;
+			return SHARP_WAIT_ANSWERED;
 		}
-		if (!unwinding && zend_atomic_bool_load_ex(&EG(timed_out))) {
-			return false;
+		if (unwinding) {
+			continue;
+		}
+		if (zend_atomic_bool_load_ex(&EG(timed_out))) {
+			return SHARP_WAIT_TIME_LIMIT;
+		}
+		sharp_deadline *passed = sharp_async_passed();
+		if (passed != NULL) {
+			passed->expired = true;
+
+			return SHARP_WAIT_DEADLINE;
 		}
 	}
 }
@@ -103,10 +158,38 @@ static void sharp_async_throw_into(zval *async, zend_string *message, zval *next
 	zval_ptr_dtor(&thrown);
 }
 
-ZEND_API void sharp_async_drive(zval *async, zval *return_value)
+/* Stops the call `generator` waits in: its `finally` blocks and its `dispose` run, its `catch` blocks don't. */
+static void sharp_async_stop(zend_generator *generator)
+{
+	zval stop;
+	ZVAL_OBJ(&stop, zend_create_graceful_exit());
+	if (zend_generator_throw_exception(zend_generator_get_current(generator), &stop) == SUCCESS) {
+		zend_generator_resume(generator);
+	}
+}
+
+static const char sharp_async_expire[] = "expire\n";
+
+/* The frame `levels` out from the innermost one of the chain, which an `expire` request names. */
+static sharp_deadline *sharp_async_frame(long levels)
+{
+	sharp_deadline *frame = sharp_deadlines;
+	for (; levels > 0 && frame != NULL; levels--) {
+		frame = frame->outer;
+	}
+
+	return frame;
+}
+
+/* Runs the generator `async` until it returns or its call stops, serving each request it yields. `own` is the frame of
+ * the `timeout` it runs under, NULL for a handler's call, and it is on the chain already. A call that stops, for the
+ * request's time limit or a frame of the chain that ended, is unwound as the stop of its `await` does it, and an
+ * `await` in that cleanup runs to its end. */
+static void sharp_async_run(zval *async, sharp_deadline *own, zval *return_value)
 {
 	zend_generator *generator = (zend_generator *) Z_OBJ_P(async);
 	bool unwinding = false;
+	bool time_limit = false;
 	zval current, valid, next;
 
 	ZVAL_UNDEF(&current);
@@ -127,37 +210,58 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 			break;
 		}
 
-		int read_end = -1;
-		sharp_http_str payload = { Z_STRVAL(current), Z_STRLEN(current) };
-		void *exchange = sharp_http_start(payload, &read_end);
-		bool answered = exchange != NULL && sharp_async_wait(read_end, unwinding);
 		ZVAL_UNDEF(&next);
-		if (!answered) {
-			if (exchange != NULL) {
-				sharp_http_cancel(exchange);
+		if (Z_STRLEN(current) > sizeof(sharp_async_expire) - 1
+			&& memcmp(Z_STRVAL(current), sharp_async_expire, sizeof(sharp_async_expire) - 1) == 0) {
+			sharp_deadline *ended = sharp_async_frame(atol(Z_STRVAL(current) + sizeof(sharp_async_expire) - 1));
+			if (own == NULL || ended == NULL) {
+				zend_throw_exception(spl_ce_LogicException, "A fake clock ended a timeout that no call runs under.", 0);
+				break;
 			}
-			zend_atomic_bool_store(&sharp_async_unwinding, true);
-			zend_atomic_bool_store(&EG(timed_out), false);
-			zend_atomic_bool_store(&EG(vm_interrupt), false);
+			ended->expired = true;
 			unwinding = true;
-			zval stop;
-			ZVAL_OBJ(&stop, zend_create_graceful_exit());
-			if (zend_generator_throw_exception(zend_generator_get_current(generator), &stop) == SUCCESS) {
-				zend_generator_resume(generator);
-			}
+			sharp_async_stop(generator);
 		} else {
-			bool ok = false;
-			sharp_http_str answer = sharp_http_finish(exchange, &ok);
-			zend_string *text = zend_string_init(answer.ptr, answer.len, false);
-			sharp_native_str_free(answer);
-			if (ok) {
-				zval sent;
-				ZVAL_STR(&sent, text);
-				sharp_generator_call(async, ZEND_STRL("send"), &sent, &next);
-				zval_ptr_dtor(&sent);
+			int read_end = -1;
+			sharp_io_str payload = { Z_STRVAL(current), Z_STRLEN(current) };
+			void *exchange = sharp_io_start(payload, &read_end);
+			if (exchange == NULL) {
+				zend_string *message = zend_string_init(ZEND_STRL("The I/O driver cannot start a call."), false);
+				sharp_async_throw_into(async, message, &next);
+				zend_string_release(message);
+				zval_ptr_dtor(&next);
+				zval_ptr_dtor(&current);
+				ZVAL_UNDEF(&current);
+				if (!EG(exception)) {
+					sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
+				}
+				continue;
+			}
+			sharp_wait_result waited = sharp_async_wait(read_end, unwinding);
+			if (waited != SHARP_WAIT_ANSWERED) {
+				sharp_io_cancel(exchange);
+				unwinding = true;
+				if (waited == SHARP_WAIT_TIME_LIMIT) {
+					time_limit = true;
+					zend_atomic_bool_store(&sharp_async_unwinding, true);
+					zend_atomic_bool_store(&EG(timed_out), false);
+					zend_atomic_bool_store(&EG(vm_interrupt), false);
+				}
+				sharp_async_stop(generator);
 			} else {
-				sharp_async_throw_into(async, text, &next);
-				zend_string_release(text);
+				bool ok = false;
+				sharp_io_str answer = sharp_io_finish(exchange, &ok);
+				zend_string *text = zend_string_init(answer.ptr, answer.len, false);
+				sharp_native_str_free(answer);
+				if (ok) {
+					zval sent;
+					ZVAL_STR(&sent, text);
+					sharp_generator_call(async, ZEND_STRL("send"), &sent, &next);
+					zval_ptr_dtor(&sent);
+				} else {
+					sharp_async_throw_into(async, text, &next);
+					zend_string_release(text);
+				}
 			}
 		}
 		zval_ptr_dtor(&next);
@@ -168,7 +272,11 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 		}
 	}
 	zval_ptr_dtor(&current);
-	if (unwinding) {
+	bool stopped = unwinding || (own != NULL && own->expired);
+	if (stopped && EG(exception) && zend_is_graceful_exit(EG(exception))) {
+		zend_clear_exception();
+	}
+	if (time_limit) {
 		if (EG(exception)) {
 			zend_clear_exception();
 		}
@@ -179,7 +287,16 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 		ZVAL_NULL(return_value);
 		return;
 	}
+	if (stopped) {
+		ZVAL_NULL(return_value);
+		return;
+	}
 	sharp_generator_call(async, ZEND_STRL("getreturn"), NULL, return_value);
+}
+
+ZEND_API void sharp_async_drive(zval *async, zval *return_value)
+{
+	sharp_async_run(async, NULL, return_value);
 }
 
 /* `Sharp\Internal\drive(\Generator $async): mixed`: the program's driver. It runs the Async a handler's call gave, and
@@ -193,4 +310,49 @@ ZEND_FUNCTION(Sharp_Internal_drive)
 	ZEND_PARSE_PARAMETERS_END();
 
 	sharp_async_drive(async, return_value);
+}
+
+/* `Sharp\Internal\timeout(\Generator $async, int $nanoseconds): array`: runs the Async a `timeout` gives under a limit
+ * of `nanoseconds` of the machine's clock, or, when it is negative, under the limit a fake clock ends with an `expire`
+ * request. It gives `[true, what the call returned]`, or `[false, null]` when the limit ended the call, after the
+ * cleanup of the call ran to its end. A limit of an outer `timeout` that ends meanwhile ends this one too, and the
+ * outer call stops when this function returns. */
+ZEND_FUNCTION(Sharp_Internal_timeout)
+{
+	zval *async;
+	zend_long nanoseconds;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_OBJECT_OF_CLASS(async, zend_ce_generator)
+		Z_PARAM_LONG(nanoseconds)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (!sharp_async_unstarted((zend_generator *) Z_OBJ_P(async))) {
+		zend_throw_exception(spl_ce_LogicException, "An Async runs once, and this one has run or is running.", 0);
+		RETURN_THROWS();
+	}
+
+	sharp_deadline frame = { .outer = sharp_deadlines, .at = nanoseconds >= 0 ? zend_hrtime() + (zend_hrtime_t) nanoseconds : 0, .expired = false };
+	zval value;
+	sharp_deadlines = &frame;
+	sharp_async_run(async, &frame, &value);
+	sharp_deadlines = frame.outer;
+
+	bool outer_expired = false;
+	for (sharp_deadline *outer = frame.outer; outer != NULL; outer = outer->outer) {
+		outer_expired = outer_expired || outer->expired;
+	}
+	if (EG(exception)) {
+		zval_ptr_dtor(&value);
+		RETURN_THROWS();
+	}
+	if (outer_expired) {
+		zval_ptr_dtor(&value);
+		zend_throw_graceful_exit();
+		RETURN_THROWS();
+	}
+
+	array_init_size(return_value, 2);
+	add_next_index_bool(return_value, !frame.expired);
+	add_next_index_zval(return_value, &value);
 }

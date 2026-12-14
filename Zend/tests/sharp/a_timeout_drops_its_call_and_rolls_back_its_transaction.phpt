@@ -108,7 +108,7 @@ public class Probe
         const result = await this.clock.timeout(Duration.ofSeconds(2), this.work.held());
         match (result) {
             Result.Ok(int value) => this.console.writeLine(`finished ${value}`),
-            Result.Err(TimedOut) => this.console.writeLine("timed out"),
+            Result.Err(TimedOut failure) => this.console.writeLine("timed out"),
         }
 
         return ExitCode.success;

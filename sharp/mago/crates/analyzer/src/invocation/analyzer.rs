@@ -739,6 +739,12 @@ pub fn analyze_invocation<'ctx, 'arena>(
             })
             .or_else(|| global_closure_bind_scope.clone());
 
+        if context.dialect.is_sharp()
+            && let Some(callee) =
+                invocation.target.get_function_like_metadata().filter(|callee| !callee.flags.is_sharp())
+        {
+            context.plain_php_lambdas.push((argument_expression.span(), callee.original_name));
+        }
         analyze_and_store_argument_type(
             context,
             block_context,

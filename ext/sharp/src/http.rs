@@ -1,18 +1,9 @@
-//! Spec section 34: the HTTP client behind `Http`, on hyper. One current-thread runtime on one I/O thread per process,
-//! started by the first request, runs every pending call, so a request thread never blocks on I/O. A request thread
-//! starts an exchange, waits on its pipe, and takes the answer when the I/O thread wrote it.
+//! Spec section 34: the HTTP driver of `Http`, on hyper, run by the I/O thread of `io`.
 //!
 //! The request and the answer each cross as one byte string. The request is its method, its URL, its time limit in
 //! milliseconds (0 for none), each header as `name: value`, an empty line, and its body, each of the first lines ended
 //! by a line break. The answer is its status, each header as `name: value`, an empty line, and its body.
 
-use std::ffi::c_int;
-use std::future::pending;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -23,106 +14,25 @@ use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use tokio::runtime::Builder;
-use tokio::runtime::Handle;
-use tokio::task::AbortHandle;
 
-use super::native::sharp_native_str;
+pub type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
-type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
-
-struct Runtime {
-    handle: Handle,
-    client: HttpClient,
-}
-
-static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-
-fn runtime() -> Result<&'static Runtime, &'static str> {
-    RUNTIME.get_or_init(start).as_ref().map_err(String::as_str)
-}
-
-fn start() -> Result<Runtime, String> {
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new()
-        .name("sharp-io".to_owned())
-        .spawn(move || {
-            let built = Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .map_err(|error| error.to_string())
-                .and_then(|runtime| {
-                    let connector = HttpsConnectorBuilder::new()
-                        .with_native_roots()
-                        .map_err(|error| error.to_string())?
-                        .https_or_http()
-                        .enable_http1()
-                        .enable_http2()
-                        .build();
-                    let client = Client::builder(TokioExecutor::new()).build(connector);
-
-                    Ok((runtime, client))
-                });
-            match built {
-                Ok((runtime, client)) => {
-                    let _ = sender.send(Ok((runtime.handle().clone(), client)));
-                    runtime.block_on(pending::<()>());
-                }
-                Err(error) => {
-                    let _ = sender.send(Err(error));
-                }
-            }
-        })
-        .map_err(|error| error.to_string())?;
-
-    receiver
-        .recv()
+/// The client of the I/O thread, which its runtime builds in.
+pub fn client() -> Result<HttpClient, String> {
+    let connector = HttpsConnectorBuilder::new()
+        .with_native_roots()
         .map_err(|error| error.to_string())?
-        .map(|(handle, client)| Runtime { handle, client })
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .build();
+
+    Ok(Client::builder(TokioExecutor::new()).build(connector))
 }
 
-/// What an exchange holds: its answer once the I/O thread has it, the pipe that thread writes a byte to, and the handle
-/// that stops the call.
-pub struct Exchange {
-    state: Mutex<State>,
-}
-
-struct State {
-    answer: Option<Result<Vec<u8>, String>>,
-    write_end: Option<c_int>,
-    abort: Option<AbortHandle>,
-}
-
-impl Exchange {
-    fn finish(&self, answer: Result<Vec<u8>, String>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.answer = Some(answer);
-        if let Some(write_end) = state.write_end.take() {
-            unsafe {
-                libc::write(write_end, [1_u8].as_ptr().cast(), 1);
-                libc::close(write_end);
-            }
-        }
-    }
-
-    fn close(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(abort) = state.abort.take() {
-            abort.abort();
-        }
-        if let Some(write_end) = state.write_end.take() {
-            unsafe {
-                libc::close(write_end);
-            }
-        }
-    }
+/// Performs the call `payload` describes and gives its answer.
+pub async fn run(client: &HttpClient, payload: &[u8]) -> Result<Vec<u8>, String> {
+    perform(client, parse(payload)?).await
 }
 
 struct Parsed {
@@ -233,86 +143,4 @@ fn describe(error: &dyn std::error::Error) -> String {
     }
 
     text
-}
-
-/// Starts the exchange `payload` describes and gives the read end of the pipe the I/O thread writes a byte to when the
-/// answer is there. The exchange is `sharp_http_finish`ed or `sharp_http_cancel`led, once.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_http_start(
-    payload: sharp_native_str,
-    read_end: *mut c_int,
-) -> *const Exchange {
-    let mut pipe = [0 as c_int; 2];
-    if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
-        unsafe { *read_end = -1 };
-
-        return std::ptr::null();
-    }
-    for end in pipe {
-        unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
-    }
-    unsafe { *read_end = pipe[0] };
-    let exchange = Arc::new(Exchange {
-        state: Mutex::new(State {
-            answer: None,
-            write_end: Some(pipe[1]),
-            abort: None,
-        }),
-    });
-    let started = parse(unsafe { payload.bytes() }).and_then(|parsed| {
-        let runtime = runtime().map_err(str::to_owned)?;
-        let task = Arc::clone(&exchange);
-        let join = runtime.handle.spawn(async move {
-            let answer = perform(&runtime.client, parsed).await;
-            task.finish(answer);
-        });
-
-        Ok(join.abort_handle())
-    });
-    match started {
-        Ok(abort) => {
-            exchange
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .abort = Some(abort);
-        }
-        Err(error) => exchange.finish(Err(error)),
-    }
-
-    Arc::into_raw(exchange)
-}
-
-/// The answer of the exchange, whether it is one the server gave, and frees the exchange. A failure is its message.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_http_finish(
-    exchange: *const Exchange,
-    ok: *mut bool,
-) -> sharp_native_str {
-    let exchange = unsafe { Arc::from_raw(exchange) };
-    let answer = exchange
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .answer
-        .take()
-        .unwrap_or_else(|| Err("the request has no answer".to_owned()));
-    exchange.close();
-    match answer {
-        Ok(bytes) => {
-            unsafe { *ok = true };
-            bytes.into()
-        }
-        Err(message) => {
-            unsafe { *ok = false };
-            message.into()
-        }
-    }
-}
-
-/// Stops the exchange, which nothing reads the answer of, and frees it.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_http_cancel(exchange: *const Exchange) {
-    let exchange = unsafe { Arc::from_raw(exchange) };
-    exchange.close();
 }
