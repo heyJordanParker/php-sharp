@@ -38,7 +38,7 @@ if [[ $1 == cancel ]]; then
 The queue pushed staging, so it cancelled try run $run of this branch's head, and dispatches it again once staging's run ends." "$branch"
   done < <(sharp/bin/network gh run list --workflow sharp.yml --event workflow_dispatch --limit 50 \
     --json databaseId,headBranch,headSha,status \
-    --jq '.[] | select(.status != "completed") | [.databaseId, .headBranch, .headSha] | @tsv')
+    --jq '.[] | select(.status != "completed") | select((env.ONLY_BRANCH // "") == "" or .headBranch == env.ONLY_BRANCH) | [.databaseId, .headBranch, .headSha] | @tsv')
   exit 0
 fi
 

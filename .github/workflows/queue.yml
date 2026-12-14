@@ -24,6 +24,11 @@ on:
   # A staging run's LAND frees staging before its run ends, so LAND starts the queue: a workflow_dispatch is the one event
   # a job's GITHUB_TOKEN can start a run with.
   workflow_dispatch:
+    inputs:
+      only:
+        description: Proof only, cancel just this branch's try run.
+        type: string
+        default: ''
   # A reviewer's REVIEW at success on a pull request's head makes it ready, as bors-ng lands on its reviewer's r+. A
   # status event runs this file as master has it, and the job runs on no other context or state.
   status:
@@ -47,6 +52,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The queue's step after it pushes staging
+        env:
+          ONLY_BRANCH: ${{ inputs.only }}
         run: sharp/bin/queue-try cancel
   # A try dispatch the queue cancelled for staging's run starts again once that run ended, and a queue run follows each
   # staging run's end. It reads staging, so it runs after BATCH, which may have pushed it (#2679).
