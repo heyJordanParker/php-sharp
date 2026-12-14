@@ -604,6 +604,14 @@ final class DispatchesEmits {}
 final class ParsesTypeArgument {}
 
 /**
+ * Marks a standard library generic method whose type argument is an entity class, as `DbContext.set<T>` is. The checker
+ * gives each call's type argument the entity check: the class names its table with `[Table]`, has a `late` key, holds
+ * only what a column holds, and each `[ForeignKey]` is on a relation to an entity and has its key's type.
+ */
+#[\Attribute(\Attribute::TARGET_METHOD)]
+final class EntityType {}
+
+/**
  * Marks the parameter of a standard library method that takes an event, as `Jobs.enqueue`'s. The checker gives each
  * argument for it the check `emit` gives its value, and refuses a value that is no event.
  */
