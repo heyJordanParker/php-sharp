@@ -16,6 +16,7 @@ use clap_complete::generate;
 use mago_php_version::PHPVersion;
 
 use crate::commands::CLAP_STYLING;
+use crate::commands::add::AddCommand;
 use crate::commands::build::BuildCommand;
 use crate::commands::convert::ConvertCommand;
 use crate::commands::cst::CstCommand;
@@ -31,6 +32,7 @@ use crate::commands::r#move::MoveCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outline::OutlineCommand;
 use crate::commands::publish::PublishCommand;
+use crate::commands::restore::RestoreCommand;
 use crate::commands::stub::NotBuilt;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -181,12 +183,16 @@ pub enum SharpCommand {
     Test(NotBuilt),
 
     /// Install the project's packages.
+    ///
+    /// **Usage**: `sharp restore`
     #[command(name = "restore")]
-    Restore(NotBuilt),
+    Restore(RestoreCommand),
 
     /// Add a package to the project.
+    ///
+    /// **Usage**: `sharp add package <name>`
     #[command(name = "add")]
-    Add(NotBuilt),
+    Add(AddCommand),
 }
 
 /// The checks that show what the checker sees.
@@ -378,8 +384,6 @@ impl SharpCommand {
             Self::Migrations(stub) => Some(Ok(stub.execute("migrations", 2602))),
             Self::Database(stub) => Some(Ok(stub.execute("database", 2602))),
             Self::Test(stub) => Some(Ok(stub.execute("test", 2602))),
-            Self::Restore(stub) => Some(Ok(stub.execute("restore", 2603))),
-            Self::Add(stub) => Some(Ok(stub.execute("add", 2603))),
             _ => None,
         }
     }

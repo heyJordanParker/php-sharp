@@ -90,6 +90,7 @@ use crate::error::Error;
 
 mod args;
 
+pub mod add;
 pub mod analyze;
 pub mod build;
 pub mod compile;
@@ -113,6 +114,7 @@ pub mod r#move;
 mod outcome;
 pub mod outline;
 pub mod publish;
+pub mod restore;
 pub mod self_update;
 pub mod sharp;
 pub mod stdin_input;
