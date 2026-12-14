@@ -232,7 +232,7 @@ impl ConfigCommand {
             } else if self.default {
                 serde_json::to_value(Configuration::from_workspace(CURRENT_DIR.clone()))?
             } else {
-                // Filter rules based on configured integrations
+                // Filter rules based on the configured PHP version
                 configuration.to_filtered_value()
             };
 

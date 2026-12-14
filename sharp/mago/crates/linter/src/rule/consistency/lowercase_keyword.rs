@@ -11,7 +11,6 @@ use mago_syntax::cst::NodeKind;
 
 use crate::category::Category;
 use crate::context::LintContext;
-use crate::integration::Integration;
 use crate::requirements::RuleRequirements;
 use crate::rule::Config;
 use crate::rule::LintRule;
@@ -53,9 +52,6 @@ impl LintRule for LowercaseKeywordRule {
             description: indoc! {"
                 Enforces that PHP keywords (like `if`, `else`, `return`, `function`, etc.) be written
                 in lowercase. Using uppercase or mixed case is discouraged for consistency and readability.
-
-                When the `drupal` integration is enabled, `TRUE`, `FALSE`, and `NULL` are exempted to
-                match Drupal's coding standards (and the `drupal` formatter preset).
             "},
             good_example: indoc! {r#"
                 <?php
@@ -103,12 +99,6 @@ impl LintRule for LowercaseKeywordRule {
         }
 
         let lowercase = keyword.value.to_ascii_lowercase();
-
-        if ctx.registry.is_integration_enabled(Integration::Drupal)
-            && matches!(lowercase.as_slice(), b"true" | b"false" | b"null")
-        {
-            return;
-        }
 
         let Some(lowercase_str) = std::str::from_utf8(&lowercase).ok() else { return };
         let keyword_display = mago_bytes::BytesDisplay(keyword.value);

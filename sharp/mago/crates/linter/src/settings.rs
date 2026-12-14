@@ -3,12 +3,10 @@ use schemars::JsonSchema;
 use mago_database::GlobSettings;
 use mago_php_version::PHPVersion;
 
-use crate::integration::IntegrationSet;
 use crate::rule::AmbiguousConstantAccessConfig;
 use crate::rule::AmbiguousFunctionCallConfig;
 use crate::rule::ArrayStyleConfig;
 use crate::rule::AssertDescriptionConfig;
-use crate::rule::AssertionStyleConfig;
 use crate::rule::BlockStatementConfig;
 use crate::rule::BracedStringInterpolationConfig;
 use crate::rule::ClassNameConfig;
@@ -28,7 +26,6 @@ use crate::rule::ExcessiveParameterListConfig;
 use crate::rule::ExplicitNullableParamConfig;
 use crate::rule::ExplicitOctalConfig;
 use crate::rule::FileNameConfig;
-use crate::rule::FinalControllerConfig;
 use crate::rule::FunctionNameConfig;
 use crate::rule::HalsteadConfig;
 use crate::rule::IdentityComparisonConfig;
@@ -44,7 +41,6 @@ use crate::rule::LoopDoesNotIterateConfig;
 use crate::rule::LowercaseKeywordConfig;
 use crate::rule::LowercaseTypeHintConfig;
 use crate::rule::MethodNameConfig;
-use crate::rule::MiddlewareInRoutesConfig;
 use crate::rule::MissingDocsConfig;
 use crate::rule::NoAliasFunctionConfig;
 use crate::rule::NoAlternativeSyntaxConfig;
@@ -53,10 +49,8 @@ use crate::rule::NoAssignInArgumentConfig;
 use crate::rule::NoAssignInConditionConfig;
 use crate::rule::NoBooleanFlagParameterConfig;
 use crate::rule::NoClosingTagConfig;
-use crate::rule::NoDbSchemaChangeConfig;
 use crate::rule::NoDeadStoreConfig;
 use crate::rule::NoDebugSymbolsConfig;
-use crate::rule::NoDirectDbQueryConfig;
 use crate::rule::NoDuplicateMatchArmConfig;
 use crate::rule::NoElseClauseConfig;
 use crate::rule::NoEmptyCatchClauseConfig;
@@ -73,7 +67,6 @@ use crate::rule::NoGlobalConfig;
 use crate::rule::NoGotoConfig;
 use crate::rule::NoHashCommentConfig;
 use crate::rule::NoHashEmojiConfig;
-use crate::rule::NoImplicitModelQueryConfig;
 use crate::rule::NoIniSetConfig;
 use crate::rule::NoInlineConfig;
 use crate::rule::NoInsecureComparisonConfig;
@@ -88,7 +81,6 @@ use crate::rule::NoNegatedTernaryConfig;
 use crate::rule::NoNestedTernaryConfig;
 use crate::rule::NoNoopConfig;
 use crate::rule::NoNullPropertyInitConfig;
-use crate::rule::NoOnlyConfig;
 use crate::rule::NoParameterShadowingConfig;
 use crate::rule::NoPhpTagTerminatorConfig;
 use crate::rule::NoProtectedInFinalConfig;
@@ -111,11 +103,8 @@ use crate::rule::NoRedundantUseConfig;
 use crate::rule::NoRedundantVariableConfig;
 use crate::rule::NoRedundantWriteVisibilityConfig;
 use crate::rule::NoRedundantYieldFromConfig;
-use crate::rule::NoRequestAllConfig;
 use crate::rule::NoRequestVariableConfig;
-use crate::rule::NoRolesAsCapabilitiesConfig;
 use crate::rule::NoSelfAssignmentConfig;
-use crate::rule::NoServiceStateMutationConfig;
 use crate::rule::NoShellExecuteStringConfig;
 use crate::rule::NoShortBoolCastConfig;
 use crate::rule::NoShortOpeningTagConfig;
@@ -124,45 +113,24 @@ use crate::rule::NoSideEffectsWithDeclarationsConfig;
 use crate::rule::NoSprintfConcatConfig;
 use crate::rule::NoTrailingSpaceConfig;
 use crate::rule::NoUnderscoreClassConfig;
-use crate::rule::NoUnescapedOutputConfig;
 use crate::rule::NoUnsafeFinallyConfig;
 use crate::rule::NoUnusedClosureCaptureConfig;
 use crate::rule::NoUnusedGlobalConfig;
 use crate::rule::NoUnusedStaticConfig;
 use crate::rule::NoVariableVariableConfig;
 use crate::rule::NoVoidReferenceReturnConfig;
-use crate::rule::NonceVerificationConfig;
 use crate::rule::OptionalParamOrderConfig;
-use crate::rule::PreferAnonymousMigrationConfig;
 use crate::rule::PreferArraySpreadConfig;
-use crate::rule::PreferArrayValidationRulesConfig;
 use crate::rule::PreferArrowFunctionConfig;
-use crate::rule::PreferCastsMethodConfig;
-use crate::rule::PreferDedicatedStatusAssertionConfig;
 use crate::rule::PreferEarlyContinueConfig;
 use crate::rule::PreferEarlyReturnConfig;
 use crate::rule::PreferExplodeOverPregSplitConfig;
-use crate::rule::PreferFakeHelperConfig;
 use crate::rule::PreferFirstClassCallableConfig;
-use crate::rule::PreferInterfaceConfig;
-use crate::rule::PreferPreIncrementConfig;
 use crate::rule::PreferSelfReturnTypeConfig;
 use crate::rule::PreferStaticClosureConfig;
-use crate::rule::PreferTestAttributeConfig;
 use crate::rule::PreferTimestampFactoryConfig;
-use crate::rule::PreferViewArrayConfig;
 use crate::rule::PreferWhileLoopConfig;
-use crate::rule::PreparedSqlConfig;
 use crate::rule::PropertyNameConfig;
-use crate::rule::PslArrayFunctionsConfig;
-use crate::rule::PslDataStructuresConfig;
-use crate::rule::PslDatetimeConfig;
-use crate::rule::PslMathFunctionsConfig;
-use crate::rule::PslOutputConfig;
-use crate::rule::PslRandomnessFunctionsConfig;
-use crate::rule::PslRegexFunctionsConfig;
-use crate::rule::PslSleepFunctionsConfig;
-use crate::rule::PslStringFunctionsConfig;
 use crate::rule::ReadableLiteralConfig;
 use crate::rule::RedundantStaticConfig;
 use crate::rule::RequireNamespaceConfig;
@@ -172,7 +140,6 @@ use crate::rule::SingleClassPerFileConfig;
 use crate::rule::SortedIntegerKeysConfig;
 use crate::rule::StrContainsConfig;
 use crate::rule::StrStartsWithConfig;
-use crate::rule::StrictAssertionsConfig;
 use crate::rule::StrictBehaviorConfig;
 use crate::rule::StrictTypesConfig;
 use crate::rule::StringStyleConfig;
@@ -186,13 +153,7 @@ use crate::rule::TooManyMethodsConfig;
 use crate::rule::TooManyPropertiesConfig;
 use crate::rule::TraitNameConfig;
 use crate::rule::UseCompoundAssignmentConfig;
-use crate::rule::UseDedicatedExpectationConfig;
-use crate::rule::UseSimplerExpectationConfig;
-use crate::rule::UseSpecificAssertionsConfig;
-use crate::rule::UseSpecificExpectationsConfig;
-use crate::rule::UseWpFunctionsConfig;
 use crate::rule::ValidDocblockConfig;
-use crate::rule::ValidatedSanitizedInputConfig;
 use crate::rule::VariableNameConfig;
 use crate::rule::YodaConditionsConfig;
 
@@ -201,7 +162,6 @@ use crate::rule::YodaConditionsConfig;
 #[cfg_attr(feature = "serde", serde(default, rename_all = "kebab-case", deny_unknown_fields))]
 pub struct Settings {
     pub php_version: PHPVersion,
-    pub integrations: IntegrationSet,
     pub rules: RulesSettings,
     #[schemars(skip)]
     pub glob: GlobSettings,
@@ -230,12 +190,8 @@ pub struct RuleSettings<C: Config> {
 pub struct RulesSettings {
     pub ambiguous_constant_access: RuleSettings<AmbiguousConstantAccessConfig>,
     pub ambiguous_function_call: RuleSettings<AmbiguousFunctionCallConfig>,
-    pub use_dedicated_expectation: RuleSettings<UseDedicatedExpectationConfig>,
-    pub use_simpler_expectation: RuleSettings<UseSimplerExpectationConfig>,
-    pub use_specific_expectations: RuleSettings<UseSpecificExpectationsConfig>,
     pub array_style: RuleSettings<ArrayStyleConfig>,
     pub assert_description: RuleSettings<AssertDescriptionConfig>,
-    pub assertion_style: RuleSettings<AssertionStyleConfig>,
     pub block_statement: RuleSettings<BlockStatementConfig>,
     pub braced_string_interpolation: RuleSettings<BracedStringInterpolationConfig>,
     pub class_name: RuleSettings<ClassNameConfig>,
@@ -247,7 +203,6 @@ pub struct RulesSettings {
     pub enum_name: RuleSettings<EnumNameConfig>,
     pub excessive_nesting: RuleSettings<ExcessiveNestingConfig>,
     pub excessive_parameter_list: RuleSettings<ExcessiveParameterListConfig>,
-    pub final_controller: RuleSettings<FinalControllerConfig>,
     pub halstead: RuleSettings<HalsteadConfig>,
     pub kan_defect: RuleSettings<KanDefectConfig>,
     pub literal_named_argument: RuleSettings<LiteralNamedArgumentConfig>,
@@ -264,15 +219,9 @@ pub struct RulesSettings {
     pub deprecated_cast: RuleSettings<DeprecatedCastConfig>,
     pub deprecated_shell_execute_string: RuleSettings<DeprecatedShellExecuteStringConfig>,
     pub deprecated_switch_semicolon: RuleSettings<DeprecatedSwitchSemicolonConfig>,
-    pub prepared_sql: RuleSettings<PreparedSqlConfig>,
-    pub prefer_anonymous_migration: RuleSettings<PreferAnonymousMigrationConfig>,
-    pub prefer_array_validation_rules: RuleSettings<PreferArrayValidationRulesConfig>,
-    pub prefer_casts_method: RuleSettings<PreferCastsMethodConfig>,
     pub prefer_datetimeimmutable_create_from_timestamp: RuleSettings<PreferTimestampFactoryConfig>,
-    pub prefer_dedicated_status_assertion: RuleSettings<PreferDedicatedStatusAssertionConfig>,
     pub prefer_array_spread: RuleSettings<PreferArraySpreadConfig>,
     pub prefer_explode_over_preg_split: RuleSettings<PreferExplodeOverPregSplitConfig>,
-    pub prefer_fake_helper: RuleSettings<PreferFakeHelperConfig>,
     pub prefer_first_class_callable: RuleSettings<PreferFirstClassCallableConfig>,
     pub no_void_reference_return: RuleSettings<NoVoidReferenceReturnConfig>,
     pub no_underscore_class: RuleSettings<NoUnderscoreClassConfig>,
@@ -305,9 +254,7 @@ pub struct RulesSettings {
     pub no_protected_in_final: RuleSettings<NoProtectedInFinalConfig>,
     pub redundant_static: RuleSettings<RedundantStaticConfig>,
     pub no_php_tag_terminator: RuleSettings<NoPhpTagTerminatorConfig>,
-    pub nonce_verification: RuleSettings<NonceVerificationConfig>,
     pub no_noop: RuleSettings<NoNoopConfig>,
-    pub no_only: RuleSettings<NoOnlyConfig>,
     pub no_multi_assignments: RuleSettings<NoMultiAssignmentsConfig>,
     pub no_negated_ternary: RuleSettings<NoNegatedTernaryConfig>,
     pub no_nested_ternary: RuleSettings<NoNestedTernaryConfig>,
@@ -352,20 +299,8 @@ pub struct RulesSettings {
     pub prefer_arrow_function: RuleSettings<PreferArrowFunctionConfig>,
     pub prefer_early_continue: RuleSettings<PreferEarlyContinueConfig>,
     pub prefer_early_return: RuleSettings<PreferEarlyReturnConfig>,
-    pub prefer_interface: RuleSettings<PreferInterfaceConfig>,
     pub prefer_static_closure: RuleSettings<PreferStaticClosureConfig>,
-    pub prefer_test_attribute: RuleSettings<PreferTestAttributeConfig>,
-    pub prefer_view_array: RuleSettings<PreferViewArrayConfig>,
     pub prefer_while_loop: RuleSettings<PreferWhileLoopConfig>,
-    pub psl_array_functions: RuleSettings<PslArrayFunctionsConfig>,
-    pub psl_data_structures: RuleSettings<PslDataStructuresConfig>,
-    pub psl_datetime: RuleSettings<PslDatetimeConfig>,
-    pub psl_math_functions: RuleSettings<PslMathFunctionsConfig>,
-    pub psl_output: RuleSettings<PslOutputConfig>,
-    pub psl_randomness_functions: RuleSettings<PslRandomnessFunctionsConfig>,
-    pub psl_regex_functions: RuleSettings<PslRegexFunctionsConfig>,
-    pub psl_sleep_functions: RuleSettings<PslSleepFunctionsConfig>,
-    pub psl_string_functions: RuleSettings<PslStringFunctionsConfig>,
     pub str_contains: RuleSettings<StrContainsConfig>,
     pub str_starts_with: RuleSettings<StrStartsWithConfig>,
     pub strict_behavior: RuleSettings<StrictBehaviorConfig>,
@@ -376,7 +311,6 @@ pub struct RulesSettings {
     pub too_many_methods: RuleSettings<TooManyMethodsConfig>,
     pub too_many_properties: RuleSettings<TooManyPropertiesConfig>,
     pub trait_name: RuleSettings<TraitNameConfig>,
-    pub validated_sanitized_input: RuleSettings<ValidatedSanitizedInputConfig>,
     pub valid_docblock: RuleSettings<ValidDocblockConfig>,
     pub variable_name: RuleSettings<VariableNameConfig>,
     pub constant_condition: RuleSettings<ConstantConditionConfig>,
@@ -391,11 +325,6 @@ pub struct RulesSettings {
     pub sensitive_parameter: RuleSettings<SensitiveParameterConfig>,
     pub property_name: RuleSettings<PropertyNameConfig>,
     pub no_unsafe_finally: RuleSettings<NoUnsafeFinallyConfig>,
-    pub strict_assertions: RuleSettings<StrictAssertionsConfig>,
-    pub use_specific_assertions: RuleSettings<UseSpecificAssertionsConfig>,
-    pub no_request_all: RuleSettings<NoRequestAllConfig>,
-    pub no_service_state_mutation: RuleSettings<NoServiceStateMutationConfig>,
-    pub middleware_in_routes: RuleSettings<MiddlewareInRoutesConfig>,
     pub use_compound_assignment: RuleSettings<UseCompoundAssignmentConfig>,
     pub require_preg_quote_delimiter: RuleSettings<RequirePregQuoteDelimiterConfig>,
     pub require_namespace: RuleSettings<RequireNamespaceConfig>,
@@ -406,16 +335,9 @@ pub struct RulesSettings {
     pub yoda_conditions: RuleSettings<YodaConditionsConfig>,
     pub no_short_bool_cast: RuleSettings<NoShortBoolCastConfig>,
     pub no_alternative_syntax: RuleSettings<NoAlternativeSyntaxConfig>,
-    pub prefer_pre_increment: RuleSettings<PreferPreIncrementConfig>,
     pub prefer_self_return_type: RuleSettings<PreferSelfReturnTypeConfig>,
     pub switch_continue_to_break: RuleSettings<SwitchContinueToBreakConfig>,
     pub no_null_property_init: RuleSettings<NoNullPropertyInitConfig>,
-    pub use_wp_functions: RuleSettings<UseWpFunctionsConfig>,
-    pub no_direct_db_query: RuleSettings<NoDirectDbQueryConfig>,
-    pub no_implicit_model_query: RuleSettings<NoImplicitModelQueryConfig>,
-    pub no_db_schema_change: RuleSettings<NoDbSchemaChangeConfig>,
-    pub no_unescaped_output: RuleSettings<NoUnescapedOutputConfig>,
-    pub no_roles_as_capabilities: RuleSettings<NoRolesAsCapabilitiesConfig>,
     pub missing_docs: RuleSettings<MissingDocsConfig>,
     pub no_literal_namespace_string: RuleSettings<NoLiteralNamespaceStringConfig>,
 }
@@ -433,12 +355,7 @@ impl<C: Config> RuleSettings<C> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            php_version: PHPVersion::PHP80,
-            integrations: IntegrationSet::empty(),
-            rules: RulesSettings::default(),
-            glob: GlobSettings::default(),
-        }
+        Self { php_version: PHPVersion::PHP80, rules: RulesSettings::default(), glob: GlobSettings::default() }
     }
 }
 

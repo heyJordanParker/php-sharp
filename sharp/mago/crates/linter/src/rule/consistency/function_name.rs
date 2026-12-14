@@ -14,7 +14,6 @@ use mago_syntax::cst::NodeKind;
 
 use crate::category::Category;
 use crate::context::LintContext;
-use crate::integration::Integration;
 use crate::requirements::RuleRequirements;
 use crate::rule::Config;
 use crate::rule::LintRule;
@@ -96,17 +95,6 @@ impl LintRule for FunctionNameRule {
         let Node::Function(function) = node else { return };
 
         let Some(name) = std::str::from_utf8(function.name.value).ok() else { return };
-
-        // Drupal documents its hooks in `*.api.php` files, where the name carries an uppercase
-        // placeholder for whatever the hook fires on, as in `hook_ENTITY_TYPE_insert()`. Coder's
-        // own `Drupal.NamingConventions.ValidFunctionName` sniff skips these on the same two
-        // conditions, the file suffix and the `hook_` prefix.
-        if ctx.registry.is_integration_enabled(Integration::Drupal)
-            && name.starts_with("hook_")
-            && ctx.source_file.name.ends_with(b".api.php")
-        {
-            return;
-        }
 
         let fqfn = BytesDisplay(ctx.lookup_name(&function.name));
 

@@ -581,6 +581,16 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      # The test-run sharp this job built for the engine it links, as MAGO_CHECKS uploads the x86_64 one, for BOOT_IMAGE.
+      - name: Upload the test-run sharp for BOOT_IMAGE
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sharp-linux-${{ matrix.architecture }}
+          path: |
+            sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp
+            sharp/build/linux-${{ matrix.architecture }}/mago/test-run/library-code
+          retention-days: 1
+          if-no-files-found: error
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1409,21 +1419,26 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # .github/actions/boot-image runs in release.yml's BOOT alone, after a release's draft exists, so a change to the action
-  # reached the first release that runs it: v0.14.0's BOOT jobs failed on the action's mago command, which sharp lacks.
-  # A pull request that changes the action runs it here, with the test-run sharp MAGO_CHECKS built and the runtime image
-  # of the newest release, since a pull request's run builds no image (image.yml explains). A pull request that changes
-  # nothing under the action ends this job after its first step.
+  # .github/actions/boot-image runs in release.yml's BOOT on the published assets, and here on the image this run builds,
+  # on each platform, with that platform's test-run sharp, in every staging run and try dispatch, so CI_PASSED passes
+  # only a tree whose install boots. A change to what the action runs, as the one that dropped the mago command from the
+  # install, failed the BOOT of three release runs before it failed any check here.
   BOOT_IMAGE:
-    needs: [CHANGES, MAGO_CHECKS]
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    name: BOOT_IMAGE (${{ matrix.architecture }})
+    needs: [CHANGES, MAGO_CHECKS, LIBRARY_CODE, IMAGE]
+    if: *staging
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { index: 0, runner: ubuntu-24.04, architecture: x86_64, sharp: sharp-Linux }
+          - { index: 1, runner: ubuntu-24.04-arm, architecture: aarch64, sharp: sharp-linux-aarch64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
       actions: read
       contents: read
       packages: read
-      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -1442,41 +1457,32 @@ jobs:
             /sharp/harness/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Find whether the pull request changes the boot-image action
-        id: changed
-        env:
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-        run: |
-          files=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --paginate --jq '.[].filename')
-          if grep -q '^\.github/actions/boot-image/' <<< "$files"; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No file of .github/actions/boot-image changes, so this job runs nothing."
-          fi
       - name: Install PHP
-        if: steps.changed.outputs.changed == 'true'
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: "8.3"
           tools: "composer:v2"
       - name: Log in to ghcr.io
-        if: steps.changed.outputs.changed == 'true'
         env:
           TOKEN: ${{ github.token }}
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      - name: Download the test-run sharp MAGO_CHECKS built, and find the newest release's runtime image
+      # IMAGE's platform at this index pushed the image by digest, and kept the digest as the name of a file in its
+      # artifact, which release.yml's BOOT reads the same way.
+      - name: Download this platform's test-run sharp, and find the image this run built for it
         id: inputs
-        if: steps.changed.outputs.changed == 'true'
+        env:
+          SHARP_ARTIFACT: ${{ matrix.sharp }}
+          INDEX: ${{ matrix.index }}
         run: |
-          sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/test-run"
+          sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
           chmod +x "$RUNNER_TEMP/test-run/sharp"
-          tag=$(sharp/bin/network gh release view --json tagName --jq .tagName)
+          sharp/bin/download-artifact "digest-runtime-$INDEX" "$RUNNER_TEMP/digest"
+          digest=$(basename "$RUNNER_TEMP"/digest/*)
           echo "sharp=$RUNNER_TEMP/test-run/sharp" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/heyjordanparker/php-sharp:${tag#v}" >> "$GITHUB_OUTPUT"
-      - name: Build an app image on the newest release's runtime image with this head's sharp, request its page and stop it
-        if: steps.changed.outputs.changed == 'true'
+          echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
+      - name: Build an app image on this run's image with this head's sharp, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
           image: ${{ steps.inputs.outputs.image }}
@@ -1780,7 +1786,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES, BOOT_IMAGE, ARCHIVE' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES, ARCHIVE' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue

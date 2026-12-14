@@ -815,6 +815,109 @@ build_once() {
     return 1
   fi
 }
+# Every download of an artifact names one a job uploads, so a rename fails its own run (#2636): staging run 49196020578
+# downloaded `mago-Linux` after sharp.yml began to upload `sharp-${{ runner.os }}`. This prints `<file>:<line>: <name>` for each
+# download in the files it is given that no upload of them produces, with the names of the uploads of actions/upload-artifact and
+# of the downloads of actions/download-artifact, sharp/bin/download-artifact and `gh run download --name` read from
+# the files, and each `${{ ... }}`, `$(...)` and `$VARIABLE` in a name standing for any text. An upload named by a step's
+# output stands for the value its workflow assigns that output's variable in a script, as `PKG_NAME="sharp-${VERSION}-${TARGET}.tar.gz"`.
+unuploaded_artifacts() {
+  awk '
+    function pattern(name) {
+      gsub(/^["\047]|["\047]$/, "", name)
+      gsub(/\$\{\{[^}]*\}\}|\$\([^)]*\)|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/, "*", name)
+      return name
+    }
+    function regex(name) {
+      gsub(/[.+?(){}|^$]/, "\\\\&", name)
+      gsub(/\*/, ".*", name)
+      return "^" name "$"
+    }
+    function download(name) {
+      downloads++
+      download_name[downloads] = pattern(name)
+      download_at[downloads] = FILENAME ":" FNR
+    }
+    FNR == 1 { block = "" }
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*-[[:space:]]/ { block = "" }
+    /uses:[[:space:]]+actions\/upload-artifact@/ { block = "upload"; next }
+    /uses:[[:space:]]+actions\/download-artifact@/ { block = "download"; next }
+    block != "" && /^[[:space:]]+(name|pattern):[[:space:]]/ {
+      value = $0
+      sub(/^[[:space:]]+(name|pattern):[[:space:]]+/, "", value)
+      sub(/[[:space:]]+#.*$/, "", value)
+      if (block == "upload") {
+        uploaded++
+        upload_raw[uploaded] = value
+        upload_file[uploaded] = FILENAME
+      } else download(value)
+      next
+    }
+    /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/ {
+      value = $0
+      variable = value
+      sub(/^[[:space:]]*/, "", variable)
+      sub(/=.*$/, "", variable)
+      sub(/^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/, "", value)
+      assigned[FILENAME SUBSEP variable] = value
+    }
+    /sharp\/bin\/download-artifact[[:space:]]+[^[:space:]]/ {
+      value = $0
+      sub(/^.*sharp\/bin\/download-artifact[[:space:]]+/, "", value)
+      gsub(/\$\([^)]*\)|\$\{\{[^}]*\}\}/, "*", value)
+      sub(/[[:space:]].*$/, "", value)
+      download(value)
+    }
+    /run download/ && /--name[[:space:]]+[^[:space:])]/ {
+      value = $0
+      sub(/^.*--name[[:space:]]+/, "", value)
+      gsub(/\$\([^)]*\)|\$\{\{[^}]*\}\}/, "*", value)
+      sub(/[[:space:]].*$/, "", value)
+      download(value)
+    }
+    END {
+      for (j = 1; j <= uploaded; j++) {
+        value = upload_raw[j]
+        if (match(value, /^\$\{\{ steps\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_]+ \}\}$/)) {
+          variable = value
+          sub(/^.*\./, "", variable)
+          sub(/ \}\}$/, "", variable)
+          value = ((upload_file[j] SUBSEP variable) in assigned) ? assigned[upload_file[j] SUBSEP variable] : "?"
+        }
+        uploads[j] = (value == "?") ? "?" : pattern(value)
+      }
+      for (i = 1; i <= downloads; i++) {
+        found = 0
+        for (j = 1; j <= uploaded && !found; j++) {
+          if (uploads[j] != "?" && (download_name[i] ~ regex(uploads[j]) || uploads[j] ~ regex(download_name[i]))) found = 1
+        }
+        if (!found) print download_at[i] ": " download_name[i]
+      }
+    }
+  ' "$@"
+}
+artifact_names() {
+  local printed files
+  printed="$(cd "$root" && unuploaded_artifacts sharp/bin/fixtures/artifact-names/missing.yml)"
+  if [[ $printed != "sharp/bin/fixtures/artifact-names/missing.yml:31: mago-Linux" ]]; then
+    echo "The check of each download's artifact name printed '$printed' for sharp/bin/fixtures/artifact-names/missing.yml, where only 'sharp/bin/fixtures/artifact-names/missing.yml:31: mago-Linux' belongs: it uploads sharp-\${{ runner.os }} and built, and downloads mago-Linux, sharp-\$RUNNER_OS and built." >&2
+    return 1
+  fi
+  printed="$(cd "$root" && unuploaded_artifacts sharp/bin/fixtures/artifact-names/present.yml)"
+  if [[ -n $printed ]]; then
+    echo "The check of each download's artifact name printed '$printed' for sharp/bin/fixtures/artifact-names/present.yml, whose downloads each name an upload." >&2
+    return 1
+  fi
+  # The files a sparse checkout leaves out are no workflow's.
+  mapfile -t files < <(cd "$root" && git ls-files .github sharp/bin | grep -v '^sharp/bin/fixtures/\|^sharp/bin/download-artifact$' \
+    | while read -r file; do [[ ! -f $file ]] || echo "$file"; done)
+  printed="$(cd "$root" && unuploaded_artifacts "${files[@]}")"
+  if [[ -n $printed ]]; then
+    echo "A job downloads an artifact that no job uploads, named here by its file, line and name: $printed" >&2
+    return 1
+  fi
+}
 declared_test_parts() {
   local job refused
   refused="$(undeclared_test_parts "$root/sharp/bin/fixtures/test-parts/workflow.yml")"
@@ -1042,6 +1145,7 @@ gate_workflows() {
   step release_notes
   step declared_test_parts
   step build_once
+  step artifact_names
   step ci_cost_package_builds
   step ci_cost_wall_is_reported
   step speed_baseline_downloads_the_baseline_sharp

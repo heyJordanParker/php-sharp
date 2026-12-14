@@ -11,9 +11,10 @@ import time
 
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 STUDIO_DOWN = os.path.expanduser("~/.claude/orchestrate/php-sharp/studio.down")
-# What only the Studio runs: the frozen project's counts, the profiler in its image, and a command sent to it. A brief that
-# only names the Studio, as "when `ssh mac-studio` fails, build on CI" does, runs nothing there (#2600's 05:58 update).
-STUDIO_ONLY = r"benchmark/speed\.php|PHPSharpScratch/frozen|valgrind|callgrind|ssh mac-studio '"
+# What only the Studio runs: the frozen project and a command sent to it. CI's SPEED job runs benchmark/speed.php under
+# cachegrind and uploads its callgrind profile, so a brief that counts or profiles from staging runs nothing on the Studio:
+# on 12-14 #2648's brief was refused for `speed.php`, then `callgrind`, and took three posts (retro 06:47Z, finding 3).
+STUDIO_ONLY = r"PHPSharpScratch/frozen|ssh mac-studio '"
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
 # A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung

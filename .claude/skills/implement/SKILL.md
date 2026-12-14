@@ -42,7 +42,7 @@ Before your first check, read [checks.md](references/checks.md): it names the ch
 
 ## 4. Work in your lane's folders
 
-Every build, test and measurement runs on the Mac Studio, as [studio.md](references/studio.md) says: read it on each dispatch.
+Build, test and measure on the Mac Studio, and on CI while it refuses ssh, as [studio.md](references/studio.md) says: read it on each dispatch.
 - Change only the files the brief lists, plus any test file, fixture or `[dev-dependencies]` line a criterion's test needs. A change that needs any other file is a question for the maintainer, and so is a command, tool or measurement the maintainer named that can't run: a builder never substitutes another.
 - Never edit `docs/spec.md` beyond the spec text the brief quotes. The spec is the language owner's: a rule it seems to need is a question for the maintainer.
 - Make no branch but the brief's, `issue/<issue>` or `blocking/<issue>`, and never make another copy of the repository beyond your lane's Studio tree and one MacBook worktree per open pull request.
@@ -71,4 +71,4 @@ IF the task is `/implement handoff`:
 ### Hand your lane over
 Finish your step, stop your processes, and write `~/.claude/orchestrate/php-sharp/handoff-<lane>.md`: each open pull request, your trees, the batch left in order, and each item's next command. Report its path.
 
-When the batch is pushed or blocked, send the maintainer its one report with `cmod sessions send 345d8519 "<report>"`. Then read your lane's line in `~/.claude/orchestrate/php-sharp/state.md` and start its first `next:` issue you haven't reported, as the dispatch `/implement #<issue>@<HH:MM>`. End only when `next:` holds none. A blocked issue names the command that shows the block and its output. Per pushed issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
+When the batch is pushed or blocked, send the maintainer its one report with `cmod sessions send 345d8519 "<report>"`, opening with the issue, never the waiting lines. Then start the first `next:` issue you haven't reported on your lane's line in `~/.claude/orchestrate/php-sharp/state.md`. End only when `next:` holds none. A blocked issue names the command that shows the block and its output. Per pushed issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
