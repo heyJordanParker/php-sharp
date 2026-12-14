@@ -116,7 +116,6 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::ReportingFormat;
 use mago_reporting::ReportingTarget;
-use mago_reporting::baseline::Baseline;
 use mago_reporting::color::ColorChoice as ReportingColorChoice;
 use mago_reporting::reporter::Reporter;
 use mago_reporting::reporter::ReporterConfig;
@@ -133,7 +132,6 @@ use mago_syntax::parser::parse_file_with_settings;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 
-use crate::baseline::unserialize_baseline;
 use crate::commands::analyze::analyze_the_whole_workspace_without_paths;
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
@@ -1938,7 +1936,7 @@ pub(crate) fn whole_workspace(
     color_choice: ColorChoice,
     use_progress_bars: bool,
 ) -> Result<Orchestrator<'_>, Error> {
-    let mut orchestrator = create_orchestrator(configuration, color_choice, false, use_progress_bars, false);
+    let mut orchestrator = create_orchestrator(configuration, color_choice, use_progress_bars, false);
     analyze_the_whole_workspace_without_paths(&mut orchestrator);
     orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
     orchestrator.autoload_vendor(&configuration.source.workspace)?;
@@ -2672,7 +2670,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let errors = issues.into_iter().filter(|issue| {
         issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
     });
-    let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
+    let errors = Hidden::new(configuration).shown(IssueCollection::from(errors), &database);
     if let (Some((marker, held)), Some(reads)) = (&held, host_reads(hosts.extension_hosts())) {
         keep_hosts_run(configuration, *marker, held, key, &reads, &errors, &database)?;
     }
@@ -2905,40 +2903,28 @@ fn keep_hosts_run(
 }
 
 /// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
-/// entry or the baseline targets.
+/// entry targets.
 struct Hidden {
     ignored: CompiledIgnoreSet,
-    baseline: Option<Baseline>,
 }
 
 impl Hidden {
     /// What `configuration` hides.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of reading the baseline.
-    fn new(configuration: &Configuration) -> Result<Self, Error> {
+    fn new(configuration: &Configuration) -> Self {
         let ignored = CompiledIgnoreSet::compile(
             &configuration.analyzer.ignore,
             configuration.source.glob.to_database_settings(),
         );
-        let baseline = match configuration.analyzer.baseline.as_deref().filter(|path| path.exists()) {
-            Some(path) => Some(unserialize_baseline(path)?.0),
-            None => None,
-        };
 
-        Ok(Self { ignored, baseline })
+        Self { ignored }
     }
 
-    /// `issues`, each in a file of `database`, without each one an `ignore` entry or the baseline hides.
+    /// `issues`, each in a file of `database`, without each one an `ignore` entry hides.
     fn shown(&self, mut issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
         issues.filter_out_ignored(&self.ignored, |file_id| {
             database.get_ref(&file_id).ok().map(|file| String::from_utf8_lossy(&file.name).into_owned())
         });
-        match &self.baseline {
-            Some(baseline) => baseline.filter_issues(issues, database),
-            None => issues,
-        }
+        issues
     }
 }
 
@@ -3064,7 +3050,7 @@ pub(crate) fn compile_with_hosts(
                 issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == *issue)
             })
             .cloned();
-        let errors = Hidden::new(configuration)?.shown(IssueCollection::from_iter(errors), &database);
+        let errors = Hidden::new(configuration).shown(IssueCollection::from_iter(errors), &database);
         keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
     }
 
@@ -3431,7 +3417,7 @@ fn compiled(
         Some(AnalysisError::from(error))
     });
     let issues = server.analyze_changed()?.issues;
-    let hidden = Hidden::new(configuration)?;
+    let hidden = Hidden::new(configuration);
     let read_database = server.database().read_only();
     let lean = Lean::new(&root, configuration.threads, &configuration.environment);
     // A law Lean judged is an error of its program, which `PROOFS` keeps, as the record keeps every other refusal. A law
@@ -4122,7 +4108,7 @@ impl Record {
     /// reads a file: creates the record's own temp file there and takes its modification time as the marker, keeps
     /// `sources`, and stamps each input the loader and the compile read apart from the analysis. Those are the
     /// `composer.json` of each PHP# source's folder, or of the nearest folder above it that holds one, as the loader
-    /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`, the baseline,
+    /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`,
     /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
     /// holds the one PHP# compiled it into, absent unless the compile refuses it, and that package's codex, so a codex
     /// that changes makes the next compile check it again, as cargo's fingerprint of a dependency does, each from the
@@ -4179,9 +4165,6 @@ impl Record {
             for map in MAPS {
                 inputs.push(stamp(source_name(root, &composer.join(map)).as_bytes())?);
             }
-        }
-        if let Some(baseline) = &configuration.analyzer.baseline {
-            inputs.push(stamp(&File::logical_name(&configuration.source.workspace, baseline))?);
         }
 
         Some(Self {
@@ -4534,21 +4517,14 @@ fn recorded(path: &[u8], input: Option<&unit::Input>) -> Stamp {
 struct Found(Status, Option<String>);
 
 /// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
-/// parser's and the analyzer's settings, from their debug form, which holds every field, the ones serde skips included,
-/// as the deprecated `perform-heuristic-checks`. The hash holds no path of the project's own folder, so a copy of the
-/// project shares its compile: the sources' workspace is left empty, and the baseline is its path below the workspace,
-/// or its absolute path when it lies outside it. The baseline's bytes are an input of the record, so its content stays
-/// checked. The extension hosts, the threads, the stack size, the version checks,
-/// the linter's, the formatter's and the guard's settings, the editor URL, the configuration file and the command-line
+/// parser's and the analyzer's settings, from their debug form, which holds every field. The hash holds no path of the
+/// project's own folder, so a copy of the project shares its compile: the sources' workspace is left empty. The
+/// extension hosts, the threads, the stack size, the version checks,
+/// the linter's and the guard's settings, the editor URL, the configuration file and the command-line
 /// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, and the hosts'
 /// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
-    let mut analyzer = analyzer.clone();
-    analyzer.baseline = analyzer.baseline.map(|baseline| match baseline.strip_prefix(&source.workspace) {
-        Ok(below) => below.to_path_buf(),
-        Err(_) => baseline,
-    });
     let mut source = source.clone();
     source.workspace = PathBuf::new();
 
@@ -6090,14 +6066,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn only_a_setting_that_changes_what_a_compile_writes_changes_the_configuration_hash() {
         let base = Configuration::from_workspace(PathBuf::from("/project"));
         type Change = fn(&mut Configuration);
-        let written: [(&str, Change); 5] = [
+        let written: [(&str, Change); 4] = [
             ("php-version", |changed| changed.php_version = PHPVersion::PHP80),
             ("source", |changed| changed.source.excludes.push("legacy".to_owned())),
             ("parser", |changed| changed.parser.enable_short_tags ^= true),
-            ("analyzer", |changed| changed.analyzer.find_unused_definitions ^= true),
-            ("analyzer.perform-heuristic-checks", |changed| changed.analyzer.perform_heuristic_checks = Some(false)),
+            ("analyzer", |changed| changed.analyzer.plugins.push("psl".to_owned())),
         ];
-        let unwritten: [(&str, Change); 14] = [
+        let unwritten: [(&str, Change); 13] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
             }),
@@ -6108,7 +6083,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("no-version-check", |changed| changed.no_version_check ^= true),
             ("version-drift-fail-level", |changed| changed.version_drift_fail_level = VersionDriftFailLevel::Patch),
             ("linter", |changed| changed.linter.excludes.push("legacy".to_owned())),
-            ("formatter", |changed| changed.formatter.settings.print_width += 1),
             ("guard", |changed| changed.guard.excludes.push("legacy".to_owned())),
             ("server", |changed| changed.server.request_timeout = Some(30)),
             ("editor-url", |changed| changed.editor_url = Some("phpstorm://open?file=%file%".to_owned())),

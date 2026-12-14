@@ -2908,10 +2908,10 @@ final class MarkerRule implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule()])))->run();
 "#;
 
-/// `mago compile` hides what `mago analyze` hides: an error of a host's rule that an `ignore` entry or the baseline
-/// targets refuses no file, as `tsc` and `tsc --noEmit` report the same errors.
+/// `mago compile` hides what `mago analyze` hides: an error of a host's rule that an `ignore` entry targets refuses no
+/// file, as `tsc` and `tsc --noEmit` report the same errors.
 #[test]
-fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_analyze() {
+fn compile_hides_the_host_errors_an_ignore_entry_hides_from_analyze() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
@@ -2922,11 +2922,6 @@ fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_anal
         "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
     );
     write(root, "tools/host.php", MARKER_HOST);
-    write(
-        root,
-        "baseline.toml",
-        "variant = \"loose\"\n\n[[issues]]\nfile = \"app/Marked.sharp\"\ncode = \"acme/no-marker\"\nmessage = \"The marker `host-error-here` is here.\"\ncount = 1\n",
-    );
     let config = |analyzer: &str| {
         format!(
             "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\n{analyzer}\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n"
@@ -2938,12 +2933,10 @@ fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_anal
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains("acme/no-marker"), "{}", printed(&output));
 
-    for hidden in ["ignore = [\"acme/no-marker\"]", "baseline = \"baseline.toml\""] {
-        write(root, "mago.toml", &config(hidden));
-        let output = compile(root);
-        assert!(output.status.success(), "{hidden}: {}", printed(&output));
-        assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{hidden}");
-    }
+    write(root, "mago.toml", &config("ignore = [\"acme/no-marker\"]"));
+    let output = compile(root);
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some());
 }
 
 /// A host's rule reports only on the project's own files, never on a Composer package's `.sharp` file the compile checks
@@ -3686,12 +3679,6 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
 #[test]
 fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() {
     let directory = project(ORDER, MONEY);
-    write(directory.path(), "baseline.toml", "variant = \"loose\"\nissues = []\n");
-    write(
-        directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\nbaseline = \"baseline.toml\"\n",
-    );
     let counting = |root: &Path| {
         process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
     };

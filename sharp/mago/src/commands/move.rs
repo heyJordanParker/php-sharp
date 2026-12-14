@@ -107,7 +107,7 @@ struct Import {
 impl MoveCommand {
     /// Moves the classes the name names into the target namespace and rewrites every file that names them.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let orchestrator = create_orchestrator(&configuration, color_choice, false, false, false);
+        let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let database = orchestrator.load_database(&configuration.source.workspace, false, None, None)?;
         let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type.is_host()).collect();
         // A class's name never depends on how names resolve, so a first read finds every class, which the second

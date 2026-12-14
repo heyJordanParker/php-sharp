@@ -71,6 +71,7 @@ use mago_prelude::Prelude;
 use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use mago_reporting::baseline::BaselineVariant;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_word::Word;
@@ -294,7 +295,7 @@ impl AnalyzeCommand {
         let orchestrator_init_start = trace_enabled.then(Instant::now);
         let substitutions = self.substitution.resolve()?;
 
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, false, true, false);
+        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
         orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
 
@@ -521,12 +522,10 @@ impl AnalyzeCommand {
             issues = fixes_only_in(scope, database, issues);
         }
 
-        let baseline = if self.scan_only { None } else { configuration.analyzer.baseline.as_deref() };
-        let baseline_variant = configuration.analyzer.baseline_variant;
         let processor = self.baseline_reporting.get_processor(
             color_choice,
-            baseline,
-            baseline_variant,
+            None,
+            BaselineVariant::default(),
             configuration.editor_url.clone(),
             configuration.analyzer.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
@@ -630,7 +629,7 @@ impl AnalyzeCommand {
         color_choice: ColorChoice,
         restart_reasons: &mut mpsc::Receiver<String>,
     ) -> Result<WatchOutcome, Error> {
-        let mut orchestrator = create_orchestrator(configuration, color_choice, false, false, true);
+        let mut orchestrator = create_orchestrator(configuration, color_choice, false, true);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
         orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
         let scope = if self.path.is_empty() {
@@ -699,13 +698,10 @@ impl AnalyzeCommand {
             server.database().get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
         });
 
-        let baseline = configuration.analyzer.baseline.as_deref();
-        let baseline_variant = configuration.analyzer.baseline_variant;
-
         let processor = self.baseline_reporting.get_processor(
             color_choice,
-            baseline,
-            baseline_variant,
+            None,
+            BaselineVariant::default(),
             configuration.editor_url.clone(),
             configuration.analyzer.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
@@ -954,12 +950,6 @@ fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> 
         }
     }
 
-    if let Some(baseline) = &configuration.analyzer.baseline {
-        let path = if baseline.is_absolute() { baseline.clone() } else { workspace.join(baseline) };
-
-        watch_files.push((path, "baseline file"));
-    }
-
     watch_files.push((workspace.join("composer.json"), "composer.json"));
     watch_files.push((workspace.join("composer.lock"), "composer.lock"));
     let composer = vendor_folder(workspace).unwrap_or_else(|_| workspace.join("vendor")).join("composer");
@@ -1054,8 +1044,7 @@ mod tests {
     use crate::config::Environment;
 
     /// A change to the configuration file made before its restart watcher is live, as one saved while `mago` starts,
-    /// is in the configuration `watch_and_reload` returns, and the watcher it returns watches the baseline that the
-    /// change names, which the configuration `mago` read first did not.
+    /// is in the configuration `watch_and_reload` returns, and the watcher it returns watches the configuration file.
     #[test]
     fn a_configuration_change_made_before_the_restart_watcher_is_live_is_loaded_and_watched() {
         let directory = tempfile::tempdir().unwrap();
@@ -1072,13 +1061,12 @@ mod tests {
             Environment::new(),
         )
         .unwrap();
-        std::fs::write(&file, "php-version = \"8.4\"\n\n[analyzer]\nbaseline = \"baseline.toml\"\n").unwrap();
+        std::fs::write(&file, "php-version = \"8.3\"\n").unwrap();
 
         let (restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
-        let baseline = root.join("baseline.toml");
-        assert_eq!(configuration.analyzer.baseline.as_deref(), Some(baseline.as_path()));
-        assert!(restart_watcher.files.contains(&(baseline, "baseline file")), "{:?}", restart_watcher.files);
+        assert_eq!(configuration.php_version.to_string(), "8.3.0");
+        assert!(restart_watcher.files.contains(&(file, "configuration file")), "{:?}", restart_watcher.files);
     }
 
     /// `--no-extensions` keeps the extension hosts off when watch mode loads the configuration again.

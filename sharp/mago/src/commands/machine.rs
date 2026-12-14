@@ -43,7 +43,7 @@ pub struct MachineCommand {
 impl MachineCommand {
     /// Prints the graph of the machine the name names, from the PHP# file of the workspace that declares it.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let orchestrator = create_orchestrator(&configuration, color_choice, false, false, false);
+        let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let database = orchestrator.load_database(&configuration.source.workspace, false, None, None)?;
         let name = self.name.trim_start_matches('\\').replace('.', "\\");
 

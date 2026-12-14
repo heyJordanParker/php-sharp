@@ -18,7 +18,7 @@ Chaque règle sous `[linter.rules]` accepte `enabled` et `exclude`. `enabled = f
 [linter.rules]
 no-shorthand-ternary = { enabled = false }
 no-eval = { exclude = ["src/Templating/Compiler.php"] }
-cyclomatic-complexity = { threshold = 6, exclude = ["src/Legacy/", "**/*Test.php"] }
+no-goto = { exclude = ["src/Legacy/", "**/*Test.php"] }
 ```
 
 La [référence de configuration du linter](/tools/linter/configuration-reference/) liste toutes les options.
