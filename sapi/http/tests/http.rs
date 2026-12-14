@@ -944,6 +944,73 @@ fn an_https_requests_url_has_the_https_scheme() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "https://localhost/orders?id=7"));
 }
 
+/// The client address a request's handler sees, for a request from this machine, which php-http's peers are, sent with
+/// `forwarded` as its `X-Forwarded-For`, on a server whose `[server]` table is `server`.
+fn client_address(name: &str, server: &str, forwarded: &str) -> String {
+    let project = project_running(name, "context.response.write(context.request.remoteAddress);", server);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let reply = server.get("/", &[("X-Forwarded-For", forwarded)]);
+    assert_eq!(reply.status, 200);
+    reply.body
+}
+
+/// ASP.NET Core's `ForwardedHeadersOptions`: a request from a known proxy takes `X-Forwarded-For`'s last address as its
+/// client's, and a proxy php-http names takes the place of the default loopback ones.
+#[test]
+fn a_request_from_a_known_proxy_has_the_client_address_x_forwarded_for_names() {
+    let named = client_address("proxy-named", "known-proxies = [\"127.0.0.1\"]\n", "203.0.113.7");
+    let by_default = client_address("proxy-default", "", "203.0.113.7");
+    let by_network =
+        client_address("proxy-network", "known-proxies = []\nknown-networks = [\"127.0.0.0/8\"]\n", "203.0.113.7");
+
+    assert_eq!(
+        (named.as_str(), by_default.as_str(), by_network.as_str()),
+        ("203.0.113.7", "203.0.113.7", "203.0.113.7")
+    );
+}
+
+#[test]
+fn a_request_from_a_peer_that_is_no_known_proxy_keeps_its_own_address() {
+    let unknown = client_address("proxy-unknown", "known-proxies = [\"10.0.0.5\"]\n", "203.0.113.7");
+    let none = client_address("proxy-none", "known-proxies = []\n", "203.0.113.7");
+
+    assert_eq!((unknown.as_str(), none.as_str()), ("127.0.0.1", "127.0.0.1"));
+}
+
+#[test]
+fn a_forwarded_address_that_is_malformed_leaves_the_peers_address() {
+    assert_eq!(client_address("proxy-malformed", "", "not-an-address"), "127.0.0.1");
+}
+
+/// `forward-limit` counts each entry php-http applies, each known proxy it passes over costing one.
+#[test]
+fn forward_limit_counts_the_known_proxies_a_request_passes_over() {
+    let proxies = "known-proxies = [\"127.0.0.1\", \"10.0.0.5\"]\n";
+    let forwarded = "203.0.113.7, 10.0.0.5";
+    let one = client_address("limit-one", proxies, forwarded);
+    let two = client_address("limit-two", &format!("{proxies}forward-limit = 2\n"), forwarded);
+
+    assert_eq!((one.as_str(), two.as_str()), ("10.0.0.5", "203.0.113.7"));
+}
+
+#[test]
+fn a_request_from_a_known_proxy_has_the_scheme_x_forwarded_proto_names() {
+    let project = project_running("proxy-proto", "context.response.write(context.request.url);", "");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let unknown = project_running(
+        "proxy-proto-unknown",
+        "context.response.write(context.request.url);",
+        "known-proxies = [\"10.0.0.5\"]\n",
+    );
+    let other = Server::serving(&unknown.root.join("app/Web.sharp"), &[]);
+
+    let forwarded = server.get("/orders", &[("X-Forwarded-Proto", "https")]);
+    let ignored = other.get("/orders", &[("X-Forwarded-Proto", "https")]);
+
+    assert!(forwarded.body.starts_with("https://"), "{}", forwarded.body);
+    assert!(ignored.body.starts_with("http://"), "{}", ignored.body);
+}
+
 /// Spec section 34: a front controller whose `main` is `async` awaits an `Http` call to an HTTPS server whose certificate
 /// the client trusts through `SSL_CERT_FILE`, and writes what the call answered.
 #[test]
