@@ -1508,7 +1508,8 @@ static bool sharp_executable_library_code_found;
 
 static void sharp_find_executable_library_code(void)
 {
-	char executable[PATH_MAX], real[PATH_MAX];
+	/* Static, since MINIT runs on whichever thread starts the engine first, whose stack may be small. */
+	static char executable[PATH_MAX], real[PATH_MAX];
 	char *slash;
 
 #ifdef __APPLE__
