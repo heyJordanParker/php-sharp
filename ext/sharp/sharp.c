@@ -49,6 +49,7 @@
 #include "zend_system_id.h"
 #include "php_sharp.h"
 #include "sharp_table.h"
+#include "sharp_async.h"
 
 /* ext/json exports JsonException's class entry, and php_json.h declares only JsonSerializable's. */
 extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
@@ -196,6 +197,11 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable container_tests;
 	HashTable *container_test;
 	HashTable container_singletons;
+	/* Whether the host's start built every singleton of the project's modules, which sharp_start_singletons does once and a
+	 * test's start and end forget. */
+	bool container_started;
+	/* Whether the last sharp_build_program failed because a singleton could not be built. */
+	bool singleton_failed;
 	/* Each class the container built, by its class entry: the binding row of each parameter of its constructor, as
 	 * its first build found them, which every later build binds again in order. Emptied whenever the bindings change,
 	 * which container_activations_cleared counts. */
@@ -15280,21 +15286,39 @@ static zval *sharp_container_first_row(zval *modules, const zend_class_entry *re
 /* The namespace of the standard library's module, in lowercase, as mago compile writes the namespace of its rows. */
 static const char sharp_library_namespace[] = "sharp";
 
+/* The row of the running test's module that serves id to requester, or NULL: the module replaces a service for every
+ * class, whatever namespace its header names, spec section 32, as the checker checks a test module's bindings against
+ * the app's classes and the test file's alike. A test module's binding is keyed "<namespace> <id>". */
+static zval *sharp_container_test_row(const zend_string *id, const zend_class_entry *requester)
+{
+	zend_string *key;
+	zval *list;
+	if (!SHARP_G(container_test)) {
+		return NULL;
+	}
+	ZEND_HASH_FOREACH_STR_KEY_VAL(SHARP_G(container_test), key, list) {
+		if (ZSTR_LEN(key) > ZSTR_LEN(id) && ZSTR_VAL(key)[ZSTR_LEN(key) - ZSTR_LEN(id) - 1] == ' '
+				&& memcmp(ZSTR_VAL(key) + ZSTR_LEN(key) - ZSTR_LEN(id), ZSTR_VAL(id), ZSTR_LEN(id)) == 0) {
+			zval *row = sharp_container_row(list, requester);
+			if (row) {
+				return row;
+			}
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	return NULL;
+}
+
 /* The row of the modules of the namespace's first length bytes that serves id to requester, or NULL. While a test
- * runs, its module replaces the environment modules, as the checker checks a test module over the base modules
- * alone. */
+ * runs, no environment module serves, as the checker checks a test module over the base modules alone. */
 static zval *sharp_container_namespace_row(
 	const char *namespace, size_t length, const zend_string *id, const zend_class_entry *requester)
 {
 	zend_string *key = sharp_container_key(namespace, length, id);
-	zval *test = SHARP_G(container_test) ? zend_hash_find(SHARP_G(container_test), key) : NULL;
 	zval *environment = SHARP_G(container_test) ? NULL : zend_hash_find(&SHARP_G(container_environment), key);
 	zval *modules = zend_hash_find(&SHARP_G(container_bindings), key);
 	zend_string_release(key);
-	zval *row = test ? sharp_container_row(test, requester) : NULL;
-	if (!row) {
-		row = sharp_container_first_row(environment, requester);
-	}
+	zval *row = sharp_container_first_row(environment, requester);
 	if (!row) {
 		row = sharp_container_first_row(modules, requester);
 	}
@@ -15303,13 +15327,18 @@ static zval *sharp_container_namespace_row(
 }
 
 /* The binding row that serves id to requester, a class of namespace or NULL, or NULL when no module binds it: of the
- * modules of namespace and of each namespace above it, the root one included, then of the standard library's module,
- * which serves every class after them, spec section 32. */
+ * running test's module, which serves every class, then of the modules of namespace and of each namespace above it, the
+ * root one included, then of the standard library's module, which serves every class after them, spec section 32. */
 static zval *sharp_container_binding(const zend_string *id, const zend_string *namespace, const zend_class_entry *requester)
 {
 	sharp_container_read_library();
 	if (EG(exception)) {
 		return NULL;
+	}
+
+	zval *test = sharp_container_test_row(id, requester);
+	if (test) {
+		return test;
 	}
 
 	for (size_t length = ZSTR_LEN(namespace);;) {
@@ -15762,6 +15791,7 @@ ZEND_FUNCTION(Sharp_Internal_keep)
 static void sharp_container_forget(void)
 {
 	zend_hash_clean(&SHARP_G(container_singletons));
+	SHARP_G(container_started) = false;
 	zend_hash_clean(&SHARP_G(container_main_scopes).started_in->services);
 }
 
@@ -15947,6 +15977,180 @@ static bool sharp_program_status(zval *returned, int *status)
 	return true;
 }
 
+/* Whether row, a binding row, binds a singleton of the app: one the standard library's module does not bind, whose
+ * namespace is `sharp`, as mago compile writes it. */
+static bool sharp_app_singleton(zval *row)
+{
+	zend_string *lifetime = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3));
+	zend_string *namespace = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0));
+
+	return zend_string_equals_literal(lifetime, "singleton")
+		&& !zend_string_equals_literal_ci(namespace, "sharp")
+		&& !(ZSTR_LEN(namespace) > 6 && zend_binary_strncasecmp(ZSTR_VAL(namespace), 6, "sharp\\", 6, 6) == 0);
+}
+
+/* Appends to pending each singleton row of list, one module's rows of a service, that serves a target no module before
+ * it, whose targets seen holds, serves, then adds the targets of the list to seen: the rows sharp_container_row finds. */
+static void sharp_collect_list(zval *list, HashTable *seen, zval *pending)
+{
+	if (!list) {
+		return;
+	}
+	HashTable here;
+	zend_hash_init(&here, 4, NULL, NULL, false);
+	zval *row;
+	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(list), row) {
+		zval *target = zend_hash_index_find(Z_ARRVAL_P(row), 2);
+		zend_string *served = Z_TYPE_P(target) == IS_STRING ? zend_string_tolower(Z_STR_P(target)) : ZSTR_EMPTY_ALLOC();
+		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_app_singleton(row)) {
+			Z_TRY_ADDREF_P(row);
+			zend_hash_next_index_insert_new(Z_ARRVAL_P(pending), row);
+		}
+		zend_string_release(served);
+	} ZEND_HASH_FOREACH_END();
+	zend_string *served;
+	ZEND_HASH_FOREACH_STR_KEY(&here, served) {
+		zend_hash_add_empty_element(seen, served);
+	} ZEND_HASH_FOREACH_END();
+	zend_hash_destroy(&here);
+}
+
+/* Appends to pending each singleton row the modules serve under key, "namespace id", in the order a lookup reads them:
+ * the running test's module, or else the environment modules, then the base modules. */
+static void sharp_collect_singletons(zend_string *key, zval *pending)
+{
+	HashTable seen;
+	zend_hash_init(&seen, 4, NULL, NULL, false);
+	zval *test = SHARP_G(container_test) ? zend_hash_find(SHARP_G(container_test), key) : NULL;
+	zval *environment = SHARP_G(container_test) ? NULL : zend_hash_find(&SHARP_G(container_environment), key);
+	zval *modules = zend_hash_find(&SHARP_G(container_bindings), key);
+	sharp_collect_list(test, &seen, pending);
+	zval *list;
+	if (environment) {
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(environment), list) {
+			sharp_collect_list(list, &seen, pending);
+		} ZEND_HASH_FOREACH_END();
+	}
+	if (modules) {
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(modules), list) {
+			sharp_collect_list(list, &seen, pending);
+		} ZEND_HASH_FOREACH_END();
+	}
+	zend_hash_destroy(&seen);
+}
+
+/* Replaces the throw a singleton's build left with a ContainerError that names the service `name` and holds the throw as
+ * its previous. */
+static void sharp_throw_singleton_failure(const char *name)
+{
+	zend_object *failure = EG(exception);
+	if (!failure || zend_is_unwind_exit(failure)) {
+		return;
+	}
+	zval rv;
+	zend_string *message = zval_get_string(zend_read_property_ex(
+		zend_get_exception_base(failure), failure, ZSTR_KNOWN(ZEND_STR_MESSAGE), true, &rv));
+	GC_ADDREF(failure);
+	zend_clear_exception();
+	zend_throw_error(sharp_ce_container_error, "The singleton %s can't be built, so the app can't start: %s: %s", name,
+		ZSTR_VAL(failure->ce->name), ZSTR_VAL(message));
+	zend_exception_set_previous(EG(exception), failure);
+	zend_string_release(message);
+}
+
+/* Spec section 32: a host's start builds every singleton the modules of the project that holds program_class bind, for
+ * the environment named by SHARP_ENV, into the container's table, so one that can't be built fails the start. A running
+ * test's module serves as it does in a lookup. The singletons of the standard library's module, `scoped` and
+ * `transient` bindings are not built: those a scope, or the class that takes them, builds. It builds once until a
+ * test's start and end forget the services. Returns false after the ContainerError that names the service and holds
+ * the throw. */
+static bool sharp_start_singletons(const zend_class_entry *program_class)
+{
+	if (SHARP_G(container_started) || program_class->type != ZEND_USER_CLASS) {
+		return true;
+	}
+	sharp_container_read_library();
+	size_t root;
+	zend_string *file = program_class->info.user.filename;
+	if (EG(exception) || !sharp_find_root(file, &root)) {
+		return !EG(exception);
+	}
+	HashTable *table = sharp_listener_table(ZSTR_VAL(file), root);
+	const zval *modules = table ? zend_hash_str_find(table, "modules", sizeof("modules") - 1) : NULL;
+	if (!modules) {
+		SHARP_G(container_started) = !EG(exception);
+
+		return !EG(exception);
+	}
+
+	zend_string *environment = sharp_environment_variable("SHARP_ENV", sizeof("SHARP_ENV") - 1);
+	zend_string *named;
+	zval *listed;
+	ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(modules), named, listed) {
+		if (EG(exception)) {
+			break;
+		}
+		const char *space = named ? memchr(ZSTR_VAL(named), ' ', ZSTR_LEN(named)) : NULL;
+		if (!space) {
+			sharp_container_read_listed(listed, &SHARP_G(container_bindings));
+		} else if (environment && ZSTR_LEN(environment) > 0
+				&& (size_t) (ZSTR_VAL(named) + ZSTR_LEN(named) - (space + 1)) == ZSTR_LEN(environment)
+				&& memcmp(space + 1, ZSTR_VAL(environment), ZSTR_LEN(environment)) == 0) {
+			sharp_container_read_listed(listed, &SHARP_G(container_environment));
+		}
+	} ZEND_HASH_FOREACH_END();
+	if (environment) {
+		zend_string_release(environment);
+	}
+	if (EG(exception)) {
+		return false;
+	}
+
+	/* The rows are collected first and built after, since a build may read a module, which changes the tables. */
+	zval pending;
+	array_init(&pending);
+	HashTable done;
+	zend_hash_init(&done, 8, NULL, NULL, false);
+	zend_string *key;
+	ZEND_HASH_FOREACH_STR_KEY(&SHARP_G(container_bindings), key) {
+		if (zend_hash_add_empty_element(&done, key)) {
+			sharp_collect_singletons(key, &pending);
+		}
+	} ZEND_HASH_FOREACH_END();
+	ZEND_HASH_FOREACH_STR_KEY(&SHARP_G(container_environment), key) {
+		if (zend_hash_add_empty_element(&done, key)) {
+			sharp_collect_singletons(key, &pending);
+		}
+	} ZEND_HASH_FOREACH_END();
+	if (SHARP_G(container_test)) {
+		ZEND_HASH_FOREACH_STR_KEY(SHARP_G(container_test), key) {
+			if (zend_hash_add_empty_element(&done, key)) {
+				sharp_collect_singletons(key, &pending);
+			}
+		} ZEND_HASH_FOREACH_END();
+	}
+	zend_hash_destroy(&done);
+
+	bool built = true;
+	zval *row;
+	ZEND_HASH_FOREACH_VAL(Z_ARRVAL(pending), row) {
+		zval service;
+		if (!sharp_container_bound(row, &service)) {
+			zval *value = zend_hash_index_find(Z_ARRVAL_P(row), 4);
+			SHARP_G(singleton_failed) = true;
+			sharp_throw_singleton_failure(
+				Z_STRVAL_P(Z_TYPE_P(value) == IS_STRING ? value : zend_hash_index_find(Z_ARRVAL_P(row), 1)));
+			built = false;
+			break;
+		}
+		zval_ptr_dtor(&service);
+	} ZEND_HASH_FOREACH_END();
+	zval_ptr_dtor(&pending);
+	SHARP_G(container_started) = built;
+
+	return built;
+}
+
 /* Spec section 27: program_class, which declares main, built through the container, as a listener's is, and its
  * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
  * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
@@ -15968,7 +16172,7 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 		return;
 	}
 	zval program, returned;
-	if (!sharp_container_build(program_class, &program)) {
+	if (!sharp_start_singletons(program_class) || !sharp_container_build(program_class, &program)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
@@ -15977,6 +16181,13 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
 		} else {
 			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+		}
+		/* An async main gives the generator that runs its body, which the driver runs to the end. */
+		if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+			zval driven;
+			sharp_async_drive(&returned, &driven);
+			zval_ptr_dtor(&returned);
+			ZVAL_COPY_VALUE(&returned, &driven);
 		}
 	} zend_catch {
 		EG(exit_status) = 101;
@@ -16023,6 +16234,11 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
  * container, as from any internal function, where with no frame the engine would report it as uncaught at the throw. */
 static zend_function sharp_build_function = { ZEND_INTERNAL_FUNCTION };
 
+ZEND_API bool sharp_singleton_failed(void)
+{
+	return SHARP_G(singleton_failed);
+}
+
 ZEND_API bool sharp_included_global(void)
 {
 	return SHARP_G(included_global);
@@ -16032,6 +16248,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 {
 	zval program;
 	bool built = false;
+	SHARP_G(singleton_failed) = false;
 	zend_execute_data frame;
 	memset(&frame, 0, sizeof(frame));
 	frame.func = &sharp_build_function;
@@ -16039,7 +16256,8 @@ ZEND_API bool sharp_build_program(zend_string *name)
 	sharp_opened_scope opened = sharp_scope_open();
 	zend_try {
 		EG(current_execute_data) = &frame;
-		built = sharp_container_build_named(name, &program);
+		zend_class_entry *program_class = sharp_container_class_named(name);
+		built = program_class && sharp_start_singletons(program_class) && sharp_container_build(program_class, &program);
 		if (built) {
 			zval_ptr_dtor(&program);
 		}
@@ -19471,29 +19689,16 @@ ZEND_METHOD(Sharp_Internal_Listener, __construct)
 	ZEND_PARSE_PARAMETERS_NONE();
 }
 
-/* The namespace whose binding of the dispatcher, the service of the id dispatcher names, serves the whole app, as spec
- * section 15's "An app replaces the dispatcher once at startup" says: the running test module's, whatever namespace its
- * header names; else that of the app's top modules that bind it, which mago compile writes in the listener table of the
- * event's project, whose modules are read here; else the root namespace, which the standard library's module serves.
- * Returns NULL and throws when the table is damaged. */
-static zend_string *sharp_dispatcher_namespace(zend_class_entry *event, const zend_string *dispatcher)
+/* The namespace whose binding of the dispatcher serves the whole app, as spec
+ * section 15's "An app replaces the dispatcher once at startup" says: that of the app's top modules that bind it, which
+ * mago compile writes in the listener table of the event's project, whose modules are read here; else the root
+ * namespace, which the standard library's module serves. The running test module's binding serves it first whatever
+ * namespace this is, as it serves every class, see sharp_container_test_row. Returns NULL and throws when the table is
+ * damaged. */
+static zend_string *sharp_dispatcher_namespace(zend_class_entry *event)
 {
-	zend_string *key;
 	size_t root_length;
 
-	if (SHARP_G(container_test)) {
-		/* A test module's binding is keyed "<namespace> <id>". */
-		ZEND_HASH_FOREACH_STR_KEY(SHARP_G(container_test), key) {
-			if (ZSTR_LEN(key) > ZSTR_LEN(dispatcher)) {
-				size_t namespace_length = ZSTR_LEN(key) - ZSTR_LEN(dispatcher) - 1;
-
-				if (ZSTR_VAL(key)[namespace_length] == ' '
-						&& memcmp(ZSTR_VAL(key) + namespace_length + 1, ZSTR_VAL(dispatcher), ZSTR_LEN(dispatcher)) == 0) {
-					return zend_string_init(ZSTR_VAL(key), namespace_length, 0);
-				}
-			}
-		} ZEND_HASH_FOREACH_END();
-	}
 	if (event->type == ZEND_USER_CLASS && sharp_find_root(event->info.user.filename, &root_length)) {
 		HashTable *table = sharp_listener_table(ZSTR_VAL(event->info.user.filename), root_length);
 		zval *namespace;
@@ -19523,7 +19728,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 	if (!sharp_listeners_for(event, &listeners)) {
 		return;
 	}
-	namespace = sharp_dispatcher_namespace(Z_OBJCE_P(event), id);
+	namespace = sharp_dispatcher_namespace(Z_OBJCE_P(event));
 	if (!namespace) {
 		zval_ptr_dtor(&listeners);
 		return;
@@ -21798,6 +22003,7 @@ static PHP_RINIT_FUNCTION(sharp)
 	zend_hash_init(&SHARP_G(container_tests), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_test) = NULL;
 	zend_hash_init(&SHARP_G(container_singletons), 8, NULL, ZVAL_PTR_DTOR, false);
+	SHARP_G(container_started) = false;
 	zend_hash_init(&SHARP_G(container_activations), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_activations_cleared) = 0;
 	SHARP_G(container_disposes) = false;

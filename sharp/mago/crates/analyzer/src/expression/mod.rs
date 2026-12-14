@@ -410,6 +410,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Expression<'arena> {
 
             result?;
 
+            crate::async_call::note_async_expression(context, block_context, artifacts, self);
+
             if artifacts.null_safe_write_target == Some(self.span())
                 && let Some(read) = artifacts.get_expression_type(self).filter(|read| read.has_nullsafe_null())
             {

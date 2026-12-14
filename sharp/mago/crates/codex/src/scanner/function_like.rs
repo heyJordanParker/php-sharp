@@ -113,6 +113,7 @@ pub fn scan_method<'arena>(
 
     let mut metadata = FunctionLikeMetadata::new(FunctionLikeKind::Method, lookup_name, display_name, span, flags);
     metadata.version_constraint = verdict.constraint;
+    metadata.is_async = method.modifiers.contains_async();
     metadata.attributes =
         scan_attribute_lists(method.attribute_lists, context, scope, Some(class_like_metadata.original_name));
 

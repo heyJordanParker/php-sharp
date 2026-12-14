@@ -32,6 +32,7 @@ pub enum UnaryPrefixOperator<'arena> {
     PreDecrement(Span),              // `--$expr`
     Plus(Span),                      // `+$expr`
     Negation(Span),                  // `-$expr`
+    Await(Span),                     // PHP# `await expr`, spec section 34
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, PartialOrd, Ord, Display)]
@@ -147,6 +148,7 @@ impl<'arena> UnaryPrefixOperator<'arena> {
             UnaryPrefixOperator::PreDecrement(_) => b"--",
             UnaryPrefixOperator::Plus(_) => b"+",
             UnaryPrefixOperator::Negation(_) => b"-",
+            UnaryPrefixOperator::Await(_) => b"await",
         }
     }
 
@@ -176,6 +178,7 @@ impl<'arena> UnaryPrefixOperator<'arena> {
                 | (Self::PreDecrement(_), Self::PreDecrement(_))
                 | (Self::Plus(_), Self::Plus(_))
                 | (Self::Negation(_), Self::Negation(_))
+                | (Self::Await(_), Self::Await(_))
         )
     }
 }
@@ -256,6 +259,7 @@ impl HasSpan for UnaryPrefixOperator<'_> {
             Self::PreDecrement(span) => *span,
             Self::Plus(span) => *span,
             Self::Negation(span) => *span,
+            Self::Await(span) => *span,
         }
     }
 }

@@ -288,7 +288,7 @@ impl<'arena> Parser<'_, 'arena> {
             return Ok(self.arena.alloc(Expression::Literal(self.parse_literal()?)));
         }
 
-        if token.kind.is_unary_prefix() {
+        if token.kind.is_unary_prefix() || self.is_at_await()? {
             return Ok(self.arena.alloc(Expression::UnaryPrefix(self.parse_unary_prefix_operation()?)));
         }
 

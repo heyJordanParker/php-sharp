@@ -1725,6 +1725,12 @@ pub fn get_php_declared_type(r#type: &TUnion, codebase: &CodebaseMetadata) -> TU
         TAtomic::Array(TArray::Set(_)) => vec![named("Sharp\\Set")],
         TAtomic::Array(TArray::List(_)) => get_mixed_keyed_array().types.into_owned(),
         TAtomic::Iterable(_) => get_mixed_iterable().types.into_owned(),
+        TAtomic::Object(TObject::Named(TNamedObject { name, .. }))
+        | TAtomic::Reference(TReference::Symbol { name, .. })
+            if name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async") =>
+        {
+            vec![named("Generator")]
+        }
         TAtomic::Callable(callable) if callable.is_closure() => vec![named("Closure")],
         TAtomic::Callable(_) => get_mixed_callable().types.into_owned(),
         TAtomic::Scalar(TScalar::ClassLikeString(_)) => get_string().types.into_owned(),

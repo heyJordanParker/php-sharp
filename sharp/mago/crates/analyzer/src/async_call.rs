@@ -1,0 +1,498 @@
+//! Spec section 34: an `async` method's call gives an `Async<T>` that runs nothing until it is awaited, and `await`
+//! gives its `T`.
+
+use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::function_like::FunctionLikeKind;
+use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::object::named::TNamedObject;
+use mago_codex::ttype::combine_union_types;
+use mago_codex::ttype::combiner::CombinerOptions;
+use mago_codex::ttype::get_mixed;
+use mago_codex::ttype::union::TUnion;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
+use mago_span::HasSpan;
+use mago_span::Span;
+use mago_syntax::cst::UnaryPrefix;
+use mago_text_edit::TextEdit;
+use mago_word::word;
+
+use crate::code::IssueCode;
+use crate::context::Context;
+use crate::context::block::BlockContext;
+use crate::utils::expression::get_direct_variable_id;
+use crate::utils::names::display_type;
+
+const ASYNC: &str = "Sharp\\Async";
+
+/// The `Async<T>` a call of an `async` method that returns `value` gives.
+pub(crate) fn async_of(value: TUnion) -> TUnion {
+    let named = TNamedObject::new_with_type_parameters(word(ASYNC), Some(vec![value]));
+
+    TUnion::from_atomic(TAtomic::Object(TObject::Named(named)))
+}
+
+/// The value `await` gives for `awaited`: the union of the `T` of each `Async<T>` it holds, and `None` when a part of it
+/// is no `Async`.
+pub(crate) fn async_value(codebase: &CodebaseMetadata, awaited: &TUnion) -> Option<TUnion> {
+    let mut value: Option<TUnion> = None;
+    for atomic in awaited.types.iter() {
+        let TAtomic::Object(TObject::Named(named)) = atomic else {
+            return None;
+        };
+        if !named.get_name().as_bytes().eq_ignore_ascii_case(ASYNC.as_bytes()) {
+            return None;
+        }
+        let [inner] = named.get_type_parameters()? else {
+            return None;
+        };
+
+        value = Some(match value {
+            Some(existing) => combine_union_types(&existing, inner, codebase, CombinerOptions::default()),
+            None => inner.clone(),
+        });
+    }
+
+    value
+}
+
+/// Analyzes `await operand`, whose operand has the type `operand_type`, and gives the type of the whole expression.
+pub(crate) fn analyze_await<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &mut BlockContext<'ctx>,
+    unary: &UnaryPrefix<'arena>,
+    operand_type: Option<&TUnion>,
+) -> TUnion {
+    let Some(operand_type) = operand_type else {
+        return get_mixed();
+    };
+    let Some(value) = async_value(context.codebase, operand_type) else {
+        report_await_of_a_value(context, unary, operand_type);
+
+        return operand_type.clone();
+    };
+
+    match block_context.scope.get_function_like() {
+        Some(function) if function.is_async => {}
+        Some(function) if function.kind == FunctionLikeKind::Method => {
+            report_await_outside_async(context, unary, function);
+        }
+        _ => report_await_in_lambda(context, unary),
+    }
+    report_second_await(context, block_context, unary);
+
+    value
+}
+
+fn report_await_of_a_value(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, awaited: &TUnion) {
+    let operand = text(context, unary.operand.span());
+    let found = display_type(context, awaited);
+    let article = if found.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    let issue = Issue::error(format!(
+        "`{operand}` is {article} {found}, not an Async, so there is nothing to await. Remove the `await`."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` has nothing to wait for."));
+    let removed = Span::new(unary.operator.span().file_id, unary.operator.span().start, unary.operand.span().start);
+
+    context.collector.propose_with_code(IssueCode::AwaitOfValue, issue, |edits| {
+        edits.push(TextEdit::delete(removed));
+    });
+}
+
+fn report_await_outside_async(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, method: &FunctionLikeMetadata) {
+    let line = context.source_file.line_number(unary.span().start.offset) + 1;
+    let name = method.original_name;
+    let Some((declaration, insert_at)) = async_declaration(context, method) else {
+        return;
+    };
+    let issue = Issue::error(format!("`{name}` awaits on line {line}, so it's async. Declare it `{declaration}`."))
+        .with_annotation(
+            Annotation::primary(unary.span()).with_message("This `await` is in a method that isn't async."),
+        );
+
+    context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
+        edits.push(TextEdit::insert(insert_at, "async "));
+    });
+}
+
+fn report_await_in_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>) {
+    let line = context.source_file.line_number(unary.span().start.offset) + 1;
+    let issue = Issue::error(format!(
+        "This lambda awaits on line {line}. Move its body into an async method and pass that method's call."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a lambda."));
+
+    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+}
+
+fn report_second_await<'ctx>(
+    context: &mut Context<'ctx, '_>,
+    block_context: &mut BlockContext<'ctx>,
+    unary: &UnaryPrefix<'_>,
+) {
+    let Some(variable) = get_direct_variable_id(unary.operand, context.resolved_names) else {
+        return;
+    };
+    let assigned = block_context.assigned_variable_ids.get(&variable).copied();
+    let line = context.source_file.line_number(unary.span().start.offset) + 1;
+    if let Some((first, earlier)) = block_context.awaited_variable_ids.insert(variable, (line, assigned))
+        && earlier == assigned
+    {
+        let name = text(context, unary.operand.span());
+        let issue = Issue::error(format!(
+            "`{name}` is awaited on line {first} and again on line {line}, and an Async runs once. Keep the first result in a const and read the const."
+        ))
+        .with_annotation(Annotation::primary(unary.span()).with_message("This `Async` has run."));
+
+        context.collector.report_with_code(IssueCode::AsyncAwaitedTwice, issue);
+    }
+}
+
+/// The declaration of `method` as the first error writes it, with `async` before its return type, and where `async` goes.
+fn async_declaration(context: &Context<'_, '_>, method: &FunctionLikeMetadata) -> Option<(String, u32)> {
+    let name_span = method.name_span?;
+    let returned = method.return_type_declaration_metadata.as_ref()?.span;
+    let contents = context.source_file.contents();
+    let mut depth = 0u32;
+    let mut end = name_span.end.offset as usize;
+    for (offset, byte) in contents.iter().enumerate().skip(name_span.end.offset as usize) {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = offset + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let start = method.span.start.offset as usize;
+    let at = returned.start.offset as usize;
+    let before = String::from_utf8_lossy(contents.get(start..at)?);
+    let after = String::from_utf8_lossy(contents.get(at..end)?);
+
+    Some((format!("{}async {after}", before.trim_start()), returned.start.offset))
+}
+
+fn text(context: &Context<'_, '_>, span: Span) -> String {
+    let contents = context.source_file.contents();
+
+    String::from_utf8_lossy(contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
+        .into_owned()
+}
+
+/// The method an `Async<T>` expression is written in, as the errors about it name it.
+pub(crate) enum Within {
+    /// A method, whether it is `async`, and its declaration with `async` written and where `async` goes.
+    Method { name: String, is_async: bool, declaration: Option<(String, u32)> },
+    /// A lambda, which has no declaration to fix.
+    Lambda,
+}
+
+/// An expression of the type `Async<T>`, by its span, which an error at that span explains as the missing `await`.
+pub(crate) struct AsyncRead {
+    pub(crate) origin: Span,
+    pub(crate) call: String,
+    pub(crate) value: String,
+    pub(crate) within: Within,
+    pub(crate) from_variable: bool,
+}
+
+/// A local that holds an `Async<T>` a call made, which an error at the local names if nothing reads it.
+pub(crate) struct AsyncStored {
+    pub(crate) origin: Span,
+    pub(crate) variable: String,
+    pub(crate) prefix: String,
+    pub(crate) call: String,
+    pub(crate) value: String,
+    pub(crate) at: Span,
+}
+
+/// Records the expression `expression` as an `Async<T>` read when its type is one, and as a read of the call that made
+/// the local it names.
+pub(crate) fn note_async_expression<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &BlockContext<'ctx>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    expression: &mago_syntax::cst::Expression<'arena>,
+) {
+    if !context.dialect.is_sharp() {
+        return;
+    }
+    let Some(value) =
+        artifacts.get_expression_type(expression).and_then(|awaited| async_value(context.codebase, awaited))
+    else {
+        return;
+    };
+    let variable = get_direct_variable_id(expression, context.resolved_names);
+    let origin = variable.and_then(|variable| block_context.async_origins.get(&variable).copied());
+    if let Some(origin) = origin {
+        context.async_read_origins.insert(origin);
+    }
+    let origin = origin.unwrap_or_else(|| expression.span());
+    let read = AsyncRead {
+        origin,
+        call: text(context, origin),
+        value: display_type(context, &value),
+        within: within(context, block_context),
+        from_variable: variable.is_some(),
+    };
+    context.async_reads.insert(expression.span(), read);
+}
+
+/// Records that the local `variable` holds the `Async<T>` the call `value` made, or that it holds nothing of the kind.
+pub(crate) fn note_async_assignment<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &mut BlockContext<'ctx>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    variable: mago_word::Word,
+    value: &mago_syntax::cst::Expression<'arena>,
+    at: Span,
+) {
+    if !context.dialect.is_sharp() {
+        return;
+    }
+    let Some(held) = artifacts.get_expression_type(value).and_then(|assigned| async_value(context.codebase, assigned))
+    else {
+        block_context.async_origins.remove(&variable);
+
+        return;
+    };
+    if let Some(origin) = get_direct_variable_id(value, context.resolved_names)
+        .and_then(|source| block_context.async_origins.get(&source).copied())
+    {
+        block_context.async_origins.insert(variable, origin);
+
+        return;
+    }
+    if block_context.locals.get(&variable).and_then(|local| async_value(context.codebase, local)).is_none() {
+        block_context.async_origins.remove(&variable);
+
+        return;
+    }
+    let origin = value.span();
+    block_context.async_origins.insert(variable, origin);
+    let contents = context.source_file.contents();
+    let line_start =
+        contents[..origin.start.offset as usize].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let prefix = String::from_utf8_lossy(&contents[line_start..origin.start.offset as usize]).trim_start().to_owned();
+    let stored = AsyncStored {
+        origin,
+        variable: text(context, at),
+        prefix,
+        call: text(context, origin),
+        value: display_type(context, &held),
+        at,
+    };
+    context.async_stored.push(stored);
+}
+
+fn within(context: &Context<'_, '_>, block_context: &BlockContext<'_>) -> Within {
+    match block_context.scope.get_function_like() {
+        Some(function) if function.kind == FunctionLikeKind::Method => Within::Method {
+            name: function.original_name.to_string(),
+            is_async: function.is_async,
+            declaration: async_declaration(context, function),
+        },
+        _ => Within::Lambda,
+    }
+}
+
+/// The error for `read` used where its `T` is needed, at the position `position` names, with its fix.
+fn needed_await(read: &AsyncRead, position: &str, wrap: bool, fix: bool) -> (String, Vec<TextEdit>) {
+    let awaited = || {
+        if wrap {
+            vec![TextEdit::insert(read.origin.start.offset, "(await "), TextEdit::insert(read.origin.end.offset, ")")]
+        } else {
+            vec![TextEdit::insert(read.origin.start.offset, "await ")]
+        }
+    };
+    match &read.within {
+        Within::Method { name, is_async: false, declaration: Some((_, insert_at)) } => {
+            let callee = callee_name(&read.call);
+            let message = format!("`{name}` isn't async, so it can't await `{callee}`. Declare `{name}` async.");
+            let mut edits = Vec::new();
+            if fix {
+                edits.push(TextEdit::insert(*insert_at, "async "));
+                edits.extend(awaited());
+            }
+
+            (message, edits)
+        }
+        _ => {
+            let call = &read.call;
+            let value = &read.value;
+            let message =
+                format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `await {call}`.");
+
+            (message, if fix { awaited() } else { Vec::new() })
+        }
+    }
+}
+
+/// The name a call text calls: `refresh` for `this.refresh()` and `get` for `this.http.get(url)`.
+fn callee_name(call: &str) -> &str {
+    let head = call.split('(').next().unwrap_or(call);
+
+    head.rsplit(['.', ':']).next().unwrap_or(head)
+}
+
+const MISMATCH_CODES: [&str; 8] = [
+    "invalid-argument",
+    "possibly-invalid-argument",
+    "invalid-return-statement",
+    "invalid-property-assignment-value",
+    "invalid-local-assignment-value",
+    "invalid-assignment",
+    "invalid-operand",
+    "possibly-invalid-operand",
+];
+
+fn position_of(code: &str) -> &'static str {
+    if code.contains("argument") {
+        "this argument"
+    } else if code.contains("return") {
+        "this `return`"
+    } else if code.contains("assignment") {
+        "this assignment"
+    } else {
+        "this operand"
+    }
+}
+
+/// `issues`, where each type mismatch at an `Async<T>` is the error that says the `await` is missing, with its fix, and
+/// each local that holds an `Async<T>` no code reads is the never-awaited error.
+pub(crate) fn explain_async_issues(
+    issues: mago_reporting::IssueCollection,
+    reads: &mago_hash::HashMap<Span, AsyncRead>,
+    stored: &[AsyncStored],
+    read_origins: &mago_hash::HashSet<Span>,
+    file: mago_database::file::FileId,
+) -> mago_reporting::IssueCollection {
+    if reads.is_empty() && stored.is_empty() {
+        return issues;
+    }
+    let mut total: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
+    for read in reads.values().filter(|read| read.from_variable) {
+        *total.entry(read.origin).or_default() += 1;
+    }
+    let mut explained: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
+    for issue in issues.iter() {
+        if let Some(span) = issue.primary_span()
+            && is_mismatch(issue)
+            && let Some(read) = reads.get(&span)
+            && read.from_variable
+        {
+            *explained.entry(read.origin).or_default() += 1;
+        }
+    }
+    let mut converted: mago_hash::HashSet<Span> = mago_hash::HashSet::default();
+    let mut edited: mago_hash::HashSet<Span> = mago_hash::HashSet::default();
+    let mut result: Vec<Issue> = Vec::new();
+    for mut issue in issues {
+        let read = issue
+            .primary_span()
+            .filter(|_| is_mismatch(&issue))
+            .and_then(|span| reads.get(&span).map(|read| (span, read)));
+        let Some((span, read)) = read else {
+            result.push(issue);
+            continue;
+        };
+        if !converted.insert(span) {
+            continue;
+        }
+        let position = position_of(issue.code.as_deref().unwrap_or_default());
+        let fixable = !read.from_variable || total.get(&read.origin) == explained.get(&read.origin);
+        let fix = fixable && edited.insert(read.origin);
+        let (message, edits) = needed_await(read, position, false, fix);
+        issue.message = message;
+        issue.code = Some(IssueCode::AsyncNeedsAwait.to_string());
+        issue.notes.clear();
+        issue.help = None;
+        if !edits.is_empty() {
+            issue = issue.with_file_edits(file, edits);
+        }
+        result.push(issue);
+    }
+    for held in stored.iter().filter(|held| !read_origins.contains(&held.origin)) {
+        let message = format!(
+            "`{}` holds an Async<{}> that is never awaited, so it never runs. Write `{}await {}`.",
+            held.variable, held.value, held.prefix, held.call
+        );
+        let issue = Issue::error(message)
+            .with_code(IssueCode::AsyncNotAwaited.to_string())
+            .with_annotation(Annotation::primary(held.at).with_message("This `Async` never runs."))
+            .with_file_edits(file, vec![TextEdit::insert(held.origin.start.offset, "await ")]);
+        result.push(issue);
+    }
+
+    result.into_iter().collect()
+}
+
+fn is_mismatch(issue: &Issue) -> bool {
+    issue.level == mago_reporting::Level::Error
+        && issue.code.as_deref().is_some_and(|code| MISMATCH_CODES.contains(&code))
+}
+
+/// The never-awaited error for the statement `expression`, an `Async<T>` its statement drops.
+pub(crate) fn report_dropped<'arena>(
+    context: &mut Context<'_, 'arena>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    expression: &mago_syntax::cst::Expression<'arena>,
+) {
+    let Some(value) =
+        artifacts.get_expression_type(expression).and_then(|dropped| async_value(context.codebase, dropped))
+    else {
+        return;
+    };
+    let call = text(context, expression.span());
+    let value = display_type(context, &value);
+    let issue = Issue::error(format!(
+        "`{call}` is an Async<{value}> that is never awaited, so it never runs. Write `await {call}`."
+    ))
+    .with_annotation(Annotation::primary(expression.span()).with_message("This `Async` never runs."));
+    let start = expression.span().start.offset;
+
+    context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
+        edits.push(TextEdit::insert(start, "await "));
+    });
+}
+
+/// The error for the receiver `object`, an `Async<T>` that `selector` reads a member of, and the receiver typed as its
+/// `T` so the member's own checks go on.
+pub(crate) fn check_receiver<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &BlockContext<'ctx>,
+    artifacts: &mut crate::artifacts::AnalysisArtifacts,
+    object: &mago_syntax::cst::Expression<'arena>,
+    selector: Span,
+) {
+    let Some(value) =
+        artifacts.get_expression_type(object).and_then(|received| async_value(context.codebase, received))
+    else {
+        return;
+    };
+    let origin = get_direct_variable_id(object, context.resolved_names)
+        .and_then(|variable| block_context.async_origins.get(&variable).copied());
+    if let Some(origin) = origin {
+        context.async_read_origins.insert(origin);
+    }
+    let read = AsyncRead {
+        origin: origin.unwrap_or_else(|| object.span()),
+        call: text(context, origin.unwrap_or_else(|| object.span())),
+        value: display_type(context, &value),
+        within: within(context, block_context),
+        from_variable: origin.is_some(),
+    };
+    let member = format!("`.{}`", text(context, selector));
+    let (message, edits) = needed_await(&read, &member, origin.is_none(), true);
+    let issue = Issue::error(message)
+        .with_annotation(Annotation::primary(object.span()).with_message("This `Async` needs an `await`."));
+
+    context.collector.propose_with_code(IssueCode::AsyncNeedsAwait, issue, |proposed| proposed.extend(edits));
+    artifacts.set_expression_type(object, value);
+}
