@@ -10,8 +10,15 @@ on:
     branches:
       - master
   # ASAN alone, dispatched on master's tip by release.yml's PUBLISH at most once a day, or by hand, as a fix of a red
-  # ASAN run shows it green.
+  # ASAN run shows it green. With `try`, `gh workflow run sharp.yml --ref <branch> -f try=true` runs every job a staging
+  # push runs on that branch's head, CI_PASSED's cost check included, and none of LAND's steps, the way a bors try
+  # build runs a branch through the merge build, so a change to a workflow meets MAC_TESTS and the rest before the queue.
   workflow_dispatch:
+    inputs:
+      try:
+        description: Run every job a staging push runs on this branch's head, and not ASAN alone.
+        type: boolean
+        default: false
 permissions:
   contents: read
 # Each pull request's run is in a group of its own, as GitHub's documented per-pull-request concurrency is, where a
@@ -41,7 +48,7 @@ jobs:
   # publishes master's tip, once staging runs landed it. A red staging run opens an issue, as CI_PASSED does, for a pull
   # request that fixes it forward, and master stays where it was.
   CHANGES:
-    if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+    if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.try) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -99,7 +106,7 @@ jobs:
       # once this run passed, so a red run's issue names every commit of the batch.
       - name: Find master's tip, which the batch merges onto
         id: base
-        if: github.event_name == 'push'
+        if: &staging ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.try) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -761,7 +768,7 @@ jobs:
   # pinned Lean, so it downloads none of them. MAGO_CHECKS builds the binary against a glibc older than the image's, as
   # its comment explains.
   SPEED:
-    if: github.event_name == 'push'
+    if: *staging
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1132,8 +1139,8 @@ jobs:
   # does, and is no check of CI_PASSED. What it counted is the run's speed-request artifact, which a landed push run's
   # leaves as the baseline of every change after it.
   SPEED_REQUEST:
-    if: github.event_name == 'push'
-    needs: [CHANGES, BUILD_LINUX]
+    if: *staging
+    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1252,7 +1259,7 @@ jobs:
   # the stores a PHP# mark passes through, and leave out the upstream tests, whose baseline lists a build without ASan.
   # A failed run opens the red-master issue, as CI_PASSED does for a push.
   ASAN:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.try
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -1549,7 +1556,7 @@ jobs:
   # checks pass (#952). LAND runs only in a staging run, after the checks, so it opens the issue of a red
   # staging run itself when it fails.
   CI_PASSED:
-    if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
+    if: always() && (github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.try))
     needs:
       - CHANGES
       - PACKAGES
@@ -1747,7 +1754,7 @@ jobs:
   # it built.
   IMAGE:
     needs: [CHANGES, BUILD_MAGO_ENGINE, LIBRARY_CODE, MAGO_CHECKS]
-    if: github.event_name == 'push'
+    if: *staging
     uses: ./.github/workflows/image.yml
     permissions:
       actions: write
