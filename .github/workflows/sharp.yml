@@ -1246,7 +1246,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # As CHANGES' checkout explains: the action, sharp/bin/package-library, and the library the action compiles.
+      # As CHANGES' checkout explains: the action, sharp/bin/package-library, the library the action builds, and the
+      # sharp/harness interfaces its mago.toml includes.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1256,6 +1257,7 @@ jobs:
             /.github/actions/
             /sharp/bin/
             /sharp/composer/
+            /sharp/harness/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Find whether the pull request changes the boot-image action

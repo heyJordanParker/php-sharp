@@ -805,6 +805,7 @@ jobs:
             .github/actions
             sharp/bin
             sharp/composer
+            sharp/harness
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install PHP
