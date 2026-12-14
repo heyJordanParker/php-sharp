@@ -155,7 +155,7 @@ fn async_declaration(context: &Context<'_, '_>, method: &FunctionLikeMetadata) -
     let name_span = method.name_span?;
     let returned = method.return_type_declaration_metadata.as_ref()?.span;
     let contents = context.source_file.contents();
-    let mut depth = 0_u32;
+    let mut depth = 0u32;
     let mut end = name_span.end.offset as usize;
     for (offset, byte) in contents.iter().enumerate().skip(name_span.end.offset as usize) {
         match byte {
@@ -439,8 +439,8 @@ fn is_mismatch(issue: &Issue) -> bool {
 }
 
 /// The never-awaited error for the statement `expression`, an `Async<T>` its statement drops.
-pub(crate) fn report_dropped<'ctx, 'arena>(
-    context: &mut Context<'ctx, 'arena>,
+pub(crate) fn report_dropped<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &crate::artifacts::AnalysisArtifacts,
     expression: &mago_syntax::cst::Expression<'arena>,
 ) {

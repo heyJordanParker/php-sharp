@@ -270,6 +270,8 @@ let empty = true;           // compiles
 const print = "draft";      // compiles
 const @emit = 1;            // compiles: @ makes a keyword a name
 const match = 1;            // compile error: match is a keyword; write @match
+const await = 1;            // compile error: await is a keyword; write @await
+const @async = 1;           // compiles: async is a keyword too, and @ makes it a name
 ```
 
 **`@this` is a name like any other,** and a bare `this` stays the object the method runs on. A name before `:` is never the object, so the named argument `this:` passes the parameter `@this`, as `class:` passes `@class`. PHP# has no other `@`: a call's failure is the value it returns (section 23).
@@ -1068,6 +1070,8 @@ Pairs.tagged(...tags);                // compile error: tags may not fill count
 Pairs.tagged(1, ...tags);             // compiles
 Math.max(0, ...numbers);              // compiles: into plain PHP's max(mixed $value, mixed ...$values) too
 ```
+
+**A method that waits for I/O is written `async`,** as `public async User profile(string id)`, and a call of it is an `Async<T>` that runs when it is awaited (section 34).
 
 **A class has one method per name, so there is no overloading by argument types.** A second method with the same name is a compile error, whatever it takes. Give each method a name that says what it takes, so a reader of the call knows which one runs:
 
@@ -2774,7 +2778,7 @@ public List<Order> recent() { yield this.latest; }               // compile erro
 - **Each yielded value is checked against `T`.**
 - **`yield ...other;` replaces PHP's `yield from`,** with PHP#'s spread. `other` is an `Iterable<T>`.
 - **The body runs only when a loop or `toList()` reads the result,** so an error inside it surfaces at the loop, not at the call.
-- **A method with `yield` compiles to a PHP generator.** PHP's `send()` and two-way generators are not part of PHP#, so `yield` is a statement and gives no value back. Async is a separate future design.
+- **A method with `yield` compiles to a PHP generator.** PHP's `send()` and two-way generators are not part of PHP#, so `yield` is a statement and gives no value back.
 
 ## 13. `readonly`
 
@@ -8699,6 +8703,8 @@ app/
 
 An effect is anything a method does beyond computing its result: database, network, files, clock, randomness, mail. PHP# tracks effects through the objects a class holds, a model called object capabilities. It also records every call into plain PHP, whose effects its `extern` line states, and every `emit`, which raises an event and has the effect `Events` (section 15).
 
+**A call of an `async` method has the method's effects, whether it is awaited at once or later** (section 34). `await` adds none of its own, and a method that awaits a call needs the effects the call's method has, as one that calls it plainly does.
+
 **Any PHP# code may call plain PHP that an `extern` line declares,** such as a library's classes, facades and models. Most libraries are plain PHP, so this is how PHP# code uses them. PHP's own built-in functions are the exception: the standard library replaces them (section 8).
 
 <!-- example plain-php-calls -->
@@ -10214,6 +10220,68 @@ public final class Order
 
 - **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
 - **Every error points at the line and the column of the `.sharphtml` file.**
+
+## 34. `async`, `await` and `Async<T>`
+
+**A method that waits for I/O is written `async`.** `async` is a method modifier written before the return type, and the return type is what the method gives once it ran. A call of an `async` method has the type `Async<T>`, `T` its return type. The call runs nothing, so `Async<T>` is a value: a plan to run the method once. `await` runs it, waits until it ends and gives the `T`:
+
+<!-- example async-method: members
+private Http http = new FakeHttp([]);
+-->
+```csharp
+import Sharp.Net.Http;
+import Sharp.Net.HttpResponse;
+import Sharp.Testing.FakeHttp;
+
+public async HttpResponse fetch(string id)
+{
+    const response = await this.http.get("/users/" + id);   // runs now, and waits for the answer
+
+    return response;
+}
+
+public async HttpResponse later(string id)
+{
+    const plan = this.fetch(id);                            // an Async<HttpResponse>: nothing has run
+    const response = await plan;                            // runs now
+
+    return response;
+}
+```
+
+- **`await` runs its call to its end.** The request's thread sleeps while the call's I/O waits, as it sleeps inside any blocking call, and the call's I/O runs on threads apart from php-http's request threads. Calls awaited one after the other run one after the other.
+- **`await` stands only in an `async` method.** A method that awaits and isn't `async` is a compile error that names the method and writes its declaration, and a lambda can't await.
+- **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `LogicException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
+- **An `Async<T>` that nothing awaits, passes on or returns never runs,** so it is a compile error, as is a value of the type `Async<T>` where its `T` is needed: it stands for a missing `await`.
+- **`--fix` writes the missing `await` and the missing `async`,** up a call chain, so a method that gives an `Async<T>` to its caller gets its caller declared `async` in the same run.
+- **`Http.get` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
+
+<!-- example async-errors: members
+private Http http = new FakeHttp([]);
+-->
+```csharp
+import Sharp.Net.Http;
+import Sharp.Testing.FakeHttp;
+
+public string dashboard(string id)
+{
+    return (await this.http.get(id)).body.toText();   // compile error: `dashboard` awaits on line 3, so it's async. Declare it `public async string dashboard(string id)`.
+}
+
+public async void drop(string id)
+{
+    this.http.get(id);                                // compile error: `this.http.get(id)` is an Async<HttpResponse> that is never awaited, so it never runs. Write `await this.http.get(id)`.
+}
+
+public async string name()
+{
+    const label = "ada";
+
+    return await label;                               // compile error: `label` is a string, not an Async, so there is nothing to await. Remove the `await`.
+}
+```
+
+**When a program's time limit passes while it awaits a call,** the call stops at its `await`. Its `finally` blocks and its `dispose()` run, as for any other exit, and its `catch` blocks don't, so no code of the program answers the limit. An `await` in that cleanup runs to its end, and the request then ends with the time-limit error.
 
 ## Undecided, in order
 
