@@ -266,7 +266,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let arguments = SharpArguments::parse();
     let clap_duration = clap_start.elapsed();
 
-    if let Some(result) = arguments.command.execute_without_a_project() {
+    if let Some(result) = arguments.command.execute_without_a_project(arguments.workspace.as_deref()) {
         return result;
     }
 
@@ -357,6 +357,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Debug(DebugCommand { command }) => match command {
             DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
@@ -372,8 +373,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         | SharpCommand::Run(_)
         | SharpCommand::Watch(_)
         | SharpCommand::Migrations(_)
-        | SharpCommand::Database(_)
-        | SharpCommand::Test(_) => {
+        | SharpCommand::Database(_) => {
             unreachable!("A command that reads no project should have been handled before this point.")
         }
     };
