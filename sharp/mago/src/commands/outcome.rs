@@ -34,9 +34,10 @@ pub(crate) struct Carries {
     pub(crate) files: Option<Arc<[Arc<File>]>>,
 }
 
-/// The database of the `files` an analysis read that `orchestrator`'s own walk of `workspace` lists, which a command
-/// that follows the analysis of one `build` reads in place of walking the project again: the project's own files
-/// when `include_externals` is unset, and the files of the `includes` too when it is set.
+/// The database of the `files` an analysis read that `orchestrator`'s own walk of `workspace` lists.
+///
+/// A command that follows the analysis of one `build` reads it in place of walking the project again: the project's own
+/// files when `include_externals` is unset, and the files of the `includes` too when it is set.
 ///
 /// # Errors
 ///

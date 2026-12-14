@@ -987,10 +987,11 @@ impl ExcludedFolders {
     }
 }
 
-/// What a walk of a [`DatabaseConfiguration`] lists and leaves out, as it decides each file it finds, asked of a file
-/// another walk found: one of the configuration's extensions that no `excludes` entry leaves out, nor holds in a folder
-/// it skips. A command that reads the files of the walk before it asks this of each, and reads the ones its own walk
-/// would have listed.
+/// What a walk of a [`DatabaseConfiguration`] lists, asked of a file another walk found.
+///
+/// A file is admitted when it has one of the configuration's extensions, no `excludes` entry leaves it out, and no
+/// folder it sits in is skipped. A command that reads the files of the walk before it asks this of each, and reads the
+/// ones its own walk would have listed.
 #[derive(Debug)]
 pub struct Admits {
     extensions: HashSet<OsString>,
