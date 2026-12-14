@@ -194,7 +194,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-apple-darwin, os: macos-arm64-local }
+          - { target: aarch64-apple-darwin, os: "${{ vars.MAC_RUNNER || 'macos-15' }}" }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
     # The release's version, which sharp and the engine read, as the workflow's header explains.
