@@ -2048,13 +2048,16 @@ const CODE_DEADLINE: Duration = Duration::from_secs(60);
 fn code_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(rayon::current_num_threads())
-            .thread_name(|index| format!("mago-code-{index}"))
-            .build()
-            .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
-    })
+    POOL.get_or_init(build_code_pool)
+}
+
+/// The pool [`code_pool`] keeps, with as many threads as the pool the caller runs in.
+fn build_code_pool() -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .thread_name(|index| format!("mago-code-{index}"))
+        .build()
+        .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
 }
 
 /// The engine that compiles each file's tree to the code the engine loads, which runs in an interpreter of each thread
@@ -6293,7 +6296,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn the_threads_that_compile_to_code_are_as_many_as_the_run_names() {
         let run = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-        let names = run.install(|| code_pool().broadcast(|_| std::thread::current().name().map(str::to_owned)));
+        let names = run.install(|| build_code_pool().broadcast(|_| std::thread::current().name().map(str::to_owned)));
 
         assert_eq!(names, [Some("mago-code-0".to_owned()), Some("mago-code-1".to_owned())]);
     }
