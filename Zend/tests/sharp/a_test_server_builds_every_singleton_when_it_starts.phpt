@@ -72,7 +72,8 @@ foreach (['info', 'Information'] as $level) {
     $test->__sharpStartTest();
     echo "COURIER_LEVEL=$level\n";
     try {
-        echo '  ', $test->serves(), "\n";
+        $body = $test->serves();
+        echo "  $body\n";
     } catch (Throwable $error) {
         echo '  ', get_class($error), "\n";
         echo str_contains($error->getMessage(), 'The singleton') && str_contains(strtolower($error->getMessage()), 'courier') ? "  names the singleton\n" : "  names no singleton\n";
