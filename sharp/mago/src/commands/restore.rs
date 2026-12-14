@@ -28,8 +28,11 @@ impl Install {
             .and_then(Path::parent)
             .map(|root| root.join("libexec").join("sharp"))
             .ok_or_else(|| format!("error: {} is in no install folder.", executable.display()))?;
-        let install =
-            Self { php: libexec.join("php"), php_http: libexec.join("php-http"), composer: libexec.join("composer.phar") };
+        let install = Self {
+            php: libexec.join("php"),
+            php_http: libexec.join("php-http"),
+            composer: libexec.join("composer.phar"),
+        };
         for program in [&install.php, &install.php_http, &install.composer] {
             if !program.is_file() {
                 return Err(format!(

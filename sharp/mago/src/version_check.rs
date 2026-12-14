@@ -270,8 +270,9 @@ pub fn composer_lock_pin(lock: &str) -> Option<String> {
 /// What `sharp` prints when the project pins a release other than the one running, or none when they are the same.
 #[must_use]
 pub fn pin_refusal(pinned: &str, running: &str) -> Option<String> {
-    (pinned != running)
-        .then(|| format!("error: this project pins PHP# {pinned}, and this sharp is {running}. Install sharp {pinned}."))
+    (pinned != running).then(|| {
+        format!("error: this project pins PHP# {pinned}, and this sharp is {running}. Install sharp {pinned}.")
+    })
 }
 
 #[cfg(test)]
