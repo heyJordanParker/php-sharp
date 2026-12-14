@@ -595,14 +595,26 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     );
     let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
 
-    let output = Command::new(binary)
+    let mut child = Command::new(binary)
         .arg(project.root.join("app/Web.sharp"))
         .args(["--listen", "127.0.0.1:0"])
         .env("LOG_LEVEL", "info")
-        .output()
-        .expect("php-http runs");
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("php-http starts");
+    let ceiling = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().expect("php-http's status").is_none() && Instant::now() < ceiling {
+        std::thread::park_timeout(Duration::from_millis(50));
+    }
+    let stopped = child.try_wait().expect("php-http's status").is_some();
+    if !stopped {
+        child.kill().expect("php-http stops");
+    }
+    let output = child.wait_with_output().expect("php-http's output");
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
+    assert!(stopped, "php-http still runs 30 s after it started: {printed}");
     assert!(!output.status.success(), "{printed}");
     assert!(!printed.contains("Now listening on"), "{printed}");
     assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
