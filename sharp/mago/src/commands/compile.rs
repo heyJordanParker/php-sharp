@@ -2043,11 +2043,14 @@ const CODE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The threads that compile each file's tree to code, apart from the threads that run an extension host's worker: a
 /// thread runs one interpreter, so a compile on a worker's thread would stop its interpreter, and its worker with it.
+/// There are as many as the run's `--threads`, which the thread that first compiles to code belongs to a pool of, as
+/// every pool of mago runs the threads its run names.
 fn code_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
+            .num_threads(rayon::current_num_threads())
             .thread_name(|index| format!("mago-code-{index}"))
             .build()
             .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
@@ -6284,5 +6287,14 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         let used = std::fs::metadata(&store).unwrap().modified().unwrap();
         assert!(used >= compiled_at, "{used:?} is before the compile at {compiled_at:?}");
+    }
+
+    /// A compile run with `--threads 2` starts the 2 threads that compile trees to code, whatever the machine's cores.
+    #[test]
+    fn the_threads_that_compile_to_code_are_as_many_as_the_run_names() {
+        let run = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let names = run.install(|| code_pool().broadcast(|_| std::thread::current().name().map(str::to_owned)));
+
+        assert_eq!(names, [Some("mago-code-0".to_owned()), Some("mago-code-1".to_owned())]);
     }
 }
