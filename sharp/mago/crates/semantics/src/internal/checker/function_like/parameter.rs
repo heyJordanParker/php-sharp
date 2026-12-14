@@ -58,6 +58,7 @@ pub fn check_parameter_list(
                 | Modifier::Extern(_)
                 | Modifier::Lazy(_)
                 | Modifier::Late(_)
+                | Modifier::Async(_)
                 | Modifier::Internal(_)
                 | Modifier::Effect(_)
                 | Modifier::Ref(_) => {}

@@ -24,6 +24,8 @@ export default defineConfig({
     'sharp/block-local-suites': 'error',
     'sharp/block-pattern-kills': 'error',
     'sharp/block-working-builder-reloads': 'error',
+    'sharp/block-setup-specifics': 'error',
+    'sharp/block-closing-staged-pulls': 'error',
     'sharp/block-deletes-from-listings': 'error',
     'sharp/block-builder-deletes': 'error',
     'sharp/block-builder-fingerprint-moves': 'error',
@@ -34,5 +36,8 @@ export default defineConfig({
     'sharp/block-edit-last-comments': 'error',
     'sharp/block-release-titles-on-ci': 'error',
     'sharp/require-whole-proposals': 'error',
+    'sharp/block-cat-without-input': 'error',
+    'sharp/block-builder-main-checkout-git': 'error',
+    'sharp/require-reviewed-proposals': 'error',
   },
 })

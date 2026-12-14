@@ -22,6 +22,7 @@ use mago_span::HasSpan;
 use mago_word::WordMap;
 
 use crate::artifacts::AnalysisArtifacts;
+use crate::async_call::async_of;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -400,6 +401,10 @@ pub(crate) fn fetch_declared_invocation_return_type(
 
     if function_like_metadata.is_some_and(|metadata| metadata.flags.is_by_reference()) {
         resulting_type.set_by_reference(true);
+    }
+
+    if function_like_metadata.is_some_and(|metadata| metadata.is_async) {
+        return async_of(resulting_type);
     }
 
     resulting_type

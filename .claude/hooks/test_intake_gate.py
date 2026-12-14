@@ -23,13 +23,13 @@ def refusal(body: str, ran: str = "", older: str = "", printed: str = "") -> str
         posted.write_text(body)
         command = f"gh issue comment 1 --repo heyJordanParker/php-sharp --body-file {posted}"
         event = {"tool_name": "Bash", "tool_input": {"command": command}}
-        intake = Path(home, ".claude/orchestrate/php-sharp/intake.md")
+        intake = Path(home, "loop", "intake.md")
         intake.parent.mkdir(parents=True)
         now = datetime.datetime.now(datetime.timezone.utc)
         intake.write_text(f"# Intake\n\n## A brief\n- [x] issue: #1\n- [x] ruling {now:%m-%d %H}:{now.minute // 10}x (brief): "
                           f"ran: `{ran}` at {now:%H:%M}{printed}\n{older}" if ran else "# Intake\n")
         out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                             timeout=60, env={**os.environ, "HOME": home}).stdout
+                             timeout=60, env={**os.environ, "HOME": home, "SHARP_LOOP": str(intake.parent)}).stdout
     return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
 
 
@@ -131,9 +131,9 @@ class LinuxCriterion(unittest.TestCase):
         brief = ("## Agent Brief\n\n**Files it changes:**\n- `{file}`: the change\n\n**Acceptance criteria:**\n"
                  "- [ ] {criterion}\n\n**Out of scope:**\n- nothing\n")
         for file, criterion, refused in (
-                ("sharp/bin/build-mago", "two Studio clones install the package", True),
+                ("sharp/bin/build-mago", "two test host clones install the package", True),
                 ("sharp/bin/build-mago", "`sharp/docker/run sharp/bin/build-mago` installs the package", False),
-                ("sharp/bin/builtins", "two Studio clones agree", False)):
+                ("sharp/bin/builtins", "two test host clones agree", False)):
             text = brief.format(file=file, criterion=criterion)
             try:
                 gate["require_linux_criterion"]("1", text)
@@ -232,11 +232,11 @@ class DecidedTypes(unittest.TestCase):
 
     def test_a_compile_of_the_type_lets_it_through(self):
         self.assertNotIn("compiled nothing",
-                         refusal(self.BODY, ran="ssh mac-studio 'cd p && mago --threads 4 compile --no-extensions'",
+                         refusal(self.BODY, ran="ssh \"$SHARP_HOST\" 'cd p && mago --threads 4 compile --no-extensions'",
                                  printed=" printed \"Compiled 3 PHP# files into .sharp/.\""))
 
-class StudioOutage(unittest.TestCase):
-    def test_a_lane_waits_on_the_studio_only_for_a_brief_the_gate_holds(self):
+class HostOutage(unittest.TestCase):
+    def test_a_lane_waits_on_the_test_host_only_for_a_brief_the_gate_holds(self):
         # 12-09: every idle lane was excused through the outage while CI could build #2154, and when none was, the Stop
         # hook held lanes whose dispatch the gate refused, for 4 h (retro 13:2xZ, findings 1 and 2).
         sys.path.insert(0, str(GATE.parent))
@@ -245,16 +245,16 @@ class StudioOutage(unittest.TestCase):
         gate = {"__name__": "gate", "__file__": str(GATE)}
         exec(source[:source.index("EVENT = json.load")], gate)
         with tempfile.NamedTemporaryFile() as down:
-            gate["STUDIO_DOWN"] = Path(down.name)
+            gate["HOST_DOWN"] = Path(down.name)
             for body, waits in ((f"{LINE}\n\n## Agent Brief\n\n- [ ] `benchmark/speed.php` on "
-                                 "/Volumes/PHPSharpScratch/frozen prints every count", True),
+                                 f"{maintain_tick.FROZEN} prints every count", True),
                                 (f"{LINE}\n\n## Agent Brief\n\n- [ ] the phpt test passes", False),
                                 (f"{LINE}\n\n## Agent Brief\n\n- [ ] staging's SPEED (`benchmark/speed.php`) and its "
                                  "callgrind profile show the cut", False)):
                 newest = [{"createdAt": "2026-12-09T15:12:00Z", "body": body}]
                 maintain_tick.comments_of = lambda issue: newest
                 gate["issue_of"] = lambda issue: {"comments": newest}
-                self.assertEqual(maintain_tick.needs_studio("- laws: agent a php-sharp-builder | next: #1@15:12"), waits)
+                self.assertEqual(maintain_tick.needs_host("- laws: agent a php-sharp-builder | next: #1@15:12"), waits)
                 refused = False
                 try:
                     gate["require_work"]("1", "15:12")
@@ -267,7 +267,7 @@ class IdleLanes(unittest.TestCase):
     def run_gate(self, event: dict, intake: str) -> str:
         """The gate's refusal of `event`, run beside a maintain_tick.py whose `lanes` shows every lane idle 30 minutes."""
         with tempfile.TemporaryDirectory() as home:
-            path = Path(home, ".claude/orchestrate/php-sharp/intake.md")
+            path = Path(home, "loop", "intake.md")
             path.parent.mkdir(parents=True)
             path.write_text(intake)
             hooks = Path(home, "hooks")
@@ -277,13 +277,14 @@ class IdleLanes(unittest.TestCase):
                 "import importlib.util, sys\n"
                 f"spec = importlib.util.spec_from_file_location('tick', {str(GATE.with_name('maintain_tick.py'))!r})\n"
                 "tick = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(tick)\n"
-                "STUDIO_ONLY = tick.STUDIO_ONLY\n"
+                "LOOP = tick.LOOP\nHOST_ONLY = tick.HOST_ONLY\n"
                 "if __name__ == '__main__' and sys.argv[1:] == ['lanes']:\n"
                 "    for lane in ('engine', 'laws', 'speed'):\n"
                 "        print(f'  {lane}    dc38da66 php-sharp-builder idle 30 min')\n")
             out = subprocess.run([sys.executable, str(Path(hooks, "intake_gate.py"))], input=json.dumps(event),
                                  capture_output=True, text=True, timeout=60,
-                                 env={**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": str(GATE.parents[2])}).stdout
+                                 env={**os.environ, "HOME": home, "SHARP_LOOP": str(path.parent),
+                                      "CLAUDE_PROJECT_DIR": str(GATE.parents[2])}).stdout
         return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
 
     def test_filing_an_issue_and_editing_a_hook_pass_while_every_lane_idles(self):
@@ -388,6 +389,25 @@ class TrueMerges(unittest.TestCase):
         self.assertIn("is not on master", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
 
+class Closes(unittest.TestCase):
+    def refusal(self, command):
+        event = {"tool_name": "Bash", "tool_input": {"command": command}}
+        out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                             timeout=60).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def test_a_close_whose_comment_names_the_release_on_a_later_line_goes_through(self):
+        # 12-14 18:2xZ: #2755's close was refused three times, its release and rerun on the comment's third line.
+        self.assertEqual("", self.refusal('gh issue close 2755 --comment "Run 1 failed.\n\nShipped in v0.16.9: '
+                                          '`gh run view 2` printed `success`."'))
+
+    def test_a_close_with_no_release_is_refused(self):
+        self.assertIn("v<version>", self.refusal('gh issue close 2755 --comment "Fixed.\nIt works."'))
+
+    def test_a_close_named_inside_another_commands_argument_is_no_close(self):
+        self.assertEqual("", self.refusal("grep -n 'gh issue close' messages.txt"))
+
+
 class ResearchLimit(unittest.TestCase):
     def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
         # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.
@@ -428,7 +448,7 @@ class OwnNumbers(unittest.TestCase):
         now = f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%S.000}Z"
         brief = f"{LINE}\n\n## Research brief\n\nPart 2 found 14.3 s of imports on v0.13.307, and 9.9 s in parse."
         for command, output, refused in (("gh issue view 1 --comments", report, True),
-                                         ("ssh mac-studio 'mago --threads 4 compile'", "imports 14.3 s", False)):
+                                         ("ssh \"$SHARP_HOST\" 'mago --threads 4 compile'", "imports 14.3 s", False)):
             gate["session_results"] = lambda event: [{"at": now, "name": "Bash", "input": {"command": command},
                                                       "output": output}]
             try:
@@ -519,7 +539,7 @@ class ReviewStatus(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             event = {"tool_name": "Bash", "tool_input": {"command": command}}
             out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                                 timeout=60, env={**os.environ, "HOME": home}).stdout
+                                 timeout=60, env={**os.environ, "HOME": home, "SHARP_LOOP": home}).stdout
         return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
 
     def test_a_review_posted_as_a_pull_request_comment_is_refused(self):
@@ -536,12 +556,13 @@ class ArchiveFinished(unittest.TestCase):
     def archived(self, entry: str) -> str:
         """What maintain_tick.py's archive_finished moves out of an intake holding `entry`."""
         with tempfile.TemporaryDirectory() as home:
-            intake = Path(home, ".claude/orchestrate/php-sharp/intake.md")
+            intake = Path(home, "loop", "intake.md")
             intake.parent.mkdir(parents=True)
             intake.write_text(f"# Intake\n\n{entry}")
             script = (f"import sys; sys.path.insert(0, {str(GATE.parent)!r}); import maintain_tick; "
                       "maintain_tick.archive_finished()")
-            subprocess.run([sys.executable, "-c", script], check=True, timeout=60, env={**os.environ, "HOME": home})
+            subprocess.run([sys.executable, "-c", script], check=True, timeout=60,
+                           env={**os.environ, "HOME": home, "SHARP_LOOP": str(intake.parent)})
             archive = intake.with_name("intake-archive.md")
             return archive.read_text() if archive.exists() else ""
 

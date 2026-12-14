@@ -11,5 +11,10 @@ public class Rates
     ) {}
 
     // The rate of `currency`, as the service writes it.
-    public string rate(string currency) => this.http.get(`https://rates.example/${currency}`).body.toText();
+    public async string rate(string currency)
+    {
+        const response = await this.http.get(`https://rates.example/${currency}`);
+
+        return response.body.toText();
+    }
 }

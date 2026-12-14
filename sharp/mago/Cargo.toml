@@ -456,7 +456,7 @@ strip = 'none'
 #
 # It splits no debug info (macOS's default is unpacked, which keeps every compilation's object files in deps for the
 # debugger, and Linux's is off) and keeps none: without the object files no line table reached a backtrace, which names
-# its frames and drops their file and line. A fresh build of the workspace holds 3.96 GiB on the Mac Studio where it
+# its frames and drops their file and line. A fresh build of the workspace holds 3.96 GiB on the build host where it
 # held 6.07, and `deps` has 0 object files where it had 1,921. Debug 0 is what build-override defaults to, so a
 # dependency only build scripts use still builds as the crates do and sharp/bin/build-mago --bin shares it with the
 # workspace's build.
@@ -470,7 +470,7 @@ incremental = false
 
 # Every third-party crate builds at level 1, which the named overrides below beat. sharp/bin/build-mago builds them once
 # per recipe into the deps-crates package and installs it on every later build, so their level costs a run nothing after
-# the package's first build, while the tests run faster code. On the Mac Studio's Linux image at 6 jobs, the build and
+# the package's first build, while the tests run faster code. On the build host's Linux image at 6 jobs, the build and
 # the three MAGO shards ran in 413.6 and 1,061.8 CPU-seconds at level 0, and 383.2 and 937.0 with this section (#1935).
 # mago-codex alone of the workspace crates builds at 1, where every analyzer, checker and compile test calls its type and
 # codebase code: the build went from 383.2 to 428.7 CPU-seconds and the three shards from 937.0 to 777.2, while all of
@@ -585,7 +585,7 @@ opt-level = 3
 # zstd's C code builds optimized in every profile, both for crates/sharp-lean/build.rs, which compresses the law
 # checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law. A build script's
 # dependencies otherwise build at opt-level 0 in test-run and release. Of the build script's 84.3 s in a clean test-run
-# build on the Mac Studio, the lake build was the most, and the compression's part was 2.3 CPU-seconds (#1478).
+# build on the build host, the lake build was the most, and the compression's part was 2.3 CPU-seconds (#1478).
 [profile.dev.package.zstd-sys]
 opt-level = 3
 
@@ -597,6 +597,6 @@ opt-level = 3
 
 # blake3 builds optimized in the dev build, its SIMD C code included. It hashes each object the analysis store writes,
 # and the whole pack for its trailer, which at opt-level 0 gave a spec slice's cold compile a second write phase of
-# 0.47 s of its 0.98 CPU-seconds, and 0.25 s of 0.75 with blake3 at 3, medians of three on the Mac Studio (#1384).
+# 0.47 s of its 0.98 CPU-seconds, and 0.25 s of 0.75 with blake3 at 3, medians of three on the build host (#1384).
 [profile.dev.package.blake3]
 opt-level = 3

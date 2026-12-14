@@ -15,4 +15,4 @@ The Mac Studio's `php-sharp-linux` image, 6 jobs, `origin/master` ef30f51556d, C
 
 The build and the shards fall 38.0 CPU-seconds, so the change is kept. Each test slice fails the same orchestrator and database tests on the Studio before and after.
 
-`php benchmark/speed.php <test-run mago> --project /Volumes/PHPSharpScratch/frozen`, before and after: 792 laws, no-change compile 842,524,265 and 842,524,009 instructions, edit of `app/Module.sharp` 12,015,070,272 and 12,015,043,586 instructions, cold compile 1,616,385 and 1,616,380 thousand heartbeats. The test-run profile inherits release, so the dev override leaves its binary's code unchanged.
+`php benchmark/speed.php <test-run mago> --project <the frozen project>`, before and after: 792 laws, no-change compile 842,524,265 and 842,524,009 instructions, edit of `app/Module.sharp` 12,015,070,272 and 12,015,043,586 instructions, cold compile 1,616,385 and 1,616,380 thousand heartbeats. The test-run profile inherits release, so the dev override leaves its binary's code unchanged.

@@ -194,7 +194,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-apple-darwin, os: macos-arm64-local }
+          - { target: aarch64-apple-darwin, os: "${{ vars.MAC_RUNNER || 'macos-15' }}" }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
     # The release's version, which sharp and the engine read, as the workflow's header explains.
@@ -273,6 +273,7 @@ jobs:
         if: runner.os == 'Linux'
         id: staging
         shell: bash
+        working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -414,7 +415,6 @@ jobs:
           sharp: ${{ steps.bin.outputs.BIN_PATH }}
           php: ${{ env.ENGINE_PHP }}
           php-http: ${{ env.PHP_HTTP }}
-          library-code: ${{ steps.bin.outputs.BIN_PATH }}/../library-code
           folder: ${{ env.CICD_INTERMEDIATES_DIR }}/package/sharp-${{ steps.version.outputs.VERSION }}-${{ matrix.job.target }}
 
       - name: create tarball (main binary)

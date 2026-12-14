@@ -112,9 +112,9 @@ public class Front
         } else if (action == FrontAction.Getenv) {
             response.write(`env: ${Front.text(Php.environment("PHP_HTTP_PUT"))}`);
         } else if (action == FrontAction.Abort) {
-            Front.abort(request, response, "y", 0, 2000);
+            Front.abort(request, response, "y", 0);
         } else if (action == FrontAction.Fill) {
-            Front.abort(request, response, Php.pad("", 262144, "y"), 80, 50);
+            Front.abort(request, response, Php.pad("", 262144, "y"), 80);
         } else if (action == FrontAction.Shutdown) {
             Shutdowns.record(Front.get(request, "file"));
             response.write("registered");
@@ -149,9 +149,10 @@ public class Front
     }
 
     // Sends the response's head, writes and flushes `text` `before` times, then waits on a GET of `/sent` to the test's
-    // port `report`, which answers once the client left. Then it writes and flushes `text` until `connection_aborted()`
-    // reads 1 or it wrote `after` times, and reports what it read by a GET of `/<what it read>` on the same port.
-    private static void abort(HttpRequest request, HttpResponseWriter response, string text, int before, int after)
+    // port `report`, which answers once the client left. Then it writes and flushes a byte each 10 ms until
+    // `connection_aborted()` reads 1, for 30 s at most, since the socket reports the client's leaving after a time
+    // the platform sets, and reports what it read by a GET of `/<what it read>` on the same port.
+    private static void abort(HttpRequest request, HttpResponseWriter response, string text, int before)
     {
         Php.ignoreUserAbort(true);
         response.flush();
@@ -160,9 +161,10 @@ public class Front
             response.flush();
         }
         Words.read(`http://127.0.0.1:${Front.get(request, "report")}/sent`);
-        for (let written = 0; written < after && Php.aborted() == 0; written++) {
-            response.write(text);
+        for (let polls = 0; polls < 3000 && Php.aborted() == 0; polls++) {
+            response.write("y");
             response.flush();
+            Php.sleepMicroseconds(10000);
         }
         Words.read(`http://127.0.0.1:${Front.get(request, "report")}/${Php.aborted()}`);
     }
