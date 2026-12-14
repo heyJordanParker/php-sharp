@@ -800,6 +800,7 @@ fn send(writing: &mut Writing, extra: &[u8]) {
             }
         }
     }
+    eprintln!("TRACE send: extra {} bytes, queued {}, gone {}", extra.len(), queued.len(), *gone);
     if *gone {
         *keep_alive = false;
         queued.clear();
@@ -812,7 +813,9 @@ fn send(writing: &mut Writing, extra: &[u8]) {
 fn write_some(stream: &mut std::net::TcpStream, bytes: &[u8]) -> Option<usize> {
     let mut written = 0;
     while written < bytes.len() {
-        match stream.write(&bytes[written..]) {
+        let result = stream.write(&bytes[written..]);
+        eprintln!("TRACE write of {} bytes: {result:?}", bytes.len() - written);
+        match result {
             Ok(0) => break,
             Ok(count) => written += count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -907,6 +910,7 @@ extern "C" fn http_connection_finish(
 /// in one write, or two for a body past 64 KiB, which goes out from `http_handle`'s buffer uncopied. A response that
 /// `fastcgi_finish_request()` ended already writes nothing more.
 fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
+    eprintln!("TRACE finish");
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
         let status = status(status_code);
