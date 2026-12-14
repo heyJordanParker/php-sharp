@@ -746,7 +746,7 @@ def release_eta():
     # from a run on c7009b50dc9 that lacked #2686's fix, after four runs had failed on it (process review 12-14, P3).
     ended = sorted((r for r in all_runs if r["workflowName"] == "Release" and r["status"] == "completed"
                     and (not releases or r["createdAt"] > releases[-1].get("publishedAt", ""))), key=lambda r: r["createdAt"])
-    if ended and ended[-1].get("conclusion") == "failure":
+    if ended and ended[-1].get("conclusion") == "failure" and not any(r["createdAt"] > ended[-1]["createdAt"] for r in pushes):
         return f"  release ETA: none: the last release run failed, and no release publishes {flight} until its fix lands"
     if not pushes:
         # queue.yml starts a release only once a pull request merged since the newest release has a `## Changelog`
