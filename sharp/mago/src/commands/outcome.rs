@@ -16,7 +16,6 @@ use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 
 use crate::error::Error;
-use crate::extensions::HostsLease;
 
 #[derive(Debug)]
 pub struct CommandOutcome {
@@ -28,11 +27,9 @@ pub struct CommandOutcome {
     pub(crate) carries: Carries,
 }
 
-/// What an analysis hands the linter and the guard of its `build`, so the build reads the project once and starts the
-/// extension hosts once.
+/// What an analysis hands the linter and the guard of its `build`, so the build reads the project once.
 #[derive(Debug, Default)]
 pub(crate) struct Carries {
-    pub(crate) hosts: Option<HostsLease>,
     /// Each file of the project the analysis read, but the builtin ones.
     pub(crate) files: Option<Arc<[Arc<File>]>>,
 }

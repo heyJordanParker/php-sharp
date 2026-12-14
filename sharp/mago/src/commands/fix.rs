@@ -17,6 +17,7 @@ use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::format::FormatCommand;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
+use crate::commands::outcome::Carries;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -190,7 +191,6 @@ mod tests {
     use mago_database::file::FileId;
 
     use super::*;
-    use crate::commands::outcome::Carries;
 
     fn changed(content: u64) -> CommandOutcome {
         CommandOutcome {
