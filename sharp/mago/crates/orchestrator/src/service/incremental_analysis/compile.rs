@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -493,7 +494,7 @@ impl<'de> Deserialize<'de> for StoredFile {
 /// bodies each file read, once for every PHP# file what the extensions read, and the own reads of each file a step
 /// asked for, which [`IncrementalAnalysisService::read_own`] builds.
 struct ProjectReads {
-    /// The file and the signature hash of each declaration, by its symbol.
+    /// The file and the signature hash of each declaration of a file the library's codex doesn't hold, by its symbol.
     declarations: HashMap<SymbolIdentifier, (FileId, u64)>,
     /// The files whose bodies each file read.
     bodies: HashMap<FileId, HashSet<FileId>>,
@@ -553,10 +554,17 @@ fn answered((listing, answer): (&Listing, &u64)) -> Read {
     Read { name: word(listing_name(listing)), fingerprint: *answer }
 }
 
-/// The file of a reference's `origin`: the file a symbol's class is declared in, by `declarations`, or the file itself.
-fn origin_file(declarations: &HashMap<SymbolIdentifier, (FileId, u64)>, origin: ReferenceOrigin) -> Option<FileId> {
+/// The file of a reference's `origin`: the file a symbol's class is declared in, as `declaration` finds it in
+/// `declarations`, or the file itself.
+fn origin_file(
+    service: &IncrementalAnalysisService,
+    declarations: &HashMap<SymbolIdentifier, (FileId, u64)>,
+    origin: ReferenceOrigin,
+) -> Option<FileId> {
     match origin {
-        ReferenceOrigin::Symbol(symbol) => declarations.get(&(symbol.0, empty_word())).map(|(file_id, _)| *file_id),
+        ReferenceOrigin::Symbol(symbol) => {
+            service.declaration(declarations, &(symbol.0, empty_word())).map(|(file_id, _)| file_id)
+        }
         ReferenceOrigin::File(name) => Some(FileId::new(name.as_bytes())),
     }
 }
@@ -2232,29 +2240,14 @@ impl IncrementalAnalysisService {
     /// `effects` solved its functions' effects from, and what the extensions read. Each file's own reads wait for a
     /// step to ask for them, through [`Self::read_own`].
     fn reads(&self, effects: &Effects) -> ProjectReads {
-        // A declaration several files hold, as two polyfill files each declare one function, is read as the one the
-        // codebase keeps, else as the one in the first file by id, so every compile fingerprints the same one.
-        let kept = |name: Word, is_function: bool| {
-            let span = if is_function {
-                self.codebase.get_function(name).map(|function| function.span)
-            } else {
-                self.codebase
-                    .get_class_like(name)
-                    .map(|class| class.span)
-                    .or_else(|| self.codebase.get_constant(name).map(|constant| constant.span))
-            };
-
-            span.map(|span| span.file_id)
-        };
-        let rows = self.codebase.class_like_rows();
-        let member_key = |class: Word, member: &mago_codex::signature::DefSignatureNode| {
-            if !member.is_function || rows.get(&self.codebase.class_key(class)).is_some_and(|row| row.exact_names) {
-                member.name
-            } else {
-                member.name.to_ascii_lowercase()
-            }
-        };
-        let mut signatures: Vec<_> = self.codebase.file_signatures.iter().collect();
+        // The library's declarations are not built: [`Self::declaration`] finds one where the library's codex holds it.
+        let held = self.library.as_ref().map(|library| &library.metadata.file_signatures);
+        let mut signatures: Vec<_> = self
+            .codebase
+            .file_signatures
+            .iter()
+            .filter(|(file_id, _)| held.is_none_or(|library| !library.contains_key(*file_id)))
+            .collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
         let declared: usize = signatures
             .iter()
@@ -2265,16 +2258,21 @@ impl IncrementalAnalysisService {
             for node in &signature.ast_nodes {
                 // Which file the codebase keeps matters only for a name an earlier file declared too.
                 let mut replaces: Option<bool> = None;
-                let mut declare = |symbol: SymbolIdentifier, hash: u64| {
-                    if !declarations.contains_key(&symbol)
-                        || *replaces.get_or_insert_with(|| kept(node.name, node.is_function) == Some(*file_id))
-                    {
-                        declarations.insert(symbol, (*file_id, hash));
+                let mut declare = |symbol: SymbolIdentifier, hash: u64| match declarations.entry(symbol) {
+                    Entry::Vacant(slot) => {
+                        slot.insert((*file_id, hash));
+                    }
+                    Entry::Occupied(mut slot) => {
+                        if *replaces
+                            .get_or_insert_with(|| self.kept_file(node.name, node.is_function) == Some(*file_id))
+                        {
+                            slot.insert((*file_id, hash));
+                        }
                     }
                 };
                 declare((node.name, empty_word()), node.signature_hash);
                 for child in &node.children {
-                    declare((node.name, member_key(node.name, child)), child.signature_hash);
+                    declare((node.name, self.member_key(node.name, child)), child.signature_hash);
                 }
             }
         }
@@ -2292,7 +2290,7 @@ impl IncrementalAnalysisService {
                 continue;
             };
             for origin in self.native_symbol_references.referrers_of(method) {
-                if let Some(origin) = origin_file(&declarations, origin)
+                if let Some(origin) = origin_file(self, &declarations, origin)
                     && origin != method_file
                 {
                     bodies.entry(origin).or_default().insert(method_file);
@@ -2322,6 +2320,98 @@ impl IncrementalAnalysisService {
         ProjectReads { declarations, bodies, own: Mutex::default(), shared_signatures, shared_listed }
     }
 
+    /// The file the codebase keeps for a declaration several files hold, as two polyfill files each declare one
+    /// function, else the one in the first file by id, so every compile fingerprints the same one.
+    fn kept_file(&self, name: Word, is_function: bool) -> Option<FileId> {
+        if is_function {
+            self.codebase.get_function(name).map(|function| function.span.file_id)
+        } else {
+            self.codebase
+                .get_class_like(name)
+                .map(|class| class.span.file_id)
+                .or_else(|| self.codebase.get_constant(name).map(|constant| constant.span.file_id))
+        }
+    }
+
+    /// The key of `member` in the declarations of `class`.
+    fn member_key(&self, class: Word, member: &mago_codex::signature::DefSignatureNode) -> Word {
+        if !member.is_function || self.codebase.class_like_row(class).is_some_and(|row| row.exact_names) {
+            member.name
+        } else {
+            member.name.to_ascii_lowercase()
+        }
+    }
+
+    /// The file and the signature hash of the declaration `symbol` names: the one in `project`, which holds the
+    /// declarations of the files the library's codex doesn't, or the one in the codex, found there as it is read, so a
+    /// compile builds none of the library's. A name both hold is the one the codebase keeps, else the one in the first
+    /// file by id.
+    fn declaration(
+        &self,
+        project: &HashMap<SymbolIdentifier, (FileId, u64)>,
+        symbol: &SymbolIdentifier,
+    ) -> Option<(FileId, u64)> {
+        let held = project.get(symbol).copied();
+        let Some(library) = self.library_declaration(*symbol) else {
+            return held;
+        };
+        let Some(held) = held else {
+            return Some(library);
+        };
+
+        let (earlier, later) = if held.0 < library.0 { (held, library) } else { (library, held) };
+        let keeps_later =
+            [false, true].into_iter().any(|is_function| self.kept_file(symbol.0, is_function) == Some(later.0));
+
+        Some(if keeps_later { later } else { earlier })
+    }
+
+    /// The declaration `symbol` names in the library's codex, as a build of the codex's declarations in file order
+    /// would hold it.
+    fn library_declaration(&self, symbol: SymbolIdentifier) -> Option<(FileId, u64)> {
+        let metadata = &self.library.as_ref()?.metadata;
+        let (name, member) = symbol;
+        let class_like = metadata
+            .get_class_like(name)
+            .map(|class| class.span.file_id)
+            .or_else(|| metadata.get_constant(name).map(|constant| constant.span.file_id));
+        let function = metadata.get_function(name).map(|function| function.span.file_id);
+        let mut found: Vec<(FileId, u64)> = Vec::with_capacity(2);
+        for (file_id, is_function) in [(class_like, false), (function, true)] {
+            let Some(file_id) = file_id else {
+                continue;
+            };
+            let Some(signature) = metadata.file_signatures.get(&file_id) else {
+                continue;
+            };
+            let replaces = self.kept_file(name, is_function) == Some(file_id);
+            let mut nodes =
+                signature.ast_nodes.iter().filter(|node| node.name == name && node.is_function == is_function);
+            let Some(node) = (if replaces { nodes.next_back() } else { nodes.next() }) else {
+                continue;
+            };
+            if member.is_empty() {
+                found.push((file_id, node.signature_hash));
+                continue;
+            }
+
+            let mut members = node.children.iter().filter(|child| self.member_key(name, child) == member);
+            if let Some(child) = if replaces { members.next_back() } else { members.next() } {
+                found.push((file_id, child.signature_hash));
+            }
+        }
+        found.sort_unstable_by_key(|(file_id, _)| *file_id);
+        let (first, second) = (found.first().copied()?, found.get(1).copied());
+        match second {
+            Some(second)
+                if [false, true].into_iter().any(|is_function| self.kept_file(name, is_function) == Some(second.0)) =>
+            {
+                Some(second)
+            }
+            _ => Some(first),
+        }
+    }
+
     /// Builds into `reads` the own reads of each of `files` it holds none of yet, each list in order: each declaration
     /// the file read through its signature, each method whose return it took from its body, and each set of names its
     /// own analysis listed.
@@ -2340,7 +2430,7 @@ impl IncrementalAnalysisService {
             .flat_map(|signature| signature.ast_nodes.iter().map(|node| node.name))
             .collect();
         self.native_symbol_references.for_each_reference_from(&names, &symbols, |origin, target, _| {
-            let Some(origin) = origin_file(&reads.declarations, origin) else {
+            let Some(origin) = origin_file(self, &reads.declarations, origin) else {
                 return;
             };
             let Some(file_reads) = built.get_mut(&origin) else {
@@ -2386,9 +2476,9 @@ impl IncrementalAnalysisService {
         target: SymbolIdentifier,
     ) -> Option<(SymbolIdentifier, FileId, u64)> {
         let find = |class: Word| {
-            [(class, target.1), (self.codebase.class_key(class), target.1)]
-                .into_iter()
-                .find_map(|member| declarations.get(&member).map(|(file_id, hash)| (member, *file_id, *hash)))
+            [(class, target.1), (self.codebase.class_key(class), target.1)].into_iter().find_map(|member| {
+                self.declaration(declarations, &member).map(|(file_id, hash)| (member, file_id, hash))
+            })
         };
         if target.1.is_empty() {
             return find(target.0);
