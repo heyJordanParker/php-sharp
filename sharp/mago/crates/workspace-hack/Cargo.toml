@@ -46,11 +46,12 @@ rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-smallvec = { version = "1", default-features = false, features = ["serde"] }
+smallvec = { version = "1", default-features = false, features = ["const_new", "serde"] }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -87,11 +88,12 @@ rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
-smallvec = { version = "1", default-features = false, features = ["serde"] }
+smallvec = { version = "1", default-features = false, features = ["const_new", "serde"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["full"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 tracing-core = { version = "0.1" }
@@ -101,28 +103,34 @@ zeroize = { version = "1", features = ["derive"] }
 
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.31", features = ["fs", "time"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.31", features = ["fs", "time"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+mio = { version = "1", features = ["net", "os-ext"] }
 rustix = { version = "1", features = ["fs", "termios"] }
 
 ### END HAKARI SECTION

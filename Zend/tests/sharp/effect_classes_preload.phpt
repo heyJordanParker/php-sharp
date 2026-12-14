@@ -54,7 +54,7 @@ var_dump($cache->get('k'));
 unset($cache);
 unlink($path);
 try {
-    (new Sharp\Net\SystemHttp())->get('not a url');
+    Sharp\Internal\drive((new Sharp\Net\SystemHttp())->get('not a url'));
 } catch (ValueError $e) {
     echo $e->getMessage(), "\n";
 }

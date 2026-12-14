@@ -41,6 +41,7 @@
 #include "test_arginfo.h"
 #include "zend_call_stack.h"
 #include "zend_exceptions.h"
+#include "zend_generators.h"
 #include "zend_system_id.h"
 #include "zend_mm_custom_handlers.h"
 #include "ext/uri/php_uri.h"
@@ -1242,6 +1243,27 @@ typedef struct { const char *ptr; size_t len; } sharp_native_str;
 void sharp_native_str_free(sharp_native_str string);
 bool sharp_generation_read(sharp_native_str root, sharp_native_str relative, sharp_native_str *bytes);
 bool sharp_generation_write(sharp_native_str root, sharp_native_str relative, sharp_native_str bytes, bool remove);
+
+/* Throws PHP's graceful exit into the paused generator, as zend_generator_throw_exception does for a program past its
+ * time limit, and resumes it: no catch matches the exit, so each finally of the generator runs. */
+static ZEND_FUNCTION(zend_test_generator_throw_graceful_exit)
+{
+	zval *generator;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJECT_OF_CLASS(generator, zend_ce_generator)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_generator *paused = (zend_generator *) Z_OBJ_P(generator);
+	zval exit;
+	ZVAL_OBJ(&exit, zend_create_graceful_exit());
+	if (zend_generator_throw_exception(zend_generator_get_current(paused), &exit) == SUCCESS) {
+		zend_generator_resume(paused);
+	}
+	if (EG(exception) && zend_is_graceful_exit(EG(exception))) {
+		zend_clear_exception();
+	}
+}
 
 static ZEND_FUNCTION(zend_test_sharp_generation_read)
 {

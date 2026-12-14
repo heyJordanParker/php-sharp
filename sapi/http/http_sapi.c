@@ -1134,6 +1134,7 @@ typedef struct {
   atomic_bool fired;
   zend_atomic_bool *timed_out;
   zend_atomic_bool *vm_interrupt;
+  zend_atomic_bool *unwinding;
   pthread_t thread;
 } http_timer;
 
@@ -1274,6 +1275,7 @@ bool http_worker_start(int64_t seconds) {
   pthread_once(&interrupt_installed, install_interrupt);
   timer.timed_out = &EG(timed_out);
   timer.vm_interrupt = &EG(vm_interrupt);
+  timer.unwinding = sharp_async_unwinding_flag();
   timer.thread = pthread_self();
   timeout_seconds = (zend_long)seconds;
   zend_ini_entry *time_limit = zend_hash_str_find_ptr(EG(ini_directives), ZEND_STRL("max_execution_time"));
@@ -1298,9 +1300,13 @@ void http_timer_reset(void) {
 /* From the server's heartbeat: fires `worker_timer`, a worker's http_worker_timer, whose request ran past
  * request-timeout, by setting the flags PHP's own timer sets, then sends its worker SIGURG, so a call it waits in
  * returns and the engine ends the request at its next opcode. The heartbeat fires an overdue request again each beat,
- * so a signal that arrives before such a call is sent again while it waits. */
+ * so a signal that arrives before such a call is sent again while it waits. It fires no more a worker whose awaited
+ * calls are unwinding, spec section 34, so their cleanup runs to its end. */
 void http_time_out(void *worker_timer) {
   http_timer *fired = worker_timer;
+  if (zend_atomic_bool_load(fired->unwinding)) {
+    return;
+  }
   atomic_store(&fired->fired, true);
   zend_atomic_bool_store(fired->timed_out, true);
   zend_atomic_bool_store(fired->vm_interrupt, true);

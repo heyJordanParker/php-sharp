@@ -329,6 +329,7 @@ fn is_modifier_word(word: &str) -> bool {
             | "required"
             | "readonly"
             | "lazy"
+            | "async"
             | "extern"
     )
 }

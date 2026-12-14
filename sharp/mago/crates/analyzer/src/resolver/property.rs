@@ -180,6 +180,7 @@ pub fn resolve_instance_properties<'ctx, 'ast, 'arena>(
         block_context.flags.set_receives_member(true);
     }
     analyze_member_object(context, block_context, artifacts, object_expression, is_null_safe)?;
+    crate::async_call::check_receiver(context, block_context, artifacts, object_expression, property_selector.span());
 
     let selectors = resolve_member_selector(context, block_context, artifacts, property_selector, true)?;
 
