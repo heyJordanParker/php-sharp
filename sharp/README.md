@@ -228,7 +228,7 @@ RUN install-php-extensions xsl
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY app.ini "$PHP_INI_DIR/conf.d/"
 COPY . /app
-CMD ["php-http", "/app/public/Front.sharp", "--listen", "0.0.0.0:8080"]
+CMD ["/usr/local/libexec/sharp/php-http", "/app/public/Front.sharp", "--listen", "0.0.0.0:8080"]
 ```
 
 The project is copied after `vendor/bin/sharp build` ran in it, since the engine runs only the `.sharp/…c` units that command writes, never a `.sharp` source, and php-http refuses to start without the `.sharp/autoload.php` it writes. The image loads no `php.ini`, so until the app copies `php.ini-production`, PHP runs with `display_errors` on. `php.ini-production` still leaves `expose_php` on and `memory_limit` at `128M`, so `app.ini` sets them:

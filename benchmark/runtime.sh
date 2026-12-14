@@ -203,7 +203,7 @@ docker start -a "$server-compile" >&2
 docker cp -q "$server-compile:/app/." "$work/project"
 docker rm "$server-compile" >/dev/null
 
-docker create --name "$server" --cpuset-cpus "$server_cpus" -w /app "$image" php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
+docker create --name "$server" --cpuset-cpus "$server_cpus" -w /app "$image" /usr/local/libexec/sharp/php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
 docker cp -q "$work/project/." "$server:/app"
 docker start "$server" >/dev/null
 
@@ -229,7 +229,7 @@ instructions() {
     local try
     docker create --name "$server-valgrind" --cpuset-cpus "${server_cpus%%-*}" -w /app "$server-valgrind" \
         valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file=/tmp/cachegrind.out \
-        php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
+        /usr/local/libexec/sharp/php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
     docker cp -q "$work/project/." "$server-valgrind:/app"
     docker start "$server-valgrind" >/dev/null
     for try in $(seq 1 300); do

@@ -569,8 +569,10 @@ jobs:
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/build-mago --test-run
-      - name: Pack the standard library's code
-        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code
+      - name: Pack the standard library's code and sharp
+        run: |
+          install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/sharp
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -688,8 +690,11 @@ jobs:
           if-no-files-found: error
       # The test-run mago above links BUILD_MAGO_ENGINE's engine and wrote the standard library's code for it into that
       # engine's bin, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
-      - name: Pack the standard library's code
-        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install bin/library-code
+      # The image's bin holds this build's sharp too, which its libexec/sharp/library-code serves through bin/library-code.
+      - name: Pack the standard library's code and sharp
+        run: |
+          install -m 755 sharp/build/linux-x86_64/mago/test-run/sharp sharp/build/linux-x86_64-engine/install/bin/sharp
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install bin/library-code bin/sharp
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
