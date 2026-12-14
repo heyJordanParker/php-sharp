@@ -1,5 +1,5 @@
 --TEST--
-The engine refuses a compiled file whose length or offsets disagree with its header, or whose tree it can't translate, as not compiled
+The engine refuses a compiled file whose length or offsets disagree with its header, or whose code it can't restore, as not compiled, and one compiled by another build as that
 --EXTENSIONS--
 zend_test
 --FILE--
@@ -10,13 +10,9 @@ require __DIR__ . '/refusal_damaged.inc';
 one byte too long: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
 one byte too short: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
 shorter than a header: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a root past the nodes: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
 a library version past the texts: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a child past the nodes: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a text past the texts: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a kind php-src does not declare: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a return with two children: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a statement list that holds itself: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a statement two places hold: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
-a value tag past SHARP_STRING: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
+the code of another engine build: CompileError: Shop.sharp was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.
+a count of `extern` lines past the code: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
+a stored script past the code: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
+a stored script that is none: CompileError: Shop.sharp isn't compiled. Run vendor/bin/sharp build.
 the file as mago wrote it: ran

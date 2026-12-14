@@ -12,7 +12,7 @@
 #endif
 
 #define SHARP_UNIT_MAGIC "\x53\x48\x41\x52\x50\x43\x00\x00"
-#define SHARP_UNIT_ABI "\x37\xb9\x7b\x19\xc5\xd9\x85\xac\x07\xcf\x67\xcc\xca\x3f\xf6\x70"
+#define SHARP_UNIT_ABI "\xe2\xa5\x2e\x39\xb2\xa1\x33\x07\xef\x83\xf8\xd8\xb2\xe2\x7f\x38"
 
 #define SHARP_KINDS(X) \
   X(ZVAL) \
@@ -323,6 +323,10 @@ typedef struct {
   // A `SHARP_AST_STMT_LIST`.
   uint32_t root;
   uint32_t texts_size;
+  // The size of the code the engine compiled the tree to, which follows the texts. Zero in the file [`encode`]
+  // writes, which holds the tree for the engine to compile, and in a file the standard library ships, whose code the
+  // engine reads from beside itself. A file whose code the engine compiled holds the tree as well.
+  uint32_t code_size;
   // How many [`sharp_input_path`] entries follow the header.
   uint32_t input_count;
   // The size of the texts of those entries' paths, the file's last section.

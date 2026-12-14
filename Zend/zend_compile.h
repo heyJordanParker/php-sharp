@@ -1598,6 +1598,11 @@ END_EXTERN_C()
 /* ignore observer notifications, e.g. to manually notify afterwards in a post-processing step after compilation */
 #define ZEND_COMPILE_IGNORE_OBSERVER			(1<<18)
 
+/* PHP#: lay the op arrays out as a run that observes calls needs them, with the reserved last temporary and the first
+ * run-time cache slot, though no observer is registered, so one compiled file serves a run with an observer and one
+ * without. */
+#define ZEND_COMPILE_OBSERVABLE_LAYOUT			(1<<19)
+
 /* The default value for CG(compiler_options) */
 #define ZEND_COMPILE_DEFAULT					ZEND_COMPILE_HANDLE_OP_ARRAY
 

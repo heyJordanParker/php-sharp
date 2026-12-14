@@ -12,6 +12,7 @@ mod effect_classes;
 use effect_classes::EFFECT_CLASSES;
 
 use crate::common::compiling::generation_file;
+use crate::common::compiling::generation_file_with_code;
 use crate::common::compiling::install_standard_library;
 use crate::common::compiling::newest_generation;
 
@@ -878,7 +879,7 @@ fn compile_inlines_a_vendored_library_form_into_a_project_caller() {
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert!(output.status.success(), "{printed}");
-    let page = generation_file(&newest_generation(directory.path()).join("src/App/Page.sharpc")).unwrap();
+    let page = generation_file_with_code(&newest_generation(directory.path()).join("src/App/Page.sharpc")).unwrap();
     assert!(page.windows(b"mb_ucfirst".len()).any(|window| window == b"mb_ucfirst"), "the form is inlined");
 }
 

@@ -1527,6 +1527,7 @@ composer_install() {
   }
   mkdir -p "$package/composer/bin/$triple"
   install -m 755 "$mago" "$package/composer/bin/$triple/sharp"
+  cp -R "$(dirname "$mago")/library-code" "$package/composer/bin/$triple/library-code"
   cd "$project"
   cat > composer.json << JSON
 {

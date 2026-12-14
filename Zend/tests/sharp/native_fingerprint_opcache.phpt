@@ -1,5 +1,5 @@
 --TEST--
-A .sharp file opcache holds, in its file cache or in shared memory, runs while its compiled file names the engine's own native fingerprint, and is refused once a compile against a library built for other native bodies rewrites it: opcache's revalidation reads the compiled file's fingerprint
+A .sharp file opcache holds in shared memory, and one it serves from the compiled file when only the file cache is on, runs while its compiled file names the engine's own native fingerprint, and is refused once a compile against a library built for other native bodies rewrites it: opcache's revalidation reads the compiled file's fingerprint
 --EXTENSIONS--
 opcache
 --CONFLICTS--
@@ -35,7 +35,7 @@ $run = <<<PHP
 // The file cache: each process is new, and reads the op array another one stored.
 $cache = "$root/opcache";
 mkdir($cache);
-file_put_contents("$root/file_cache.php", "<?php\n$run    echo ', ', opcache_is_script_cached_in_file_cache($clock) ? 'in the file cache' : 'not in the file cache', \"\\n\";\n");
+file_put_contents("$root/file_cache.php", "<?php\n$run    echo ', ', opcache_get_status(false)['file_cache_only'] ? 'file cache only' : 'shared memory', ', ', iterator_count(new CallbackFilterIterator(new RecursiveIteratorIterator(new RecursiveDirectoryIterator('$cache', FilesystemIterator::SKIP_DOTS)), static fn (SplFileInfo \$file) => str_ends_with(\$file->getFilename(), '.sharp.bin'))), \" compiled files in the file cache\\n\";\n");
 $fileCache = static fn (string $step) => print("$step: " . shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE'))
     . ' -n -d opcache.enable_cli=1 -d opcache.file_cache_only=1 -d ' . escapeshellarg("opcache.file_cache=$cache")
     . ' -d opcache.validate_timestamps=1 -d opcache.file_update_protection=0 ' . escapeshellarg("$root/file_cache.php") . ' 2>&1'));
@@ -63,9 +63,9 @@ $sharedMemory('shared memory, compiled against other native bodies');
 remove_project($root);
 ?>
 --EXPECT--
-the file cache, first: noon, in the file cache
-the file cache, again: noon, in the file cache
+the file cache, first: noon, file cache only, 0 compiled files in the file cache
+the file cache, again: noon, file cache only, 0 compiled files in the file cache
 shared memory, first: noon, cached
 shared memory, again: noon, cached
-the file cache, compiled against other native bodies: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>., not in the file cache
+the file cache, compiled against other native bodies: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>., file cache only, 0 compiled files in the file cache
 shared memory, compiled against other native bodies: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>., not cached

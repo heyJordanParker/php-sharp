@@ -46,6 +46,12 @@ extern ZEND_API bool zend_observer_class_linked_observed;
 /* Omit zend_observer_fcall_internal_function_extension check, they are set at the same time. */
 #define ZEND_OBSERVER_ENABLED (zend_observer_fcall_op_array_extension != -1)
 
+/* PHP#: whether an op array is laid out for observers, as an enabled observer needs it or a compile of ZEND_COMPILE_OBSERVABLE_LAYOUT
+ * asks, and the run-time cache slots it reserves before its own, the begin and the end pointer of one observer. */
+#define ZEND_OBSERVER_LAYOUT (ZEND_OBSERVER_ENABLED || (CG(compiler_options) & ZEND_COMPILE_OBSERVABLE_LAYOUT))
+#define ZEND_OBSERVER_LAYOUT_HANDLES (zend_op_array_extension_handles \
+	+ (!ZEND_OBSERVER_ENABLED && (CG(compiler_options) & ZEND_COMPILE_OBSERVABLE_LAYOUT) ? 2 : 0))
+
 #define ZEND_OBSERVER_FCALL_BEGIN(execute_data) do { \
 		if (ZEND_OBSERVER_ENABLED) { \
 			zend_observer_fcall_begin(execute_data); \

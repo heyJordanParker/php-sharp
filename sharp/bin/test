@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: sharp/bin/test [--linux] [--no-build] [--test-run] [--census] [--spec] [--differential] [--phpunit] [--shard <i>/<n> | paths...]" >&2
+  echo "usage: sharp/bin/test [--linux] [--no-build] [--census] [--spec] [--differential] [--phpunit] [--shard <i>/<n> | paths...]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --bless paths..." >&2
   echo "       sharp/bin/test [--linux] [--no-build] --upstream" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--shard <i>/<n>]" >&2
@@ -19,9 +19,6 @@ linux=false
 # --no-build runs on the sharp and the test binaries an earlier sharp/bin/build-mago made, as CI's suites run on their
 # build job's.
 build=true
-# --test-run runs the PHP# suite, its checks and the examples on the sharp of the test-run profile, test-run/sharp, which
-# behaves as the release users run, as CI's LINUX runs the one MAGO_CHECKS built. Without it they run the dev build's.
-test_run=false
 census=false
 spec=false
 differential=false
@@ -41,7 +38,6 @@ for ((a = 0; a < ${#args[@]}; a++)); do
   case "$arg" in
     --linux) linux=true; continue ;;
     --no-build) build=false ;;
-    --test-run) test_run=true ;;
     --shard) a=$((a + 1)); shard="${args[a]:-}"; container_command+=(--shard "$shard"); continue ;;
     --census) census=true ;;
     --spec) spec=true ;;
@@ -194,6 +190,10 @@ if [[ $os == darwin ]]; then
     part "sharp/bin/build-mago --engine --debug"
     "$root/sharp/bin/build-mago" --engine --debug
   fi
+elif [[ -x $build_dir/install/bin/php-config ]]; then
+  # The mago that compiles the suite embeds the engine the suite runs on: the code it writes is that engine build's, so
+  # a mago that built an engine of its own would write code this one refuses.
+  export MAGO_ENGINE="${MAGO_ENGINE:-$build_dir/install}"
 fi
 
 # One pool of the run's jobs runs every test of the run, both lanes of the Mac's job among them, as cargo-nextest runs a
@@ -1222,19 +1222,12 @@ fi
 # The PHP# suite, its checks and the examples run sharp alone, which a run of the workspace's tests built with them. A run
 # of 4 .phpt files built every test binary for 2h31m on 11-25, and held the build folder's lock from another lane's
 # cargo test for 61 minutes (#847).
-if $build && $test_run; then
-  part "sharp/bin/build-mago --test-run"
-  "$root/sharp/bin/build-mago" --test-run --quiet
-elif $build && ! $mago; then
+if $build && ! $mago; then
   part "sharp/bin/build-mago --bin"
   "$root/sharp/bin/build-mago" --bin --quiet
 fi
 sharp_executable="$build_dir/mago/debug/sharp"
 mago_executable="$build_dir/mago/debug/mago"
-if $test_run; then
-  sharp_executable="$build_dir/mago/test-run/sharp"
-  mago_executable="$build_dir/mago/test-run/mago"
-fi
 for executable in "$sharp_executable" "$mago_executable"; do
   if [[ ! -x $executable ]]; then
     echo "$executable is missing. Run sharp/bin/build-mago first." >&2
