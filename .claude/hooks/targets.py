@@ -465,6 +465,10 @@ def goal_board():
                                          "number,headRefName,updatedAt")
              for m in [re.match(r"issue/(\d+)", pr["headRefName"])] if m}
     rows, alarms, undesigned = [], [], []
+    # Each item's stage runs its git commands at once with the others': run one after another, nine items' stages took
+    # 12.9 s of a 24.5 s report at load 200 on 12-14 21:0xZ, each process start slow under that load (TICK INPUT MISSING).
+    staged = dict(zip((n for n in issues if issues[n].get("state") != "CLOSED"),
+                      pool.map(stage, (i for i in issues.values() if i.get("state") != "CLOSED"))))
     for item in items:
         n = item["number"]
         issue, pull = issues.get(n, {}), pulls.get(n)
@@ -485,7 +489,7 @@ def goal_board():
         if why == ["no design", "in no lane's now or first next"] and not pull and not item["due"]:
             undesigned.append(f"#{n}")
             continue
-        where = stage(issue)[1] if issue else "no issue"
+        where = staged[n][1] if issue else "no issue"
         if "ACT FIRST" in where:
             why.append(where.replace(", ACT FIRST", ""))
         if why:
