@@ -118,7 +118,6 @@ pub mod run;
 pub mod self_update;
 pub mod sharp;
 pub mod stdin_input;
-pub mod stub;
 pub mod watch;
 
 /// ANSI color styling configuration for Mago's CLI output.

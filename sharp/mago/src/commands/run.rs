@@ -12,6 +12,8 @@ use std::process::ExitCode;
 use clap::ColorChoice;
 use clap::Parser;
 
+use mago_database::process;
+
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::config::Configuration;
@@ -23,7 +25,12 @@ const NOTHING_TO_RUN: &str = "error: this project has no app/Web.sharp or app/Co
 /// What a project starts: its web front controller under `php-http`, or a program under the engine.
 enum Program {
     Web,
-    File { file: String, arguments: Vec<String> },
+    /// A script file of the project that the install's engine runs as PHP's script.
+    Script(String),
+    File {
+        file: String,
+        arguments: Vec<String>,
+    },
 }
 
 /// The app `sharp run` and `sharp watch` start: what runs, from which install, in which folder and with which
@@ -61,6 +68,16 @@ impl App {
         Ok(Self { install, root: root.to_path_buf(), program, listen, environment })
     }
 
+    fn script(install: Install, root: &Path, file: &str) -> Self {
+        Self {
+            install,
+            root: root.to_path_buf(),
+            program: Program::Script(file.to_owned()),
+            listen: None,
+            environment: Vec::new(),
+        }
+    }
+
     /// The command that starts the app, in the project's folder.
     pub fn command(&self) -> Command {
         let mut command = match &self.program {
@@ -70,6 +87,11 @@ impl App {
                 if let Some(listen) = &self.listen {
                     command.args(["--listen", listen]);
                 }
+                command
+            }
+            Program::Script(file) => {
+                let mut command = Command::new(&self.install.php);
+                command.arg(file);
                 command
             }
             Program::File { file, arguments } => {
@@ -175,6 +197,79 @@ impl RunCommand {
 
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// The program `sharp database update` compiles into the app for the one run, in the app's own namespace, so the app's
+/// module builds it as it builds any program: its constructor takes `Migrations`, and the checker refuses the compile
+/// when the module binds none.
+const DATABASE_UPDATE_FILE: &str = "app/SharpDatabaseUpdate.sharp";
+
+const DATABASE_UPDATE: &str = "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{\n    public SharpDatabaseUpdate(private Migrations migrations) {}\n\n    public ExitCode main() => this.migrations.migrate(new MigrateOptions());\n}\n";
+
+/// Builds the app with one more class, which `sharp database update` writes for the build and the run alone and removes
+/// after them, then runs that class as the app's program: `Migrations.migrate`, with `Migrations` from the app's module,
+/// as `dotnet ef database update` takes its DbContext from the app's own host. It exits as `migrate` does.
+#[derive(Parser, Debug)]
+#[command(name = "update", about = "Build the project and apply its pending migrations")]
+pub struct DatabaseUpdateCommand;
+
+impl DatabaseUpdateCommand {
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let root = configuration.source.workspace.clone();
+        let app = match Install::find() {
+            Ok(install) => App::script(install, &root, DATABASE_UPDATE_FILE),
+            Err(message) => {
+                eprintln!("{message}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+        let file = root.join(DATABASE_UPDATE_FILE);
+        if let Err(error) = std::fs::write(&file, DATABASE_UPDATE) {
+            eprintln!("error: {DATABASE_UPDATE_FILE} could not be written: {error}.");
+
+            return Ok(ExitCode::FAILURE);
+        }
+        let outcome = BuildCommand::default().execute(configuration, color_choice);
+        let code = match outcome {
+            Ok(outcome) if outcome.exit_code == ExitCode::SUCCESS => run_to_the_end(&app),
+            Ok(outcome) => outcome.exit_code,
+            Err(error) => {
+                let _ = std::fs::remove_file(&file);
+
+                return Err(error);
+            }
+        };
+        let _ = std::fs::remove_file(&file);
+
+        Ok(code)
+    }
+}
+
+/// Runs the app to its end, and exits with its code.
+fn run_to_the_end(app: &App) -> ExitCode {
+    match process::spawn(&mut app.command()).and_then(|mut child| child.wait()) {
+        Ok(status) => status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from),
+        Err(error) => {
+            eprintln!("error: sharp can't start the app: {error}.");
+
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Changes to a project's database.
+#[derive(Parser, Debug)]
+pub struct DatabaseCommand {
+    #[command(subcommand)]
+    pub command: DatabaseSubcommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+pub enum DatabaseSubcommand {
+    /// Build the project and apply its pending migrations.
+    #[command(name = "update")]
+    Update(DatabaseUpdateCommand),
 }
 
 #[cfg(test)]
