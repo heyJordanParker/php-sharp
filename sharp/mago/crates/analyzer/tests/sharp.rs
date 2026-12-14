@@ -25076,9 +25076,9 @@ fn an_attribute_constructor_s_default_has_no_effects() {
         "app/Shop/Stamp.sharp",
         "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static Stamp now()\n    {\n        Chrono.now();\n\n        return new Stamp();\n    }\n}\n",
     );
-    let column = (
-        "app/Shop/Column.sharp",
-        "namespace App.Shop;\n\n[Attribute]\npublic class Column\n{\n    public Column(string name = \"\", Stamp? stamp = Stamp.now()) { }\n}\n",
+    let marker = (
+        "app/Shop/Marker.sharp",
+        "namespace App.Shop;\n\n[Attribute]\npublic class Marker\n{\n    public Marker(string name = \"\", Stamp? stamp = Stamp.now()) { }\n}\n",
     );
     let label = (
         "app/Shop/Label.sharp",
@@ -25087,9 +25087,9 @@ fn an_attribute_constructor_s_default_has_no_effects() {
 
     assert_eq!(effect_issues(&[label, stamp, NOW, CLOCK_STUB]), Vec::<String>::new());
     assert_eq!(
-        effect_issues(&[column, stamp, NOW, CLOCK_STUB]),
+        effect_issues(&[marker, stamp, NOW, CLOCK_STUB]),
         [
-            "app/Shop/Column.sharp:6:52 incompatible-effects: The default of `stamp` in the constructor of `Column` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
+            "app/Shop/Marker.sharp:6:52 incompatible-effects: The default of `stamp` in the constructor of `Marker` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
         ]
     );
 }
