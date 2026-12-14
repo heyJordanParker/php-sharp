@@ -41,7 +41,7 @@ jobs:
     permissions:
       actions: write
       checks: read
-      contents: read
+      contents: write
       pull-requests: write
       statuses: read
     env:
@@ -411,4 +411,27 @@ jobs:
           fi
           git push --force origin HEAD:refs/heads/staging
           echo "staging is $(git rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
+          # The one Mac hands its queued jobs out in arrival order, so a try dispatch that holds it keeps staging's MAC_TESTS
+          # waiting (#2679): each try dispatch not yet ended is cancelled, and TRY dispatches it again once staging's run ends.
+          sharp/bin/queue-try cancel
           release 2
+  # A try dispatch the queue cancelled for staging's run starts again once that run ended, and a queue run follows each
+  # staging run's end. It reads staging, so it runs after BATCH, which may have pushed it (#2679).
+  TRY:
+    needs: BATCH
+    if: ${{ always() && github.event_name != 'status' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+      - name: Dispatch the try runs the queue cancelled, once staging's run ended
+        run: sharp/bin/queue-try again
