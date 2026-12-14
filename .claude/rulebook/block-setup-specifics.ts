@@ -20,7 +20,8 @@ export default defineRule({
     'The repository is open source: a machine, a person or a home folder of today\'s setup goes in an argument, an environment variable or the loop\'s files under .claude/, never in a product file.',
   files: ['**'],
   create(context) {
-    if (/(^|\/)\.claude\//.test(context.filename)) return {}
+    // The loop's files, and docs/agents/, the agents' untracked working folder, describe this setup.
+    if (/(^|\/)(\.claude|docs\/agents)\//.test(context.filename)) return {}
     context.sourceCode.lines.forEach((line, at) => {
       if (SPECIFICS.test(line)) context.report({ loc: { start: { line: at + 1, column: 0 } } })
     })
