@@ -644,6 +644,14 @@ def require_ci_repro(issue: str, text: str) -> None:
         deny(f"#{issue}'s brief changes a workflow, and no criterion runs the job it fixes as staging runs it. Add one: "
              "`gh workflow run sharp.yml --ref <branch> -f try=true` on a scratch branch that hits the failure, failing "
              "on master's workflow and passing on the branch's.")
+    # A try run of sharp.yml never runs another workflow's steps: on 12-14 #2700 changed release.yml, was proven by a
+    # sharp.yml try run, and release run 49295610996 failed on its own step (retro 14:47Z, finding 3, accepted by jarvis).
+    for workflow in sorted(path.rsplit("/", 1)[1] for path in files
+                           if path.startswith(".github/workflows/") and not path.endswith("/sharp.yml")):
+        if f"gh workflow run {workflow}" not in criteria:
+            deny(f"#{issue}'s brief changes .github/workflows/{workflow}, and no criterion dispatches it. Add one: "
+                 f"`gh workflow run {workflow} --ref <scratch branch>`, failing on master's workflow and passing on the "
+                 "branch's, as the run that would fail after it lands.")
 
 
 def require_class_list(issue: str, text: str) -> None:
