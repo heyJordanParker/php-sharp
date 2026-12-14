@@ -368,7 +368,9 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         | SharpCommand::Run(_)
         | SharpCommand::Watch(_)
         | SharpCommand::Migrations(_)
-        | SharpCommand::Database(_) => {
+        | SharpCommand::Database(_)
+        | SharpCommand::Restore(_)
+        | SharpCommand::Add(_) => {
             unreachable!("A command that reads no project should have been handled before this point.")
         }
     };
