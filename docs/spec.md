@@ -9465,7 +9465,26 @@ public static class Paths
 
 `path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`. With no value, `path()` gives a pattern that has no `{name}` segment as it is, so `Paths.health.path()` is `/health`, and it throws `ValueError` for a pattern that has one: `` RoutePath `/users/{email}` fills `{email}` from a `Shop.CreateUser`: pass one to path ``.
 
-Two mistakes throw `ValueError`. A `{name}` segment that names no field of `TRoute` throws from the constructor, naming the struct by its full name: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``. A route registered inside a group whose pattern doesn't start with the group's prefix throws from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
+A segment is one of four templates, which read a path as endpoint routing reads it. `{name}` takes one segment, and the field's type is its type constraint: a segment that doesn't read as the field's `int`, `float`, `bool` or backed enum matches no route, so the next route is tried, as `{id:int}` does, and no `:int` is written. `{name?}` is optional: its field must be nullable, and the path matches with or without the segment. `{**name}` takes the rest of the path, slashes included, so it is the last segment, and its field must be a `string`. `{name:regex(pattern)}` takes a segment that the pattern matches, or the route doesn't match:
+
+- `new RoutePath<OrderRoute>("/orders/{id}")` with `int id` matches `/orders/7` and not `/orders/abc`.
+- `new RoutePath<PostsRoute>("/posts/{page?}")` with `int? page` matches `/posts` and `/posts/2`.
+- `new RoutePath<DocsRoute>("/docs/{**path}")` with `string path` matches `/docs/a/b/c` with `path` = `a/b/c`, and `/docs` with an empty `path`.
+- `new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}")` matches `/tags/ab` and not `/tags/Ab1`.
+
+`path(route)` leaves out a `{name?}` segment whose value is null and keeps the slashes of a `{**name}` value: `new RoutePath<PostsRoute>("/posts/{page?}").path(new PostsRoute(null))` is `/posts`, and `new RoutePath<DocsRoute>("/docs/{**path}").path(new DocsRoute("a/b/c"))` is `/docs/a/b/c`.
+
+`Routes.map(methods, path, handler)` registers one route for each method of a `List<HttpMethod>`, as `get` registers one for GET. `Routes.fallback(handler)` answers every request that no route answered, with the response its handler returns, and returns `void`, so no route can follow it. A path segment the field can't read matches no route, so it answers 404 where no other route or the fallback answers it. The 400 for a value the struct can't read stays for the values of the query and the body.
+
+Each wrong template throws `ValueError`, from the constructor, naming the struct by its full name and what to write:
+
+- A `{name}` segment that names no field of `TRoute`: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``.
+- A `{name?}` segment on a field that isn't nullable: `` `{page?}` is optional, so `Shop.OrderRoute.page` must be nullable: write `int? page`. ``
+- A `{**name}` segment that isn't last: `` `{**path}` takes the rest of the path, so it is the last segment. ``
+- A `{**name}` segment on a field that isn't a `string`: `` `{**path}` is text: `Shop.FileRoute.path` must be a `string`. ``
+- A constraint other than `regex(pattern)`, or a pattern that doesn't compile: `` RoutePath: `{id:int}` takes only `regex(pattern)` as a constraint, with a pattern that compiles, since the field's type is its other constraint ``.
+
+A route registered inside a group whose pattern doesn't start with the group's prefix throws `ValueError` from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
 
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 

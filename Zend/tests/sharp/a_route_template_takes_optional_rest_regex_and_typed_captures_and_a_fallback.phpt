@@ -27,7 +27,7 @@ public class Web
     {
         new Routes(context)
             .get(new RoutePath<OrderRoute>("/orders/{id}"), (HttpContext c, OrderRoute route) => HttpResponse.text(`order ${route.id}`))
-            .get(new RoutePath<DocsRoute>("/docs/{**path}"), (HttpContext c, DocsRoute route) => HttpResponse.text(`docs ${route.path}`))
+            .get(new RoutePath<DocsRoute>("/docs/{**path}"), (HttpContext c, DocsRoute route) => HttpResponse.text(`docs [${route.path}]`))
             .get(new RoutePath<PostsRoute>("/posts/{page?}"), (HttpContext c, PostsRoute route) => HttpResponse.text(`posts ${route.page ?? 0}`))
             .get(new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}"), (HttpContext c, TagRoute route) => HttpResponse.text(`tag ${route.slug}`))
             .map([HttpMethod.Get, HttpMethod.Head], new RoutePath<PingRoute>("/ping"), (HttpContext c, PingRoute route) => HttpResponse.text("ping"))
@@ -52,7 +52,7 @@ public class Probe
     public void main()
     {
         const server = new TestServer<Web>();
-        for (const url of ["/orders/7", "/orders/abc", "/docs/a/b/c", "/posts", "/posts/2", "/tags/ab", "/tags/Ab1", "/nothing"]) {
+        for (const url of ["/orders/7", "/orders/abc", "/docs/a/b/c", "/docs", "/posts", "/posts/2", "/tags/ab", "/tags/Ab1", "/nothing"]) {
             const response = server.get(url);
             this.console.writeLine(`${url} ${response.status} ${response.body.toText()}`);
         }
@@ -74,7 +74,8 @@ remove_project($root);
 php app/Console/Probe.sharp
   /orders/7 200 order 7
   /orders/abc 404 fallback
-  /docs/a/b/c 200 docs a/b/c
+  /docs/a/b/c 200 docs [a/b/c]
+  /docs 200 docs []
   /posts 200 posts 0
   /posts/2 200 posts 2
   /tags/ab 200 tag ab
