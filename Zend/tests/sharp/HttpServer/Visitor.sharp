@@ -13,7 +13,7 @@ public class Visitor
         private Sessions sessions,
     ) {}
 
-    public void main(HttpContext context)
+    public async async void main(HttpContext context)
     {
         const request = context.request;
         const response = context.response;
@@ -23,10 +23,10 @@ public class Visitor
         } else if (action == VisitorAction.Cookie) {
             response.cookie("cart", "3");
         } else if (action == VisitorAction.Store) {
-            this.sessions.of(context).set("cart", "3".toBytes());
+            await (await this.sessions.of(context)).set("cart", "3".toBytes());
             response.write("stored");
         } else if (action == VisitorAction.Read) {
-            response.write(`cart=${this.sessions.of(context).get("cart")?.toText() ?? "-"}`);
+            response.write(`cart=${(await this.sessions.of(context)).get("cart")?.toText() ?? "-"}`);
         } else {
             response.write("ok");
         }

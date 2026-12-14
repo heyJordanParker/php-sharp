@@ -14,10 +14,10 @@ public class OrderWatcher
         this.database = database;
     }
 
-    public string? next()
+    public async string? next()
     {
-        this.database.listen("orders");
-        Notification? arrived = this.database.wait(Duration.ofSeconds(30));
+        await this.database.listen("orders");
+        Notification? arrived = await this.database.wait(Duration.ofSeconds(30));
         return arrived?.payload;
     }
 }

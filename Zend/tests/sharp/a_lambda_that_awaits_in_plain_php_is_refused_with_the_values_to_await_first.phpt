@@ -7,13 +7,16 @@ require __DIR__ . '/async.inc';
 $source = <<<'SHARP'
 namespace App;
 
-import Sharp.Net.Http;
+import Sharp.Interop.Import;
 
-class Names
+class Page
 {
-    public Names(private Http http) {}
+    [Import("array_map")]
+    private static List<string> mapped(Function<string(string)> callback, List<string> items);
 
-    public List<string> bodies(List<string> urls) => global.array_map((string url) => (await this.http.get(url)).body.toText(), urls);
+    public List<string> bodies(List<string> urls) => Page.mapped((string url) => await this.label(url), urls);
+
+    private async string label(string url) => url;
 }
 SHARP;
 

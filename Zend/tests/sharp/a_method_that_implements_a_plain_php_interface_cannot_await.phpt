@@ -7,17 +7,15 @@ require __DIR__ . '/async.inc';
 $source = <<<'SHARP'
 namespace App;
 
-import Sharp.Net.Http;
-import Stringable;
 
-class Money : Stringable
+class Page : Countable
 {
-    public Money(private Http http) {}
-
-    public string __toString()
+    public int count()
     {
-        return (await this.http.get("/money")).body.toText();
+        return await this.load();
     }
+
+    private async int load() => 7;
 }
 SHARP;
 
@@ -28,5 +26,5 @@ echo rtrim($fixed) === rtrim($source) ? "the fix changes nothing" : "the fix cha
 remove_project($root);
 ?>
 --EXPECT--
-`Money.__toString` implements plain PHP's `Stringable`, which plain PHP calls without waiting, so it can't await. Await the value before.
+`Page.count` implements plain PHP's `Countable`, which plain PHP calls without waiting, so it can't await. Await the value before.
 the fix changes nothing

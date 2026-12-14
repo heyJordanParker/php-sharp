@@ -15,6 +15,7 @@ import Sharp.Time.Instant;
 module
 {
     singleton Clock = new FakeClock(Instant.ofEpochMilliseconds(0));
+    transient Napper(Clock clock) = new Napper(clock);
 }
 
 SHARP,
@@ -28,7 +29,7 @@ public class Napper
 {
     public Napper(private Clock clock) {}
 
-    public async string nap(int seconds)
+    internal async string nap(int seconds)
     {
         await this.clock.sleep(Duration.ofSeconds(seconds));
 
@@ -53,7 +54,7 @@ public class Probe
 
     public async ExitCode main()
     {
-        foreach ([1, 2, 3, 3600] as seconds) {
+        for (const seconds of [1, 2, 3, 3600]) {
             const result = await this.clock.timeout(Duration.ofSeconds(2), this.napper.nap(seconds));
             match (result) {
                 Result.Ok(string text) => this.console.writeLine(text),

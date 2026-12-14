@@ -740,10 +740,20 @@ pub fn analyze_invocation<'ctx, 'arena>(
             .or_else(|| global_closure_bind_scope.clone());
 
         if context.dialect.is_sharp()
-            && let Some(callee) =
-                invocation.target.get_function_like_metadata().filter(|callee| !callee.flags.is_sharp())
+            && let Some(callee) = invocation.target.get_function_like_metadata()
         {
-            context.plain_php_lambdas.push((argument_expression.span(), callee.original_name));
+            let imported = callee
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name.as_bytes() == mago_names::IMPORT.as_bytes())
+                .and_then(|attribute| attribute.arguments.first())
+                .and_then(|argument| match argument.value.as_ref() {
+                    Some(mago_codex::metadata::attribute::ConstantExpression::String(name)) => Some(*name),
+                    _ => None,
+                });
+            if let Some(name) = imported.or_else(|| (!callee.flags.is_sharp()).then_some(callee.original_name)) {
+                context.plain_php_lambdas.push((argument_expression.span(), name));
+            }
         }
         analyze_and_store_argument_type(
             context,

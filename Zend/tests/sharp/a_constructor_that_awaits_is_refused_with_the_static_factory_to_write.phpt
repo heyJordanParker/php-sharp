@@ -7,17 +7,16 @@ require __DIR__ . '/async.inc';
 $source = <<<'SHARP'
 namespace App;
 
-import Sharp.Net.Http;
-
-class Order
+class Page
 {
     private string label;
 
-    public Order(private Http http)
+    public Page()
     {
-        const response = await this.http.get("/order");
-        this.label = response.body.toText();
+        this.label = await this.load();
     }
+
+    private async string load() => "7";
 }
 SHARP;
 
@@ -28,5 +27,5 @@ echo rtrim($fixed) === rtrim($source) ? "the fix changes nothing" : "the fix cha
 remove_project($root);
 ?>
 --EXPECT--
-`Order`'s constructor awaits `this.http.get`. A constructor can't wait: load the value in an `async static Order load(…)` and pass it to the constructor.
+`Page`'s constructor awaits `this.load`. A constructor can't wait: load the value in an `async static Page load(…)` and pass it to the constructor.
 the fix changes nothing

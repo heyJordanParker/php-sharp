@@ -13,7 +13,7 @@ import Sharp.IO.Console;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
-public class Ledger : Database
+public effect class Ledger : Database
 {
     public Ledger(private Clock clock, private Console console) {}
 
@@ -26,6 +26,9 @@ public class Ledger : Database
     public override async int execute(string sql, List<Any?> parameters = [])
     {
         this.console.writeLine(`ran ${sql}`);
+        if (sql.contains("slow")) {
+            await this.clock.sleep(Duration.ofSeconds(10));
+        }
 
         return 1;
     }
@@ -62,6 +65,7 @@ module
 {
     singleton Clock = new FakeClock(Instant.ofEpochMilliseconds(0));
     singleton Database = Ledger;
+    transient Work(Database database) = new Work(database);
 }
 
 SHARP,
@@ -69,20 +73,17 @@ SHARP,
 namespace App;
 
 import Sharp.Data.Database;
-import Sharp.Time.Clock;
-import Sharp.Time.Duration;
-
 public class Work
 {
-    public Work(private Database database, private Clock clock) {}
+    public Work(private Database database) {}
 
-    public async int held() => await this.database.transaction(() => this.body());
+    internal async int held() => await this.database.transaction(() => this.body());
 
     private async int body()
     {
         await this.database.execute("UPDATE accounts SET balance = 0");
-        await this.clock.sleep(Duration.ofSeconds(10));
-        await this.database.execute("UPDATE accounts SET balance = 1");
+        await this.database.execute("UPDATE accounts SET balance = 1 -- slow");
+        await this.database.execute("UPDATE accounts SET balance = 2");
 
         return 1;
     }
@@ -126,6 +127,7 @@ remove_project($root);
 php app/Console/Probe.sharp
   begin
   ran UPDATE accounts SET balance = 0
+  ran UPDATE accounts SET balance = 1 -- slow
   rollback ended
   timed out
 exit 0

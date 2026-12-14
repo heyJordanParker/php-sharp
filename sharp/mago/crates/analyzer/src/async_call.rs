@@ -17,6 +17,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::UnaryPrefix;
 use mago_text_edit::TextEdit;
+use mago_word::Word;
 use mago_word::word;
 
 use crate::code::IssueCode;
@@ -78,7 +79,10 @@ pub(crate) fn analyze_await<'ctx, 'arena>(
     let awaited = text(context, unary.operand.span());
     match block_context.scope.get_function_like() {
         Some(function) if function.is_async => {}
-        Some(function) if function.kind == FunctionLikeKind::Method && function.is_constructor => {
+        Some(function)
+            if function.kind == FunctionLikeKind::Method
+                && function.method_metadata.as_ref().is_some_and(|method| method.is_constructor) =>
+        {
             report_await_in_constructor(context, unary, block_context, &awaited);
         }
         Some(function) if function.kind == FunctionLikeKind::Method => {
@@ -135,7 +139,14 @@ fn class_name(context: &Context<'_, '_>, block_context: &BlockContext<'_>) -> St
     block_context
         .scope
         .get_class_like()
-        .map(|class| display_class_like_name(context, class.original_name).to_string())
+        .map(|class| {
+            display_class_like_name(context, class.original_name)
+                .as_str_lossy()
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .unwrap_or_default()
 }
 
@@ -160,7 +171,7 @@ fn report_await_in_property(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'
     let Some((property, hook)) = block_context.scope.get_property_hook() else {
         return;
     };
-    let property = property.as_str().trim_start_matches('$');
+    let property = property.as_str().unwrap_or_default().trim_start_matches('$');
     let accessor = if hook.name.as_bytes().eq_ignore_ascii_case(b"set") { "set" } else { "get" };
     let issue = Issue::error(format!(
         "`{class}.{property}` awaits in its `{accessor}`. A property can't wait: make it the async method `{property}()`."

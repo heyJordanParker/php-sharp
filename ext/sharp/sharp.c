@@ -6409,6 +6409,10 @@ static bool sharp_class_uses_trait(const zend_class_entry *ce, const zend_class_
  * class it extends or implements. */
 static bool sharp_object_is(zend_object *object, const sharp_type *type)
 {
+	/* An `Async<T>` is the generator that runs the call, whatever its `T` is, spec section 34. */
+	if (object->ce == zend_ce_generator && zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")) {
+		return true;
+	}
 	/* An object of the class itself holds its type arguments for that class, interned, so equal ones are one pointer. A
 	 * plain PHP class holds none. A subclass, a name written in another case, or a member that differs, as one a call
 	 * from plain PHP left unresolved, takes the walk below. */

@@ -168,8 +168,6 @@ static void sharp_async_stop(zend_generator *generator)
 	}
 }
 
-static const char sharp_async_expire[] = "expire\n";
-
 /* The frame `levels` out from the innermost one of the chain, which an `expire` request names. */
 static sharp_deadline *sharp_async_frame(long levels)
 {
@@ -211,17 +209,7 @@ static void sharp_async_run(zval *async, sharp_deadline *own, zval *return_value
 		}
 
 		ZVAL_UNDEF(&next);
-		if (Z_STRLEN(current) > sizeof(sharp_async_expire) - 1
-			&& memcmp(Z_STRVAL(current), sharp_async_expire, sizeof(sharp_async_expire) - 1) == 0) {
-			sharp_deadline *ended = sharp_async_frame(atol(Z_STRVAL(current) + sizeof(sharp_async_expire) - 1));
-			if (own == NULL || ended == NULL) {
-				zend_throw_exception(spl_ce_LogicException, "A fake clock ended a timeout that no call runs under.", 0);
-				break;
-			}
-			ended->expired = true;
-			unwinding = true;
-			sharp_async_stop(generator);
-		} else {
+		{
 			int read_end = -1;
 			sharp_io_str payload = { Z_STRVAL(current), Z_STRLEN(current) };
 			void *exchange = sharp_io_start(payload, &read_end);
@@ -355,4 +343,23 @@ ZEND_FUNCTION(Sharp_Internal_timeout)
 	array_init_size(return_value, 2);
 	add_next_index_bool(return_value, !frame.expired);
 	add_next_index_zval(return_value, &value);
+}
+
+/* `Sharp\Internal\expire(int $levels): void`: ends the `timeout` that is `$levels` out from the innermost one, as a fake
+ * clock does when a sleep passes its limit, and stops the call that sleeps. */
+ZEND_FUNCTION(Sharp_Internal_expire)
+{
+	zend_long levels;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(levels)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_deadline *ended = sharp_async_frame(levels);
+	if (ended == NULL) {
+		zend_throw_exception(spl_ce_LogicException, "A fake clock ended a timeout that no call runs under.", 0);
+		RETURN_THROWS();
+	}
+	ended->expired = true;
+	zend_throw_graceful_exit();
 }

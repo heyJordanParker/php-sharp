@@ -1140,6 +1140,12 @@ function drive(\Generator $async): mixed {}
 function timeout(\Generator $async, int $nanoseconds): array {}
 
 /**
+ * Ends the `Clock.timeout` that is `$levels` out from the innermost one, as a fake clock does when a sleep passes its
+ * limit: the call that sleeps stops, its cleanup runs, and the `timeout` gives `Err`.
+ */
+function expire(int $levels): void {}
+
+/**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
  * $request`, which hands the request to the program's driver, and the call's value is the driver's answer.
  */

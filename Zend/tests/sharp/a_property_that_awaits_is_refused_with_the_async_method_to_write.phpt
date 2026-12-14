@@ -7,13 +7,11 @@ require __DIR__ . '/async.inc';
 $source = <<<'SHARP'
 namespace App;
 
-import Sharp.Net.Http;
-
-class Order
+class Page
 {
-    public Order(private Http http) {}
+    public string total => await this.load();
 
-    public string total => (await this.http.get("/total")).body.toText();
+    private async string load() => "7";
 }
 SHARP;
 
@@ -24,5 +22,5 @@ echo rtrim($fixed) === rtrim($source) ? "the fix changes nothing" : "the fix cha
 remove_project($root);
 ?>
 --EXPECT--
-`Order.total` awaits in its `get`. A property can't wait: make it the async method `total()`.
+`Page.total` awaits in its `get`. A property can't wait: make it the async method `total()`.
 the fix changes nothing

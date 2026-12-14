@@ -264,6 +264,8 @@ function drive(\Generator $async): mixed {}
 
 function timeout(\Generator $async, int $nanoseconds): array {}
 
+function expire(int $levels): void {}
+
 function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}
