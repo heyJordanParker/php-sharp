@@ -9,11 +9,11 @@ use mago_span::Position;
 use mago_span::Span;
 
 /// The `project-shape` error of each PHP# file of the project in `database` that is outside `app/` and `tests/`, in the
-/// order of their paths. A file under `vendor/` is a package's, never the project's.
+/// order of their paths. Only a `.sharp` file counts: plain PHP stays where it is while a project moves. A file under `vendor/` is a package's, never the project's.
 pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader) -> Vec<Issue> {
     let mut outside: Vec<_> = database
         .files()
-        .filter(|file| file.is_project)
+        .filter(|file| file.is_project && file.name.ends_with(b".sharp"))
         .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file))
         .filter(|(name, _)| !["app/", "tests/", "vendor/"].iter().any(|folder| name.starts_with(folder)))
         .collect();
