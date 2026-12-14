@@ -557,6 +557,26 @@ next_version() {
   git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "chore: a process commit"
   git init -q "$bare"
   git -C "$bare" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m base
+  # A depth-1 clone of a repository whose release tag, merge with a Version trailer and trailer-less commit sit apart,
+  # as queue.yml's checkout of master does (#2649).
+  local shallow="$TMPDIR/next-version-shallow" origin="$TMPDIR/next-version-origin" tagged="$TMPDIR/next-version-tagged"
+  mkdir -p "$tagged"
+  printf '#!/bin/sh\nprintf "v0.1.0\\n"\n' > "$tagged/gh"
+  chmod +x "$tagged/gh"
+  git init -q "$origin"
+  git -C "$origin" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "release"
+  git -C "$origin" tag v0.1.0
+  git -C "$origin" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m "Merge pull request #2" -m "feat: two" -m "Version: 0.2.0"
+  git -C "$origin" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "chore: a process commit"
+  git clone -q --depth 1 "file://$origin" "$shallow"
+  for expected in "$shallow|fix: x|0.2.1" "$shallow|feat!: x|0.3.0"; do
+    IFS='|' read -r folder title version <<< "$expected"
+    if ! printed="$(cd "$folder" && PATH="$tagged:$PATH" "$root/sharp/bin/next-version" "$title" 2>&1)" || [[ $printed != "$version" ]]; then
+      echo "sharp/bin/next-version '$title' in the depth-1 clone printed '$printed', not $version." >&2
+      return 1
+    fi
+  done
   for expected in "$repository|fix: a|0.13.8" "$repository|feat!: b|0.14.0" "$bare|fix: c|0.13.4" "$bare|feat!: d|0.14.0"; do
     IFS='|' read -r folder title version <<< "$expected"
     if ! printed="$(cd "$folder" && PATH="$stubs:$PATH" "$root/sharp/bin/next-version" "$title" 2>&1)" || [[ $printed != "$version" ]]; then
