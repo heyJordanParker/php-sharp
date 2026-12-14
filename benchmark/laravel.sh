@@ -119,7 +119,7 @@ case $setup in
         ;;
     php-http)
         docker create --name "$name-php-http" --cpuset-cpus "$server_cpus" -w /app "$image" \
-            php-http /app/public/Front.sharp --listen 0.0.0.0:8080 >/dev/null
+            /usr/local/libexec/sharp/php-http /app/public/Front.sharp --listen 0.0.0.0:8080 >/dev/null
         docker cp -q "$work/app/." "$name-php-http:/app"
         docker start "$name-php-http" >/dev/null
         containers=("$name-php-http")

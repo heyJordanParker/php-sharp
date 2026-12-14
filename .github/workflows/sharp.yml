@@ -277,7 +277,8 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
-            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/sharp" "$build/mago/debug/mago" sharp/composer/.sharp
+            "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
+            "$build/sapi/http/library-code" "$build/mago/debug/sharp" "$build/mago/debug/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -506,8 +507,8 @@ jobs:
           end: true
 
   # The standard library's code of each platform's engine, which only a mago that links that engine writes: a compiled
-  # file holds one engine build's op arrays, and the engine loads the library's code from its install's PHP_LIBDIR, where
-  # the image copies it. sharp/bin/build-mago --test-run writes it there, as it does for every engine it links, and the
+  # file holds one engine build's op arrays, and the engine loads the library's code from library-code beside its own
+  # executable, so the image copies it into its install's bin. sharp/bin/build-mago --test-run writes it there, as it does for every engine it links, and the
   # folder travels in its own artifact for IMAGE. MAGO_CHECKS builds the x86_64 mago and uploads that platform's code, so
   # this job builds the one mago no other job builds, the aarch64 one.
   LIBRARY_CODE:
@@ -568,8 +569,10 @@ jobs:
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/build-mago --test-run
-      - name: Pack the standard library's code
-        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install lib/php/php-sharp/library-code
+      - name: Pack the standard library's code and sharp
+        run: |
+          install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/sharp
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -696,9 +699,12 @@ jobs:
             sharp/build/linux-x86_64/mago/test-run/library-code
           if-no-files-found: error
       # The test-run mago above links BUILD_MAGO_ENGINE's engine and wrote the standard library's code for it into that
-      # engine's PHP_LIBDIR, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
-      - name: Pack the standard library's code
-        run: tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install lib/php/php-sharp/library-code
+      # engine's bin, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
+      # The image's bin holds this build's sharp too, which its libexec/sharp/library-code serves through bin/library-code.
+      - name: Pack the standard library's code and sharp
+        run: |
+          install -m 755 sharp/build/linux-x86_64/mago/test-run/sharp sharp/build/linux-x86_64-engine/install/bin/sharp
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install bin/library-code bin/sharp
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -714,12 +720,10 @@ jobs:
         with:
           end: true
 
-  # Installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
-  # heyjordanparker/php-sharp-composer from sharp/composer, on the runner's own PHP. A package that requires
-  # upstream's carthage-software/mago at the release this checker left from, as an extension host does,
-  # installs no second checker, and one that requires a later release installs nothing. Then runs sharp on
-  # a one-class .sharp project with the binary MAGO_CHECKS built, and sharp/phpunit's tests, which stop. On macOS,
-  # MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the release binary.
+  # Installs heyjordanparker/php-sharp-composer from sharp/composer on the runner's own PHP, which autoloads only and
+  # installs no binary. Then runs the binary MAGO_CHECKS built on a one-class .sharp project, and sharp/phpunit's tests,
+  # which stop. On macOS, MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the
+  # release binary.
   PLAIN_PHP:
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
@@ -1253,6 +1257,93 @@ jobs:
         with:
           end: true
 
+  # The install an archive unpacks, started on a clean Debian with nothing but the install on the machine: the archive
+  # action lays out bin/sharp, the engine, php-http, Composer and the standard library's code from what this run built, and
+  # the container restores a hand-made project's packages with the bundled Composer, builds it with the install's sharp,
+  # starts the install's php-http on it and requests /. release.yml lays the release's archive out with the same action.
+  # The Mac's check runs in MAC_TESTS, since a pull request's run has no Mac.
+  ARCHIVE:
+    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # As CHANGES' checkout explains: the action, php-http's and ext/sharp's sources, and the library the install builds.
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+            /sharp/composer/
+            /sharp/harness/
+            /sharp/mago/
+            /sapi/http/
+            /ext/sharp/
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ needs.CHANGES.outputs.rust }}
+      - name: Download and unpack the engine mago links
+        run: |
+          sharp/bin/download-artifact mago-engine-linux-x86_64 "$RUNNER_TEMP"
+          tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      - name: Download the test-run sharp MAGO_CHECKS built, with the standard library's code for its engine
+        run: |
+          sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/test-run"
+          chmod +x "$RUNNER_TEMP/test-run/sharp" "$RUNNER_TEMP/test-run/mago"
+      - name: Build php-http against the engine
+        working-directory: sapi/http
+        run: |
+          engine="$GITHUB_WORKSPACE/sharp/build/linux-x86_64-engine"
+          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --target-dir "$engine/sapi/http/target"
+          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
+          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ runner.temp }}/test-run/sharp
+          php: ${{ env.ENGINE_PHP }}
+          php-http: ${{ env.PHP_HTTP }}
+          library-code: ${{ runner.temp }}/test-run/library-code
+          folder: ${{ runner.temp }}/install
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      - name: Restore, build and serve a project on a clean Debian with the install alone
+        run: |
+          mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+          git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
+          cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
+          docker run --rm \
+            --volume "$RUNNER_TEMP/install:/install" --volume "$GITHUB_WORKSPACE:/repository" \
+            --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
+            ghcr.io/heyjordanparker/debian:trixie \
+            /repository/.github/actions/archive/check /install /repository /library /project
+      - *cancel-failed-run
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+
   # The engine built with AddressSanitizer, so a memory error of the engine fails a test, on master's tip
   # once a day that a release ships, as release.yml's PUBLISH dispatches it.
   # sharp/bin/build-mago --engine --debug builds the engine the suites run on, with php-http and its tests, as
@@ -1538,6 +1629,23 @@ jobs:
           cp sharp/build/darwin-arm64/mago/debug/sharp "$RUNNER_TEMP/target/test-run/sharp"
           cp -R sharp/build/darwin-arm64/mago/debug/library-code "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
+      # The install an archive unpacks, from this job's debug build, started with a PATH that holds no Homebrew PHP or
+      # Composer, as ARCHIVE starts it on a clean Debian.
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/sharp
+          php: ${{ github.workspace }}/sharp/build/darwin-arm64/sapi/cli/php
+          php-http: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php-http
+          library-code: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/library-code
+          folder: ${{ runner.temp }}/install
+      - name: Restore, build and serve a project with the install alone
+        run: |
+          mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+          git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
+          cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
+          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
+            .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1578,6 +1686,7 @@ jobs:
       - SPEC
       - WORKFLOWS
       - BOOT_IMAGE
+      - ARCHIVE
       - MAC_TESTS
       - IMAGE
     runs-on: ubuntu-24.04
@@ -1669,7 +1778,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES, ARCHIVE' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue

@@ -3,6 +3,10 @@
 #endif
 
 #include <arpa/inet.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -242,7 +246,7 @@ ZEND_DECLARE_MODULE_GLOBALS(sharp)
 
 PHP_INI_BEGIN()
 	STD_PHP_INI_ENTRY("sharp.compile_command", "", PHP_INI_SYSTEM, OnUpdateString, compile_command, zend_sharp_globals, sharp_globals)
-	STD_PHP_INI_ENTRY("sharp.library_code", PHP_LIBDIR "/php-sharp/library-code", PHP_INI_SYSTEM, OnUpdateString, library_code, zend_sharp_globals, sharp_globals)
+	STD_PHP_INI_ENTRY("sharp.library_code", "", PHP_INI_SYSTEM, OnUpdateString, library_code, zend_sharp_globals, sharp_globals)
 	PHP_INI_ENTRY("sharp.effect_report", "", PHP_INI_SYSTEM, NULL)
 PHP_INI_END()
 
@@ -426,6 +430,7 @@ typedef enum {
 	SHARP_OTHER_ENGINE,
 	SHARP_OTHER_LIBRARY,
 	SHARP_OUT_OF_DATE,
+	SHARP_NO_LIBRARY_CODE,
 } sharp_state;
 
 typedef struct {
@@ -1501,6 +1506,59 @@ static bool sharp_tree_fits(const sharp_unit_header *header, const sharp_unit *u
 	return tree;
 }
 
+/* The folder of the standard library's code that lies beside the running executable, as the `dotnet` host finds its
+ * shared framework from its own path: the executable's directory, resolved with realpath, and `library-code`. It is
+ * resolved once, at startup, and is NULL when the executable's path can't be read. */
+static char sharp_executable_library_code[PATH_MAX + 16];
+static bool sharp_executable_library_code_found;
+
+static void sharp_find_executable_library_code(void)
+{
+	/* Static, since MINIT runs on whichever thread starts the engine first, whose stack may be small. */
+	static char executable[PATH_MAX], real[PATH_MAX];
+	char *slash;
+
+#ifdef __APPLE__
+	uint32_t size = sizeof(executable);
+
+	if (_NSGetExecutablePath(executable, &size) != 0) {
+		return;
+	}
+#else
+	ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+
+	if (length <= 0) {
+		return;
+	}
+	executable[length] = '\0';
+#endif
+	if (!realpath(executable, real) || !(slash = strrchr(real, '/'))) {
+		return;
+	}
+	*slash = '\0';
+	snprintf(sharp_executable_library_code, sizeof(sharp_executable_library_code), "%s/library-code", real);
+	sharp_executable_library_code_found = true;
+}
+
+/* The folder `sharp.library_code` names, or the one beside the running executable when it names none, or NULL. */
+static const char *sharp_library_code_folder(void)
+{
+	if (SHARP_G(library_code) && SHARP_G(library_code)[0]) {
+		return SHARP_G(library_code);
+	}
+
+	return sharp_executable_library_code_found ? sharp_executable_library_code : NULL;
+}
+
+/* Whether the folder of the standard library's code is missing, which is the one refusal that names the path it read. */
+static bool sharp_library_code_missing(void)
+{
+	const char *folder = sharp_library_code_folder();
+	struct stat status;
+
+	return !folder || stat(folder, &status) != 0 || !S_ISDIR(status.st_mode);
+}
+
 /* The code of the standard library's compiled file whose key is `key` for the engine of this build, which `mago
  * library-code` wrote under sharp.library_code, in a folder named by the build's hash and a file named by the key, or NULL
  * when the folder holds none. */
@@ -1513,7 +1571,9 @@ static zend_string *sharp_read_library_code(const uint8_t key[16])
 	ssize_t length;
 	int fd;
 
-	if (!SHARP_G(library_code) || !SHARP_G(library_code)[0]) {
+	const char *folder = sharp_library_code_folder();
+
+	if (!folder) {
 		return NULL;
 	}
 	for (int i = 0; i < SHARP_CODE_PREFIX; i++) {
@@ -1526,7 +1586,7 @@ static zend_string *sharp_read_library_code(const uint8_t key[16])
 		name[2 * i + 1] = digits[key[i] & 15];
 	}
 	name[2 * 16] = '\0';
-	path = zend_strpprintf(0, "%s/%s/%s", SHARP_G(library_code), build, name);
+	path = zend_strpprintf(0, "%s/%s/%s", folder, build, name);
 	fd = open(ZSTR_VAL(path), O_RDONLY | O_CLOEXEC);
 	zend_string_release(path);
 	if (fd < 0) {
@@ -1580,6 +1640,9 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		}
 		if (!compiled->library_code) {
 			compiled->library_code = sharp_read_library_code(header->key);
+		}
+		if (!compiled->library_code && sharp_library_code_missing()) {
+			return SHARP_NO_LIBRARY_CODE;
 		}
 		if (!compiled->library_code || ZSTR_LEN(compiled->library_code) < SHARP_CODE_PREFIX) {
 			return SHARP_OTHER_ENGINE;
@@ -1828,6 +1891,11 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 		case SHARP_OTHER_ENGINE:
 			refusal = zend_strpprintf(0,
 				"%s was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.", name);
+			break;
+		case SHARP_NO_LIBRARY_CODE:
+			refusal = zend_strpprintf(0,
+				"The standard library's code is missing: the folder %s that this engine reads it from doesn't exist.",
+				sharp_library_code_folder() ? sharp_library_code_folder() : "beside the engine's executable");
 			break;
 		case SHARP_OTHER_LIBRARY:
 			refusal = sharp_native_refusal(ZSTR_VAL(compiled->library_version), ZSTR_LEN(compiled->library_version));
@@ -21824,6 +21892,7 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 static PHP_MINIT_FUNCTION(sharp)
 {
 	REGISTER_INI_ENTRIES();
+	sharp_find_executable_library_code();
 	sharp_container_dispose.function_name = zend_string_init_interned(ZEND_STRL("Sharp\\Container::dispose"), true);
 	const sharp_built_in collections[] = {SHARP_BUILT_IN_LIST, SHARP_BUILT_IN_MAP, SHARP_BUILT_IN_SET};
 	for (size_t i = 0; i < 3; i++) {
