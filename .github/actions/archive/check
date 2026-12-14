@@ -31,6 +31,27 @@ JSON
 "$install/bin/sharp" restore
 "$install/bin/sharp" --no-version-check build
 
+# sharp add package puts the package in composer.json and composer.lock.
+"$install/bin/sharp" add package psr/log
+for file in composer.json composer.lock; do
+  grep -q '"psr/log"' "$file" || { echo "::error::sharp add package psr/log wrote no psr/log to $file."; exit 1; }
+done
+
+# A project whose lock pins another release is refused with the release to install, and the exit code is 1.
+pinned="$(mktemp -d)"
+cp mago.toml "$pinned/"
+mkdir "$pinned/app"
+cat > "$pinned/composer.lock" << 'JSON'
+{ "packages": [ { "name": "heyjordanparker/php-sharp-composer", "version": "0.0.1" } ], "packages-dev": [] }
+JSON
+status=0
+output="$(cd "$pinned" && "$install/bin/sharp" build 2>&1)" || status=$?
+echo "$output"
+if ((status != 1)) || [[ $output != *"error: this project pins PHP# 0.0.1, and this sharp is "*". Install sharp 0.0.1."* ]]; then
+  echo "::error::A project pinned to 0.0.1 exited $status, not 1 with the refusal."
+  exit 1
+fi
+
 "$install/libexec/sharp/php-http" "$project/app/Web.sharp" --listen 127.0.0.1:18080 > "$project/php-http.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2> /dev/null || true' EXIT

@@ -698,12 +698,10 @@ jobs:
         with:
           end: true
 
-  # Installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
-  # heyjordanparker/php-sharp-composer from sharp/composer, on the runner's own PHP. A package that requires
-  # upstream's carthage-software/mago at the release this checker left from, as an extension host does,
-  # installs no second checker, and one that requires a later release installs nothing. Then runs sharp on
-  # a one-class .sharp project with the binary MAGO_CHECKS built, and sharp/phpunit's tests, which stop. On macOS,
-  # MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the release binary.
+  # Installs heyjordanparker/php-sharp-composer from sharp/composer on the runner's own PHP, which autoloads only and
+  # installs no binary. Then runs the binary MAGO_CHECKS built on a one-class .sharp project, and sharp/phpunit's tests,
+  # which stop. On macOS, MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the
+  # release binary.
   PLAIN_PHP:
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
