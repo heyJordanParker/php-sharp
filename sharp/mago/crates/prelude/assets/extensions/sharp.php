@@ -604,6 +604,14 @@ final class DispatchesEmits {}
 final class ParsesTypeArgument {}
 
 /**
+ * Marks a standard library generic method whose type argument is the type of a database column, as `TableBuilder.column<T>`
+ * is. The checker gives each call's type argument the column type check: `int`, `float`, `bool`, `string`, `Instant`,
+ * `Date`, `Decimal`, a backed enum, each with `?`, and no other type.
+ */
+#[\Attribute(\Attribute::TARGET_METHOD)]
+final class ColumnType {}
+
+/**
  * Marks the parameter of a standard library method that takes an event, as `Jobs.enqueue`'s. The checker gives each
  * argument for it the check `emit` gives its value, and refuses a value that is no event.
  */

@@ -121,6 +121,17 @@ pub const DISPATCHES_EMITS: &str = "Sharp\\Internal\\DispatchesEmits";
 /// type argument holds.
 pub const PARSES_TYPE_ARGUMENT: &str = "Sharp\\Internal\\ParsesTypeArgument";
 
+/// The library attribute that marks a generic method whose type argument is a database column's type.
+pub const COLUMN_TYPE: &str = "Sharp\\Internal\\ColumnType";
+
+/// The library class an app's migrations extend.
+pub const MIGRATION: &str = "Sharp\\Data\\Migration";
+
+/// The classes a column's type argument names beside the scalars.
+pub const INSTANT: &str = "Sharp\\Time\\Instant";
+pub const DATE: &str = "Sharp\\Time\\Date";
+pub const DECIMAL: &str = "Sharp\\Decimal";
+
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
 /// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an

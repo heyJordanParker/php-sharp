@@ -59,6 +59,7 @@ use crate::plugin::hook::StaticCall;
 use crate::resolver::extension::collection_member_hiding;
 use crate::statement::attributes::AttributeTarget;
 use crate::statement::attributes::analyze_attributes;
+use crate::statement::class_like::migration_signature;
 use crate::statement::function_like::FunctionLikeBody;
 use crate::statement::function_like::analyze_function_like;
 use crate::statement::function_like::analyze_parameter_default;
@@ -511,6 +512,10 @@ fn analyze_method<'ctx, 'ast, 'arena>(
                 &method_block_context,
                 artifacts,
             );
+        }
+
+        if context.dialect.is_sharp() && is_overriding {
+            migration_signature::propose_migration_signature_fix(context, class_like_metadata, method, body);
         }
 
         if context.settings.find_unused_parameters && !is_overriding {

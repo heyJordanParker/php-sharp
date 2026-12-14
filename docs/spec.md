@@ -10301,16 +10301,21 @@ A project is a Composer package whose `composer.json` says `"type": "project"`. 
 // app/Migrations/M20261213153000_CreateUsers.sharp
 namespace App.Migrations;
 
-import Sharp.Data.Database;
 import Sharp.Data.Migration;
+import Sharp.Data.MigrationBuilder;
 
 public class M20261213153000_CreateUsers : Migration
 {
     public override string id => "M20261213153000_CreateUsers";
 
-    public override void up(Database database)
+    public override void up(MigrationBuilder schema)
     {
-        database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+        schema.sql("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+    }
+
+    public override void down(MigrationBuilder schema)
+    {
+        schema.dropTable("users");
     }
 }
 ```

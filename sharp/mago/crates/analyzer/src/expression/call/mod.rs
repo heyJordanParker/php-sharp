@@ -83,6 +83,7 @@ use crate::utils::names::collection_type_parameters;
 use crate::utils::names::display_function_like_identifier;
 use crate::utils::quoted_source;
 
+pub mod column_type;
 pub mod function_call;
 pub mod method_call;
 pub mod pipe;

@@ -10,32 +10,40 @@ $root = container_project('database-migrations', [
     'app/Migrations/CreateOrders.sharp' => <<<'SHARP'
         namespace App.Migrations;
 
-        import Sharp.Data.Database;
+        import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
         public class CreateOrders : Migration
         {
             public override string id => "2026_12_11_create_orders";
 
-            public override void up(Database database)
+            public override void down(MigrationBuilder schema)
             {
-                database.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
+            }
+
+            public override void up(MigrationBuilder schema)
+            {
+                schema.sql("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
             }
         }
         SHARP,
     'app/Migrations/AddTotal.sharp' => <<<'SHARP'
         namespace App.Migrations;
 
-        import Sharp.Data.Database;
+        import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
         public class AddTotal : Migration
         {
             public override string id => "2026_12_11_add_total";
 
-            public override void up(Database database)
+            public override void down(MigrationBuilder schema)
             {
-                database.execute("ALTER TABLE orders ADD COLUMN total INTEGER");
+            }
+
+            public override void up(MigrationBuilder schema)
+            {
+                schema.sql("ALTER TABLE orders ADD COLUMN total INTEGER");
             }
         }
         SHARP,
@@ -43,16 +51,20 @@ $root = container_project('database-migrations', [
         namespace App.Migrations;
 
         import RuntimeException;
-        import Sharp.Data.Database;
+        import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
         public class Breaks : Migration
         {
             public override string id => "2026_12_11_break";
 
-            public override void up(Database database)
+            public override void down(MigrationBuilder schema)
             {
-                database.execute("CREATE TABLE broken (id INTEGER)");
+            }
+
+            public override void up(MigrationBuilder schema)
+            {
+                schema.sql("CREATE TABLE broken (id INTEGER)");
 
                 throw new RuntimeException("no way");
             }
@@ -61,16 +73,20 @@ $root = container_project('database-migrations', [
     'app/Migrations/CreateOrdersAgain.sharp' => <<<'SHARP'
         namespace App.Migrations;
 
-        import Sharp.Data.Database;
+        import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
         public class CreateOrdersAgain : Migration
         {
             public override string id => "2026_12_11_create_orders";
 
-            public override void up(Database database)
+            public override void down(MigrationBuilder schema)
             {
-                database.execute("CREATE TABLE orders_again (id INTEGER PRIMARY KEY)");
+            }
+
+            public override void up(MigrationBuilder schema)
+            {
+                schema.sql("CREATE TABLE orders_again (id INTEGER PRIMARY KEY)");
             }
         }
         SHARP,
