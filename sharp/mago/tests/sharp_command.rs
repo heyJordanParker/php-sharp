@@ -190,3 +190,97 @@ fn build_says_nothing_of_guard_rules_on_a_project_that_names_none() {
     assert!(output.status.success(), "build: {stderr}");
     assert!(!stderr.to_lowercase().contains("guard"), "build named the guard: {stderr}");
 }
+
+/// Every file under `root`, as its path from `root`, in order.
+fn files_under(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path.strip_prefix(root).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.sort();
+
+    found
+}
+
+#[test]
+fn new_web_writes_the_web_project_in_the_one_shape() {
+    let directory = tempfile::tempdir().unwrap();
+
+    let output = run(directory.path(), "new", &["web", "shop"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let shop = directory.path().join("shop");
+    assert_eq!(
+        files_under(&shop),
+        [
+            ".dockerignore",
+            ".env.example",
+            ".gitignore",
+            "Dockerfile",
+            "app/Commands.sharp",
+            "app/Home/HomePage.sharphtml",
+            "app/Home/HomeRoute.sharp",
+            "app/Home/HomeRoutes.sharp",
+            "app/Module.sharp",
+            "app/Web.sharp",
+            "composer.json",
+            "public/favicon.ico",
+            "tests/Home/HomeTest.sharp",
+            "tests/phpunit.xml",
+        ]
+    );
+    let composer = std::fs::read_to_string(shop.join("composer.json")).unwrap();
+    assert!(composer.contains("\"name\": \"app/shop\""), "{composer}");
+    assert!(!composer.contains("{{"), "{composer}");
+}
+
+#[test]
+fn new_console_writes_the_console_project_in_the_one_shape() {
+    let directory = tempfile::tempdir().unwrap();
+
+    let output = run(directory.path(), "new", &["console", "tool"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let files = files_under(&directory.path().join("tool"));
+    assert!(files.contains(&"app/Commands.sharp".to_owned()), "{files:?}");
+    assert!(files.contains(&"tests/CommandsTest.sharp".to_owned()), "{files:?}");
+    assert!(!files.iter().any(|file| file.starts_with("public/")), "{files:?}");
+}
+
+#[test]
+fn new_web_in_a_folder_that_holds_the_name_exits_1_and_writes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory.path().join("shop")).unwrap();
+    std::fs::write(directory.path().join("shop/keep.txt"), "mine").unwrap();
+
+    let output = run(directory.path(), "new", &["web", "shop"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("error: shop already exists."));
+    assert_eq!(files_under(&directory.path().join("shop")), ["keep.txt"]);
+}
+
+#[test]
+fn migrations_add_writes_an_empty_migration_named_by_its_time() {
+    let directory = tempfile::tempdir().unwrap();
+
+    let output = run(directory.path(), "migrations", &["add", "CreateUsers"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let files = files_under(&directory.path().join("app/Migrations"));
+    assert_eq!(files.len(), 1, "{files:?}");
+    let name = files[0].strip_suffix(".sharp").unwrap();
+    let stamp = name.strip_prefix('M').and_then(|rest| rest.strip_suffix("_CreateUsers")).unwrap();
+    assert!(stamp.len() == 14 && stamp.chars().all(|digit| digit.is_ascii_digit()), "{name}");
+    let source = std::fs::read_to_string(directory.path().join("app/Migrations").join(&files[0])).unwrap();
+    assert!(source.contains(&format!("public class {name} : Migration")), "{source}");
+    assert!(source.contains(&format!("public override string id => \"{name}\";")), "{source}");
+}

@@ -1,0 +1,302 @@
+//! The commands that make and run a project in PHP#'s one shape, spec section 35: `sharp new web` and `sharp new
+//! console` write a project from the templates in `sharp/mago/templates/`, `sharp migrations add` writes a migration, and
+//! `sharp test` builds the project and runs its tests.
+
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::ExitCode;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+
+use clap::ColorChoice;
+use clap::Parser;
+use clap::Subcommand;
+
+use crate::commands::build::BuildCommand;
+use crate::config::Configuration;
+use crate::error::Error;
+
+/// The files `sharp new web` writes, each as its path in the project and its template's bytes.
+pub const WEB: &[(&str, &[u8])] = &[
+    (".dockerignore", include_bytes!("../../templates/web/.dockerignore")),
+    (".env.example", include_bytes!("../../templates/web/.env.example")),
+    (".gitignore", include_bytes!("../../templates/web/.gitignore")),
+    ("Dockerfile", include_bytes!("../../templates/web/Dockerfile")),
+    ("app/Commands.sharp", include_bytes!("../../templates/web/app/Commands.sharp")),
+    ("app/Home/HomePage.sharphtml", include_bytes!("../../templates/web/app/Home/HomePage.sharphtml")),
+    ("app/Home/HomeRoute.sharp", include_bytes!("../../templates/web/app/Home/HomeRoute.sharp")),
+    ("app/Home/HomeRoutes.sharp", include_bytes!("../../templates/web/app/Home/HomeRoutes.sharp")),
+    ("app/Module.sharp", include_bytes!("../../templates/web/app/Module.sharp")),
+    ("app/Web.sharp", include_bytes!("../../templates/web/app/Web.sharp")),
+    ("composer.json", include_bytes!("../../templates/web/composer.json")),
+    ("public/favicon.ico", include_bytes!("../../templates/web/public/favicon.ico")),
+    ("tests/Home/HomeTest.sharp", include_bytes!("../../templates/web/tests/Home/HomeTest.sharp")),
+    ("tests/phpunit.xml", include_bytes!("../../templates/web/tests/phpunit.xml")),
+];
+
+/// The files `sharp new console` writes, each as its path in the project and its template's bytes.
+pub const CONSOLE: &[(&str, &[u8])] = &[
+    (".dockerignore", include_bytes!("../../templates/console/.dockerignore")),
+    (".env.example", include_bytes!("../../templates/console/.env.example")),
+    (".gitignore", include_bytes!("../../templates/console/.gitignore")),
+    ("Dockerfile", include_bytes!("../../templates/console/Dockerfile")),
+    ("app/Commands.sharp", include_bytes!("../../templates/console/app/Commands.sharp")),
+    ("app/Module.sharp", include_bytes!("../../templates/console/app/Module.sharp")),
+    ("composer.json", include_bytes!("../../templates/console/composer.json")),
+    ("tests/CommandsTest.sharp", include_bytes!("../../templates/console/tests/CommandsTest.sharp")),
+    ("tests/phpunit.xml", include_bytes!("../../templates/console/tests/phpunit.xml")),
+];
+
+/// Creates a project in a folder of the name it is given.
+#[derive(Parser, Debug)]
+pub struct NewProjectCommand {
+    /// The project's name, which is its folder's and its Composer package's name under `app/`: lowercase letters,
+    /// digits, `-`, `_` and `.`.
+    pub name: String,
+}
+
+impl NewProjectCommand {
+    /// Writes the project of `files` into the folder `name` of `workspace`, or exits 1 and writes nothing when the name
+    /// is no package name or a file or folder of that name is there.
+    pub fn execute(&self, files: &[(&str, &[u8])], workspace: &Path) -> ExitCode {
+        if !is_package_name(&self.name) {
+            eprintln!(
+                "error: {} is no project name. Use lowercase letters, digits, `-`, `_` and `.`, starting with a letter or digit.",
+                self.name
+            );
+
+            return ExitCode::FAILURE;
+        }
+
+        let root = workspace.join(&self.name);
+        if root.symlink_metadata().is_ok() {
+            eprintln!("error: {} already exists.", self.name);
+
+            return ExitCode::FAILURE;
+        }
+
+        match write_project(files, &root, &self.name) {
+            Ok(()) => {
+                println!("Created {}.", self.name);
+
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {} could not be written: {error}.", self.name);
+
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+/// Whether `name` is a Composer package name's second half that is also a folder's name.
+fn is_package_name(name: &str) -> bool {
+    let mut characters = name.chars();
+
+    characters.next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && characters.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// Writes each of `files` under `root`, a text file with `{{name}}` and `{{version}}` filled in.
+fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::Result<()> {
+    for (path, bytes) in files {
+        let target = root.join(path);
+        if let Some(folder) = target.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                std::fs::write(&target, text.replace("{{name}}", name).replace("{{version}}", crate::consts::VERSION))?
+            }
+            Err(_) => std::fs::write(&target, bytes)?,
+        }
+    }
+
+    Ok(())
+}
+
+/// Changes to a project's database schema.
+#[derive(Parser, Debug)]
+pub struct MigrationsCommand {
+    #[command(subcommand)]
+    pub command: MigrationsSubcommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MigrationsSubcommand {
+    /// Write an empty migration, `app/Migrations/M<UTC yyyyMMddHHmmss>_<Name>.sharp`.
+    #[command(name = "add")]
+    Add(AddMigrationCommand),
+}
+
+/// Writes a migration of the name it is given into `app/Migrations/`.
+#[derive(Parser, Debug)]
+pub struct AddMigrationCommand {
+    /// The migration's name: letters, digits and `_`, starting with a letter.
+    pub name: String,
+}
+
+impl AddMigrationCommand {
+    /// Writes the migration into the project at `workspace`, stamped with `now`.
+    pub fn execute(&self, workspace: &Path, now: SystemTime) -> ExitCode {
+        if !is_migration_name(&self.name) {
+            eprintln!(
+                "error: {} is no migration name. Use letters, digits and `_`, starting with a letter.",
+                self.name
+            );
+
+            return ExitCode::FAILURE;
+        }
+
+        let seconds = now.duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        let id = format!("M{}_{}", utc_stamp(seconds), self.name);
+        let folder = workspace.join("app/Migrations");
+        let file = folder.join(format!("{id}.sharp"));
+        if file.exists() {
+            eprintln!("error: app/Migrations/{id}.sharp already exists.");
+
+            return ExitCode::FAILURE;
+        }
+
+        let written = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, migration(&id)));
+        match written {
+            Ok(()) => {
+                println!("Created app/Migrations/{id}.sharp.");
+
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: app/Migrations/{id}.sharp could not be written: {error}.");
+
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn is_migration_name(name: &str) -> bool {
+    let mut characters = name.chars();
+
+    characters.next().is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// A migration class of the id `id` that changes nothing.
+fn migration(id: &str) -> String {
+    format!(
+        "namespace App.Migrations;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class {id} : Migration\n{{\n    public override string id => \"{id}\";\n\n    public override void up(Database database)\n    {{\n    }}\n}}\n"
+    )
+}
+
+/// `seconds` since the Unix epoch as the UTC time `yyyyMMddHHmmss`.
+fn utc_stamp(seconds: u64) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
+    let of_day = seconds % 86_400;
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+
+    format!("{year:04}{month:02}{day:02}{:02}{:02}{:02}", of_day / 3_600, of_day % 3_600 / 60, of_day % 60)
+}
+
+/// Builds the project, then runs its tests.
+#[derive(Parser, Debug)]
+#[command(name = "test", about = "Build the project and run its tests")]
+pub struct TestCommand {
+    /// Run only the tests whose name matches.
+    #[arg(long, value_name = "NAME")]
+    pub filter: Option<String>,
+}
+
+impl TestCommand {
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let root: PathBuf = configuration.source.workspace.clone();
+        let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
+
+        let phpunit = root.join("vendor/bin/phpunit");
+        if !phpunit.exists() {
+            eprintln!("error: vendor/bin/phpunit is missing. Run sharp restore.");
+
+            return Ok(ExitCode::FAILURE);
+        }
+
+        let mut command = Command::new(&phpunit);
+        command.current_dir(&root).args(["-c", "tests/phpunit.xml"]);
+        if let Some(filter) = &self.filter {
+            command.args(["--filter", filter]);
+        }
+
+        match command.status() {
+            Ok(status) if status.success() => Ok(ExitCode::SUCCESS),
+            Ok(_) => Ok(ExitCode::FAILURE),
+            Err(error) => {
+                eprintln!("error: vendor/bin/phpunit could not run: {error}.");
+
+                Ok(ExitCode::FAILURE)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template_paths(kind: &str) -> Vec<String> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates").join(kind);
+        let mut paths = Vec::new();
+        let mut pending = vec![folder.clone()];
+        while let Some(current) = pending.pop() {
+            for entry in std::fs::read_dir(current).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    paths.push(path.strip_prefix(&folder).unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        paths.sort();
+
+        paths
+    }
+
+    #[test]
+    fn a_web_project_holds_every_file_of_the_web_template_and_a_console_project_every_file_of_the_console_template() {
+        let web: Vec<&str> = WEB.iter().map(|(path, _)| *path).collect();
+        let console: Vec<&str> = CONSOLE.iter().map(|(path, _)| *path).collect();
+
+        assert_eq!(web, template_paths("web"));
+        assert_eq!(console, template_paths("console"));
+    }
+
+    #[test]
+    fn the_time_of_a_migration_is_the_utc_second_it_is_added_in() {
+        assert_eq!(utc_stamp(1_797_175_800), "20261213153000");
+        assert_eq!(utc_stamp(1_709_251_199), "20240229235959");
+        assert_eq!(utc_stamp(0), "19700101000000");
+    }
+
+    #[test]
+    fn a_name_is_a_package_name_when_it_is_lowercase_and_starts_with_a_letter_or_digit() {
+        assert!(is_package_name("shop"));
+        assert!(is_package_name("my-shop_2.0"));
+        assert!(!is_package_name("Shop"));
+        assert!(!is_package_name("../shop"));
+        assert!(!is_package_name("-shop"));
+        assert!(!is_package_name(""));
+    }
+}
