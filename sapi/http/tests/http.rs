@@ -1757,15 +1757,13 @@ fn a_handler_s_returned_response_is_written_with_its_status_headers_and_body() {
 }
 
 #[test]
-fn a_route_value_its_struct_can_not_read_answers_400() {
+fn a_segment_the_route_field_can_not_read_matches_no_route_so_it_answers_404() {
     let server = signing_in();
     let cookie = signed_in(&server, "/signin");
 
     let reply = server.get("/orders/x", &[("Cookie", cookie.as_str())]);
 
-    assert_eq!(reply.status, 400);
-    assert_eq!(reply.header("content-type"), Some("application/problem+json"));
-    assert!(reply.body.contains(r#""errors":{"id":["expected int, got string 'x'"]}"#), "{}", reply.body);
+    assert_eq!((reply.status, reply.body.as_str()), (404, ""));
 }
 
 #[test]

@@ -574,7 +574,7 @@ build_engine() {
   # whose MAGO_DEPS_PUBLISH is set, publishes it once the objects it was built for are.
   configured_pending=()
   # configure and the libtool it writes run under dash, as Debian's /bin/sh is, where macOS's /bin/sh is bash: libtool's
-  # own shell around each object cost more CPU than the compile it wraps. On the Studio, an empty-folder debug engine
+  # own shell around each object cost more CPU than the compile it wraps. On the build host, an empty-folder debug engine
   # took libtool 450.1 CPU-s under bash and 325.4 under dash, make 629.4 CPU-s in 100.2 s against 487.8 in 77.4 s, and
   # configure 69.2 s against 56.1 (#1751). The stamp names the shell, so a tree configured under bash configures again.
   if [[ ! -f "$root/configure" || ! -f "$status" || ! -f "$stamp" || "$(< "$stamp")" != "$configured" ]]; then
@@ -1218,7 +1218,7 @@ messages_to_file() {
 # The third-party crates of the tests, bin and test-run modes' builds, each package of the mode's unit graph that isn't a
 # workspace member, at the features that graph gives it, are a package, as static_library's libraries are: they
 # compiled from source on every CI run, 391 compiles and 65 build-script runs, 234.0 of a clean test-run build's
-# 1,023.5 CPU-seconds on the Studio (#2041, #1802). It takes the mode's profile folder and a cargo build of
+# 1,023.5 CPU-seconds on the build host (#2041, #1802). It takes the mode's profile folder and a cargo build of
 # the mode's profile, features and targets, since cargo test has no --keep-going, so the package holds exactly the
 # third-party units that mode's build reads. It takes none of the arguments build-mago passes on to cargo, so every
 # build of one mode installs one package, whatever it passes, as --timings or --quiet: the package holds the mode's
@@ -1475,14 +1475,20 @@ case $mode in
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
     # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside
-    # itself: mago's embedded engine from library-code beside the mago, and the engine's php, which the suites run and the
-    # image ships, from its install's PHP_LIBDIR.
+    # its own executable: mago's embedded engine from library-code beside the mago, and the engine's php and php-http
+    # from library-code in its install's bin, which the CLI, phpdbg and php-http's test binaries in the build folder's
+    # sapi folders reach through a link, since the suites run those and not the installed copy.
     (cd "$root/sharp/composer" \
       && "$record" "mago library-code beside mago" -- "$built" --no-version-check --threads "$jobs" library-code \
         "$(dirname "$built")/library-code")
     (cd "$root/sharp/composer" \
-      && "$record" "mago library-code in the engine's PHP_LIBDIR" -- "$built" --no-version-check --threads "$jobs" \
-        library-code "${MAGO_ENGINE:-$install}/lib/php/php-sharp/library-code")
+      && "$record" "mago library-code beside the engine's php" -- "$built" --no-version-check --threads "$jobs" \
+        library-code "${MAGO_ENGINE:-$install}/bin/library-code")
+    engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
+    for sapi in cli phpdbg http; do
+      mkdir -p "$engine_folder/sapi/$sapi"
+      ln -sfn ../../install/bin/library-code "$engine_folder/sapi/$sapi/library-code"
+    done
     ;;
 esac
 

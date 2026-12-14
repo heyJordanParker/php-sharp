@@ -1294,10 +1294,6 @@ gate_mago_checks() {
   step workspace_hack
   step composer install --no-interaction --no-progress --quiet
   step vendor/bin/phpunit --configuration composer/phpunit.xml
-  # heyjordanparker/php-sharp-composer installs sharp's binary, so the tests of its download, SHA-256 check and extract
-  # run here too, from the vendor folder its composer.json keeps in sharp/build.
-  step composer install --no-interaction --no-progress --quiet --working-dir="$root/sharp/composer"
-  step "$root/sharp/build/php-sharp-composer/vendor/bin/phpunit" --configuration "$root/sharp/composer/phpunit.xml"
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
   # test-run build compiles the default features of each crate sharp depends on, the code only a build without
   # mago-word's sso or sharp's dhat-heap holds (#957). mago-documentation, the one member sharp doesn't depend on, has no
@@ -1463,61 +1459,24 @@ gate_mago_tests() {
 }
 
 # PLAIN_PHP on this machine's own PHP, with the test-run sharp mago-checks built, or that CI's PLAIN_PHP downloads
-# there. It installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
-# heyjordanparker/php-sharp-composer from sharp/composer. A package that requires upstream's carthage-software/mago at
-# the release this checker left from, as an extension host does, installs no second checker, and one that requires a
-# later release installs nothing. Then sharp runs on a one-class .sharp project, and sharp/phpunit's tests stop before a
-# .sharp test file's source prints.
+# there. It installs heyjordanparker/php-sharp-composer from sharp/composer, which autoloads only and installs no
+# binary, then runs the test-run sharp on a one-class .sharp project, and sharp/phpunit's tests stop before a .sharp
+# test file's source prints.
 composer_install() {
-  local mago="$target/test-run/sharp" version tree triple package="$TMPDIR/mago-sharp-package" project="$TMPDIR/project"
-  local output status
+  local mago="$target/test-run/sharp" version project="$TMPDIR/project" output
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
     return 1
   fi
   php -v
   version="${MAGO_RELEASE:-$(awk -F '"' '/^version = /{ print $2; exit }' "$root/sharp/mago/Cargo.toml")}"
-  mkdir -p "$package" "$project/src/App"
-  # The package's tree is HEAD with the working tree's changes to tracked files under sharp/mago, so the package holds
-  # them, as a commit of them would ship them. It is written from an index of this step's own: git stash create wrote
-  # the checkout's shared index under index.lock, so any git another step ran in the checkout that second made it exit 1
-  # with no message (#1769).
-  local index="$TMPDIR/plain-php-index" errors="$TMPDIR/plain-php-git-errors" command
-  for command in 'read-tree HEAD' 'add -u -- sharp/mago' 'write-tree'; do
-    # shellcheck disable=SC2086 # Each command's words split into git's arguments.
-    output="$(GIT_INDEX_FILE="$index" git -C "$root" $command 2> "$errors")" || {
-      status=$?
-      printf 'git -C %s %s failed with status %s, printing:\n%s\n%s\n' "$root" "$command" "$status" "$output" \
-        "$(< "$errors")" >&2
-      return 1
-    }
-  done
-  tree=$output
-  git -C "$root" archive "$tree" sharp/mago | tar -x -C "$package" --strip-components 2
-  # The tree's version has no release to download, so the package carries the test-run sharp at
-  # composer/bin/<triple>/sharp, where php-sharp-composer's plugin installs a release's binary for this platform, and the
-  # plugin finds it in place.
-  # shellcheck disable=SC2016 # The program is PHP's, whose $argv the shell must not expand.
-  triple="$(php -r 'require $argv[1]; echo PhpSharp\Composer\MagoBinary::triple();' "$root/sharp/composer/src/MagoBinary.php")" || {
-    status=$?
-    printf 'php -r MagoBinary::triple() of %s failed with status %s, printing:\n%s\n' \
-      "$root/sharp/composer/src/MagoBinary.php" "$status" "$triple" >&2
-    return 1
-  }
-  mkdir -p "$package/composer/bin/$triple"
-  install -m 755 "$mago" "$package/composer/bin/$triple/sharp"
-  cp -R "$(dirname "$mago")/library-code" "$package/composer/bin/$triple/library-code"
+  mkdir -p "$project/src/App"
   cd "$project"
   cat > composer.json << JSON
 {
     "type": "library",
     "repositories": [
-        { "type": "path", "url": "$root/sharp/composer" },
-        {
-            "type": "path",
-            "url": "$package",
-            "options": {"symlink": false, "versions": {"heyjordanparker/mago-sharp": "$version"}}
-        }
+        { "type": "path", "url": "$root/sharp/composer" }
     ],
     "autoload": { "psr-4": { "App\\\\": "src/App/" } },
     "config": { "allow-plugins": { "heyjordanparker/php-sharp-composer": true } }
@@ -1543,42 +1502,17 @@ class Counter
 }
 SHARP
   composer require --no-interaction heyjordanparker/php-sharp-composer:@dev
-  composer require --no-interaction --dev "heyjordanparker/mago-sharp:$version"
-  mkdir -p "$TMPDIR/upstream-host"
-  cat > "$TMPDIR/upstream-host/composer.json" << 'JSON'
-{
-    "name": "probe/upstream-host",
-    "version": "0.1.0",
-    "require": { "carthage-software/mago": "^1.50" }
-}
-JSON
-  composer config repositories.upstream-host path "$TMPDIR/upstream-host"
-  composer require --no-interaction --dev probe/upstream-host:0.1.0
-  if [[ -e vendor/carthage-software/mago ]]; then
-    echo "A host that requires carthage-software/mago ^1.50 installed upstream's sharp beside mago-sharp." >&2
+  if [[ -e vendor/bin/sharp ]]; then
+    echo "The plugin installed vendor/bin/sharp, but the plugin autoloads only: sharp is the install's." >&2
     return 1
   fi
-  # A host that needs a later upstream release than the one this checker left from gets no install.
-  mkdir -p "$TMPDIR/later-host"
-  cat > "$TMPDIR/later-host/composer.json" << 'JSON'
-{
-    "name": "probe/later-host",
-    "version": "0.1.0",
-    "require": { "carthage-software/mago": "^1.57" }
-}
-JSON
-  composer config repositories.later-host path "$TMPDIR/later-host"
-  if composer require --no-interaction --dev probe/later-host:0.1.0; then
-    echo "A host that requires carthage-software/mago ^1.57 installed beside mago-sharp." >&2
-    return 1
-  fi
-  output=$(vendor/bin/sharp --version 2>&1)
+  output=$("$mago" --version 2>&1)
   echo "$output"
   if [[ $output != "sharp $version" ]]; then
-    echo "vendor/bin/sharp --version printed \"$output\", not \"sharp $version\"." >&2
+    echo "sharp --version printed \"$output\", not \"sharp $version\"." >&2
     return 1
   fi
-  vendor/bin/sharp build
+  "$mago" --no-version-check build
 }
 # Plain PHP prints a .sharp file's source, and PHPUnit includes the fixture's .sharp test file itself, past the
 # plugin's loader. The fixture's bootstrap, sharp/composer/require-engine.php, stops the run before it does.

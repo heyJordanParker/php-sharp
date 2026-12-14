@@ -216,6 +216,15 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 			strip --strip-all "$@" || : \
 		' -- '{}' + \
 	; \
+# the install's layout, as the release archive's: the engine's php and the standard library's code in libexec/sharp, where
+# php-http and Composer join them, and the engine reads its code from library-code beside its own executable, which
+# realpath resolves from the php that bin links, so an app's image that runs php, install-php-extensions or
+# docker-php-ext-install on bin/php runs the one engine
+	mkdir -p /usr/local/libexec/sharp; \
+	mv /usr/local/bin/php /usr/local/libexec/sharp/php; \
+	ln -s ../libexec/sharp/php /usr/local/bin/php; \
+	mv /usr/local/bin/library-code /usr/local/libexec/sharp/library-code; \
+	ln -s ../libexec/sharp/library-code /usr/local/bin/library-code; \
 # update pecl channel definitions https://github.com/docker-library/php/issues/443
 	pecl update-channels; \
 	rm -rf /tmp/pear ~/.pearrc; \
@@ -321,8 +330,8 @@ RUN set -eux; \
 	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' ../../rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt; \
 	MAGO_ENGINE=/usr/local cargo build --release --locked \
 		--config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'; \
-	install -m 0755 target/release/php-http /usr/local/bin/php-http; \
-	php-http --help
+	install -m 0755 target/release/php-http /usr/local/libexec/sharp/php-http; \
+	/usr/local/libexec/sharp/php-http --help
 
 # PHP#: the fixed files above base, each a layer of its own: the docker-php scripts, install-php-extensions, and the
 # folders stage's folders. A copy into a folder that exists keeps the folder's mode, so a project's image that copies the
@@ -333,6 +342,7 @@ FROM base AS fixed
 COPY --link sharp/docker/runtime/docker-php-source sharp/docker/runtime/docker-php-ext-* /usr/local/bin/
 COPY --link sharp/docker/runtime/zts/docker-php-entrypoint /usr/local/bin/
 COPY --link --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
+COPY --link --from=tools /runtime/composer.phar /usr/local/libexec/sharp/composer.phar
 COPY --link --from=folders /folders/ /
 
 WORKDIR /app
@@ -341,7 +351,7 @@ ENV XDG_CACHE_HOME=/var/cache
 
 # The image holds php-http and no app. An app's image copies its project, compiled with vendor/bin/sharp build, into
 # /app, and names its front controller, the .sharp class whose main() runs each request, in its own
-# CMD ["php-http", "/app/<folder>/<Front>.sharp", "--listen", "0.0.0.0:8080"], which serves plain HTTP on every address of
+# CMD ["/usr/local/libexec/sharp/php-http", "/app/<folder>/<Front>.sharp", "--listen", "0.0.0.0:8080"], which serves plain HTTP on every address of
 # the container. SIGTERM, which docker stop sends, stops the server: it takes no new connection, lets each request in
 # flight finish within 30 s, then exits 0.
 EXPOSE 8080
@@ -354,8 +364,9 @@ FROM fixed AS runner
 COPY --link --from=source /usr/src/php.tar.xz /usr/src/
 COPY --link --from=php-build /usr/local/ /usr/local/
 COPY --link --from=extensions /common/files/ /
-COPY --link --from=http /usr/local/bin/php-http /usr/local/bin/php-http
-RUN php-http --help && \
+COPY --link --from=http /usr/local/libexec/sharp/php-http /usr/local/libexec/sharp/php-http
+RUN /usr/local/libexec/sharp/php-http --help && \
+	sharp --version && \
 	php --ri sharp
 
 # The Lean the law checker runs, where sharp reads it: `lean/<archive>/` in Mago's cache folder, named as Lean's release
@@ -415,8 +426,9 @@ COPY --link --from=source /usr/src/php.tar.xz /usr/src/
 COPY --link --from=php-build /usr/local/ /usr/local/
 COPY --link --from=extensions /common/files/ /
 COPY --link --from=extensions /dev/files/ /
-COPY --link --from=http /usr/local/bin/php-http /usr/local/bin/php-http
-RUN php-http --help && \
+COPY --link --from=http /usr/local/libexec/sharp/php-http /usr/local/libexec/sharp/php-http
+RUN /usr/local/libexec/sharp/php-http --help && \
+	sharp --version && \
 	php --ri sharp
 
 # The runtime image stays the stage a build without --target makes.
