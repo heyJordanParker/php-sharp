@@ -388,6 +388,8 @@ impl SharpCommand {
                 Some(Ok(command.execute(&current_folder(workspace), SystemTime::now())))
             }
             Self::Database(stub) => Some(Ok(stub.execute("database", 2602))),
+            Self::Restore(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             _ => None,
         }
     }
