@@ -2323,16 +2323,16 @@ fn a_putenv_ends_with_its_request() {
 
 /// The client reads the response's head and leaves. The front controller, with `ignore_user_abort(true)`, sends the head,
 /// waits on a GET of `/sent` to a port of the test's, which the test answers once the client left, then writes and
-/// flushes a byte at a time until `connection_aborted()` reads 1. It reports what it read by a GET of `/<what it read>`
-/// on the same port. The test waits for each GET 30 s at most.
+/// flushes a byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most. It reports what it read by a GET of
+/// `/<what it read>` on the same port. The test waits for each GET 30 s at most.
 #[test]
 fn a_client_that_leaves_aborts_its_request() {
     assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
 }
 
 /// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
-/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes 256
-/// KiB at a time until `connection_aborted()` reads 1, or 50 times, and reports what it read.
+/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes a
+/// byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most, and reports what it read.
 #[test]
 fn a_client_that_leaves_a_full_socket_aborts_its_request() {
     assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
@@ -2341,21 +2341,6 @@ fn a_client_that_leaves_a_full_socket_aborts_its_request() {
 /// Sends a GET of `action` to the front controller, reads the response's head, and leaves once the front controller
 /// reports it sent what it sends first. Gives the path of the front controller's last report.
 fn leave_during(action: &str) -> String {
-    leave_during_traced(action).0
-}
-
-/// A temporary trace of #2674's cause: 20 runs of the full socket's test, each with php-http's log of every write.
-#[test]
-fn trace_the_full_socket_twenty_times() {
-    let mut log = String::new();
-    for run in 0..20 {
-        let (report, trace) = leave_during_traced("fill");
-        log.push_str(&format!("RUN {run}: connection_aborted() read {report}\n{trace}\n"));
-    }
-    panic!("TRACE LOG\n{log}");
-}
-
-fn leave_during_traced(action: &str) -> (String, String) {
     let server = Server::start();
     let reports = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's port for the reports");
     let port = reports.local_addr().expect("the port's address").port();
@@ -2384,16 +2369,7 @@ fn leave_during_traced(action: &str) -> (String, String) {
 
     assert_eq!(status, 200);
     assert_eq!(sent.split(' ').nth(1), Some("/sent"));
-    let trace_ended = server.writes_to_stderr("TRACE finish");
-    let trace = server
-        .stderr
-        .lock()
-        .expect("the stderr buffer")
-        .lines()
-        .filter(|line| line.starts_with("TRACE"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    (report.split(' ').nth(1).expect("the report's path").to_owned(), format!("ended {trace_ended}\n{trace}"))
+    report.split(' ').nth(1).expect("the report's path").to_owned()
 }
 
 /// Each request counts its worker's visits in a global, which a worker keeps, reads `precision` and `date.timezone`,
