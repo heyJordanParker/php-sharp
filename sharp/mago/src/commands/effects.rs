@@ -61,7 +61,7 @@ impl EffectsCommand {
         let runs =
             runs(&report).ok_or_else(|| Error::InvalidArgument(format!("The effect report `{named}` is damaged.")))?;
 
-        let orchestrator = create_orchestrator(&configuration, color_choice, false, false, false);
+        let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
         let mut codebase = CodebaseMetadata::default();
         for file in database.files().filter(|file| mago_database::markup::is_sharp_name(&file.name)) {

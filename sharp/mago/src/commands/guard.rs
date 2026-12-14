@@ -40,20 +40,24 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::ColorChoice;
 use clap::Parser;
 
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_guard::settings::GuardMode;
 use mago_prelude::Prelude;
+use mago_reporting::baseline::BaselineVariant;
 
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::substitution::SubstitutionArgs;
 use crate::commands::args::substitution::substitute;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::database_of_files;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -127,6 +131,11 @@ pub struct GuardCommand {
     /// End at once, and silently, when no rule is configured, as `build` does.
     #[arg(skip)]
     pub ends_without_rules: bool,
+
+    /// The files of the project the analysis of this `build` read, which the run checks in place of walking the project
+    /// again.
+    #[arg(skip)]
+    pub files: Option<Arc<[Arc<File>]>>,
 }
 
 impl GuardCommand {
@@ -155,17 +164,13 @@ impl GuardCommand {
     ///
     /// # Guard Rules
     ///
-    /// Rules are read from `configuration.guard.rules` and define which dependencies
-    /// are allowed between different namespaces or layers. Violations are reported
+    /// The guard's rules are built in, and no configuration sets them. Violations are reported
     /// as issues with details about the forbidden dependency.
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
         let command_start = trace_enabled.then(Instant::now);
 
-        if self.ends_without_rules
-            && configuration.guard.settings.should_run_perimeter() != Some(true)
-            && configuration.guard.settings.should_run_structural() != Some(true)
-        {
+        if self.ends_without_rules {
             return Ok(ExitCode::SUCCESS.into());
         }
 
@@ -186,32 +191,16 @@ impl GuardCommand {
             None
         };
 
-        // Apply CLI mode override if specified
-        if let Some(mode) = cli_mode {
-            let config_mode = configuration.guard.settings.mode;
-            if config_mode != GuardMode::Default && config_mode != mode {
-                tracing::info!(
-                    "Overriding guard mode from configuration `{}` with CLI flag `{}`",
-                    config_mode.as_str(),
-                    mode.as_str()
-                );
-            } else if config_mode == mode {
-                tracing::warn!(
-                    "CLI flag --{} is redundant: same mode already set in configuration",
-                    if mode == GuardMode::Structural { "structural" } else { "perimeter" }
-                );
-            }
-
-            configuration.guard.settings.mode = mode;
-        }
-
         let editor_url = configuration.editor_url.take();
 
         let orchestrator_init_start = trace_enabled.then(Instant::now);
         let substitutions = self.substitution.resolve()?;
 
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, false, true, false);
+        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         orchestrator.add_exclude_patterns(configuration.guard.excludes.iter());
+        if let Some(mode) = cli_mode {
+            orchestrator.config.guard_settings.mode = mode;
+        }
         skip_sharp_files(&mut orchestrator);
 
         let stdin_override =
@@ -220,8 +209,16 @@ impl GuardCommand {
         let orchestrator_init_duration = orchestrator_init_start.map(|s| s.elapsed());
 
         let load_database_start = trace_enabled.then(Instant::now);
-        let mut database =
-            orchestrator.load_database(&configuration.source.workspace, true, Some(database), stdin_override)?;
+        let mut database = match self.files.as_deref() {
+            Some(files) => {
+                let mut read = database_of_files(&orchestrator, &configuration.source.workspace, true, files)?;
+                read.merge_base(database);
+                read
+            }
+            None => {
+                orchestrator.load_database(&configuration.source.workspace, true, Some(database), stdin_override)?
+            }
+        };
         substitute(&substitutions, &mut database, &configuration.source.workspace)?;
         let load_database_duration = load_database_start.map(|s| s.elapsed());
 
@@ -248,8 +245,8 @@ impl GuardCommand {
         }
 
         let report_start = trace_enabled.then(Instant::now);
-        let baseline = configuration.guard.baseline.as_deref();
-        let baseline_variant = configuration.guard.baseline_variant;
+        let baseline = None;
+        let baseline_variant = BaselineVariant::default();
         let processor = self.baseline_reporting.get_processor(
             color_choice,
             baseline,

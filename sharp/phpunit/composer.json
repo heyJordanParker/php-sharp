@@ -4,7 +4,7 @@
     "license": "PHP-3.01",
     "require-dev": {
         "heyjordanparker/php-sharp-composer": "*@dev",
-        "phpunit/phpunit": "11.5.57",
+        "phpunit/phpunit": "13.4.8",
         "revolt/event-loop": "1.0.9"
     },
     "repositories": [

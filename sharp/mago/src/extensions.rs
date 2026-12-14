@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -31,6 +33,52 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
     let (_, hosts) = running.iter().find(|(configuration, _)| configuration == extension_hosts)?;
 
     Some(hosts.upgrade()?.reads())
+}
+
+/// The folder that holds the code of the extension host `name`, as a package is its folder: the folder of its file, or
+/// none for a host whose file sits in the folder of the configuration, or above it, since that folder holds the project.
+pub(crate) fn host_code_folder(name: &str, host: &ExtensionHostConfiguration) -> Option<PathBuf> {
+    let file = host.host_file(name).file;
+
+    file.parent().filter(|folder| !host.directory().starts_with(folder)).map(Path::to_path_buf)
+}
+
+/// Each file of the code of the extension host `name`, in path order: its file, and every PHP and PHP# file under its
+/// [`host_code_folder`], hidden folders left out.
+pub(crate) fn host_source_files(name: &str, host: &ExtensionHostConfiguration) -> Vec<PathBuf> {
+    let mut files = vec![host.host_file(name).file];
+    if let Some(folder) = host_code_folder(name, host) {
+        files_under(&folder, &mut files);
+    }
+    files.sort();
+    files.dedup();
+
+    files
+}
+
+/// Whether `path` names a PHP or PHP# file.
+pub(crate) fn is_code_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "php" || extension == "sharp")
+}
+
+/// Appends to `files` each PHP and PHP# file under `folder`, folders inside it too, but not a folder whose name starts
+/// with a dot.
+fn files_under(folder: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let (path, Ok(kind)) = (entry.path(), entry.file_type()) else {
+            continue;
+        };
+        if kind.is_dir() {
+            if !entry.file_name().as_encoded_bytes().starts_with(b".") {
+                files_under(&path, files);
+            }
+        } else if kind.is_file() && is_code_file(&path) {
+            files.push(path);
+        }
+    }
 }
 
 /// Each host of `hosts`, as the analyzer and the linter call it.

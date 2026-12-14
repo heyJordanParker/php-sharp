@@ -71,6 +71,7 @@ use mago_prelude::Prelude;
 use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use mago_reporting::baseline::BaselineVariant;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_word::Word;
@@ -95,7 +96,10 @@ use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
+use crate::extensions::host_code_folder;
+use crate::extensions::host_source_files;
 use crate::extensions::initialize_external_analyzer;
+use crate::extensions::is_code_file;
 use crate::extensions::start_external_analyzer;
 use crate::service::BaselineIssueProcessor;
 use crate::utils::create_orchestrator;
@@ -294,7 +298,7 @@ impl AnalyzeCommand {
         let orchestrator_init_start = trace_enabled.then(Instant::now);
         let substitutions = self.substitution.resolve()?;
 
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, false, true, false);
+        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
         orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
 
@@ -344,8 +348,8 @@ impl AnalyzeCommand {
             let analysis = !self.no_stubs && substitutions.is_empty();
             let (external_analyzer, outcome, loaded) =
                 compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
-            if let Some(refused) = outcome.report_library_refusal() {
-                return Ok(refused);
+            if outcome.refused() {
+                return outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice);
             }
             compile_summary = Some(outcome.summary().to_owned());
             (external_analyzer, Some(outcome.into_parts()), loaded)
@@ -521,12 +525,10 @@ impl AnalyzeCommand {
             issues = fixes_only_in(scope, database, issues);
         }
 
-        let baseline = if self.scan_only { None } else { configuration.analyzer.baseline.as_deref() };
-        let baseline_variant = configuration.analyzer.baseline_variant;
         let processor = self.baseline_reporting.get_processor(
             color_choice,
-            baseline,
-            baseline_variant,
+            None,
+            BaselineVariant::default(),
             configuration.editor_url.clone(),
             configuration.analyzer.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
@@ -548,6 +550,10 @@ impl AnalyzeCommand {
         }
 
         let drop_server_start = trace_enabled.then(Instant::now);
+        if self.keeps_hosts_run {
+            outcome.carries.files =
+                compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
+        }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());
 
@@ -626,7 +632,7 @@ impl AnalyzeCommand {
         color_choice: ColorChoice,
         restart_reasons: &mut mpsc::Receiver<String>,
     ) -> Result<WatchOutcome, Error> {
-        let mut orchestrator = create_orchestrator(configuration, color_choice, false, false, true);
+        let mut orchestrator = create_orchestrator(configuration, color_choice, false, true);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
         orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
         let scope = if self.path.is_empty() {
@@ -695,13 +701,10 @@ impl AnalyzeCommand {
             server.database().get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
         });
 
-        let baseline = configuration.analyzer.baseline.as_deref();
-        let baseline_variant = configuration.analyzer.baseline_variant;
-
         let processor = self.baseline_reporting.get_processor(
             color_choice,
-            baseline,
-            baseline_variant,
+            None,
+            BaselineVariant::default(),
             configuration.editor_url.clone(),
             configuration.analyzer.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
@@ -935,6 +938,7 @@ fn session_thread_pool(configuration: &Configuration) -> Result<rayon::ThreadPoo
 /// - Baseline file (if configured)
 /// - `composer.json` and `composer.lock` (if present)
 /// - Composer's autoload maps in the vendor folder, which serve the analysis the folder's plain PHP files
+/// - The code of each extension host, which its workers load once
 fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> {
     let workspace = configuration.source.workspace.as_path();
     let mut watch_files: Vec<(PathBuf, &'static str)> = Vec::new();
@@ -950,16 +954,13 @@ fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> 
         }
     }
 
-    if let Some(baseline) = &configuration.analyzer.baseline {
-        let path = if baseline.is_absolute() { baseline.clone() } else { workspace.join(baseline) };
-
-        watch_files.push((path, "baseline file"));
-    }
-
     watch_files.push((workspace.join("composer.json"), "composer.json"));
     watch_files.push((workspace.join("composer.lock"), "composer.lock"));
     let composer = vendor_folder(workspace).unwrap_or_else(|_| workspace.join("vendor")).join("composer");
     watch_files.extend(MAPS.map(|map| (composer.join(map), "Composer's autoload map")));
+    for (name, host) in configuration.extension_hosts.iter().filter(|(_, host)| host.enabled) {
+        watch_files.extend(host_source_files(name, host).into_iter().map(|file| (file, "extension host's code")));
+    }
 
     watch_files
         .into_iter()
@@ -973,11 +974,27 @@ fn setup_restart_watcher(configuration: &Configuration) -> Result<RestartWatcher
     let workspace = configuration.source.workspace.as_path();
     let (tx, rx) = mpsc::channel();
     let files = restart_files(configuration);
+    let folders: Vec<PathBuf> = configuration
+        .extension_hosts
+        .iter()
+        .filter(|(_, host)| host.enabled)
+        .filter_map(|(name, host)| host_code_folder(name, host))
+        .map(|folder| folder.canonicalize().unwrap_or(folder))
+        .collect();
 
     let mut watched_dirs: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+    for folder in folders.iter().filter(|folder| folder.is_dir()) {
+        watched_dirs.push((folder.clone(), RecursiveMode::Recursive));
+    }
     for (path, label) in &files {
         let watch_dir = path.parent().unwrap_or(workspace);
         if watched_dirs.iter().any(|(watched, _)| watched == watch_dir) {
+            continue;
+        }
+        if watched_dirs
+            .iter()
+            .any(|(watched, mode)| *mode == RecursiveMode::Recursive && watch_dir.starts_with(watched))
+        {
             continue;
         }
         if watch_dir.is_dir() {
@@ -990,10 +1007,12 @@ fn setup_restart_watcher(configuration: &Configuration) -> Result<RestartWatcher
 
     let loaded: Vec<(PathBuf, &'static str, Option<u64>)> =
         files.iter().map(|(path, label)| (path.clone(), *label, contents_hash(path))).collect();
+    let watched_folders = folders.clone();
     let watcher = start_watcher(
         move |res: Result<notify::Event, notify::Error>| {
             if let Ok(event) = res
-                && let Some(reason) = restart_reason(&event, &loaded)
+                && let Some(reason) =
+                    restart_reason(&event, &loaded).or_else(|| code_folder_reason(&event, &watched_folders))
             {
                 let _ = tx.send(reason);
             }
@@ -1041,6 +1060,23 @@ fn restart_reason(event: &notify::Event, files: &[(PathBuf, &'static str, Option
     changed.map(|(path, label, _)| format!("{label} changed ({})", path.display()))
 }
 
+/// The reason `event` gives to restart watch mode when it creates or deletes a PHP or PHP# file under one of the
+/// extension hosts' code `folders`, which no restart file names, since a host may load any file of its folder.
+fn code_folder_reason(event: &notify::Event, folders: &[PathBuf]) -> Option<String> {
+    if !matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+    ) {
+        return None;
+    }
+
+    event
+        .paths
+        .iter()
+        .find(|path| is_code_file(path) && folders.iter().any(|folder| path.starts_with(folder)))
+        .map(|path| format!("extension host's code created or deleted ({})", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use mago_php_version::PHPVersion;
@@ -1050,8 +1086,7 @@ mod tests {
     use crate::config::Environment;
 
     /// A change to the configuration file made before its restart watcher is live, as one saved while `mago` starts,
-    /// is in the configuration `watch_and_reload` returns, and the watcher it returns watches the baseline that the
-    /// change names, which the configuration `mago` read first did not.
+    /// is in the configuration `watch_and_reload` returns, and the watcher it returns watches the configuration file.
     #[test]
     fn a_configuration_change_made_before_the_restart_watcher_is_live_is_loaded_and_watched() {
         let directory = tempfile::tempdir().unwrap();
@@ -1068,13 +1103,12 @@ mod tests {
             Environment::new(),
         )
         .unwrap();
-        std::fs::write(&file, "php-version = \"8.4\"\n\n[analyzer]\nbaseline = \"baseline.toml\"\n").unwrap();
+        std::fs::write(&file, "php-version = \"8.3\"\n").unwrap();
 
         let (restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
-        let baseline = root.join("baseline.toml");
-        assert_eq!(configuration.analyzer.baseline.as_deref(), Some(baseline.as_path()));
-        assert!(restart_watcher.files.contains(&(baseline, "baseline file")), "{:?}", restart_watcher.files);
+        assert_eq!(configuration.php_version.to_string(), "8.3.0");
+        assert!(restart_watcher.files.contains(&(file, "configuration file")), "{:?}", restart_watcher.files);
     }
 
     /// `--no-extensions` keeps the extension hosts off when watch mode loads the configuration again.

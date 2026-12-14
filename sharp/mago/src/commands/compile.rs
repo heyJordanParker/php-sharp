@@ -116,7 +116,6 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::ReportingFormat;
 use mago_reporting::ReportingTarget;
-use mago_reporting::baseline::Baseline;
 use mago_reporting::color::ColorChoice as ReportingColorChoice;
 use mago_reporting::reporter::Reporter;
 use mago_reporting::reporter::ReporterConfig;
@@ -133,12 +132,12 @@ use mago_syntax::parser::parse_file_with_settings;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 
-use crate::baseline::unserialize_baseline;
 use crate::commands::analyze::analyze_the_whole_workspace_without_paths;
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::project_shape;
 use crate::config::Configuration;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
@@ -146,6 +145,7 @@ use crate::consts::BUILD_ID;
 use crate::consts::VERSION;
 use crate::error::Error;
 use crate::extensions::host_reads;
+use crate::extensions::host_source_files;
 use crate::extensions::start_external_analyzer;
 use crate::utils::create_orchestrator;
 use crate::utils::rename_into;
@@ -1937,7 +1937,7 @@ pub(crate) fn whole_workspace(
     color_choice: ColorChoice,
     use_progress_bars: bool,
 ) -> Result<Orchestrator<'_>, Error> {
-    let mut orchestrator = create_orchestrator(configuration, color_choice, false, use_progress_bars, false);
+    let mut orchestrator = create_orchestrator(configuration, color_choice, use_progress_bars, false);
     analyze_the_whole_workspace_without_paths(&mut orchestrator);
     orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
     orchestrator.autoload_vendor(&configuration.source.workspace)?;
@@ -2656,8 +2656,8 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let keeping = Keeping::Hosts(key);
     let (outcome, compiled_database, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
-    if let Some(refused) = outcome.report_library_refusal() {
-        return Ok(refused);
+    if outcome.refused() {
+        return outcome.print(compiled_database, configuration, color_choice);
     }
     if let Some(errors) = kept.as_ref().and_then(|kept| kept.hosts_errors.clone()) {
         return outcome.with_hosts_errors(errors).print(compiled_database, configuration, color_choice);
@@ -2671,7 +2671,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let errors = issues.into_iter().filter(|issue| {
         issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
     });
-    let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
+    let errors = Hidden::new(configuration).shown(IssueCollection::from(errors), &database);
     if let (Some((marker, held)), Some(reads)) = (&held, host_reads(hosts.extension_hosts())) {
         keep_hosts_run(configuration, *marker, held, key, &reads, &errors, &database)?;
     }
@@ -2904,40 +2904,28 @@ fn keep_hosts_run(
 }
 
 /// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
-/// entry or the baseline targets.
+/// entry targets.
 struct Hidden {
     ignored: CompiledIgnoreSet,
-    baseline: Option<Baseline>,
 }
 
 impl Hidden {
     /// What `configuration` hides.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of reading the baseline.
-    fn new(configuration: &Configuration) -> Result<Self, Error> {
+    fn new(configuration: &Configuration) -> Self {
         let ignored = CompiledIgnoreSet::compile(
             &configuration.analyzer.ignore,
             configuration.source.glob.to_database_settings(),
         );
-        let baseline = match configuration.analyzer.baseline.as_deref().filter(|path| path.exists()) {
-            Some(path) => Some(unserialize_baseline(path)?.0),
-            None => None,
-        };
 
-        Ok(Self { ignored, baseline })
+        Self { ignored }
     }
 
-    /// `issues`, each in a file of `database`, without each one an `ignore` entry or the baseline hides.
+    /// `issues`, each in a file of `database`, without each one an `ignore` entry hides.
     fn shown(&self, mut issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
         issues.filter_out_ignored(&self.ignored, |file_id| {
             database.get_ref(&file_id).ok().map(|file| String::from_utf8_lossy(&file.name).into_owned())
         });
-        match &self.baseline {
-            Some(baseline) => baseline.filter_issues(issues, database),
-            None => issues,
-        }
+        issues
     }
 }
 
@@ -3048,7 +3036,7 @@ pub(crate) fn compile_with_hosts(
     let folders = CanonicalFolders::default();
     let (outcome, _, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
-    if !(analysis && hosts.enabled) || outcome.refused_library {
+    if !(analysis && hosts.enabled) || outcome.refused {
         return Ok((started, outcome, loaded));
     }
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
@@ -3063,7 +3051,7 @@ pub(crate) fn compile_with_hosts(
                 issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == *issue)
             })
             .cloned();
-        let errors = Hidden::new(configuration)?.shown(IssueCollection::from_iter(errors), &database);
+        let errors = Hidden::new(configuration).shown(IssueCollection::from_iter(errors), &database);
         keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
     }
 
@@ -3171,9 +3159,9 @@ fn compiled(
             collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
         }
         drop(writing);
-        let refused_library = record.outcome.refused_library;
+        let refused = record.outcome.refused;
         if let Some((hosts, Locked { lock, held, exclusive, stale, record: hosts_record, recorded })) = hosts {
-            let (compiled, recorded) = if stale && !refused_library {
+            let (compiled, recorded) = if stale && !refused {
                 let phase = Phase::start("hosts");
                 let (compiled, last) = silenced(|| {
                     compile_into(
@@ -3200,7 +3188,7 @@ fn compiled(
         // The hosts' last run stands for this one when every file it read is among the inputs that held above, and the
         // variables it read are as it read them: the run starts no host.
         let hosts_run = match keeping {
-            Keeping::Hosts(key) if !refused_library => {
+            Keeping::Hosts(key) if !refused => {
                 Hosted::read(&compiled_folder, record.marker).filter(|hosted| hosted.is_current(key, &root, &stamps))
             }
             _ => None,
@@ -3228,7 +3216,7 @@ fn compiled(
             outcome,
             database,
             loaded,
-            (!refused_library && hosts_errors.is_none()).then(start).flatten(),
+            (!refused && hosts_errors.is_none()).then(start).flatten(),
             Some(Kept { marker, names, analysis, hosts_errors }),
         ));
     }
@@ -3316,30 +3304,35 @@ fn compiled(
     load.end();
 
     let mut errors = Vec::new();
-    let library =
-        match standard_library(&root, &database).and_then(|library| Ok((library, library_codex(&root, &database)?))) {
-            Ok(library) => library,
-            Err(refusal) => {
-                let outcome =
-                    Outcome { errors, summary: refusal, failed: true, refused_library: true, ..Outcome::default() };
-                let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
-                drop(writing);
-                // A stale hosts' folder's record is deleted above, so the folder keeps none, and a current one keeps
-                // the record the lock read.
-                let stale = hosts.is_some();
-                if let Some((hosts, lock, held, exclusive, recorded)) = held {
-                    hosts.hold(lock, held, exclusive, None, recorded.filter(|_| !stale))?;
-                }
-
-                return Ok((
-                    outcome,
-                    database,
-                    loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
-                    started,
-                    kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None }),
-                ));
+    // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library
+    // the compile can't read does.
+    let refusal = match outside_the_shape(&database) {
+        Some(outcome) => Err(outcome),
+        None => standard_library(&root, &database)
+            .and_then(|library| Ok((library, library_codex(&root, &database)?)))
+            .map_err(|refusal| Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() }),
+    };
+    let library = match refusal {
+        Ok(library) => library,
+        Err(outcome) => {
+            let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
+            drop(writing);
+            // A stale hosts' folder's record is deleted above, so the folder keeps none, and a current one keeps
+            // the record the lock read.
+            let stale = hosts.is_some();
+            if let Some((hosts, lock, held, exclusive, recorded)) = held {
+                hosts.hold(lock, held, exclusive, None, recorded.filter(|_| !stale))?;
             }
-        };
+
+            return Ok((
+                outcome,
+                database,
+                loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
+                started,
+                kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None }),
+            ));
+        }
+    };
     let (library, codex) = library;
     let library_classes = library_classes(&root, &database, codex.as_deref());
     // The library's own package, whose root is the project's, compiles the library once for every platform, as PHP#
@@ -3425,7 +3418,7 @@ fn compiled(
         Some(AnalysisError::from(error))
     });
     let issues = server.analyze_changed()?.issues;
-    let hidden = Hidden::new(configuration)?;
+    let hidden = Hidden::new(configuration);
     let read_database = server.database().read_only();
     let lean = Lean::new(&root, configuration.threads, &configuration.environment);
     // A law Lean judged is an error of its program, which `PROOFS` keeps, as the record keeps every other refusal. A law
@@ -3764,6 +3757,23 @@ fn compiled(
     Ok((outcome, database, loaded, started, kept))
 }
 
+/// The refusal of a project that has a PHP# file outside `app/` and `tests/`, spec section 35, with one `project-shape`
+/// error for each, or none when every PHP# file of the project holds the shape.
+fn outside_the_shape(database: &Database<'_>) -> Option<Outcome> {
+    let issues = project_shape::files_outside_the_shape(database);
+    let refused = match issues.len() {
+        0 => return None,
+        1 => "1 PHP# file was refused".to_string(),
+        count => format!("{count} PHP# files were refused"),
+    };
+    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
+
+    Some(Outcome {
+        refused: true,
+        ..Outcome::new(IssueCollection::from_iter(issues), database, Vec::new(), summary, true)
+    })
+}
+
 /// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input and output is as
 /// it was, with `inputs`, the stamps the compile took. An output that changes after the compile differs from the status
 /// the record holds, so the next compile finds it and writes it again. Gives `outcome`, with `database`, which holds the
@@ -3806,9 +3816,10 @@ pub(crate) struct Outcome {
     summary: String,
     /// Whether the compile failed, which its exit status says.
     failed: bool,
-    /// Whether the compile refused the project's standard library, the summary, so the run starts no extension host,
-    /// whose code compiles against the library.
-    refused_library: bool,
+    /// Whether the compile refused the project before any analysis, for its standard library, the summary, or for a
+    /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
+    /// reports the refusal alone.
+    refused: bool,
 }
 
 impl Outcome {
@@ -3830,17 +3841,30 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused_library: false }
+        Self { issues, issue_files, errors, summary, failed, refused: false }
     }
 
-    /// Reports the refusal of the project's standard library, when the compile refused it, and gives the run's exit
-    /// status, so a run with extension hosts reports it alone, as a run with none does.
-    pub(crate) fn report_library_refusal(&self) -> Option<CommandOutcome> {
-        self.refused_library.then(|| {
-            tracing::error!("{}", self.summary);
+    /// Whether the compile refused the project before any analysis, which the run reports alone.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
+    }
 
-            ExitCode::FAILURE.into()
-        })
+    /// Prints a refusal, which the files named by its issues are in `root`, and gives the run's exit status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the files or of printing the report.
+    pub(crate) fn print_refusal(
+        self,
+        root: &Path,
+        configuration: &Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<CommandOutcome, Error> {
+        let database = self
+            .report_database(root)?
+            .expect("a refusal's issues are in files of the project, which the report reads from disk");
+
+        self.print(database, configuration, color_choice)
     }
 
     /// The line the compile prints last.
@@ -4085,7 +4109,7 @@ impl Record {
     /// reads a file: creates the record's own temp file there and takes its modification time as the marker, keeps
     /// `sources`, and stamps each input the loader and the compile read apart from the analysis. Those are the
     /// `composer.json` of each PHP# source's folder, or of the nearest folder above it that holds one, as the loader
-    /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`, the baseline,
+    /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`,
     /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
     /// holds the one PHP# compiled it into, absent unless the compile refuses it, and that package's codex, so a codex
     /// that changes makes the next compile check it again, as cargo's fingerprint of a dependency does, each from the
@@ -4142,9 +4166,6 @@ impl Record {
             for map in MAPS {
                 inputs.push(stamp(source_name(root, &composer.join(map)).as_bytes())?);
             }
-        }
-        if let Some(baseline) = &configuration.analyzer.baseline {
-            inputs.push(stamp(&File::logical_name(&configuration.source.workspace, baseline))?);
         }
 
         Some(Self {
@@ -4497,21 +4518,14 @@ fn recorded(path: &[u8], input: Option<&unit::Input>) -> Stamp {
 struct Found(Status, Option<String>);
 
 /// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
-/// parser's and the analyzer's settings, from their debug form, which holds every field, the ones serde skips included,
-/// as the deprecated `perform-heuristic-checks`. The hash holds no path of the project's own folder, so a copy of the
-/// project shares its compile: the sources' workspace is left empty, and the baseline is its path below the workspace,
-/// or its absolute path when it lies outside it. The baseline's bytes are an input of the record, so its content stays
-/// checked. The extension hosts, the threads, the stack size, the version checks,
-/// the linter's, the formatter's and the guard's settings, the editor URL, the configuration file and the command-line
+/// parser's and the analyzer's settings, from their debug form, which holds every field. The hash holds no path of the
+/// project's own folder, so a copy of the project shares its compile: the sources' workspace is left empty. The
+/// extension hosts, the threads, the stack size, the version checks,
+/// the linter's and the guard's settings, the editor URL, the configuration file and the command-line
 /// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, and the hosts'
 /// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
-    let mut analyzer = analyzer.clone();
-    analyzer.baseline = analyzer.baseline.map(|baseline| match baseline.strip_prefix(&source.workspace) {
-        Ok(below) => below.to_path_buf(),
-        Err(_) => baseline,
-    });
     let mut source = source.clone();
     source.workspace = PathBuf::new();
 
@@ -4519,15 +4533,21 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
 }
 
 /// The key the analysis with the extension hosts of `configuration` is stored under after the [`analysis_key`] of the
-/// compile it follows: the hash of each enabled host's name, file, environment and PHP settings and of its file's code,
-/// so a changed host analyzes every file again once.
+/// compile it follows: the hash of each enabled host's name, file, environment and PHP settings and of each file of its
+/// code, as [`host_source_files`] names them, so a changed host, or a changed rule of it, analyzes every file again once.
 pub(crate) fn hosts_key(configuration: &Configuration) -> [u8; 16] {
     let hosts: Vec<String> = configuration
         .extension_hosts
         .iter()
         .filter(|(_, host)| host.enabled)
         .map(|(name, host)| {
-            let code = std::fs::read(host.host_file(name).file).ok().map(|bytes| unit::source_hash(&bytes));
+            let code: Vec<(PathBuf, Option<[u8; 16]>)> = host_source_files(name, host)
+                .into_iter()
+                .map(|file| {
+                    let hash = std::fs::read(&file).ok().map(|bytes| unit::source_hash(&bytes));
+                    (file.strip_prefix(host.directory()).map(Path::to_path_buf).unwrap_or(file), hash)
+                })
+                .collect();
             format!("{name}{:?}{:?}{:?}{code:?}", host.file, host.environment, host.ini)
         })
         .collect();
@@ -6053,14 +6073,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn only_a_setting_that_changes_what_a_compile_writes_changes_the_configuration_hash() {
         let base = Configuration::from_workspace(PathBuf::from("/project"));
         type Change = fn(&mut Configuration);
-        let written: [(&str, Change); 5] = [
+        let written: [(&str, Change); 4] = [
             ("php-version", |changed| changed.php_version = PHPVersion::PHP80),
             ("source", |changed| changed.source.excludes.push("legacy".to_owned())),
             ("parser", |changed| changed.parser.enable_short_tags ^= true),
-            ("analyzer", |changed| changed.analyzer.find_unused_definitions ^= true),
-            ("analyzer.perform-heuristic-checks", |changed| changed.analyzer.perform_heuristic_checks = Some(false)),
+            ("analyzer", |changed| changed.analyzer.plugins.push("psl".to_owned())),
         ];
-        let unwritten: [(&str, Change); 14] = [
+        let unwritten: [(&str, Change); 13] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
             }),
@@ -6071,7 +6090,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("no-version-check", |changed| changed.no_version_check ^= true),
             ("version-drift-fail-level", |changed| changed.version_drift_fail_level = VersionDriftFailLevel::Patch),
             ("linter", |changed| changed.linter.excludes.push("legacy".to_owned())),
-            ("formatter", |changed| changed.formatter.settings.print_width += 1),
             ("guard", |changed| changed.guard.excludes.push("legacy".to_owned())),
             ("server", |changed| changed.server.request_timeout = Some(30)),
             ("editor-url", |changed| changed.editor_url = Some("phpstorm://open?file=%file%".to_owned())),

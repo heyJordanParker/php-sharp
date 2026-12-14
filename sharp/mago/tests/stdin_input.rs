@@ -180,8 +180,6 @@ fn test_analyze_stdin_input_baseline_filters_same_as_file() {
 php-version = "8.4"
 [source]
 paths = ["src"]
-[analyzer]
-baseline = "baseline.toml"
 "#;
     std::fs::write(workspace.join("mago.toml"), mago_toml).unwrap();
 
@@ -227,12 +225,15 @@ function g() { return 1; }
     std::fs::write(workspace.join("src").join("baseline_test.php"), php_three_issues).unwrap();
 
     // Run from disk: baseline should filter some issues; we only care that stdin matches disk.
-    let out_disk = run(&["analyze", "src/baseline_test.php"], None);
+    let out_disk = run(&["analyze", "src/baseline_test.php", "--baseline", "baseline.toml"], None);
     let stdout_disk = String::from_utf8_lossy(&out_disk.stdout);
     let (count_disk, _) = parse_issues_json(&stdout_disk).unwrap_or((0, vec![]));
 
     // Run with stdin and normalized path (src/...): should also report 1 issue.
-    let out_stdin = run(&["analyze", "src/baseline_test.php", "--stdin-input"], Some(php_three_issues));
+    let out_stdin = run(
+        &["analyze", "src/baseline_test.php", "--stdin-input", "--baseline", "baseline.toml"],
+        Some(php_three_issues),
+    );
     let stdout_stdin = String::from_utf8_lossy(&out_stdin.stdout);
     let (count_stdin, _) = parse_issues_json(&stdout_stdin).unwrap_or((0, vec![]));
 
@@ -243,7 +244,10 @@ function g() { return 1; }
     );
 
     // Same with path as ./src/... (normalized internally).
-    let out_stdin_dot = run(&["analyze", "./src/baseline_test.php", "--stdin-input"], Some(php_three_issues));
+    let out_stdin_dot = run(
+        &["analyze", "./src/baseline_test.php", "--stdin-input", "--baseline", "baseline.toml"],
+        Some(php_three_issues),
+    );
     let stdout_stdin_dot = String::from_utf8_lossy(&out_stdin_dot.stdout);
     let (count_stdin_dot, _) = parse_issues_json(&stdout_stdin_dot).unwrap_or((0, vec![]));
     assert_eq!(

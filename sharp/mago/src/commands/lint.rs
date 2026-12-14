@@ -37,11 +37,13 @@ use clap::Parser;
 use colored::Colorize;
 
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_linter::registry::RuleRegistry;
 use mago_linter::rule::AnyRule;
 use mago_linter::rule_meta::RuleEntry;
 use mago_orchestrator::service::lint::LintMode;
 use mago_reporting::Level;
+use mago_reporting::baseline::BaselineVariant;
 
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::substitution::SubstitutionArgs;
@@ -49,6 +51,7 @@ use crate::commands::args::substitution::substitute;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::hosts_of_current_compile;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::database_of_files;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::consts::MARKUP_EXTENSION;
@@ -202,6 +205,11 @@ pub struct LintCommand {
     /// The run's own compile of the extension hosts' folder is current, which `build` sets after its analysis.
     #[arg(skip)]
     pub hosts_compiled: bool,
+
+    /// The files of the project the analysis of this `build` read, which the run lints in place of walking the project
+    /// again.
+    #[arg(skip)]
+    pub files: Option<Arc<[Arc<File>]>>,
 }
 
 impl LintCommand {
@@ -242,7 +250,7 @@ impl LintCommand {
         let orchestrator_init_start = trace_enabled.then(Instant::now);
         let substitutions = self.substitution.resolve()?;
 
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, self.pedantic, true, false);
+        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         orchestrator.add_exclude_patterns(configuration.linter.excludes.iter());
         skip_sharp_files(&mut orchestrator);
 
@@ -289,7 +297,10 @@ impl LintCommand {
                 })
             });
 
-            let database = orchestrator.load_database(&configuration.source.workspace, false, None, stdin_override);
+            let database = match self.files.as_deref() {
+                Some(files) => database_of_files(&orchestrator, &configuration.source.workspace, false, files),
+                None => orchestrator.load_database(&configuration.source.workspace, false, None, stdin_override),
+            };
             let external_linter = external_linter
                 .map(|handle| {
                     handle.join().map_err(|_| {
@@ -343,12 +354,10 @@ impl LintCommand {
         let lint_run_duration = lint_run_start.map(|s| s.elapsed());
 
         let report_start = trace_enabled.then(Instant::now);
-        let baseline = configuration.linter.baseline.as_deref();
-        let baseline_variant = configuration.linter.baseline_variant;
         let processor = self.baseline_reporting.get_processor(
             color_choice,
-            baseline,
-            baseline_variant,
+            None,
+            BaselineVariant::default(),
             editor_url,
             configuration.linter.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,

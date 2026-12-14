@@ -14,20 +14,16 @@ use crate::rule::CombineConsecutiveIssetsConfig;
 use crate::rule::Config;
 use crate::rule::ConstantConditionConfig;
 use crate::rule::ConstantNameConfig;
-use crate::rule::CyclomaticComplexityConfig;
 use crate::rule::DeprecatedCastConfig;
 use crate::rule::DeprecatedShellExecuteStringConfig;
 use crate::rule::DeprecatedSwitchSemicolonConfig;
 use crate::rule::DisallowedFunctionsConfig;
 use crate::rule::DisallowedTypeInstantiationConfig;
 use crate::rule::EnumNameConfig;
-use crate::rule::ExcessiveNestingConfig;
-use crate::rule::ExcessiveParameterListConfig;
 use crate::rule::ExplicitNullableParamConfig;
 use crate::rule::ExplicitOctalConfig;
 use crate::rule::FileNameConfig;
 use crate::rule::FunctionNameConfig;
-use crate::rule::HalsteadConfig;
 use crate::rule::IdentityComparisonConfig;
 use crate::rule::IneffectiveFormatIgnoreNextConfig;
 use crate::rule::IneffectiveFormatIgnoreRegionConfig;
@@ -35,7 +31,6 @@ use crate::rule::InlineVariableReturnConfig;
 use crate::rule::InstanceofStringableConfig;
 use crate::rule::InterfaceNameConfig;
 use crate::rule::InvalidOpenTagConfig;
-use crate::rule::KanDefectConfig;
 use crate::rule::LiteralNamedArgumentConfig;
 use crate::rule::LoopDoesNotIterateConfig;
 use crate::rule::LowercaseKeywordConfig;
@@ -148,9 +143,6 @@ use crate::rule::SwitchContinueToBreakConfig;
 use crate::rule::TaggedFixmeConfig;
 use crate::rule::TaggedTodoConfig;
 use crate::rule::TaintedDataToSinkConfig;
-use crate::rule::TooManyEnumCasesConfig;
-use crate::rule::TooManyMethodsConfig;
-use crate::rule::TooManyPropertiesConfig;
 use crate::rule::TraitNameConfig;
 use crate::rule::UseCompoundAssignmentConfig;
 use crate::rule::ValidDocblockConfig;
@@ -197,14 +189,9 @@ pub struct RulesSettings {
     pub class_name: RuleSettings<ClassNameConfig>,
     pub combine_consecutive_issets: RuleSettings<CombineConsecutiveIssetsConfig>,
     pub constant_name: RuleSettings<ConstantNameConfig>,
-    pub cyclomatic_complexity: RuleSettings<CyclomaticComplexityConfig>,
     pub disallowed_functions: RuleSettings<DisallowedFunctionsConfig>,
     pub disallowed_type_instantiation: RuleSettings<DisallowedTypeInstantiationConfig>,
     pub enum_name: RuleSettings<EnumNameConfig>,
-    pub excessive_nesting: RuleSettings<ExcessiveNestingConfig>,
-    pub excessive_parameter_list: RuleSettings<ExcessiveParameterListConfig>,
-    pub halstead: RuleSettings<HalsteadConfig>,
-    pub kan_defect: RuleSettings<KanDefectConfig>,
     pub literal_named_argument: RuleSettings<LiteralNamedArgumentConfig>,
     pub loop_does_not_iterate: RuleSettings<LoopDoesNotIterateConfig>,
     pub lowercase_keyword: RuleSettings<LowercaseKeywordConfig>,
@@ -307,9 +294,6 @@ pub struct RulesSettings {
     pub strict_types: RuleSettings<StrictTypesConfig>,
     pub tagged_fixme: RuleSettings<TaggedFixmeConfig>,
     pub tagged_todo: RuleSettings<TaggedTodoConfig>,
-    pub too_many_enum_cases: RuleSettings<TooManyEnumCasesConfig>,
-    pub too_many_methods: RuleSettings<TooManyMethodsConfig>,
-    pub too_many_properties: RuleSettings<TooManyPropertiesConfig>,
     pub trait_name: RuleSettings<TraitNameConfig>,
     pub valid_docblock: RuleSettings<ValidDocblockConfig>,
     pub variable_name: RuleSettings<VariableNameConfig>,

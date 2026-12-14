@@ -68,9 +68,6 @@ pub const CONFIGURATION_FILE_NAME: &str = "mago";
 /// The name of the distributed configuration file for mago.
 pub const CONFIGURATION_DIST_FILE_NAME: &str = "mago.dist";
 
-/// The name of `composer.json` file.
-pub const COMPOSER_JSON_FILE: &str = "composer.json";
-
 /// The minimum stack size for each thread (8 MB).
 pub const MINIMUM_STACK_SIZE: usize = 8 * 1024 * 1024;
 

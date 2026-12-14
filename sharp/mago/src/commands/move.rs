@@ -1,7 +1,7 @@
 //! Move command implementation.
 //!
 //! `mago move` moves a PHP# class, or a whole namespace, into another namespace. It moves each class's file into the
-//! folder of the namespace, rewrites the file's `namespace` line, and rewrites every file that names a moved class: a
+//! folder of the namespace, which the nearest `composer.json`'s PSR-4 map gives, rewrites the file's `namespace` line, and rewrites every file that names a moved class: a
 //! PHP# `import` line, a plain PHP `use` line, a fully qualified name and a PHPDoc type. A bare name keeps naming what
 //! it named: wherever the moved tree would resolve it to another class-like, it gets an `import` or a `use` of the one
 //! it named, and the move refuses before writing anything when the file can't take that import. A moved namespace
@@ -26,6 +26,8 @@ use mago_database::DatabaseReader;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
+use mago_database::loader::Manifests;
+use mago_database::loader::nearest_manifest;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
@@ -52,7 +54,7 @@ use crate::utils::write_by_rename;
     name = "move",
     about = "Move a PHP# class, or every class of a namespace, into another namespace.",
     long_about = "Move a PHP# class, or every class of a namespace, into another namespace.\n\n\
-                  Moves each class's file into the namespace's folder, rewrites its `namespace` line, and rewrites \
+                  Moves each class's file into the namespace's folder, which the nearest `composer.json`'s PSR-4 map gives, rewrites its `namespace` line, and rewrites \
                   every file that names a moved class: PHP# `import` lines, plain PHP `use` lines, fully qualified \
                   names and PHPDoc types. A bare name keeps naming what it named: where the move would make it \
                   name another class, the file gets an import of the one it named, and the move refuses, changing \
@@ -107,7 +109,7 @@ struct Import {
 impl MoveCommand {
     /// Moves the classes the name names into the target namespace and rewrites every file that names them.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let orchestrator = create_orchestrator(&configuration, color_choice, false, false, false);
+        let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let database = orchestrator.load_database(&configuration.source.workspace, false, None, None)?;
         let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type.is_host()).collect();
         // A class's name never depends on how names resolve, so a first read finds every class, which the second
@@ -135,6 +137,7 @@ impl MoveCommand {
             moved.get(&class.to_ascii_lowercase()).map_or_else(|| class.to_owned(), |(_, new)| new.clone())
         });
         let workspace = &configuration.source.workspace;
+        let mut manifests = Manifests::default();
         let mut planned: Vec<(PathBuf, Option<PathBuf>, String)> = Vec::new();
         let mut mentions: Vec<String> = Vec::new();
         let mut clashes: Vec<String> = Vec::new();
@@ -160,7 +163,8 @@ impl MoveCommand {
             clashes.extend(import_clashes(source, &rebound, &needed, &relative(workspace, &path)));
             let edits = edits(source, namespace, &declared, &moved, renamed, &needed);
             let rewritten = apply(&contents, &edits);
-            let destination = if moves { Some(destination(&path, source, &target)?) } else { None };
+            let destination =
+                if moves { Some(destination(workspace, &path, source, &target, &mut manifests)?) } else { None };
             if let Some(destination) = &destination
                 && destination.exists()
             {
@@ -689,29 +693,39 @@ fn string_mentions(
     mentions
 }
 
-/// Where the file at `path`, whose folder is its namespace's, goes in `target`'s folder: up one folder for each part
-/// of its namespace `target` doesn't share, and down one for each part of `target` after them, spec section 5.
-fn destination(path: &Path, source: &Source, target: &str) -> Result<PathBuf, Error> {
-    let namespace = source.namespace.as_ref().map_or("", |(namespace, _)| namespace.as_str());
-    let parts: Vec<&str> = namespace.split('\\').filter(|part| !part.is_empty()).collect();
-    let target_parts: Vec<&str> = target.split('\\').collect();
-    let shared = parts.iter().zip(&target_parts).take_while(|(part, target)| part == target).count();
-
-    let mut folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    for part in parts[shared..].iter().rev() {
-        if folder.file_name().is_none_or(|name| name.to_string_lossy() != *part) {
-            return Err(Error::InvalidArgument(format!(
-                "`{}` sits outside the folder of its namespace `{}`, so `mago move` can't tell where its namespace's folder is.",
-                path.display(),
-                dotted(namespace),
-            )));
-        }
-        folder.pop();
+/// Where the file at `path`, whose folder is its namespace's, goes in `target`'s folder: both folders come from the
+/// PSR-4 map of the file's nearest `composer.json`, longest prefix first, as Composer resolves a namespace, spec section
+/// 5.
+fn destination(
+    workspace: &Path,
+    path: &Path,
+    source: &Source,
+    target: &str,
+    manifests: &mut Manifests,
+) -> Result<PathBuf, Error> {
+    let namespace = dotted(source.namespace.as_ref().map_or("", |(namespace, _)| namespace.as_str()));
+    let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let Some(manifest) = nearest_manifest(&directory, manifests) else {
+        return Err(Error::InvalidArgument(format!(
+            "`{}` has no composer.json above it, so `mago move` can't tell where its namespace's folder is. Add one whose `autoload` maps `{namespace}` to a folder.",
+            path.display(),
+        )));
+    };
+    if !manifest.namespace_folders(&namespace).contains(&directory) {
+        return Err(Error::InvalidArgument(format!(
+            "`{}` sits outside the folder `{}` maps its namespace `{namespace}` to, so `mago move` can't tell where its namespace's folder is.",
+            path.display(),
+            relative(workspace, &manifest.path()),
+        )));
     }
-
-    for part in &target_parts[shared..] {
-        folder.push(part);
-    }
+    let Some(folder) = manifest.namespace_folders(&dotted(target)).into_iter().next() else {
+        return Err(Error::InvalidArgument(format!(
+            "Can't move `{}` into `{}`: no PSR-4 folder maps it. Add its namespace to `autoload` or `autoload-dev` in `{}`.",
+            path.display(),
+            dotted(target),
+            relative(workspace, &manifest.path()),
+        )));
+    };
 
     Ok(folder.join(path.file_name().unwrap_or_default()))
 }
