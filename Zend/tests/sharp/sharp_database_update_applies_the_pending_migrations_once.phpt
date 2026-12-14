@@ -42,12 +42,32 @@ SHARP,
 ]);
 sharp_install($root);
 
+// The files of the project's own tree, which the compiled folder `.sharp/` and the database file the migrations make
+// are not part of.
+function tree(string $root): array
+{
+    exec('cd ' . escapeshellarg($root) . ' && find . -type f -not -path "./.sharp/*" -not -name app.sqlite | sort', $files);
+
+    return $files;
+}
+
+// A killed run leaves what it generated in the compiled folder, which the next run takes in place.
+mkdir("$root/.sharp/database-update", recursive: true);
+file_put_contents("$root/.sharp/database-update/SharpDatabaseUpdate.sharp", "left by a run that was killed\n");
+$before = tree($root);
+
 foreach (['first', 'second'] as $run) {
     [$output, $status] = sharp($root, 'database update');
     $applied = array_filter(explode("\n", $output), fn ($line) => str_starts_with($line, 'Applied '));
     echo "$run: ", implode(' ', $applied), " (exit $status)\n";
 }
-echo is_file("$root/app/SharpDatabaseUpdate.sharp") ? "left a file\n" : "left no file\n";
+echo tree($root) === $before ? "left the tree as it was\n" : "changed the tree\n";
+
+// A migration added to the compiled project is applied by the next update, with no `.sharp/` deleted between them.
+[$output, $status] = sharp($root, 'migrations add AddEmail');
+[$output, $status] = sharp($root, 'database update');
+$applied = array_filter(explode("\n", $output), fn ($line) => preg_match('/^Applied M\d{14}_AddEmail\.$/', $line));
+echo "added: ", count($applied) === 1 ? "applied AddEmail" : $output, " (exit $status)\n";
 
 remove_install($root);
 remove_project($root);
@@ -55,4 +75,5 @@ remove_project($root);
 --EXPECT--
 first: Applied M20261213153000_CreateUsers. (exit 0)
 second:  (exit 0)
-left no file
+left the tree as it was
+added: applied AddEmail (exit 0)

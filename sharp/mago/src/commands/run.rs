@@ -201,20 +201,21 @@ impl RunCommand {
 
 /// The program `sharp database update` compiles into the app for the one run, in the app's own namespace, so the app's
 /// module builds it as it builds any program: its constructor takes `Migrations`, and the checker refuses the compile
-/// when the module binds none.
-const DATABASE_UPDATE_FILE: &str = "app/SharpDatabaseUpdate.sharp";
+/// when the module binds none. It lives in the compiled folder, which every project's `.gitignore` lists, so the project's
+/// own tree never holds it, whether the run ends or is killed.
+const DATABASE_UPDATE_FILE: &str = ".sharp/database-update/SharpDatabaseUpdate.sharp";
 
 const DATABASE_UPDATE: &str = "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{\n    public SharpDatabaseUpdate(private Migrations migrations) {}\n\n    public ExitCode main() => this.migrations.migrate(new MigrateOptions());\n}\n";
 
-/// Builds the app with one more class, which `sharp database update` writes for the build and the run alone and removes
-/// after them, then runs that class as the app's program: `Migrations.migrate`, with `Migrations` from the app's module,
+/// Builds the app with one more class, which `sharp database update` writes into the compiled folder for the build and
+/// the run alone and removes after them, then runs that class as the app's program: `Migrations.migrate`, with `Migrations` from the app's module,
 /// as `dotnet ef database update` takes its DbContext from the app's own host. It exits as `migrate` does.
 #[derive(Parser, Debug)]
 #[command(name = "update", about = "Build the project and apply its pending migrations")]
 pub struct DatabaseUpdateCommand;
 
 impl DatabaseUpdateCommand {
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let root = configuration.source.workspace.clone();
         let app = match Install::find() {
             Ok(install) => App::script(install, &root, DATABASE_UPDATE_FILE),
@@ -225,24 +226,39 @@ impl DatabaseUpdateCommand {
             }
         };
         let file = root.join(DATABASE_UPDATE_FILE);
-        if let Err(error) = std::fs::write(&file, DATABASE_UPDATE) {
+        let written =
+            file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, DATABASE_UPDATE));
+        if let Err(error) = written {
             eprintln!("error: {DATABASE_UPDATE_FILE} could not be written: {error}.");
 
             return Ok(ExitCode::FAILURE);
         }
+        // The build reads the whole project, as it does with no `paths`, and the generated class with it.
+        if configuration.source.paths.is_empty() {
+            configuration.source.paths.push(".".to_owned());
+        }
+        configuration.source.paths.push(DATABASE_UPDATE_FILE.to_owned());
         let outcome = BuildCommand::default().execute(configuration, color_choice);
         let code = match outcome {
             Ok(outcome) if outcome.exit_code == ExitCode::SUCCESS => run_to_the_end(&app),
             Ok(outcome) => outcome.exit_code,
             Err(error) => {
-                let _ = std::fs::remove_file(&file);
+                remove_generated(&file);
 
                 return Err(error);
             }
         };
-        let _ = std::fs::remove_file(&file);
+        remove_generated(&file);
 
         Ok(code)
+    }
+}
+
+/// Removes the generated class and the folder it was written to.
+fn remove_generated(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::remove_dir(folder);
     }
 }
 

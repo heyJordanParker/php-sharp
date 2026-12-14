@@ -9,7 +9,7 @@ sharp_install($root);
 
 [$output, $status] = sharp($root, 'database update');
 echo preg_replace('/^.*(error\[missing-service\][^\n]*).*$/s', '$1', $output), "\nexit $status\n";
-echo is_file("$root/app/SharpDatabaseUpdate.sharp") ? "left a file\n" : "left no file\n";
+echo is_file("$root/.sharp/database-update/SharpDatabaseUpdate.sharp") ? "left a file\n" : "left no file\n";
 
 remove_install($root);
 remove_project($root);

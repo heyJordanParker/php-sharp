@@ -44,8 +44,8 @@ sharp_install($root);
 
 [$output, $status] = sharp($root, 'migrations add CreateUsers');
 echo "add: exit $status\n";
-[$output] = sharp($root, 'build');
-echo "build: ", str_contains($output, 'Pascal case') ? "warns" : "no casing warning", "\n";
+[$output, $status] = sharp($root, 'build');
+echo "build: ", str_contains($output, 'Pascal case') ? "warns" : "no casing warning", " (exit $status)\n";
 
 mkdir("$root/app/Shop");
 file_put_contents("$root/app/Shop/Bad_Name.sharp", "namespace App.Shop;\n\npublic class Bad_Name\n{\n}\n");
@@ -57,5 +57,5 @@ remove_project($root);
 ?>
 --EXPECT--
 add: exit 0
-build: no casing warning
+build: no casing warning (exit 0)
 build with Bad_Name: warns
