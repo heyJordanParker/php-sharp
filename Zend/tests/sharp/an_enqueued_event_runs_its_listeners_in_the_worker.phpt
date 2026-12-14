@@ -6,6 +6,7 @@ pcntl
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('jobs-worker', [
     'app/Billing/Module.sharp' => <<<'SHARP'
@@ -82,7 +83,7 @@ final class IdleClock extends Sharp\Testing\FakeClock
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-Sharp\Jobs\Jobs::install($database);
+install_tables($database, jobs: true, locks: false);
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 
 $jobs->enqueue(new App\Billing\InvoiceDue(7, 'overdue'));
