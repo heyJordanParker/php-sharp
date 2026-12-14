@@ -252,6 +252,9 @@ def main(event: dict) -> None:
     if path == str(INTAKE):
         require_one_in_progress(event)
         return
+    if path in (str(STATE), str(INTAKE.with_name("log.md"))):
+        require_true_merges(written_text(event))
+        return
     # A target's budget line is read from CI's own records the tick it is written: each job's usage notice and each
     # step's time in the run's jobs API. On 12-07 the CI CPU budget carried "Unmeasured" on 8 of 11 lines for two days
     # while those records held every number (the language owner: "why the fuck do we still have unmeasured shit?").
@@ -284,6 +287,9 @@ def main(event: dict) -> None:
     for head in heads:
         require_shippable(head)
         require_rules_run(event, head)
+    # The log and state.md are written by shell as often as by Edit, so a command that names either is read too.
+    if re.search(r"\b(?:log|state)\.md\b", command):
+        require_true_merges(command)
     # A builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and reads the ruling from the
     # issue (the language owner, 11-28: "just submit your requests with implement"). A lane closes as a worker hands over
     # its card: 12-07 the language owner cut four lanes to three, "be graceful, get them to hand off".
@@ -766,7 +772,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             r"## Agent Brief|## Research brief|Brief update:", text):
         each(lambda: require_count_image(issue, text),
              lambda: require_searched_symbols(event, issue, text), lambda: require_no_wait_on_merge(issue, text),
-             lambda: require_linux_criterion(issue, text))
+             lambda: require_linux_criterion(issue, text), lambda: require_true_merges(text))
     # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
     # `Brief update:` from the comments it tabled, and were refused for a ruling box only an update needs.
     if verb == "comment" and issue and is_update({"body": text}):
@@ -914,6 +920,35 @@ def require_no_wait_on_merge(issue: str, text: str) -> None:
         if state == "OPEN":
             deny(f"#{issue}'s brief starts once open PR #{number} merges, which holds the lane idle while it waits. Build "
                  f"on PR #{number}'s branch, named under **Overlap:**, with the pull request against master.")
+
+
+def require_true_merges(text: str) -> None:
+    """Refuses a record line or a post that calls a pull request merged while GitHub doesn't: a merge is GitHub's
+    MERGED state and a commit on master, never a `Merge pull request` commit on staging, which LAND may never move master
+    to. On 12-14 00:5xZ the log read staging's e515dc56e80 as "#2563 merged", the staging run then failed, and #2622's
+    brief rested on the merge (retro 12-14 02:5xZ, finding 3)."""
+    for number in sorted(set(re.findall(r"#(\d+) (?:merged|landed)\b", text))):
+        state = subprocess.run(["gh", "pr", "view", number, "--repo", "heyJordanParker/php-sharp", "--json", "state",
+                                "--jq", ".state"], capture_output=True, text=True, timeout=30).stdout.strip()
+        if state and state != "MERGED":
+            deny(f"PR #{number} is {state} on GitHub, not merged. A staging merge commit lands only when LAND moves master "
+                 "to it: write what GitHub's `gh pr view --json state` prints.")
+    for sha in sorted(set(re.findall(r"\bmerged as ([0-9a-f]{7,40})\b", text))):
+        status = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/compare/master...{sha}", "--jq", ".status"],
+                                capture_output=True, text=True, timeout=30).stdout.strip()
+        if status not in ("behind", "identical"):
+            deny(f"{sha} is not on master (GitHub compares it as `{status or 'unknown'}`), so nothing merged as it. "
+                 "Name the commit `git log origin/master` holds.")
+
+
+def written_text(event: dict) -> str:
+    """The text a Write or an Edit adds to its file."""
+    given = event.get("tool_input", {})
+    if "new_string" in given:
+        return "\n".join(set(given["new_string"].splitlines()) - set(given.get("old_string", "").splitlines()))
+    path = Path(given.get("file_path", ""))
+    before = set(path.read_text().splitlines()) if path.is_file() else set()
+    return "\n".join(line for line in given.get("content", "").splitlines() if line not in before)
 
 
 def failing_facts(entry: str) -> bool:
