@@ -144,7 +144,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Whether this staging run published a package, which BUILD_LINUX_PACKAGES builds the engine again on arm64 for, and
-    # whether it published the third-party crates' package, which BUILD_LINUX_PACKAGES builds sharp again on arm64 for.
+    # whether it published the third-party crates' package, which BUILD_LINUX_PACKAGES builds on arm64 and stops at, since nothing reads the mago after it.
     outputs:
       published: ${{ steps.published.outputs.published }}
       published_crates: ${{ steps.published.outputs.published_crates }}
@@ -362,7 +362,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: '1'
-        run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-aarch64/install sharp/bin/build-mago --timings
+        run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-aarch64/install sharp/bin/build-mago --crates --timings
       - *cancel-failed-run
       - *write-usage
 
