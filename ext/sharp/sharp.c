@@ -15977,16 +15977,10 @@ static bool sharp_program_status(zval *returned, int *status)
 	return true;
 }
 
-/* Whether row, a binding row, binds a singleton of the app: one the standard library's module does not bind, whose
- * namespace is `sharp`, as mago compile writes it. */
-static bool sharp_app_singleton(zval *row)
+/* Whether row, a binding row, binds a singleton. */
+static bool sharp_singleton_row(zval *row)
 {
-	zend_string *lifetime = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3));
-	zend_string *namespace = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0));
-
-	return zend_string_equals_literal(lifetime, "singleton")
-		&& !zend_string_equals_literal_ci(namespace, "sharp")
-		&& !(ZSTR_LEN(namespace) > 6 && zend_binary_strncasecmp(ZSTR_VAL(namespace), 6, "sharp\\", 6, 6) == 0);
+	return zend_string_equals_literal(Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3)), "singleton");
 }
 
 /* Appends to pending each singleton row of list, one module's rows of a service, that serves a target no module before
@@ -16002,7 +15996,7 @@ static void sharp_collect_list(zval *list, HashTable *seen, zval *pending)
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(list), row) {
 		zval *target = zend_hash_index_find(Z_ARRVAL_P(row), 2);
 		zend_string *served = Z_TYPE_P(target) == IS_STRING ? zend_string_tolower(Z_STR_P(target)) : ZSTR_EMPTY_ALLOC();
-		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_app_singleton(row)) {
+		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_singleton_row(row)) {
 			Z_TRY_ADDREF_P(row);
 			zend_hash_next_index_insert_new(Z_ARRVAL_P(pending), row);
 		}
@@ -16060,7 +16054,7 @@ static void sharp_throw_singleton_failure(const char *name)
 
 /* Spec section 32: a host's start builds every singleton the modules of the project that holds program_class bind, for
  * the environment named by SHARP_ENV, into the container's table, so one that can't be built fails the start. A running
- * test's module serves as it does in a lookup. The singletons of the standard library's module, `scoped` and
+ * test's module serves as it does in a lookup. The standard library's module is one of them. `scoped` and
  * `transient` bindings are not built: those a scope, or the class that takes them, builds. It builds once until a
  * test's start and end forget the services. Returns false after the ContainerError that names the service and holds
  * the throw. */
