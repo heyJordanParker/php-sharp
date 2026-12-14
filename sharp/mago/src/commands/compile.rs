@@ -146,6 +146,7 @@ use crate::consts::BUILD_ID;
 use crate::consts::VERSION;
 use crate::error::Error;
 use crate::extensions::host_reads;
+use crate::extensions::host_source_files;
 use crate::extensions::start_external_analyzer;
 use crate::utils::create_orchestrator;
 use crate::utils::rename_into;
@@ -4519,15 +4520,21 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
 }
 
 /// The key the analysis with the extension hosts of `configuration` is stored under after the [`analysis_key`] of the
-/// compile it follows: the hash of each enabled host's name, file, environment and PHP settings and of its file's code,
-/// so a changed host analyzes every file again once.
+/// compile it follows: the hash of each enabled host's name, file, environment and PHP settings and of each file of its
+/// code, as [`host_source_files`] names them, so a changed host, or a changed rule of it, analyzes every file again once.
 pub(crate) fn hosts_key(configuration: &Configuration) -> [u8; 16] {
     let hosts: Vec<String> = configuration
         .extension_hosts
         .iter()
         .filter(|(_, host)| host.enabled)
         .map(|(name, host)| {
-            let code = std::fs::read(host.host_file(name).file).ok().map(|bytes| unit::source_hash(&bytes));
+            let code: Vec<(PathBuf, Option<[u8; 16]>)> = host_source_files(name, host)
+                .into_iter()
+                .map(|file| {
+                    let hash = std::fs::read(&file).ok().map(|bytes| unit::source_hash(&bytes));
+                    (file.strip_prefix(host.directory()).map(Path::to_path_buf).unwrap_or(file), hash)
+                })
+                .collect();
             format!("{name}{:?}{:?}{:?}{code:?}", host.file, host.environment, host.ini)
         })
         .collect();

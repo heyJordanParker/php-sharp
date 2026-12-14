@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -31,6 +33,42 @@ pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfigu
     let (_, hosts) = running.iter().find(|(configuration, _)| configuration == extension_hosts)?;
 
     Some(hosts.upgrade()?.reads())
+}
+
+/// Each file of the code of the extension host `name`, in path order: its file, and every PHP and PHP# file under the
+/// folder that holds it, as a package is its folder, hidden folders left out. A host whose file sits in the folder of the
+/// configuration, or above it, is its file alone, since its folder holds the project.
+pub(crate) fn host_source_files(name: &str, host: &ExtensionHostConfiguration) -> Vec<PathBuf> {
+    let file = host.host_file(name).file;
+    let mut files = vec![file.clone()];
+    if let Some(folder) = file.parent().filter(|folder| !host.directory().starts_with(folder)) {
+        files_under(folder, &mut files);
+    }
+    files.sort();
+    files.dedup();
+
+    files
+}
+
+/// Appends to `files` each PHP and PHP# file under `folder`, folders inside it too, but not a folder whose name starts
+/// with a dot.
+fn files_under(folder: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let (path, Ok(kind)) = (entry.path(), entry.file_type()) else {
+            continue;
+        };
+        if kind.is_dir() {
+            if !entry.file_name().as_encoded_bytes().starts_with(b".") {
+                files_under(&path, files);
+            }
+        } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "php" || extension == "sharp")
+        {
+            files.push(path);
+        }
+    }
 }
 
 /// Each host of `hosts`, as the analyzer and the linter call it.

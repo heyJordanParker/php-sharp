@@ -95,6 +95,7 @@ use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
+use crate::extensions::host_source_files;
 use crate::extensions::initialize_external_analyzer;
 use crate::extensions::start_external_analyzer;
 use crate::service::BaselineIssueProcessor;
@@ -935,6 +936,7 @@ fn session_thread_pool(configuration: &Configuration) -> Result<rayon::ThreadPoo
 /// - Baseline file (if configured)
 /// - `composer.json` and `composer.lock` (if present)
 /// - Composer's autoload maps in the vendor folder, which serve the analysis the folder's plain PHP files
+/// - The code of each extension host, which its workers load once
 fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> {
     let workspace = configuration.source.workspace.as_path();
     let mut watch_files: Vec<(PathBuf, &'static str)> = Vec::new();
@@ -960,6 +962,9 @@ fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> 
     watch_files.push((workspace.join("composer.lock"), "composer.lock"));
     let composer = vendor_folder(workspace).unwrap_or_else(|_| workspace.join("vendor")).join("composer");
     watch_files.extend(MAPS.map(|map| (composer.join(map), "Composer's autoload map")));
+    for (name, host) in configuration.extension_hosts.iter().filter(|(_, host)| host.enabled) {
+        watch_files.extend(host_source_files(name, host).into_iter().map(|file| (file, "extension host's code")));
+    }
 
     watch_files
         .into_iter()
