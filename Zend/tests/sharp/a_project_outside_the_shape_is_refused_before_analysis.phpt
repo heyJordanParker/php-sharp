@@ -15,7 +15,7 @@ try {
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {
-    foreach (preg_grep('/: error - /', explode("\n", $e->getMessage())) as $line) {
+    foreach (preg_grep('/error - /', explode("\n", $e->getMessage())) as $line) {
         echo preg_replace('/^\S+:\d+:\d+:/', '', $line), "\n";
     }
 }
