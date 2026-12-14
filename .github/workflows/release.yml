@@ -194,7 +194,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-apple-darwin, os: macos-arm64-local }
+          - { target: aarch64-apple-darwin, os: "${{ vars.MAC_RUNNER || 'macos-15' }}" }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
     # The release's version, which sharp and the engine read, as the workflow's header explains.
@@ -395,6 +395,28 @@ jobs:
           cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
+      # php-http, the server an app runs in, built in release against the engine the build links, as the runtime image's
+      # build stage builds it (sharp/docker/runtime/runtime.Dockerfile).
+      - name: Build php-http against the engine
+        shell: bash
+        working-directory: ${{ github.workspace }}/sapi/http
+        run: |
+          engine="$GITHUB_WORKSPACE/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)-engine"
+          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --target-dir "$engine/sapi/http/target"
+          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
+          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+
+      # The install an archive unpacks, which sharp.yml's ARCHIVE lays out the same way and starts on a clean machine.
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ steps.bin.outputs.BIN_PATH }}
+          php: ${{ env.ENGINE_PHP }}
+          php-http: ${{ env.PHP_HTTP }}
+          folder: ${{ env.CICD_INTERMEDIATES_DIR }}/package/sharp-${{ steps.version.outputs.VERSION }}-${{ matrix.job.target }}
+
       - name: create tarball (main binary)
         id: package
         shell: bash
@@ -406,11 +428,6 @@ jobs:
 
           PKG_STAGING="${{ env.CICD_INTERMEDIATES_DIR }}/package"
           ARCHIVE_DIR="${PKG_STAGING}/sharp-${VERSION}-${TARGET}/"
-          mkdir -p "${ARCHIVE_DIR}"
-
-          # Binary, and the standard library's code for its engine
-          cp "${{ steps.bin.outputs.BIN_PATH }}" "$ARCHIVE_DIR"
-          cp -R "$(dirname "${{ steps.bin.outputs.BIN_PATH }}")/library-code" "$ARCHIVE_DIR"
 
           # Docs and licenses
           cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true

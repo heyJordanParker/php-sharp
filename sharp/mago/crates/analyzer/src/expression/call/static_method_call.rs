@@ -11,6 +11,7 @@ use mago_codex::ttype::get_sharp_type;
 use mago_codex::ttype::union::TUnion;
 use mago_names::ENCODED_AS_JSON;
 use mago_names::PARSES_TYPE_ARGUMENT;
+use mago_names::PROTECTED_COOKIE;
 use mago_names::STARTS_LISTENER;
 use mago_names::binding::Binding;
 use mago_reporting::Annotation;
@@ -55,6 +56,7 @@ use crate::resolver::static_method::resolve_static_method_targets;
 use crate::statement::class_like::listener::check_events_on;
 use crate::statement::class_like::machine::check_case_built;
 use crate::statement::class_like::r#struct::check_parsed_type_argument;
+use crate::statement::class_like::r#struct::check_protected_cookie_type;
 use crate::statement::class_like::r#struct::check_struct_parse;
 use crate::statement::class_like::r#struct::report_keys_read_twice;
 use crate::utils::expression::expression_is_nullsafe;
@@ -304,6 +306,17 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
             .then(|| display_member(context, *class, metadata.original_name))
     });
 
+    let protected_cookie = invocation_targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
+        let InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, _), metadata, .. } =
+            target
+        else {
+            return None;
+        };
+
+        (context.codebase.class_key(*class) == context.codebase.class_key(word(PROTECTED_COOKIE)))
+            .then(|| display_member(context, *class, metadata.original_name))
+    });
+
     let json_encoder = invocation_targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
         let InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, _), metadata, .. } =
             target
@@ -388,6 +401,17 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
         let parsed = parsed.clone();
         check_parsed_type_argument(context, &parser, &parsed, call.span);
         record_parse_fields_in(context.codebase, block_context, artifacts, &parsed, &mut Vec::new());
+    }
+
+    if let Some(member) = protected_cookie
+        && let Some(value) = artifacts
+            .inferred_type_arguments
+            .get(&(call.span.start.offset, call.span.end.offset))
+            .and_then(|t| t.first())
+        && (type_arguments.is_some() || !value.is_mixed())
+    {
+        let value = value.clone();
+        check_protected_cookie_type(context, &member, &value, call.span);
     }
 
     if let Some((encoder, position)) = json_encoder

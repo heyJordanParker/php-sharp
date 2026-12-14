@@ -259,15 +259,10 @@ impl Pack {
         let count = usize::try_from(read_u32(&bytes, 8 + 255 * 4).ok_or_else(invalid)?).map_err(|_| invalid())?;
         let ids = 8 + 256 * 4;
         let offsets = ids + count * 32;
-        let mut entries = Vec::with_capacity(count);
-        for entry in 0..count {
-            let id = bytes.get(ids + entry * 32..ids + entry * 32 + 32).ok_or_else(invalid)?;
-            let offset = bytes.get(offsets + entry * 8..offsets + entry * 8 + 8).ok_or_else(invalid)?;
-            entries.push((
-                ObjectId(id.try_into().map_err(|_| invalid())?),
-                u64::from_le_bytes(offset.try_into().map_err(|_| invalid())?),
-            ));
-        }
+        let (ids, _) = bytes.get(ids..offsets).ok_or_else(invalid)?.as_chunks::<32>();
+        let (offsets, _) = bytes.get(offsets..offsets + count * 8).ok_or_else(invalid)?.as_chunks::<8>();
+        let entries =
+            ids.iter().zip(offsets).map(|(id, offset)| (ObjectId(*id), u64::from_le_bytes(*offset))).collect();
         let pack = index.with_extension("pack");
         let file = fs::File::open(&pack)?;
         // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack

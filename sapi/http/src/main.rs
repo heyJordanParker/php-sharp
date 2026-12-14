@@ -27,7 +27,7 @@
 //! as the socket takes them. What the socket doesn't take stays in the session, which the connection drains before it
 //! reads again. Cleartext connections are HTTP/1.1 alone.
 //!
-//! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
+//! A GET or HEAD whose path names a regular file under the project's `public/`, whose extension is in the content-type
 //! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
 //! accepts no new connection, closes each connection that waits for a request, lets each request in flight finish
 //! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -110,6 +110,13 @@ struct Settings {
     /// The memory every worker shares, in bytes, which takes the place of `memory_limit`: a request past it answers 500.
     /// None takes http_sapi.c's share of the container's or the machine's memory.
     heap_hard_limit: Option<usize>,
+    /// The addresses of the proxies the server trusts to forward a request, ASP.NET Core's `KnownProxies`.
+    known_proxies: Vec<IpAddr>,
+    /// The networks whose addresses the server trusts as it trusts `known_proxies`, ASP.NET Core's `KnownNetworks`.
+    #[serde(deserialize_with = "networks")]
+    known_networks: Vec<Network>,
+    /// The most forwarded entries the server applies to a request, ASP.NET Core's `ForwardLimit`.
+    forward_limit: usize,
     /// The certificate the server serves HTTPS with, Kestrel's endpoint `Certificate`: none serves plain HTTP.
     certificate: Option<Certificate>,
 }
@@ -139,6 +146,105 @@ fn tls_config(certificate: &Certificate) -> Result<rustls::ServerConfig, String>
         .map_err(|error| failed(&certificate.path, &error))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// A network `server.json` gives as an address and a prefix length, in CIDR form.
+struct Network {
+    address: IpAddr,
+    length: u32,
+}
+
+impl Network {
+    /// Whether `ip` is an address of the network: its first `length` bits equal the address's.
+    fn contains(&self, ip: IpAddr) -> bool {
+        let (network, ip, width) = match (self.address, ip) {
+            (IpAddr::V4(network), IpAddr::V4(ip)) => (u128::from(network.to_bits()), u128::from(ip.to_bits()), 32),
+            (IpAddr::V6(network), IpAddr::V6(ip)) => (network.to_bits(), ip.to_bits(), 128),
+            _ => return false,
+        };
+        let host_bits = width - self.length;
+        host_bits >= 128 || network >> host_bits == ip >> host_bits
+    }
+}
+
+/// The networks `server.json` gives, each in CIDR form, which `mago compile` has checked.
+fn networks<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Network>, D::Error> {
+    let parse = |text: &str| {
+        let (address, length) = text.split_once('/')?;
+        let address: IpAddr = address.parse().ok()?;
+        let length: u32 = length.parse().ok()?;
+        (length <= if address.is_ipv4() { 32 } else { 128 }).then_some(Network { address, length })
+    };
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|text| parse(text).ok_or_else(|| serde::de::Error::custom(format!("`{text}` is not a network"))))
+        .collect()
+}
+
+/// What a request's `X-Forwarded-For` and `X-Forwarded-Proto` say its client is, when its peer is a proxy the server
+/// trusts: none for what they leave to the connection.
+#[derive(Default)]
+struct Forwarded {
+    address: Option<IpAddr>,
+    secure: Option<bool>,
+}
+
+impl Settings {
+    /// Whether `ip` is a known proxy, one of `known-proxies` or in one of `known-networks`.
+    fn trusts(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        self.known_proxies.iter().any(|proxy| proxy.to_canonical() == ip)
+            || self.known_networks.iter().any(|network| network.contains(ip))
+    }
+
+    /// What `X-Forwarded-For`'s and `X-Forwarded-Proto`'s `fields` say of a request from `peer`, as ASP.NET Core's
+    /// `ForwardedHeadersMiddleware` reads them: each step takes the entries from the right, and applies them while the
+    /// address just applied is a known proxy, at most `forward-limit` steps. A field that doesn't hold an address or a
+    /// scheme leaves the connection's own.
+    fn forwarded(&self, peer: IpAddr, addresses: &[&[u8]], schemes: &[&[u8]]) -> Forwarded {
+        let entries = |fields: &[&[u8]]| -> Vec<Vec<u8>> {
+            fields
+                .iter()
+                .flat_map(|field| field.split(|byte| *byte == b','))
+                .map(<[u8]>::trim_ascii)
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        let (addresses, schemes) = (entries(addresses), entries(schemes));
+        let steps = addresses.len().max(schemes.len()).min(self.forward_limit);
+        let mut forwarded = Forwarded::default();
+        let mut current = peer;
+        for step in 0..steps {
+            if !self.trusts(current) {
+                break;
+            }
+            if let Some(entry) = addresses.len().checked_sub(step + 1).map(|index| &addresses[index]) {
+                let Some(address) = forwarded_address(entry) else { return Forwarded::default() };
+                forwarded.address = Some(address);
+                current = address;
+            }
+            if let Some(entry) = schemes.len().checked_sub(step + 1).map(|index| &schemes[index]) {
+                forwarded.secure = match entry.to_ascii_lowercase().as_slice() {
+                    b"https" => Some(true),
+                    b"http" => Some(false),
+                    _ => return Forwarded::default(),
+                };
+            }
+        }
+        forwarded
+    }
+}
+
+/// The address an `X-Forwarded-For` entry names: an address, or an address with a port, an IPv6 address in brackets.
+fn forwarded_address(entry: &[u8]) -> Option<IpAddr> {
+    let entry = std::str::from_utf8(entry).ok()?;
+    if let Ok(address) = entry.parse::<IpAddr>() {
+        return Some(address);
+    }
+    if let Ok(socket) = entry.parse::<SocketAddr>() {
+        return Some(socket.ip());
+    }
+    entry.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
 }
 
 /// A duration `server.json` gives in seconds.
@@ -432,7 +538,7 @@ fn heartbeat(timeout: Duration) {
 /// How often the server reads which build is the newest in `.sharp/generations`.
 const BUILD_READ: Duration = Duration::from_secs(1);
 
-/// The project's wwwroot, canonical, whose files the server serves as themselves. A project with none serves no file.
+/// The project's `public/`, canonical, whose files the server serves as themselves. A project with none serves no file.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Whether a stop signal arrived, after which each connection ends once its request does.
@@ -538,6 +644,7 @@ unsafe extern "C" {
 /// connection's local address and port, the authority of a request that names no `Host`.
 #[derive(Clone)]
 struct Peer {
+    ip: IpAddr,
     remote_addr: CString,
     remote_port: CString,
     authority: CString,
@@ -1382,7 +1489,7 @@ fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
     decoded
 }
 
-/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the project's wwwroot,
+/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the project's `public/`,
 /// once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
 fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
     let folder = FOLDER.get()?;
@@ -1507,25 +1614,33 @@ fn respond<'a>(
         fields.clear();
         let mut host = incoming.authority.unwrap_or(peer.authority.as_bytes());
         let mut content_type: &[u8] = b"";
+        let (mut addresses, mut schemes): (Vec<&[u8]>, Vec<&[u8]>) = (Vec::new(), Vec::new());
         for (name, value) in received {
             if name.eq_ignore_ascii_case(b"host") {
                 host = value;
             } else if name.eq_ignore_ascii_case(b"content-type") {
                 content_type = value;
+            } else if name.eq_ignore_ascii_case(b"x-forwarded-for") {
+                addresses.push(value);
+            } else if name.eq_ignore_ascii_case(b"x-forwarded-proto") {
+                schemes.push(value);
             }
             fields.push(Field { name: Slice::of(name), value: Slice::of(value) });
         }
+        let forwarded = settings().forwarded(peer.ip, &addresses, &schemes);
+        let client = forwarded.address.map(|address| text(&address.to_string()));
+        let secure = forwarded.secure.unwrap_or(incoming.secure);
         let target = origin(incoming.target);
         let query = target.iter().position(|byte| *byte == b'?').map_or(&b""[..], |at| &target[at + 1..]);
         let method = method(incoming.method);
         let call = HttpRequest {
             method: method.as_ptr(),
-            scheme: if incoming.secure { c"https".as_ptr() } else { c"http".as_ptr() },
+            scheme: if secure { c"https".as_ptr() } else { c"http".as_ptr() },
             request_uri: Slice::of(target),
             query_string: Slice::of(query),
             host: Slice::of(host),
             server_protocol: incoming.protocol.as_ptr(),
-            remote_addr: peer.remote_addr.as_ptr(),
+            remote_addr: client.as_ref().unwrap_or(&peer.remote_addr).as_ptr(),
             remote_port: peer.remote_port.as_ptr(),
             server_port: peer.server_port.as_ptr(),
             field_count: fields.len(),
@@ -1587,6 +1702,7 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
         }
         let Ok(local) = stream.local_addr() else { continue };
         let peer = Peer {
+            ip: peer.ip(),
             remote_addr: text(&peer.ip().to_string()),
             remote_port: text(&peer.port().to_string()),
             authority: text(&local.to_string()),
@@ -2061,7 +2177,7 @@ async fn http2(
 }
 
 /// One HTTP/2 stream's request, as `connection` serves an HTTP/1.1 one: a method the front controller doesn't serve gets
-/// 501, a body past `max-request-body-size` gets 413 and the app never runs, a GET or HEAD for a file under the wwwroot
+/// 501, a body past `max-request-body-size` gets 413 and the app never runs, a GET or HEAD for a file under `public/`
 /// gets the file, and every other request runs the front controller with its body whole.
 async fn http2_stream(
     request: http::Request<RecvStream>,
@@ -2252,7 +2368,7 @@ const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
 mago.toml's [server] table, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
 [server.certificate] table.
-A GET or HEAD of a path that names a file under the project's wwwroot gets that file when its extension is a web type,
+A GET or HEAD of a path that names a file under the project's `public/` gets that file when its extension is a web type,
 such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the
 front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within [server]
@@ -2332,8 +2448,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let project = Path::new(OsStr::from_bytes(compiled.to_bytes())).parent();
-    if let Some(wwwroot) = project.and_then(|project| std::fs::canonicalize(project.join("wwwroot")).ok()) {
-        FOLDER.get_or_init(|| wwwroot);
+    if let Some(public) = project.and_then(|project| std::fs::canonicalize(project.join("public")).ok()) {
+        FOLDER.get_or_init(|| public);
     }
     let tls = match settings.certificate.as_ref().map(tls_config).transpose() {
         Ok(tls) => tls.map(Arc::new),
@@ -2473,7 +2589,8 @@ mod tests {
     const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
-        "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null}"#;
+        "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null,
+        "known-proxies": ["127.0.0.1", "::1"], "known-networks": [], "forward-limit": 1}"#;
 
     /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
     fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {
@@ -2485,6 +2602,7 @@ mod tests {
         server.set_nonblocking(true).expect("a non-blocking server");
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
         let peer = Peer {
+            ip: IpAddr::from([127, 0, 0, 1]),
             remote_addr: text("127.0.0.1"),
             remote_port: text("1"),
             authority: text("127.0.0.1:80"),

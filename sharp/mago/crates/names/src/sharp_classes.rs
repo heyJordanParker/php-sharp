@@ -166,7 +166,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 177] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 178] = [
     "abs",
     "acos",
     "addcslashes",
@@ -249,6 +249,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 177] = [
     "is_nan",
     "is_numeric",
     "is_resource",
+    "json_encode",
     "locale_lookup",
     "log",
     "log10",

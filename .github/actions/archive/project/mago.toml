@@ -1,0 +1,4 @@
+[source]
+paths = ["app"]
+includes = ["vendor"]
+extensions = ["sharp"]

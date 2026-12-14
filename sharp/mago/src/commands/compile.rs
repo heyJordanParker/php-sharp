@@ -2043,15 +2043,21 @@ const CODE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The threads that compile each file's tree to code, apart from the threads that run an extension host's worker: a
 /// thread runs one interpreter, so a compile on a worker's thread would stop its interpreter, and its worker with it.
+/// There are as many as the run's `--threads`, which the thread that first compiles to code belongs to a pool of, as
+/// every pool of mago runs the threads its run names.
 fn code_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .thread_name(|index| format!("mago-code-{index}"))
-            .build()
-            .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
-    })
+    POOL.get_or_init(build_code_pool)
+}
+
+/// The pool [`code_pool`] keeps, with as many threads as the pool the caller runs in.
+fn build_code_pool() -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .thread_name(|index| format!("mago-code-{index}"))
+        .build()
+        .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
 }
 
 /// Runs `job` on a thread of [`code_pool`] and returns its result, with the calling thread blocked until it ends. The
@@ -3684,6 +3690,14 @@ fn compiled(
                 compiled_folder.join(sharp::OBJECTS),
             ])
             .chain(old_generations(&compiled_folder)?)
+            // The program a design-time build generates there is a source of the compile, which it never wrote.
+            .chain(
+                database
+                    .files()
+                    .filter(|file| file.is_project)
+                    .map(|file| source_path(&root, &file))
+                    .filter(|path| path.starts_with(&compiled_folder)),
+            )
             .collect();
         delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)))?;
     }
@@ -4542,6 +4556,13 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
     let mut source = source.clone();
     source.workspace = PathBuf::new();
+    // A build that reads one generated file of the compiled folder besides the project writes what a build of the project
+    // alone does, so the folder's entries stay out of the hash, and the one entry that stands for the whole project, `.`,
+    // is no entry, as a build with no `paths` reads the whole project too.
+    source.paths.retain(|path| !Path::new(path).starts_with(unit::COMPILED_FOLDER));
+    if source.paths == ["."] {
+        source.paths.clear();
+    }
 
     unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
 }
@@ -6298,6 +6319,15 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         let used = std::fs::metadata(&store).unwrap().modified().unwrap();
         assert!(used >= compiled_at, "{used:?} is before the compile at {compiled_at:?}");
+    }
+
+    /// A compile run with `--threads 2` starts the 2 threads that compile trees to code, whatever the machine's cores.
+    #[test]
+    fn the_threads_that_compile_to_code_are_as_many_as_the_run_names() {
+        let run = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let names = run.install(|| build_code_pool().broadcast(|_| std::thread::current().name().map(str::to_owned)));
+
+        assert_eq!(names, [Some("mago-code-0".to_owned()), Some("mago-code-1".to_owned())]);
     }
 
     /// A thread of the pool that runs each file's compile waits on the code pool without taking another file's compile

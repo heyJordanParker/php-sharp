@@ -598,11 +598,20 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             ),
         ],
     );
-    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
 
+    let printed = stops_before_listening(&project.root.join("app/Web.sharp"), &[]);
+
+    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+}
+
+/// php-http on the front controller `front`, with `variables` set, which exits within 30 s before it says it is
+/// listening: what it printed to standard output and standard error.
+fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
+    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
     let mut child = Command::new(binary)
-        .arg(project.root.join("app/Web.sharp"))
+        .arg(front)
         .args(["--listen", "127.0.0.1:0"])
+        .envs(variables.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -621,7 +630,8 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     assert!(stopped, "php-http still runs 30 s after it started: {printed}");
     assert!(!output.status.success(), "{printed}");
     assert!(!printed.contains("Now listening on"), "{printed}");
-    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+
+    printed
 }
 
 /// Spec section 27: a compile's new generation gets workers of its own, each of which builds its app before a request
@@ -942,6 +952,73 @@ fn an_https_requests_url_has_the_https_scheme() {
     let reply = request(&mut tls_connection(&server), "GET", "/orders?id=7", &[], &[]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, "https://localhost/orders?id=7"));
+}
+
+/// The client address a request's handler sees, for a request from this machine, which php-http's peers are, sent with
+/// `forwarded` as its `X-Forwarded-For`, on a server whose `[server]` table is `server`.
+fn client_address(name: &str, server: &str, forwarded: &str) -> String {
+    let project = project_running(name, "context.response.write(context.request.remoteAddress);", server);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let reply = server.get("/", &[("X-Forwarded-For", forwarded)]);
+    assert_eq!(reply.status, 200);
+    reply.body
+}
+
+/// ASP.NET Core's `ForwardedHeadersOptions`: a request from a known proxy takes `X-Forwarded-For`'s last address as its
+/// client's, and a proxy php-http names takes the place of the default loopback ones.
+#[test]
+fn a_request_from_a_known_proxy_has_the_client_address_x_forwarded_for_names() {
+    let named = client_address("proxy-named", "known-proxies = [\"127.0.0.1\"]\n", "203.0.113.7");
+    let by_default = client_address("proxy-default", "", "203.0.113.7");
+    let by_network =
+        client_address("proxy-network", "known-proxies = []\nknown-networks = [\"127.0.0.0/8\"]\n", "203.0.113.7");
+
+    assert_eq!(
+        (named.as_str(), by_default.as_str(), by_network.as_str()),
+        ("203.0.113.7", "203.0.113.7", "203.0.113.7")
+    );
+}
+
+#[test]
+fn a_request_from_a_peer_that_is_no_known_proxy_keeps_its_own_address() {
+    let unknown = client_address("proxy-unknown", "known-proxies = [\"10.0.0.5\"]\n", "203.0.113.7");
+    let none = client_address("proxy-none", "known-proxies = []\n", "203.0.113.7");
+
+    assert_eq!((unknown.as_str(), none.as_str()), ("127.0.0.1", "127.0.0.1"));
+}
+
+#[test]
+fn a_forwarded_address_that_is_malformed_leaves_the_peers_address() {
+    assert_eq!(client_address("proxy-malformed", "", "not-an-address"), "127.0.0.1");
+}
+
+/// `forward-limit` counts each entry php-http applies, each known proxy it passes over costing one.
+#[test]
+fn forward_limit_counts_the_known_proxies_a_request_passes_over() {
+    let proxies = "known-proxies = [\"127.0.0.1\", \"10.0.0.5\"]\n";
+    let forwarded = "203.0.113.7, 10.0.0.5";
+    let one = client_address("limit-one", proxies, forwarded);
+    let two = client_address("limit-two", &format!("{proxies}forward-limit = 2\n"), forwarded);
+
+    assert_eq!((one.as_str(), two.as_str()), ("10.0.0.5", "203.0.113.7"));
+}
+
+#[test]
+fn a_request_from_a_known_proxy_has_the_scheme_x_forwarded_proto_names() {
+    let project = project_running("proxy-proto", "context.response.write(context.request.url);", "");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let unknown = project_running(
+        "proxy-proto-unknown",
+        "context.response.write(context.request.url);",
+        "known-proxies = [\"10.0.0.5\"]\n",
+    );
+    let other = Server::serving(&unknown.root.join("app/Web.sharp"), &[]);
+
+    let forwarded = server.get("/orders", &[("X-Forwarded-Proto", "https")]);
+    let ignored = other.get("/orders", &[("X-Forwarded-Proto", "https")]);
+
+    assert!(forwarded.body.starts_with("https://"), "{}", forwarded.body);
+    assert!(ignored.body.starts_with("http://"), "{}", ignored.body);
 }
 
 /// Spec section 34: a front controller whose `main` is `async` awaits an `Http` call to an HTTPS server whose certificate
@@ -1680,15 +1757,13 @@ fn a_handler_s_returned_response_is_written_with_its_status_headers_and_body() {
 }
 
 #[test]
-fn a_route_value_its_struct_can_not_read_answers_400() {
+fn a_segment_the_route_field_can_not_read_matches_no_route_so_it_answers_404() {
     let server = signing_in();
     let cookie = signed_in(&server, "/signin");
 
     let reply = server.get("/orders/x", &[("Cookie", cookie.as_str())]);
 
-    assert_eq!(reply.status, 400);
-    assert_eq!(reply.header("content-type"), Some("application/problem+json"));
-    assert!(reply.body.contains(r#""errors":{"id":["expected int, got string 'x'"]}"#), "{}", reply.body);
+    assert_eq!((reply.status, reply.body.as_str()), (404, ""));
 }
 
 #[test]
@@ -1782,20 +1857,36 @@ fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
     assert!(!stderr.contains("order detail"), "{stderr}");
 }
 
+/// Spec section 32: an unknown `LOG_LEVEL` stops php-http's start, before it says it is listening, with the error of
+/// the `Logger` singleton, which names the six levels.
 #[test]
-fn an_unknown_log_level_names_the_six_levels() {
-    let server = logging("Verbose");
+fn an_unknown_log_level_stops_the_start_and_names_the_six_levels() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));
 
-    let reply = server.get("/", &[]);
+    let printed = stops_before_listening(front, &[("LOG_LEVEL", "Verbose")]);
 
-    assert_eq!(reply.status, 500);
+    assert!(printed.contains("Logger") && printed.contains("ValueError"), "{printed}");
     assert!(
-        server.writes_to_stderr(
+        printed.contains(
             r#"Logger: the log level "Verbose" is not one of Trace, Debug, Information, Warning, Error and Critical"#
         ),
-        "{}",
-        server.stderr.lock().expect("the stderr buffer")
+        "{printed}"
     );
+}
+
+#[test]
+fn a_known_log_level_and_no_log_level_both_serve() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));
+
+    let replies: Vec<u16> = [Some("Information"), None]
+        .iter()
+        .map(|level| {
+            let variables: Vec<(&str, &str)> = level.map(|level| ("LOG_LEVEL", level)).into_iter().collect();
+            Server::serving(front, &variables).get("/", &[]).status
+        })
+        .collect();
+
+    assert_eq!(replies, [200, 200]);
 }
 
 #[test]
@@ -2489,13 +2580,13 @@ fn every_response_carries_a_date() {
     assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
 }
 
-/// The suite project's wwwroot/style.css, which the tests serve as a file.
-const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/wwwroot/style.css");
+/// The suite project's public/style.css, which the tests serve as a file.
+const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/public/style.css");
 
 #[test]
-fn a_file_under_wwwroot_is_served_as_itself() {
+fn a_file_under_public_is_served_as_itself() {
     let server = Server::start();
-    let style = std::fs::read_to_string(STYLE).expect("the suite project's wwwroot holds style.css");
+    let style = std::fs::read_to_string(STYLE).expect("the suite project's `public/` holds style.css");
 
     let got = server.get("/style.css", &[]);
     let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -2532,11 +2623,11 @@ fn a_file_beside_the_front_controller_is_never_served() {
 }
 
 #[test]
-fn a_path_that_leaves_wwwroot_reaches_the_app() {
+fn a_path_that_leaves_public_reaches_the_app() {
     let project = project_with_notes("leaves");
-    std::fs::create_dir(project.root.join("wwwroot")).expect("the project's wwwroot");
-    std::os::unix::fs::symlink(project.root.join("app/notes.txt"), project.root.join("wwwroot/out.txt"))
-        .expect("a link out of wwwroot");
+    std::fs::create_dir(project.root.join("public")).expect("the project's `public/`");
+    std::os::unix::fs::symlink(project.root.join("app/notes.txt"), project.root.join("public/out.txt"))
+        .expect("a link out of `public/`");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let replies = ["/../app/notes.txt", "/out.txt"].map(|target| {

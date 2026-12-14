@@ -3,6 +3,10 @@
 #endif
 
 #include <arpa/inet.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -242,7 +246,7 @@ ZEND_DECLARE_MODULE_GLOBALS(sharp)
 
 PHP_INI_BEGIN()
 	STD_PHP_INI_ENTRY("sharp.compile_command", "", PHP_INI_SYSTEM, OnUpdateString, compile_command, zend_sharp_globals, sharp_globals)
-	STD_PHP_INI_ENTRY("sharp.library_code", PHP_LIBDIR "/php-sharp/library-code", PHP_INI_SYSTEM, OnUpdateString, library_code, zend_sharp_globals, sharp_globals)
+	STD_PHP_INI_ENTRY("sharp.library_code", "", PHP_INI_SYSTEM, OnUpdateString, library_code, zend_sharp_globals, sharp_globals)
 	PHP_INI_ENTRY("sharp.effect_report", "", PHP_INI_SYSTEM, NULL)
 PHP_INI_END()
 
@@ -426,6 +430,7 @@ typedef enum {
 	SHARP_OTHER_ENGINE,
 	SHARP_OTHER_LIBRARY,
 	SHARP_OUT_OF_DATE,
+	SHARP_NO_LIBRARY_CODE,
 } sharp_state;
 
 typedef struct {
@@ -1501,6 +1506,59 @@ static bool sharp_tree_fits(const sharp_unit_header *header, const sharp_unit *u
 	return tree;
 }
 
+/* The folder of the standard library's code that lies beside the running executable, as the `dotnet` host finds its
+ * shared framework from its own path: the executable's directory, resolved with realpath, and `library-code`. It is
+ * resolved once, at startup, and is NULL when the executable's path can't be read. */
+static char sharp_executable_library_code[PATH_MAX + 16];
+static bool sharp_executable_library_code_found;
+
+static void sharp_find_executable_library_code(void)
+{
+	/* Static, since MINIT runs on whichever thread starts the engine first, whose stack may be small. */
+	static char executable[PATH_MAX], real[PATH_MAX];
+	char *slash;
+
+#ifdef __APPLE__
+	uint32_t size = sizeof(executable);
+
+	if (_NSGetExecutablePath(executable, &size) != 0) {
+		return;
+	}
+#else
+	ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+
+	if (length <= 0) {
+		return;
+	}
+	executable[length] = '\0';
+#endif
+	if (!realpath(executable, real) || !(slash = strrchr(real, '/'))) {
+		return;
+	}
+	*slash = '\0';
+	snprintf(sharp_executable_library_code, sizeof(sharp_executable_library_code), "%s/library-code", real);
+	sharp_executable_library_code_found = true;
+}
+
+/* The folder `sharp.library_code` names, or the one beside the running executable when it names none, or NULL. */
+static const char *sharp_library_code_folder(void)
+{
+	if (SHARP_G(library_code) && SHARP_G(library_code)[0]) {
+		return SHARP_G(library_code);
+	}
+
+	return sharp_executable_library_code_found ? sharp_executable_library_code : NULL;
+}
+
+/* Whether the folder of the standard library's code is missing, which is the one refusal that names the path it read. */
+static bool sharp_library_code_missing(void)
+{
+	const char *folder = sharp_library_code_folder();
+	struct stat status;
+
+	return !folder || stat(folder, &status) != 0 || !S_ISDIR(status.st_mode);
+}
+
 /* The code of the standard library's compiled file whose key is `key` for the engine of this build, which `mago
  * library-code` wrote under sharp.library_code, in a folder named by the build's hash and a file named by the key, or NULL
  * when the folder holds none. */
@@ -1513,7 +1571,9 @@ static zend_string *sharp_read_library_code(const uint8_t key[16])
 	ssize_t length;
 	int fd;
 
-	if (!SHARP_G(library_code) || !SHARP_G(library_code)[0]) {
+	const char *folder = sharp_library_code_folder();
+
+	if (!folder) {
 		return NULL;
 	}
 	for (int i = 0; i < SHARP_CODE_PREFIX; i++) {
@@ -1526,7 +1586,7 @@ static zend_string *sharp_read_library_code(const uint8_t key[16])
 		name[2 * i + 1] = digits[key[i] & 15];
 	}
 	name[2 * 16] = '\0';
-	path = zend_strpprintf(0, "%s/%s/%s", SHARP_G(library_code), build, name);
+	path = zend_strpprintf(0, "%s/%s/%s", folder, build, name);
 	fd = open(ZSTR_VAL(path), O_RDONLY | O_CLOEXEC);
 	zend_string_release(path);
 	if (fd < 0) {
@@ -1580,6 +1640,9 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		}
 		if (!compiled->library_code) {
 			compiled->library_code = sharp_read_library_code(header->key);
+		}
+		if (!compiled->library_code && sharp_library_code_missing()) {
+			return SHARP_NO_LIBRARY_CODE;
 		}
 		if (!compiled->library_code || ZSTR_LEN(compiled->library_code) < SHARP_CODE_PREFIX) {
 			return SHARP_OTHER_ENGINE;
@@ -1828,6 +1891,11 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 		case SHARP_OTHER_ENGINE:
 			refusal = zend_strpprintf(0,
 				"%s was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.", name);
+			break;
+		case SHARP_NO_LIBRARY_CODE:
+			refusal = zend_strpprintf(0,
+				"The standard library's code is missing: the folder %s that this engine reads it from doesn't exist.",
+				sharp_library_code_folder() ? sharp_library_code_folder() : "beside the engine's executable");
 			break;
 		case SHARP_OTHER_LIBRARY:
 			refusal = sharp_native_refusal(ZSTR_VAL(compiled->library_version), ZSTR_LEN(compiled->library_version));
@@ -9117,6 +9185,44 @@ ZEND_FUNCTION(Sharp_Internal_write)
 	sharp_reflected_write(execute_data, receiver, class_name, name, value, return_value);
 }
 
+/* Spec section 25, for the library's `Sharp.Data` namespace alone: the write of `value` into the instance property `name`
+ * that `class_name` declares on `receiver`, from the scope of the class that declares it, so that `DbContext` fills the
+ * `late` key and foreign key an entity declares with a `private set`, as an ORM fills what a row holds after `new`. Code
+ * outside `Sharp\Data` gets the Error PHP gives a write it can't make, and the value is checked against the property's
+ * type as `Property.set` checks it. */
+ZEND_FUNCTION(Sharp_Internal_fill)
+{
+	zend_object *receiver;
+	zend_string *class_name;
+	zend_string *name;
+	zval *value;
+
+	ZEND_PARSE_PARAMETERS_START(4, 4)
+		Z_PARAM_OBJ(receiver)
+		Z_PARAM_STR(class_name)
+		Z_PARAM_STR(name)
+		Z_PARAM_ZVAL(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
+	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
+	if (!scope || ZSTR_LEN(scope->name) < sizeof("Sharp\\Data\\") - 1
+			|| memcmp(ZSTR_VAL(scope->name), "Sharp\\Data\\", sizeof("Sharp\\Data\\") - 1) != 0) {
+		zend_throw_error(NULL, "`fill` is for the code of Sharp.Data alone.");
+		RETURN_THROWS();
+	}
+	bool is_static;
+	zend_class_entry *ce = sharp_property_class(receiver, class_name, name, "fill", &is_static);
+	const zend_property_info *info = ce ? zend_hash_find_ptr(&ce->properties_info, name) : NULL;
+	if (!ce || is_static || !info) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "`fill` writes an instance property, and %s::$%s is none.", ZSTR_VAL(class_name), ZSTR_VAL(name));
+		}
+		RETURN_THROWS();
+	}
+	zend_update_property_ex(info->ce, receiver, name, value);
+}
+
 /* Whether the next use of the statics of `ce` runs code a project wrote, spec section 6: the `#statics` of `ce` or of a
  * class above it, which sets their initial values that aren't constant when the request builds them, or a static
  * constructor that has not run yet, see zend_sharp_static_constructors. */
@@ -15290,21 +15396,39 @@ static zval *sharp_container_first_row(zval *modules, const zend_class_entry *re
 /* The namespace of the standard library's module, in lowercase, as mago compile writes the namespace of its rows. */
 static const char sharp_library_namespace[] = "sharp";
 
+/* The row of the running test's module that serves id to requester, or NULL: the module replaces a service for every
+ * class, whatever namespace its header names, spec section 32, as the checker checks a test module's bindings against
+ * the app's classes and the test file's alike. A test module's binding is keyed "<namespace> <id>". */
+static zval *sharp_container_test_row(const zend_string *id, const zend_class_entry *requester)
+{
+	zend_string *key;
+	zval *list;
+	if (!SHARP_G(container_test)) {
+		return NULL;
+	}
+	ZEND_HASH_FOREACH_STR_KEY_VAL(SHARP_G(container_test), key, list) {
+		if (ZSTR_LEN(key) > ZSTR_LEN(id) && ZSTR_VAL(key)[ZSTR_LEN(key) - ZSTR_LEN(id) - 1] == ' '
+				&& memcmp(ZSTR_VAL(key) + ZSTR_LEN(key) - ZSTR_LEN(id), ZSTR_VAL(id), ZSTR_LEN(id)) == 0) {
+			zval *row = sharp_container_row(list, requester);
+			if (row) {
+				return row;
+			}
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	return NULL;
+}
+
 /* The row of the modules of the namespace's first length bytes that serves id to requester, or NULL. While a test
- * runs, its module replaces the environment modules, as the checker checks a test module over the base modules
- * alone. */
+ * runs, no environment module serves, as the checker checks a test module over the base modules alone. */
 static zval *sharp_container_namespace_row(
 	const char *namespace, size_t length, const zend_string *id, const zend_class_entry *requester)
 {
 	zend_string *key = sharp_container_key(namespace, length, id);
-	zval *test = SHARP_G(container_test) ? zend_hash_find(SHARP_G(container_test), key) : NULL;
 	zval *environment = SHARP_G(container_test) ? NULL : zend_hash_find(&SHARP_G(container_environment), key);
 	zval *modules = zend_hash_find(&SHARP_G(container_bindings), key);
 	zend_string_release(key);
-	zval *row = test ? sharp_container_row(test, requester) : NULL;
-	if (!row) {
-		row = sharp_container_first_row(environment, requester);
-	}
+	zval *row = sharp_container_first_row(environment, requester);
 	if (!row) {
 		row = sharp_container_first_row(modules, requester);
 	}
@@ -15313,13 +15437,18 @@ static zval *sharp_container_namespace_row(
 }
 
 /* The binding row that serves id to requester, a class of namespace or NULL, or NULL when no module binds it: of the
- * modules of namespace and of each namespace above it, the root one included, then of the standard library's module,
- * which serves every class after them, spec section 32. */
+ * running test's module, which serves every class, then of the modules of namespace and of each namespace above it, the
+ * root one included, then of the standard library's module, which serves every class after them, spec section 32. */
 static zval *sharp_container_binding(const zend_string *id, const zend_string *namespace, const zend_class_entry *requester)
 {
 	sharp_container_read_library();
 	if (EG(exception)) {
 		return NULL;
+	}
+
+	zval *test = sharp_container_test_row(id, requester);
+	if (test) {
+		return test;
 	}
 
 	for (size_t length = ZSTR_LEN(namespace);;) {
@@ -15958,16 +16087,10 @@ static bool sharp_program_status(zval *returned, int *status)
 	return true;
 }
 
-/* Whether row, a binding row, binds a singleton of the app: one the standard library's module does not bind, whose
- * namespace is `sharp`, as mago compile writes it. */
-static bool sharp_app_singleton(zval *row)
+/* Whether row, a binding row, binds a singleton. */
+static bool sharp_singleton_row(zval *row)
 {
-	zend_string *lifetime = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3));
-	zend_string *namespace = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0));
-
-	return zend_string_equals_literal(lifetime, "singleton")
-		&& !zend_string_equals_literal_ci(namespace, "sharp")
-		&& !(ZSTR_LEN(namespace) > 6 && zend_binary_strncasecmp(ZSTR_VAL(namespace), 6, "sharp\\", 6, 6) == 0);
+	return zend_string_equals_literal(Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3)), "singleton");
 }
 
 /* Appends to pending each singleton row of list, one module's rows of a service, that serves a target no module before
@@ -15983,7 +16106,7 @@ static void sharp_collect_list(zval *list, HashTable *seen, zval *pending)
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(list), row) {
 		zval *target = zend_hash_index_find(Z_ARRVAL_P(row), 2);
 		zend_string *served = Z_TYPE_P(target) == IS_STRING ? zend_string_tolower(Z_STR_P(target)) : ZSTR_EMPTY_ALLOC();
-		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_app_singleton(row)) {
+		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_singleton_row(row)) {
 			Z_TRY_ADDREF_P(row);
 			zend_hash_next_index_insert_new(Z_ARRVAL_P(pending), row);
 		}
@@ -16041,7 +16164,7 @@ static void sharp_throw_singleton_failure(const char *name)
 
 /* Spec section 32: a host's start builds every singleton the modules of the project that holds program_class bind, for
  * the environment named by SHARP_ENV, into the container's table, so one that can't be built fails the start. A running
- * test's module serves as it does in a lookup. The singletons of the standard library's module, `scoped` and
+ * test's module serves as it does in a lookup. The standard library's module is one of them. `scoped` and
  * `transient` bindings are not built: those a scope, or the class that takes them, builds. It builds once until a
  * test's start and end forget the services. Returns false after the ContainerError that names the service and holds
  * the throw. */
@@ -19670,29 +19793,16 @@ ZEND_METHOD(Sharp_Internal_Listener, __construct)
 	ZEND_PARSE_PARAMETERS_NONE();
 }
 
-/* The namespace whose binding of the dispatcher, the service of the id dispatcher names, serves the whole app, as spec
- * section 15's "An app replaces the dispatcher once at startup" says: the running test module's, whatever namespace its
- * header names; else that of the app's top modules that bind it, which mago compile writes in the listener table of the
- * event's project, whose modules are read here; else the root namespace, which the standard library's module serves.
- * Returns NULL and throws when the table is damaged. */
-static zend_string *sharp_dispatcher_namespace(zend_class_entry *event, const zend_string *dispatcher)
+/* The namespace whose binding of the dispatcher serves the whole app, as spec
+ * section 15's "An app replaces the dispatcher once at startup" says: that of the app's top modules that bind it, which
+ * mago compile writes in the listener table of the event's project, whose modules are read here; else the root
+ * namespace, which the standard library's module serves. The running test module's binding serves it first whatever
+ * namespace this is, as it serves every class, see sharp_container_test_row. Returns NULL and throws when the table is
+ * damaged. */
+static zend_string *sharp_dispatcher_namespace(zend_class_entry *event)
 {
-	zend_string *key;
 	size_t root_length;
 
-	if (SHARP_G(container_test)) {
-		/* A test module's binding is keyed "<namespace> <id>". */
-		ZEND_HASH_FOREACH_STR_KEY(SHARP_G(container_test), key) {
-			if (ZSTR_LEN(key) > ZSTR_LEN(dispatcher)) {
-				size_t namespace_length = ZSTR_LEN(key) - ZSTR_LEN(dispatcher) - 1;
-
-				if (ZSTR_VAL(key)[namespace_length] == ' '
-						&& memcmp(ZSTR_VAL(key) + namespace_length + 1, ZSTR_VAL(dispatcher), ZSTR_LEN(dispatcher)) == 0) {
-					return zend_string_init(ZSTR_VAL(key), namespace_length, 0);
-				}
-			}
-		} ZEND_HASH_FOREACH_END();
-	}
 	if (event->type == ZEND_USER_CLASS && sharp_find_root(event->info.user.filename, &root_length)) {
 		HashTable *table = sharp_listener_table(ZSTR_VAL(event->info.user.filename), root_length);
 		zval *namespace;
@@ -19722,7 +19832,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 	if (!sharp_listeners_for(event, &listeners)) {
 		return;
 	}
-	namespace = sharp_dispatcher_namespace(Z_OBJCE_P(event), id);
+	namespace = sharp_dispatcher_namespace(Z_OBJCE_P(event));
 	if (!namespace) {
 		zval_ptr_dtor(&listeners);
 		return;
@@ -21824,6 +21934,7 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 static PHP_MINIT_FUNCTION(sharp)
 {
 	REGISTER_INI_ENTRIES();
+	sharp_find_executable_library_code();
 	sharp_container_dispose.function_name = zend_string_init_interned(ZEND_STRL("Sharp\\Container::dispose"), true);
 	const sharp_built_in collections[] = {SHARP_BUILT_IN_LIST, SHARP_BUILT_IN_MAP, SHARP_BUILT_IN_SET};
 	for (size_t i = 0; i < 3; i++) {

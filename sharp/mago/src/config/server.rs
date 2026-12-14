@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -49,6 +50,18 @@ pub struct ServerConfiguration {
     /// quarters of the container's memory limit, else of the machine's memory.
     pub heap_hard_limit: Option<u64>,
 
+    /// The addresses of the proxies php-http trusts to forward a request: from one of them, `X-Forwarded-For` and
+    /// `X-Forwarded-Proto` name the client's address and scheme, as ASP.NET Core's `KnownProxies` does.
+    pub known_proxies: Vec<String>,
+
+    /// The networks, each as an address and a prefix length in CIDR form, whose addresses php-http trusts as it trusts
+    /// `known-proxies`, as ASP.NET Core's `KnownNetworks` does.
+    pub known_networks: Vec<String>,
+
+    /// The most `X-Forwarded-For` and `X-Forwarded-Proto` entries php-http applies to a request, each proxy it passes
+    /// over costing one, as ASP.NET Core's `ForwardLimit` does.
+    pub forward_limit: u64,
+
     /// The certificate php-http serves HTTPS with on `listen`, none for plain HTTP.
     pub certificate: Option<CertificateConfiguration>,
 }
@@ -80,6 +93,9 @@ impl Default for ServerConfiguration {
             request_timeout: None,
             shutdown_timeout: 30,
             heap_hard_limit: None,
+            known_proxies: vec!["127.0.0.1".to_owned(), "::1".to_owned()],
+            known_networks: Vec::new(),
+            forward_limit: 1,
             certificate: None,
         }
     }
@@ -106,10 +122,27 @@ impl ServerConfiguration {
             ("request-timeout", self.request_timeout),
             ("shutdown-timeout", Some(self.shutdown_timeout)),
             ("heap-hard-limit", self.heap_hard_limit),
+            ("forward-limit", Some(self.forward_limit)),
         ];
-        match limits.into_iter().find(|(_, limit)| *limit == Some(0)) {
-            Some((key, _)) => Err(format!("server `{key}` must be greater than zero")),
+        if let Some((key, _)) = limits.into_iter().find(|(_, limit)| *limit == Some(0)) {
+            return Err(format!("server `{key}` must be greater than zero"));
+        }
+        if let Some(proxy) = self.known_proxies.iter().find(|proxy| proxy.parse::<IpAddr>().is_err()) {
+            return Err(format!("server `known-proxies` holds `{proxy}`, which is not an IP address"));
+        }
+        match self.known_networks.iter().find(|network| !is_network(network)) {
+            Some(network) => Err(format!(
+                "server `known-networks` holds `{network}`, which is not a network in CIDR form, as `10.0.0.0/8`"
+            )),
             None => Ok(()),
         }
     }
+}
+
+/// Whether `text` is an IP address, a `/`, and a prefix length the address's family holds.
+fn is_network(text: &str) -> bool {
+    let Some((address, length)) = text.split_once('/') else { return false };
+    let Ok(address) = address.parse::<IpAddr>() else { return false };
+    let longest = if address.is_ipv4() { 32 } else { 128 };
+    length.parse::<u8>().is_ok_and(|length| length <= longest)
 }
