@@ -17,6 +17,9 @@
 
 _Static_assert(sizeof(zval) == 16, "mago-engine's Zval holds a zval in 16 bytes");
 
+/* Defined by the sanitizer's runtime, which a sanitizer build of mago links and no other build does. */
+extern void __asan_init(void) __attribute__((weak));
+
 #ifdef __APPLE__
 #include <dlfcn.h>
 #include <stdatomic.h>
@@ -337,6 +340,19 @@ static void engine_observe_error(int type, zend_string *file, uint32_t line, zen
 	}
 }
 
+static int engine_boot(void)
+{
+	if (php_embed_init(0, NULL) == FAILURE) {
+		return -1;
+	}
+
+	engine_caller.type = ZEND_INTERNAL_FUNCTION;
+	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
+	zend_observer_error_register(engine_observe_error);
+	php_request_shutdown(NULL);
+	return 0;
+}
+
 enum engine_owner_state { ENGINE_STARTING, ENGINE_RUNNING, ENGINE_FAILED, ENGINE_STOPPING };
 
 static pthread_t engine_owner;
@@ -358,17 +374,12 @@ static void engine_owner_set(enum engine_owner_state state)
 static void *engine_own(void *unused)
 {
 	(void) unused;
-	if (php_embed_init(0, NULL) == FAILURE) {
+	if (engine_boot() != 0) {
 		engine_owner_set(ENGINE_FAILED);
 		return NULL;
 	}
 
-	engine_caller.type = ZEND_INTERNAL_FUNCTION;
-	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
-	zend_observer_error_register(engine_observe_error);
-	php_request_shutdown(NULL);
 	engine_owner_set(ENGINE_RUNNING);
-
 	pthread_mutex_lock(&engine_owner_lock);
 	while (engine_owner_state != ENGINE_STOPPING) {
 		pthread_cond_wait(&engine_owner_changed, &engine_owner_lock);
@@ -387,18 +398,8 @@ static void engine_stop(void)
 	pthread_join(engine_owner, NULL);
 }
 
-int engine_start(const char *library_code)
+static int engine_boot_owned(void)
 {
-	engine_library_code = library_code ? strdup(library_code) : NULL;
-	php_embed_module.startup = engine_module_startup;
-	php_embed_module.ub_write = engine_write;
-	php_embed_module.log_message = engine_log;
-	php_embed_module.ini_defaults = engine_ini_defaults;
-	php_embed_module.php_ini_ignore = 1;
-	php_embed_module.getenv = engine_getenv;
-	engine_observe_files();
-	engine_process_variables = php_import_environment_variables;
-	php_import_environment_variables = engine_import_variables;
 	if (pthread_create(&engine_owner, NULL, engine_own, NULL) != 0) {
 		return -1;
 	}
@@ -416,6 +417,23 @@ int engine_start(const char *library_code)
 
 	atexit(engine_stop);
 	return 0;
+}
+
+int engine_start(const char *library_code)
+{
+	engine_library_code = library_code ? strdup(library_code) : NULL;
+	php_embed_module.startup = engine_module_startup;
+	php_embed_module.ub_write = engine_write;
+	php_embed_module.log_message = engine_log;
+	php_embed_module.ini_defaults = engine_ini_defaults;
+	php_embed_module.php_ini_ignore = 1;
+	php_embed_module.getenv = engine_getenv;
+	engine_observe_files();
+	engine_process_variables = php_import_environment_variables;
+	php_import_environment_variables = engine_import_variables;
+	/* A sanitizer build frees the module at exit, so LeakSanitizer reports only real leaks. Every other build leaves it to
+	 * the process's end, which gives the memory back, as a release clang does. */
+	return __asan_init != NULL ? engine_boot_owned() : engine_boot();
 }
 
 int engine_interpreter_start(void)
