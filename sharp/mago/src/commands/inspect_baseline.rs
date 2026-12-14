@@ -70,26 +70,10 @@ impl InspectBaselineCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         configure_colors(color_choice);
 
-        let baseline_path = match self.baseline.clone() {
-            Some(path) => path,
-            None => match resolve_configured_baseline(&configuration) {
-                ConfiguredBaseline::Single(path) => path,
-                ConfiguredBaseline::None => {
-                    eprintln!(
-                        "No baseline file given or configured. Pass a baseline path: `mago inspect-baseline <BASELINE>`."
-                    );
+        let Some(baseline_path) = self.baseline.clone() else {
+            eprintln!("No baseline file given. Pass a baseline path: `mago inspect-baseline <BASELINE>`.");
 
-                    return Ok(ExitCode::FAILURE);
-                }
-                ConfiguredBaseline::Ambiguous(paths) => {
-                    eprintln!("Several baselines are configured in `mago.toml`; pass the one to inspect explicitly:");
-                    for path in paths {
-                        eprintln!("  mago inspect-baseline {}", path.display());
-                    }
-
-                    return Ok(ExitCode::FAILURE);
-                }
-            },
+            return Ok(ExitCode::FAILURE);
         };
 
         let (baseline, _needs_warning) = unserialize_baseline(&baseline_path)?;
@@ -285,37 +269,6 @@ struct Group<'baseline> {
     name: &'baseline str,
     total: u32,
     members: Vec<(&'baseline str, u32)>,
-}
-
-/// The outcome of looking for a baseline in the configuration.
-enum ConfiguredBaseline {
-    /// No section configures a baseline.
-    None,
-    /// Exactly one distinct baseline is configured.
-    Single(PathBuf),
-    /// Several sections configure different baselines; the caller must disambiguate.
-    Ambiguous(Vec<PathBuf>),
-}
-
-/// Collects the distinct baselines configured across the analyzer, linter, and guard sections.
-///
-/// No section takes precedence over another: a single distinct path is used, but several
-/// different paths are reported as ambiguous so the user picks one explicitly.
-fn resolve_configured_baseline(configuration: &Configuration) -> ConfiguredBaseline {
-    let candidates = [&configuration.analyzer.baseline, &configuration.linter.baseline, &configuration.guard.baseline];
-
-    let mut distinct: Vec<PathBuf> = Vec::new();
-    for path in candidates.into_iter().flatten() {
-        if !distinct.contains(path) {
-            distinct.push(path.clone());
-        }
-    }
-
-    match distinct.len() {
-        0 => ConfiguredBaseline::None,
-        1 => ConfiguredBaseline::Single(distinct.remove(0)),
-        _ => ConfiguredBaseline::Ambiguous(distinct),
-    }
 }
 
 /// Flattens either baseline variant into a uniform list of (file, code, count) entries that

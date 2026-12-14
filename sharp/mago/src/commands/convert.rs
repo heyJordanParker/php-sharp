@@ -71,7 +71,6 @@ use mago_php_version::PHPVersion;
 use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
-use mago_reporting::baseline::Baseline;
 use mago_server::Server;
 use mago_sharp_bridge::unit;
 use mago_span::HasSpan;
@@ -93,7 +92,6 @@ use mago_syntax::parser::parse_file;
 use mago_syntax::walker::MutWalker;
 use mago_word::word;
 
-use crate::baseline::unserialize_baseline;
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
 use crate::commands::compile::HostsChange;
@@ -146,24 +144,19 @@ type Issues = HashMap<IssueKey, (usize, BTreeSet<Vec<u8>>, Vec<String>)>;
 /// hide it, and never of the language's own (spec section 27).
 struct Hidden {
     ignored: CompiledIgnoreSet,
-    baseline: Option<Baseline>,
 }
 
 impl Hidden {
-    fn new(configuration: &Configuration) -> Result<Self, Error> {
+    fn new(configuration: &Configuration) -> Self {
         let ignored = CompiledIgnoreSet::compile(
             &configuration.analyzer.ignore,
             configuration.source.glob.to_database_settings(),
         );
-        let baseline = match configuration.analyzer.baseline.as_deref().filter(|path| path.exists()) {
-            Some(path) => Some(unserialize_baseline(path)?.0),
-            None => None,
-        };
 
-        Ok(Self { ignored, baseline })
+        Self { ignored }
     }
 
-    /// `issues` of the files of `database` without each host rule's issue an `ignore` entry or the baseline hides.
+    /// `issues` of the files of `database` without each host rule's issue an `ignore` entry hides.
     fn shown(&self, issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
         let (host, language): (Vec<_>, Vec<_>) =
             issues.into_iter().partition(|issue| issue.code.as_deref().is_some_and(|code| code.contains('/')));
@@ -171,10 +164,6 @@ impl Hidden {
         host.filter_out_ignored(&self.ignored, |file_id| {
             database.get_ref(&file_id).ok().map(|file| String::from_utf8_lossy(&file.name).into_owned())
         });
-        if let Some(baseline) = &self.baseline {
-            host = baseline.filter_issues(host, database);
-        }
-
         let mut shown = IssueCollection::from(language);
         shown.extend(host);
         shown
@@ -506,7 +495,7 @@ impl<'configuration> Prover<'configuration> {
         root: PathBuf,
         externs: Externs,
     ) -> Result<Option<(Self, Session<'configuration>)>, Error> {
-        let hidden = Hidden::new(configuration)?;
+        let hidden = Hidden::new(configuration);
         let (orchestrator, database) = load(configuration, color_choice)?;
         let (standard_library, codex) = match standard_library(&root, &database)
             .and_then(|library| Ok((library, library_codex(&root, &database)?)))
@@ -1498,7 +1487,7 @@ mod tests {
             Issue::error("The first value for `echo` is too general.").with_code("mixed-argument"),
         ]);
 
-        let shown = Hidden::new(&configuration).unwrap().shown(issues, &ReadDatabase::empty());
+        let shown = Hidden::new(&configuration).shown(issues, &ReadDatabase::empty());
 
         let codes: Vec<_> = shown.iter().map(|issue| issue.code.as_deref()).collect();
         assert_eq!(codes, [Some("mixed-argument")]);

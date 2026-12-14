@@ -42,6 +42,7 @@ use mago_linter::rule::AnyRule;
 use mago_linter::rule_meta::RuleEntry;
 use mago_orchestrator::service::lint::LintMode;
 use mago_reporting::Level;
+use mago_reporting::baseline::BaselineVariant;
 
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::substitution::SubstitutionArgs;
@@ -242,7 +243,7 @@ impl LintCommand {
         let orchestrator_init_start = trace_enabled.then(Instant::now);
         let substitutions = self.substitution.resolve()?;
 
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, self.pedantic, true, false);
+        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         orchestrator.add_exclude_patterns(configuration.linter.excludes.iter());
         skip_sharp_files(&mut orchestrator);
 
@@ -343,12 +344,10 @@ impl LintCommand {
         let lint_run_duration = lint_run_start.map(|s| s.elapsed());
 
         let report_start = trace_enabled.then(Instant::now);
-        let baseline = configuration.linter.baseline.as_deref();
-        let baseline_variant = configuration.linter.baseline_variant;
         let processor = self.baseline_reporting.get_processor(
             color_choice,
-            baseline,
-            baseline_variant,
+            None,
+            BaselineVariant::default(),
             editor_url,
             configuration.linter.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
