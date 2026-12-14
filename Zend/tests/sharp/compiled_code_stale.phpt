@@ -26,5 +26,5 @@ remove_project($root);
 ?>
 --EXPECT--
 1
-CompileError: Shop.sharp is out of date (Shop.sharp changed). Run vendor/bin/mago compile.
+CompileError: Shop.sharp is out of date (Shop.sharp changed). Run vendor/bin/sharp build.
 11
