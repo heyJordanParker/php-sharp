@@ -372,7 +372,7 @@ speed_baseline() {
   read -r commit run <<< "$found"
   (cd "$root" && gh run download "$run" --name speed --dir "$1")
   echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
-  (cd "$root" && gh run download "$run" --name mago-Linux --dir "$1")
+  (cd "$root" && gh run download "$run" --name sharp-Linux --dir "$1")
   (cd "$root" && git fetch --quiet --no-tags --depth=1 origin "$commit" && git worktree add --quiet --detach "$1/tree" "$commit")
 }
 
@@ -801,7 +801,7 @@ relocation() {
 # (`artifacts`), and its `tree` folder is the checkout of the baseline commit. A gh on the PATH answers each call from
 # them and writes a downloaded artifact as a file of its name, and a git there fetches nothing and adds `tree` as the
 # worktree.
-speed_baseline_downloads_the_baseline_mago() {
+speed_baseline_downloads_the_baseline_sharp() {
   local folder printed
   mkdir -p "$TMPDIR/speed-baseline-bin"
   cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
@@ -847,8 +847,8 @@ GIT
   mkdir -p "$folder"
   printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
     "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-  if [[ ! -e $folder/speed || ! -e $folder/mago-Linux || ! -e $folder/tree/benchmark/speed.php ]]; then
-    echo "speed_baseline_downloads_the_baseline_mago: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed, mago-Linux and tree belong, and printed:" >&2
+  if [[ ! -e $folder/speed || ! -e $folder/sharp-Linux || ! -e $folder/tree/benchmark/speed.php ]]; then
+    echo "speed_baseline_downloads_the_baseline_sharp: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed, sharp-Linux and tree belong, and printed:" >&2
     echo "$printed" >&2
     return 1
   fi
@@ -956,7 +956,7 @@ gate_workflows() {
   step declared_test_parts
   step ci_cost_package_builds
   step ci_cost_wall_is_reported
-  step speed_baseline_downloads_the_baseline_mago
+  step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
 }
@@ -1457,7 +1457,7 @@ speed() {
     baseline="$TMPDIR/speed-baseline"
     speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
   fi
-  if [[ ! -f $baseline/mago ]]; then
+  if [[ ! -f $baseline/sharp ]]; then
     echo "$baseline holds no baseline sharp, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
     return 1
   fi
@@ -1465,9 +1465,9 @@ speed() {
     echo "$baseline holds no checkout of the baseline commit, which sharp/bin/check --speed-baseline makes as tree." >&2
     return 1
   fi
-  chmod +x "$baseline/mago"
+  chmod +x "$baseline/sharp"
   echo "The baseline is the baseline run's sharp, counted by the benchmark of the baseline commit's own checkout."
-  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/mago" --write "$baseline/speed.json"
+  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/sharp" --write "$baseline/speed.json"
   rm -r "$baseline/tree"
   git -C "$root" worktree prune
   echo "The pull request's sharp, on its own benchmark:"
