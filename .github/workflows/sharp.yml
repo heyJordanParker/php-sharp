@@ -1319,7 +1319,7 @@ jobs:
           sharp: ${{ runner.temp }}/test-run/sharp
           php: ${{ env.ENGINE_PHP }}
           php-http: ${{ env.PHP_HTTP }}
-          library-code: ${{ runner.temp }}/test-run/library-code
+          library-code: ${{ runner.temp }}/test-run/sharp/../library-code
           folder: ${{ runner.temp }}/install
       - name: Log in to ghcr.io
         env:
