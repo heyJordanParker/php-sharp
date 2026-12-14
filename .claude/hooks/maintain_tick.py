@@ -175,11 +175,13 @@ def reviews():
 def shipped_open():
     """Each open issue whose pull request merged and that no lane line names: one titled build, test, ci or docs closes
     at its merge, since no user runs it, and any other once a published release carries it. On 12-08 #2093 sat open
-    1.6 h after v0.13.200 shipped it (retro 23:0xZ, finding 8, the 17:3xZ retro's finding 7 again)."""
+    1.6 h after v0.13.200 shipped it (retro 23:0xZ, finding 8, the 17:3xZ retro's finding 7 again). A release carries a
+    merge only when its tag holds the merge commit: on 12-14 #2758 merged before v0.16.18 published, from a commit
+    before the merge, and the tick called #2732 shipped in a release without it."""
     try:
         merged = json.loads(subprocess.run(
             ["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "merged", "--limit", "60", "--json",
-             "number,title,headRefName,mergedAt"], capture_output=True, text=True, timeout=20).stdout or "[]")
+             "number,title,headRefName,mergedAt,mergeCommit"], capture_output=True, text=True, timeout=20).stdout or "[]")
         published = subprocess.run(["gh", "release", "view", "--repo", "heyJordanParker/php-sharp", "--json",
                                     "publishedAt,tagName", "--jq", ".publishedAt + \" \" + .tagName"],
                                    capture_output=True, text=True, timeout=20).stdout.split()
@@ -196,7 +198,8 @@ def shipped_open():
             continue
         if re.match(r"(build|test|ci|docs)\b", pr["title"]):
             ready.append(f"#{found[1]} (PR #{pr['number']}, {pr['title'].split(':')[0]}, merged {pr['mergedAt'][5:16]}Z)")
-        elif published and pr["mergedAt"] < published[0]:
+        elif published and subprocess.run(["git", "-C", PROJECT, "merge-base", "--is-ancestor", pr["mergeCommit"]["oid"],
+                                           published[1]], capture_output=True, timeout=20).returncode == 0:
             ready.append(f"#{found[1]} (PR #{pr['number']}, shipped in {published[1]})")
     return (f"SHIPPED, ACT FIRST: rerun each one's repro or count and close it naming the version, or put its next cut "
             f"on a lane line: {', '.join(ready)}\n\n"
