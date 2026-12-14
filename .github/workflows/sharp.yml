@@ -1319,7 +1319,6 @@ jobs:
           sharp: ${{ runner.temp }}/test-run/sharp
           php: ${{ env.ENGINE_PHP }}
           php-http: ${{ env.PHP_HTTP }}
-          library-code: ${{ runner.temp }}/test-run/library-code
           folder: ${{ runner.temp }}/install
       - name: Log in to ghcr.io
         env:
@@ -1636,7 +1635,6 @@ jobs:
           sharp: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/sharp
           php: ${{ github.workspace }}/sharp/build/darwin-arm64/sapi/cli/php
           php-http: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php-http
-          library-code: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/library-code
           folder: ${{ runner.temp }}/install
       - name: Restore, build and serve a project with the install alone
         run: |

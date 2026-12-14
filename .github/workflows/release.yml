@@ -415,7 +415,6 @@ jobs:
           sharp: ${{ steps.bin.outputs.BIN_PATH }}
           php: ${{ env.ENGINE_PHP }}
           php-http: ${{ env.PHP_HTTP }}
-          library-code: ${{ steps.bin.outputs.BIN_PATH }}/../library-code
           folder: ${{ env.CICD_INTERMEDIATES_DIR }}/package/sharp-${{ steps.version.outputs.VERSION }}-${{ matrix.job.target }}
 
       - name: create tarball (main binary)
