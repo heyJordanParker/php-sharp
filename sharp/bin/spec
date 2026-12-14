@@ -563,10 +563,6 @@ function observe(string $code, int $line, array $expect, string $language): stri
             : "Outcome.value($line, $statement);";
     }
 
-    if ($language === 'sharp' && preg_match('~^await\s+(.+)$~s', $statement, $m)) {
-        return "Outcome.attempt($line, () => $m[1]);";
-    }
-
     return "Outcome.attempt($line, () => { $statement; });";
 }
 
@@ -696,10 +692,7 @@ function build_files(array $block, int $index, array $read, array $blank): array
         } else {
             $class = [['public class ' . $block['class'], null], ['{', null], ...$groups['members']];
             if ($block['shape'] === 'statements') {
-                // The wrapper is async exactly when the statements await, as top-level statements that use `await` are
-                // an async entry point.
-                $awaits = preg_grep('~\bawait\b~', preg_replace('~//.*$~', '', array_column($groups['run'], 0))) !== [];
-                $class = [...$class, ['    public ' . ($awaits ? 'async ' : '') . 'void run()', null], ['    {', null], ...$groups['run'], ['    }', null]];
+                $class = [...$class, ['    public void run()', null], ['    {', null], ...$groups['run'], ['    }', null]];
             }
             $class[] = ['}', null];
         }
@@ -1122,8 +1115,7 @@ function runner(string $folder, array $files, array $harness): string
         . "    \$reflection = new ReflectionClass(\$class);\n"
         . "    \$parameters = \$reflection->getConstructor()?->getParameters() ?? [];\n"
         . "    \$services = array_map(static fn (ReflectionParameter \$parameter): mixed => (new \\Sharp\\Container())->get(\$parameter->getType()->getName()), \$parameters);\n"
-        . "    \$returned = \$reflection->newInstanceArgs(\$services)->run();\n"
-        . "    if (\$returned instanceof Generator) {\n        \\Sharp\\Internal\\drive(\$returned);\n    }\n"
+        . "    \$reflection->newInstanceArgs(\$services)->run();\n"
         . "}\n"
         . (is_file("$folder/app/functions.php") ? "require __DIR__ . '/app/functions.php';\n" : '')
         . "try {\n    " . implode("\n    ", $entries) . "\n} catch (\\Throwable \$e) {\n    \\App\\Outcome::threw(-1, \$e);\n}\n";
