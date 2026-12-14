@@ -1103,9 +1103,12 @@ def main():
         # from 08:07Z, and #2364 was filed at 11:35Z (retro 14:52Z, finding 3). So the run's id must be in an issue.
         # The block holds until a release publishes, an issue naming the run or not: on 12-14 it went quiet once #2686
         # named the failed run, and seven runs failed over six hours with no hold (process review 12-14, P3).
-        newest = json.loads(subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--exclude-drafts",
-                                            "--exclude-pre-releases", "--limit", "1", "--json", "tagName,publishedAt"],
-                                           capture_output=True, text=True, timeout=60).stdout or "[]")
+        # GitHub's latest-release endpoint answers in under a second; `gh release list --exclude-pre-releases` pages
+        # through every deps-* prerelease and passed 60 s at 12:5xZ on 12-14.
+        newest = [json.loads(subprocess.run(["gh", "api", "repos/heyJordanParker/php-sharp/releases/latest", "--jq",
+                                             "{tagName: .tag_name, publishedAt: .published_at}"],
+                                            capture_output=True, text=True, timeout=60).stdout or "null")]
+        newest = [release for release in newest if release]
         age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(
             newest[0]["publishedAt"].replace("Z", "+00:00"))).total_seconds() / 3600 if newest else 0
         unreleased = int(subprocess.run(["git", "-C", repo, "rev-list", "--count", "--no-merges",
