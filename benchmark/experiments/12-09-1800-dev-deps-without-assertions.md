@@ -13,4 +13,4 @@ The Mac Studio's `php-sharp-linux` image at `origin/master` cbcc4a1e7bc, before 
 
 The package builds once a recipe and installs on every later build. A first build before, after the tree moved to this master, took 963.3 with the package installed.
 
-`php benchmark/speed.php <mago> --project /Volumes/PHPSharpScratch/frozen` on the test-run mago, before and after: 792 laws, cold compile 1,616,387 and 1,616,390 thousand heartbeats, no-change compile 842,453,975 and 842,641,625 instructions (+187,650, +0.022%), edit of `app/Module.sharp` 11,997,740,639 and 11,997,084,595 instructions (-656,044, -0.005%), edit to feedback 5.10 and 9.90 s (load averages 1.43 and 5.91).
+`php benchmark/speed.php <mago> --project <the frozen project>` on the test-run mago, before and after: 792 laws, cold compile 1,616,387 and 1,616,390 thousand heartbeats, no-change compile 842,453,975 and 842,641,625 instructions (+187,650, +0.022%), edit of `app/Module.sharp` 11,997,740,639 and 11,997,084,595 instructions (-656,044, -0.005%), edit to feedback 5.10 and 9.90 s (load averages 1.43 and 5.91).

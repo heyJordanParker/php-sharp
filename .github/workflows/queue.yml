@@ -42,6 +42,7 @@ jobs:
       actions: write
       checks: read
       contents: write
+      issues: read
       pull-requests: write
       statuses: read
     env:
@@ -152,6 +153,32 @@ jobs:
             if [[ -n $failed ]]; then
               echo "release.yml's run $failed of master's tip $master failed, so its red-master issue takes it, and no release starts."
               return
+            fi
+            # A release run of an older commit that failed on a cause fails the same way on each commit after it, so
+            # the queue holds the release until master holds the fix: a commit after that run's head whose message names
+            # an open blocking issue that names the run, as a merge queue holds a red group until its fix lands.
+            failed=$(sharp/bin/network gh run list --workflow release.yml --branch master --limit 1 \
+              --json databaseId,conclusion,headSha --jq '.[] | select(.conclusion == "failure") | "\(.databaseId) \(.headSha)"')
+            if [[ -n $failed ]]; then
+              read -r run head <<< "$failed"
+              issues=$(sharp/bin/network gh issue list --label blocking --state open --search "$run in:body,comments" \
+                --json number --jq '.[].number')
+              if [[ -z $issues ]]; then
+                echo "release.yml's newest run $run failed, and no open blocking issue names it, so no release starts."
+                return
+              fi
+              messages=$(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$head...$master" --jq '.commits[].commit.message')
+              fixed=
+              for issue in $issues; do
+                if grep -Eq "#$issue([^0-9]|$)" <<< "$messages"; then
+                  fixed=$issue
+                fi
+              done
+              if [[ -z $fixed ]]; then
+                echo "release.yml's newest run $run failed, and master holds no commit after ${head:0:11} that names the blocking issue ${issues//$'\n'/, #} of it, so no release starts."
+                return
+              fi
+              echo "master holds the fix of release run $run: a commit that names #$fixed."
             fi
             newest=$(public_version)
             commit=$(awk -v tag="refs/tags/v$newest" '$2 == tag || $2 == tag "^{}" { commit = $1 } END { print commit }' \

@@ -1104,7 +1104,7 @@ xml_text() {
 # Adds the units of the tests in every mode. A test sharp/baseline/seconds lists runs alone, and the others in lists of
 # phpt_batch that hold the same conflict keys, which a list runs in 4 modes one after another, so a list's chain is the
 # pool's shortest end: lists of 100 ended shard 1 of LINUX's Test PHP# with one 78.7 s chain, and lists of 10 took it
-# from 138 and 197 s to 114 and 109 s on the Studio (#2447). The lists hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
+# from 138 and 197 s to 114 and 109 s on the build host (#2447). The lists hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
 # before: run-tests.php writes the .php file of each test in the test's own folder, and deletes it before and after the
 # test runs, so one test in two modes at once would delete its other run's. Each unit writes its results, one
 # `RESULT<TAB>path` line for each test it ran, to a file of its mode's, and its tests' times to a JUnit file of its own,
