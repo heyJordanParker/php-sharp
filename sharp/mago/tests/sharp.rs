@@ -2004,6 +2004,84 @@ fn move_takes_a_namespace_with_its_module_and_deletes_the_folder_it_empties() {
     analyzes_clean(root);
 }
 
+/// A project whose `composer.json` maps `Database\\Migrations\\` and `Database\\Migrations\\Platform\\` to folders spelled
+/// unlike their namespaces, and `App\\` to `app/`, with 3 classes of `Database.Migrations.Platform` and a class of
+/// `Database.Migrations` that names one of them.
+fn write_psr4_project(root: &Path) {
+    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"database\", \"app\"]\n");
+    write(
+        root,
+        "composer.json",
+        r#"{"type": "library", "autoload": {"psr-4": {"Database\\Migrations\\": "database/migrations/", "Database\\Migrations\\Platform\\": "database/migrations/platform/", "App\\": "app/"}}}"#,
+    );
+    write(root, "app/Kernel.sharp", "namespace App;\n\npublic class Kernel\n{\n}\n");
+    write(
+        root,
+        "database/migrations/platform/Seed.sharp",
+        "namespace Database.Migrations.Platform;\n\npublic class Seed\n{\n    public int rows() => 3;\n}\n",
+    );
+    write(
+        root,
+        "database/migrations/platform/Table.sharp",
+        "namespace Database.Migrations.Platform;\n\npublic class Table\n{\n    public Seed seed() => new Seed();\n}\n",
+    );
+    write(
+        root,
+        "database/migrations/platform/Index.sharp",
+        "namespace Database.Migrations.Platform;\n\npublic class Index\n{\n    public Table table() => new Table();\n}\n",
+    );
+    write(
+        root,
+        "database/migrations/Runner.sharp",
+        "namespace Database.Migrations;\n\nimport Database.Migrations.Platform.Index;\n\npublic class Runner\n{\n    public Index index() => new Index();\n}\n",
+    );
+    analyzes_clean(root);
+}
+
+/// `mago move` finds a namespace's folder through `composer.json`'s PSR-4 map, longest prefix first, as Composer does,
+/// so it moves classes whose folders aren't spelled like their namespaces.
+#[test]
+fn move_finds_a_namespaces_folder_through_the_psr4_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_psr4_project(root);
+
+    let output = run(root, "move", &["Database.Migrations.Platform", "App.Database.Migrations.Platform"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+
+    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!root.join("database/migrations/platform").exists(), "{stdout}");
+    for class in ["Seed", "Table", "Index"] {
+        assert!(
+            read(&format!("app/Database/Migrations/Platform/{class}.sharp"))
+                .starts_with("namespace App.Database.Migrations.Platform;\n"),
+            "{class}"
+        );
+    }
+    assert_eq!(
+        read("database/migrations/Runner.sharp"),
+        "namespace Database.Migrations;\n\nimport App.Database.Migrations.Platform.Index;\n\npublic class Runner\n{\n    public Index index() => new Index();\n}\n"
+    );
+    analyzes_clean(root);
+    compiles_clean(root);
+}
+
+/// A target namespace no PSR-4 folder holds is refused, and the refusal names the `composer.json` to add it to.
+#[test]
+fn move_refuses_a_target_no_psr4_folder_holds_and_names_the_composer_json() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_psr4_project(root);
+
+    let output = run(root, "move", &["Database.Migrations.Platform", "Elsewhere.Platform"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("composer.json"), "{stderr}");
+    assert!(root.join("database/migrations/platform/Seed.sharp").exists());
+}
+
 /// `Y : X` names `Z`, all three of `App.Parts`, and two moves take `X` and `Y` into `App` in either order. Whichever
 /// moves second turns an import the first move gave `Y` into one of `Y`'s own namespace, which goes with its whole
 /// line, while `Y` keeps importing `Z`, so the file parses and the project compiles.
