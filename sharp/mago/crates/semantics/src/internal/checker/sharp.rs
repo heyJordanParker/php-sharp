@@ -6915,11 +6915,25 @@ pub fn check_class_name(class_name: &LocalIdentifier, kind: &str, context: &mut 
                 .with_annotation(Annotation::primary(class_name.span).with_message("Class declared here."))
                 .with_note("PHP# reserves this name for a type."),
         );
+    } else if is_migration_name(class_name.value, &context.source_file.name) {
+        // Spec section 35 dictates the name, so the casing rule has nothing to say of it.
     } else if is_magic_name(class_name.value) || class_name.value.first().is_some_and(u8::is_ascii_uppercase) {
         check_declared_name(class_name.value, class_name.span, kind, NameCase::Pascal, context);
     } else {
         check_capitalized(class_name.value, class_name.span, context);
     }
+}
+
+/// Whether `name`, a class of the file `file`, is a migration named as spec section 35 names it: a class of
+/// `app/Migrations/` called `M<yyyyMMddHHmmss>_<Name>`.
+fn is_migration_name(name: &[u8], file: &[u8]) -> bool {
+    let Some((timestamp, rest)) = name.strip_prefix(b"M").and_then(|rest| rest.split_at_checked(14)) else {
+        return false;
+    };
+
+    file.starts_with(b"app/Migrations/")
+        && timestamp.iter().all(u8::is_ascii_digit)
+        && rest.strip_prefix(b"_").is_some_and(|migration| !migration.is_empty())
 }
 
 /// Reports a type name a PHP# file gives that does not start with a capital letter, A to Z, as spec section 24 writes

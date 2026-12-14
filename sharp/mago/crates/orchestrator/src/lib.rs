@@ -110,6 +110,30 @@ pub struct Orchestrator<'cfg> {
     autoloader: Option<Arc<Autoloader>>,
 }
 
+/// The paths the listing leaves out of the compiled folder of `root`: the whole folder, or, when a `paths` entry names a
+/// file inside it, each child of the folder but the one that holds that file, as the folder a design-time build keeps
+/// the program it generates in, which `dotnet ef` keeps in `obj/` too.
+fn compiled_folder_excludes<'pat>(paths: &[String], root: &Path) -> Vec<Exclusion<'pat>> {
+    let compiled = root.join(COMPILED_FOLDER);
+    let kept: Vec<&std::ffi::OsStr> = paths
+        .iter()
+        .filter_map(|path| Path::new(path).strip_prefix(COMPILED_FOLDER).ok()?.components().next())
+        .map(std::path::Component::as_os_str)
+        .collect();
+    let exclusion = |path: PathBuf| Exclusion::Path(Cow::Owned(path.canonicalize().unwrap_or(path)));
+    if kept.is_empty() {
+        return vec![exclusion(compiled)];
+    }
+
+    std::fs::read_dir(&compiled)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| !kept.contains(&entry.file_name().as_os_str()))
+        .map(|entry| exclusion(entry.path()))
+        .collect()
+}
+
 /// Composer's autoload maps of the vendor folder `includes` names.
 ///
 /// They serve an analysis each plain PHP file of the folder once it reaches a class the file declares, as PHP's
@@ -617,7 +641,7 @@ impl<'cfg> Orchestrator<'cfg> {
         };
 
         let mut excludes = create_excludes_from_patterns(&self.config.excludes, workspace);
-        excludes.extend(create_excludes_from_patterns(&[COMPILED_FOLDER], workspace));
+        excludes.extend(compiled_folder_excludes(&self.config.paths, workspace));
         if !include_externals {
             let include_strs: Vec<&str> = self.config.includes.iter().map(|s| s.as_ref()).collect();
             excludes.extend(create_excludes_from_patterns(&include_strs, workspace));
