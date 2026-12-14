@@ -883,7 +883,8 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
                 | Modifier::Final(_)
                 | Modifier::Static(_)
                 | Modifier::Internal(_)
-                | Modifier::Effect(_),
+                | Modifier::Effect(_)
+                | Modifier::Synchronized(_),
             ),
             Class,
         ) => Some(Class),
@@ -3179,7 +3180,11 @@ fn check_static_class(class: &Class, context: &mut Context<'_, '_, '_>) {
     };
 
     for modifier in &class.modifiers {
-        if let Modifier::Abstract(keyword) | Modifier::Final(keyword) | Modifier::Effect(keyword) = modifier {
+        if let Modifier::Abstract(keyword)
+        | Modifier::Final(keyword)
+        | Modifier::Effect(keyword)
+        | Modifier::Synchronized(keyword) = modifier
+        {
             report(
                 format!("A static class takes only `public` and `static`: remove `{}`.", BytesDisplay(keyword.value)),
                 keyword.span,

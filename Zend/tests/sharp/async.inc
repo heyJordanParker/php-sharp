@@ -4,7 +4,7 @@ require_once __DIR__ . '/program.inc';
 
 // The project of one app/Page.sharp holding $source, written and not compiled, so a test reads the compile's errors
 // and then the file `mago analyze --fix` leaves.
-function async_project(string $name, string $source): string
+function async_project(string $name, string $source, array $more = []): string
 {
     $root = sys_get_temp_dir() . "/sharp-test-$name-" . getmypid();
     remove_project($root);
@@ -14,7 +14,7 @@ function async_project(string $name, string $source): string
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}}' . "\n",
         'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         'app/Page.sharp' => $source,
-    ];
+    ] + $more;
     foreach ($files as $path => $contents) {
         is_dir(dirname("$root/$path")) || mkdir(dirname("$root/$path"), recursive: true);
         file_put_contents("$root/$path", $contents);

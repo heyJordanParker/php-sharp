@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -5,6 +6,7 @@ use mago_codex::ttype::add_union_type;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::keyed::TKeyedArray;
+use mago_codex::ttype::atomic::array::list::TList;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::get_array_parameters;
@@ -23,6 +25,7 @@ use mago_word::WordMap;
 
 use crate::artifacts::AnalysisArtifacts;
 use crate::async_call::async_of;
+use crate::async_call::async_value;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -49,6 +52,12 @@ pub fn fetch_invocation_return_type<'ctx, 'arena>(
     record_resolved_return_type(context, artifacts, invocation, template_result, parameters);
     if context.dialect.is_sharp()
         && let Some(return_type) = fetch_list_wrap_return_type(context, artifacts, invocation)
+    {
+        return Ok(return_type);
+    }
+
+    if context.dialect.is_sharp()
+        && let Some(return_type) = fetch_parallel_return_type(context, artifacts, invocation)
     {
         return Ok(return_type);
     }
@@ -162,6 +171,50 @@ fn gives_plain_result(context: &Context<'_, '_>, invocation: &Invocation<'_, '_,
             invocation.target.get_function_like_identifier(),
             Some(FunctionLikeIdentifier::Method(class, _)) if is_prelude_stub(*class)
         )
+}
+
+/// Gives PHP#'s `Async.parallel` its result type, spec section 34: calls written one by one give a tuple of their
+/// results, each typed as its own call, and one spread list of calls gives the list of its results. Calls written one by
+/// one beside a spread are refused. A refused call keeps the list its declaration gives, so the code around it adds no
+/// second issue.
+fn fetch_parallel_return_type(
+    context: &mut Context<'_, '_>,
+    artifacts: &AnalysisArtifacts,
+    invocation: &Invocation<'_, '_, '_>,
+) -> Option<TUnion> {
+    if !is_method(&invocation.target, b"Sharp\\Async", b"parallel") {
+        return None;
+    }
+
+    let arguments = invocation.arguments_source.get_arguments();
+    let spreads = arguments.iter().filter(|argument| argument.is_unpacked()).count();
+    if spreads > 1 || (spreads == 1 && arguments.len() > 1) {
+        let first = arguments.iter().find_map(|argument| argument.value())?;
+        context.collector.report_with_code(
+            IssueCode::InvalidArgument,
+            Issue::error(
+                "`Async.parallel` takes calls written one by one, or one spread list, not both. Write the list's calls into the same list, or await them in a second `Async.parallel`.",
+            )
+            .with_annotation(Annotation::primary(first.span()).with_message("These calls are written both ways.")),
+        );
+
+        return None;
+    }
+    if spreads == 1 {
+        let spread = arguments.first()?.value()?;
+        let calls = artifacts.get_expression_type(spread)?.get_single_array()?;
+        let result = async_value(context.codebase, &get_array_parameters(calls, context.codebase).1)?;
+
+        return Some(async_of(get_list(result)));
+    }
+
+    let mut results = BTreeMap::new();
+    for (position, argument) in arguments.iter().enumerate() {
+        let call = artifacts.get_expression_type(argument.value()?)?;
+        results.insert(position, (false, async_value(context.codebase, call)?));
+    }
+
+    Some(async_of(TUnion::from_atomic(TAtomic::Array(TArray::List(TList::from_known_elements(results))))))
 }
 
 /// Gives PHP#'s `List.wrap(value)` its type `List<T>`, and refuses it when `T` could itself be a list, as spec section

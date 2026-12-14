@@ -4,7 +4,7 @@
 
 /// The class-likes declared directly in `Sharp`: each public one of the standard library, and each one of the
 /// prelude. Sorted.
-pub(crate) const SHARP_CLASSES: [&str; 50] = [
+pub(crate) const SHARP_CLASSES: [&str; 51] = [
     "Sharp\\Async",
     "Sharp\\AttributeData",
     "Sharp\\Behavior",
@@ -18,6 +18,7 @@ pub(crate) const SHARP_CLASSES: [&str; 50] = [
     "Sharp\\Constructor",
     "Sharp\\Container",
     "Sharp\\ContainerError",
+    "Sharp\\DeadlockError",
     "Sharp\\Decimal",
     "Sharp\\Dispatcher",
     "Sharp\\Disposable",
@@ -166,7 +167,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 176] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 177] = [
     "abs",
     "acos",
     "addcslashes",
@@ -307,6 +308,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 176] = [
     "scandir",
     "serialize",
     "sin",
+    "spl_object_id",
     "sprintf",
     "sqrt",
     "str_contains",

@@ -2728,6 +2728,7 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 Modifier::Async(node) => Node::Keyword(node),
                 Modifier::Internal(node) => Node::Keyword(node),
                 Modifier::Effect(node) => Node::Keyword(node),
+                Modifier::Synchronized(node) => Node::Keyword(node),
                 Modifier::Ref(node) => Node::Keyword(node),
             }),
             Node::Namespace(node) => {

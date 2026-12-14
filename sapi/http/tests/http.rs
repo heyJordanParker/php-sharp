@@ -917,6 +917,93 @@ fn an_async_handler_awaits_an_https_call_through_php_http() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "profile ada"));
 }
 
+/// Spec section 34: a dashboard handler that awaits three upstream calls of 300 ms through `Async.parallel` answers in
+/// under 400 ms, since the three run at once, and gives each call's result at its own place.
+#[test]
+fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
+    let upstream = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                    public class Web\n{\n    public Web(private Clock clock) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+                    await this.clock.sleep(Duration.ofMilliseconds(300));\n        context.response.write(context.request.url);\n    }\n}\n";
+    let upstream_project = https_project("parallel-upstream", "");
+    upstream_project.write("app/Web.sharp", upstream);
+    upstream_project.compile();
+    let upstream = Server::serving(&upstream_project.root.join("app/Web.sharp"), &[]);
+    let port = upstream.address.rsplit(':').next().expect("the upstream's port");
+    let index = format!(
+        "namespace App;\n\nimport Sharp.Net.Http;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
+         public Web(private Http http) {{}}\n\n    public async void main(HttpContext context)\n    {{\n        \
+         const results = await Async.parallel(\n            this.fetch(\"/users\"),\n            \
+         this.fetch(\"/orders\"),\n            this.fetch(\"/stock\")\n        );\n        \
+         context.response.write(`${{results[0]}} ${{results[1]}} ${{results[2]}}`);\n    }}\n\n    \
+         private async string fetch(string path)\n    {{\n        \
+         const response = await this.http.get(`https://localhost:{port}${{path}}`);\n\n        \
+         return response.body.toText();\n    }}\n}}\n"
+    );
+    let project = Project::new("parallel-front", &[("app/Web.sharp", &index)]);
+    project.compile();
+    let certificate = upstream_project.root.join("certs/site.pem");
+    let certificate = certificate.to_str().expect("the certificate's path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("SSL_CERT_FILE", certificate)]);
+
+    let started = Instant::now();
+    let reply = server.get("/", &[]);
+    let elapsed = started.elapsed();
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "/users /orders /stock"));
+    assert!(elapsed < Duration::from_millis(400), "three 300 ms calls took {elapsed:?}");
+}
+
+/// Spec section 34: a `synchronized` page cache that hands each URL its own `synchronized` slot fetches two URLs at once,
+/// in under 400 ms for two 300 ms calls, and fetches a URL asked twice once, as the second call waits for the first's turn
+/// and reads its page.
+#[test]
+fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
+    let upstream = "namespace App;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                    public class Web\n{\n    public Web(private Clock clock, private Console console) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+                    this.console.writeLine(`hit ${context.request.url}`);\n        await this.clock.sleep(Duration.ofMilliseconds(300));\n        \
+                    context.response.write(context.request.url);\n    }\n}\n";
+    let upstream_project = https_project("cache-upstream", "");
+    upstream_project.write("app/Web.sharp", upstream);
+    upstream_project.compile();
+    let upstream = Server::serving(&upstream_project.root.join("app/Web.sharp"), &[]);
+    let port = upstream.address.rsplit(':').next().expect("the upstream's port");
+    let front = format!(
+        "namespace App;\n\nimport Sharp.Net.Http;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
+         public Web(private Http http) {{}}\n\n    public async void main(HttpContext context)\n    {{\n        \
+         const cache = new PageCache(this.http);\n        const pages = await Async.parallel(\n            \
+         cache.slot(\"https://localhost:{port}/a\").get(),\n            cache.slot(\"https://localhost:{port}/b\").get(),\n            \
+         cache.slot(\"https://localhost:{port}/a\").get()\n        );\n        \
+         context.response.write(`${{pages[0]}} ${{pages[1]}} ${{pages[2]}}`);\n    }}\n}}\n"
+    );
+    let cache = "namespace App;\n\nimport Sharp.Net.Http;\n\npublic synchronized final class PageCache\n{\n    \
+                 private Map<string, PageSlot> slots = [:];\n\n    public PageCache(private Http http) {}\n\n    \
+                 public PageSlot slot(string url)\n    {\n        if (this.slots.get(url) is PageSlot known) {\n            \
+                 return known;\n        }\n        const created = new PageSlot(this.http, url);\n        \
+                 this.slots.set(url, created);\n\n        return created;\n    }\n}\n";
+    let slot = "namespace App;\n\nimport Sharp.Net.Http;\n\npublic synchronized final class PageSlot\n{\n    \
+                private string? page = null;\n\n    public PageSlot(private Http http, private string url) {}\n\n    \
+                public async string get()\n    {\n        if (this.page is string known) {\n            return known;\n        }\n        \
+                const fetched = (await this.http.get(this.url)).body.toText();\n        this.page = fetched;\n\n        \
+                return fetched;\n    }\n}\n";
+    let project = Project::new(
+        "cache-front",
+        &[("app/Web.sharp", &front), ("app/PageCache.sharp", cache), ("app/PageSlot.sharp", slot)],
+    );
+    project.compile();
+    let certificate = upstream_project.root.join("certs/site.pem");
+    let certificate = certificate.to_str().expect("the certificate's path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("SSL_CERT_FILE", certificate)]);
+
+    let started = Instant::now();
+    let reply = server.get("/", &[]);
+    let elapsed = started.elapsed();
+
+    let fetched = |path: &str| upstream.output().iter().filter(|line| line.as_str() == format!("hit {path}")).count();
+    assert_eq!((reply.status, reply.body.as_str()), (200, "/a /b /a"));
+    assert!(elapsed < Duration::from_millis(400), "two 300 ms calls took {elapsed:?}");
+    assert_eq!((fetched("/a"), fetched("/b")), (1, 1));
+}
+
 /// Spec section 29: a request that runs a plain PHP file through `PhpGlobals.include` ends its worker's PHP request after
 /// it answers, so the next request on that worker declares the file's class again, as PHP-FPM's every request does.
 #[test]
@@ -1718,7 +1805,11 @@ fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
     let reply = server.get("/", &[]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, "done"));
-    assert!(server.writes_to_stderr(r#""message":"order failed""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    assert!(
+        server.writes_to_stderr(r#""message":"order failed""#),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
     let stderr = server.stderr.lock().expect("the stderr buffer");
     let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
     assert_eq!(lines.len(), 1, "{stderr}");

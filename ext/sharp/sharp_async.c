@@ -107,8 +107,23 @@ typedef enum { SHARP_RESUME_START, SHARP_RESUME_VALUE, SHARP_RESUME_THROW, SHARP
 /* The requests a generator yields besides an I/O string: an array whose first element is one of these. */
 #define SHARP_REQUEST_FORK 1
 #define SHARP_REQUEST_TIMEOUT 2
+#define SHARP_REQUEST_ENTER 3
+#define SHARP_REQUEST_LEAVE 4
 
 typedef struct sharp_task sharp_task;
+typedef struct sharp_monitor sharp_monitor;
+
+/* The monitor of one object of a `synchronized` class: the call chain that runs in it and how deep it entered, and the
+ * tasks that wait for their turn, oldest first. */
+struct sharp_monitor {
+	sharp_monitor *next;
+	zend_object *object;
+	sharp_task *owner;
+	size_t depth;
+	sharp_task **queue;
+	size_t queued;
+};
+
 struct sharp_task {
 	/* The task that waits for this one, NULL for the program's first call, and this task's place among its children. */
 	sharp_task *parent;
@@ -123,6 +138,8 @@ struct sharp_task {
 	/* The innermost `timeout` frame of this call's chain, and the frame a `timeout` made for this task alone. */
 	sharp_deadline *frames;
 	sharp_deadline *own;
+	/* The monitor it waits to enter. */
+	sharp_monitor *blocked_on;
 	/* Whether its call is being stopped: its cleanup runs, and an `await` in it runs to its end. */
 	bool stopping;
 	/* Whether its one child is the call of a `timeout`, which gives `[whether it ended in time, its value]`. */
@@ -146,6 +163,7 @@ typedef struct {
 	size_t capacity;
 	bool time_limit;
 	bool unwinding;
+	sharp_monitor *monitors;
 } sharp_scheduler;
 
 /* The task the scheduler is running a step of, which an `expire` stops. */
@@ -229,12 +247,113 @@ static void sharp_task_resume_exit(sharp_task *task)
 	task->state = SHARP_TASK_READY;
 }
 
+/* The task whose chain `task` runs in: the call a `timeout` runs is awaited in sequence by the call that asked for it, so
+ * it runs in that call's chain, and each call `Async.parallel` starts is a chain of its own. */
+static sharp_task *sharp_chain_root(sharp_task *task)
+{
+	while (task->parent != NULL && task->parent->timing) {
+		task = task->parent;
+	}
+
+	return task;
+}
+
+static sharp_monitor *sharp_monitor_find(sharp_scheduler *scheduler, zend_object *object)
+{
+	for (sharp_monitor *monitor = scheduler->monitors; monitor != NULL; monitor = monitor->next) {
+		if (monitor->object == object) {
+			return monitor;
+		}
+	}
+	sharp_monitor *monitor = ecalloc(1, sizeof(sharp_monitor));
+	GC_ADDREF(object);
+	monitor->object = object;
+	monitor->next = scheduler->monitors;
+	scheduler->monitors = monitor;
+
+	return monitor;
+}
+
+static void sharp_monitors_free(sharp_scheduler *scheduler)
+{
+	sharp_monitor *monitor = scheduler->monitors;
+	while (monitor != NULL) {
+		sharp_monitor *next = monitor->next;
+		OBJ_RELEASE(monitor->object);
+		if (monitor->queue != NULL) {
+			efree(monitor->queue);
+		}
+		efree(monitor);
+		monitor = next;
+	}
+	scheduler->monitors = NULL;
+}
+
+static void sharp_task_resume_value(sharp_task *task, zval *value);
+
+/* Gives `monitor` to the task that waited longest for it. */
+static void sharp_monitor_pass(sharp_monitor *monitor)
+{
+	monitor->owner = NULL;
+	monitor->depth = 0;
+	if (monitor->queued == 0) {
+		return;
+	}
+	sharp_task *next = monitor->queue[0];
+	monitor->queued--;
+	memmove(monitor->queue, monitor->queue + 1, monitor->queued * sizeof(sharp_task *));
+	monitor->owner = sharp_chain_root(next);
+	monitor->depth = 1;
+	next->blocked_on = NULL;
+	zval none;
+	ZVAL_NULL(&none);
+	sharp_task_resume_value(next, &none);
+}
+
+/* Whether the chain `chain` waits, through a monitor it waits to enter or a call it started and waits for, for the
+ * chain `target`. */
+static bool sharp_chain_reaches(sharp_scheduler *scheduler, sharp_task *chain, sharp_task *target, int depth)
+{
+	if (chain == target && depth > 0) {
+		return true;
+	}
+	if (depth > 64) {
+		return false;
+	}
+	for (size_t index = 0; index < scheduler->count; index++) {
+		sharp_task *task = scheduler->tasks[index];
+		if (task->state == SHARP_TASK_DONE || sharp_chain_root(task) != chain) {
+			continue;
+		}
+		if (task->blocked_on != NULL && task->blocked_on->owner != NULL
+			&& sharp_chain_reaches(scheduler, task->blocked_on->owner, target, depth + 1)) {
+			return true;
+		}
+		if (task->children != NULL && task->state == SHARP_TASK_WAITING) {
+			for (size_t child = 0; child < task->count; child++) {
+				sharp_task *started = task->children[child];
+				if (started != NULL && started->state != SHARP_TASK_DONE
+					&& sharp_chain_reaches(scheduler, started, target, depth + 1)) {
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
+}
+
 /* Ends `task` with its call's `value` or the exception `ended`, and gives the task that waits for it its answer. */
 static void sharp_task_child_done(sharp_scheduler *scheduler, sharp_task *child);
 
 static void sharp_task_end(sharp_scheduler *scheduler, sharp_task *task, zval *value, zend_object *ended)
 {
 	task->state = SHARP_TASK_DONE;
+	for (sharp_monitor *monitor = scheduler->monitors; monitor != NULL; monitor = monitor->next) {
+		if (monitor->owner == task) {
+			sharp_monitor_pass(monitor);
+		}
+	}
 	if (ended != NULL) {
 		task->ended = ended;
 	}
@@ -265,6 +384,19 @@ static void sharp_task_stop(sharp_scheduler *scheduler, sharp_task *task)
 				sharp_task_stop(scheduler, child);
 			}
 		}
+	}
+	if (task->blocked_on != NULL) {
+		sharp_monitor *monitor = task->blocked_on;
+		for (size_t index = 0; index < monitor->queued; index++) {
+			if (monitor->queue[index] == task) {
+				monitor->queued--;
+				memmove(monitor->queue + index, monitor->queue + index + 1, (monitor->queued - index) * sizeof(sharp_task *));
+				break;
+			}
+		}
+		task->blocked_on = NULL;
+		sharp_task_resume_exit(task);
+		return;
 	}
 	switch (task->state) {
 		case SHARP_TASK_IO:
@@ -429,6 +561,90 @@ static void sharp_task_timeout(sharp_scheduler *scheduler, sharp_task *task, Has
 	child->own = frame;
 }
 
+static const char *sharp_object_name(zend_object *object)
+{
+	return ZSTR_VAL(object->ce->name);
+}
+
+/* Answers the `DeadlockError` that names the monitor `monitor` the task `task` waits to enter and, when the chain holds
+ * one, the object it holds meanwhile. */
+static void sharp_task_deadlock(sharp_scheduler *scheduler, sharp_task *task, sharp_monitor *monitor)
+{
+	zend_object *held = NULL;
+	for (sharp_monitor *other = scheduler->monitors; other != NULL; other = other->next) {
+		if (other->owner == sharp_chain_root(task) && other != monitor) {
+			held = other->object;
+			break;
+		}
+	}
+	zend_string *name = zend_string_init(ZEND_STRL("Sharp\\DeadlockError"), false);
+	zend_class_entry *error = zend_lookup_class(name);
+	zend_string_release(name);
+	if (error == NULL) {
+		error = spl_ce_RuntimeException;
+	}
+	if (held != NULL) {
+		zend_throw_exception_ex(error, 0, "Deadlock: `%s` waits for `%s`, which is held by a call that waits for `%s`.",
+			sharp_object_name(held), sharp_object_name(monitor->object), sharp_object_name(held));
+	} else {
+		zend_throw_exception_ex(error, 0,
+			"Deadlock: `%s` is held by a call that waits for the call that enters it.", sharp_object_name(monitor->object));
+	}
+	zend_object *failure = EG(exception);
+	GC_ADDREF(failure);
+	zend_clear_exception();
+	sharp_task_resume_throw(task, failure);
+}
+
+/* A call enters the object `request` names, `[ENTER, object]`: at once when no call runs in it or its own chain does, and
+ * otherwise when the calls before it leave. */
+static void sharp_task_enter(sharp_scheduler *scheduler, sharp_task *task, HashTable *request)
+{
+	zval *object = zend_hash_index_find(request, 1);
+	if (object == NULL || Z_TYPE_P(object) != IS_OBJECT) {
+		sharp_task_refuse(task, "A generator yielded an enter that names no object.");
+		return;
+	}
+	sharp_monitor *monitor = sharp_monitor_find(scheduler, Z_OBJ_P(object));
+	sharp_task *chain = sharp_chain_root(task);
+	zval none;
+	ZVAL_NULL(&none);
+	if (monitor->owner == NULL || monitor->owner == chain) {
+		monitor->owner = chain;
+		monitor->depth++;
+		sharp_task_resume_value(task, &none);
+		return;
+	}
+	if (sharp_chain_reaches(scheduler, monitor->owner, chain, 1)) {
+		sharp_task_deadlock(scheduler, task, monitor);
+		return;
+	}
+	monitor->queue = erealloc(monitor->queue, (monitor->queued + 1) * sizeof(sharp_task *));
+	monitor->queue[monitor->queued++] = task;
+	task->blocked_on = monitor;
+	task->state = SHARP_TASK_WAITING;
+}
+
+/* A call leaves the object `request` names, `[LEAVE, object]`, and the call that waited longest enters it. */
+static void sharp_task_leave(sharp_scheduler *scheduler, sharp_task *task, HashTable *request)
+{
+	zval *object = zend_hash_index_find(request, 1);
+	if (object == NULL || Z_TYPE_P(object) != IS_OBJECT) {
+		sharp_task_refuse(task, "A generator yielded a leave that names no object.");
+		return;
+	}
+	sharp_monitor *monitor = sharp_monitor_find(scheduler, Z_OBJ_P(object));
+	if (monitor->depth > 0) {
+		monitor->depth--;
+		if (monitor->depth == 0) {
+			sharp_monitor_pass(monitor);
+		}
+	}
+	zval none;
+	ZVAL_NULL(&none);
+	sharp_task_resume_value(task, &none);
+}
+
 /* Hands a string request, `driver\npayload`, to the I/O runtime, and parks `task` until it answers. */
 static void sharp_task_request(sharp_task *task, zval *request)
 {
@@ -459,6 +675,14 @@ static void sharp_task_dispatch(sharp_scheduler *scheduler, sharp_task *task, zv
 		}
 		if (kind != NULL && Z_TYPE_P(kind) == IS_LONG && Z_LVAL_P(kind) == SHARP_REQUEST_TIMEOUT) {
 			sharp_task_timeout(scheduler, task, Z_ARRVAL_P(current));
+			return;
+		}
+		if (kind != NULL && Z_TYPE_P(kind) == IS_LONG && Z_LVAL_P(kind) == SHARP_REQUEST_ENTER) {
+			sharp_task_enter(scheduler, task, Z_ARRVAL_P(current));
+			return;
+		}
+		if (kind != NULL && Z_TYPE_P(kind) == IS_LONG && Z_LVAL_P(kind) == SHARP_REQUEST_LEAVE) {
+			sharp_task_leave(scheduler, task, Z_ARRVAL_P(current));
 			return;
 		}
 	}
@@ -654,7 +878,7 @@ static void sharp_scheduler_wait(sharp_scheduler *scheduler)
  * its `await` does it, and an `await` in that cleanup runs to its end. */
 ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 {
-	sharp_scheduler scheduler = { NULL, 0, 0, false, false };
+	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL };
 	sharp_task *root = sharp_task_new(&scheduler, NULL, 0, async, sharp_deadlines);
 
 	for (;;) {
@@ -702,6 +926,7 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 	for (size_t index = 0; index < scheduler.count; index++) {
 		sharp_task_free(scheduler.tasks[index]);
 	}
+	sharp_monitors_free(&scheduler);
 	if (scheduler.tasks != NULL) {
 		efree(scheduler.tasks);
 	}

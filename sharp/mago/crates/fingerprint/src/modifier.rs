@@ -34,6 +34,7 @@ impl Fingerprintable for Modifier<'_> {
             Modifier::Async(_) => "async".hash(hasher),
             Modifier::Internal(_) => "internal".hash(hasher),
             Modifier::Effect(_) => "effect".hash(hasher),
+            Modifier::Synchronized(_) => "synchronized".hash(hasher),
             Modifier::Ref(_) => "ref".hash(hasher),
         }
     }
@@ -70,6 +71,7 @@ pub fn fingerprint_modifiers<'modifier, H>(
             Modifier::Async(_) => Some("async"),
             Modifier::Internal(_) => Some("internal"),
             Modifier::Effect(_) => Some("effect"),
+            Modifier::Synchronized(_) => Some("synchronized"),
             Modifier::Ref(_) => Some("ref"),
         })
         .collect();

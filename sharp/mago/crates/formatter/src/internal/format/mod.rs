@@ -2187,6 +2187,7 @@ impl<'arena> Format<'arena> for Modifier<'arena> {
                 Modifier::Async(keyword) => keyword.format(f),
                 Modifier::Internal(keyword) => keyword.format(f),
                 Modifier::Effect(keyword) => keyword.format(f),
+                Modifier::Synchronized(keyword) => keyword.format(f),
                 Modifier::Ref(keyword) => keyword.format(f),
             }
         })
