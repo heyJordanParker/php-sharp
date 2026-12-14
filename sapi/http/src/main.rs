@@ -4,9 +4,9 @@
 //! HTTP request it polls through http_sapi.c, which runs the front controller's `main` in a scope of its own. The
 //! runtime has one thread more than CPUs and one permit to run PHP per CPU, so one thread is always outside PHP to read
 //! requests, write responses and refuse malformed ones. One thread outside the runtime accepts connections. Once every
-//! worker has run its start, which builds its app, its first line of standard output is `Now listening on:
-//! http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks
-//! and says which.
+//! worker has run its start, which builds its app and every singleton its modules bind, its first line of standard
+//! output is `Now listening on: http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on
+//! a free port the kernel picks and says which. A start that fails prints its error and stops php-http before it listens.
 //!
 //! Each runtime is one generation's: its threads run one build of `.sharp/generations` for their life. For each newer
 //! build a compile publishes, the server starts a new generation on it, sends it every new connection once each of its
@@ -231,6 +231,8 @@ struct Generation {
     workers: Mutex<Vec<Arc<Worker>>>,
     /// One permit for each thread that has run its start, failed or not.
     started: Semaphore,
+    /// How many of its threads' starts failed, which the server reads once every thread has run its start.
+    failed: AtomicUsize,
     threads: usize,
     /// Whether a newer generation took its place, after which its connections end as a stop ends them.
     retiring: AtomicBool,
@@ -248,6 +250,7 @@ impl Generation {
             closing: Notify::new(),
             workers: Mutex::default(),
             started: Semaphore::new(0),
+            failed: AtomicUsize::new(0),
             threads,
             retiring: AtomicBool::new(false),
         })
@@ -262,9 +265,13 @@ impl Generation {
             .worker_threads(generation.threads)
             .on_thread_start(move || {
                 // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date
-                // or refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
-                unsafe { http_worker_start(workers.timeout_seconds) };
+                // or refused makes it, or a singleton that can't be built, leaves the worker serving: its requests
+                // answer 500 until a start succeeds.
+                let started = unsafe { http_worker_start(workers.timeout_seconds) };
                 let Some(generation) = starting.upgrade() else { return };
+                if !started {
+                    generation.failed.fetch_add(1, Ordering::SeqCst);
+                }
                 if workers.timed {
                     // SAFETY: the worker's timer lives as long as its thread, which the heartbeat times only while its
                     // generation is in GENERATIONS, before its runtime stops.
@@ -297,6 +304,11 @@ impl Generation {
     /// Ends each of its connections that waits for its next request.
     fn close(&self) {
         self.closing.notify_waiters();
+    }
+
+    /// Whether the start of any of its threads failed, once each has run its start.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst) > 0
     }
 
     /// Waits until each of its threads has run its start, whether the start succeeded or failed.
@@ -2360,6 +2372,10 @@ fn main() -> ExitCode {
     };
     lock(&GENERATIONS).push(Arc::clone(&first));
     control.block_on(first.started());
+    if first.failed() {
+        eprintln!("php-http: the app failed to start, so php-http does not listen");
+        return ExitCode::FAILURE;
+    }
     drop(first);
     let local = match listener.set_nonblocking(false).and_then(|()| listener.local_addr()) {
         Ok(local) => local,
