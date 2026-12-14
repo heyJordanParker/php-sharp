@@ -756,13 +756,13 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
 
     let migration = word(MIGRATION);
     let mut classes: Vec<(Word, Span)> = codebase
-        .class_likes
-        .values()
+        .get_class_descendants(migration)
+        .into_iter()
+        .filter_map(|descendant| codebase.get_class_like_by_word(descendant))
         .filter(|class| {
             class.flags.is_user_defined()
                 && class.flags.is_project()
                 && class.kind.is_class()
-                && codebase.is_instance_of(class.name, migration)
                 && codebase.file_name(class.span.file_id).is_some_and(|file| file.as_bytes().starts_with(FOLDER))
         })
         .map(|class| (class.original_name, class.span))
