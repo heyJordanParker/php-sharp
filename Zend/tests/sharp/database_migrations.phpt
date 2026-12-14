@@ -5,6 +5,7 @@ pdo_sqlite
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('database-migrations', [
     'app/Migrations/CreateOrders.sharp' => <<<'SHARP'
@@ -149,7 +150,7 @@ function cases(Sharp\Data\Database $database): array
     return [$lines, $brokenStays];
 }
 
-$results = array_map('cases', $providers);
+$results = array_map(fn (Sharp\Data\Database $database) => migrations_locked($database, fn () => cases($database)), $providers);
 echo implode("\n", $results['sqlite'][0]), "\n";
 $agree = array_unique(array_map(fn (array $result): string => implode("\n", $result[0]), $results));
 echo count($agree) === 1 ? "every provider agrees\n" : "the providers differ:\n" . implode("\n--\n", $agree) . "\n";

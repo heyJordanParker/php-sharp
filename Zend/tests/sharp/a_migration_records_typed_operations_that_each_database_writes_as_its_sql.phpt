@@ -5,6 +5,7 @@ pdo_sqlite
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('migration-builder', [
     'app/Migrations/M20261214180000_CreateUsers.sharp' => <<<'SHARP'
@@ -146,16 +147,18 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
 $reports = [];
 foreach ($connections as $driver => $connect) {
     $database = $connect();
-    foreach (['sharp_migrations', 'posts', 'users'] as $table) {
-        $database->execute("DROP TABLE IF EXISTS $table");
-    }
-    $console = new Sharp\Testing\FakeConsole();
-    $migrations = migrations($database, $console);
-    $migrations->migrate(new Sharp\Data\MigrateOptions());
-    $reports[$driver] = report($database, $driver);
-    $console = new Sharp\Testing\FakeConsole();
-    $exit = migrations($database, $console)->migrate(new Sharp\Data\MigrateOptions('M20261214190000_CreatePosts'));
-    $reverted[$driver] = implode(' ', array_map('trim', $console->written)) . ' exit ' . $exit->code . "\n" . report($database, $driver);
+    migrations_locked($database, function () use ($database, $driver, &$reports, &$reverted) {
+        foreach (['sharp_migrations', 'posts', 'users'] as $table) {
+            $database->execute("DROP TABLE IF EXISTS $table");
+        }
+        $console = new Sharp\Testing\FakeConsole();
+        $migrations = migrations($database, $console);
+        $migrations->migrate(new Sharp\Data\MigrateOptions());
+        $reports[$driver] = report($database, $driver);
+        $console = new Sharp\Testing\FakeConsole();
+        $exit = migrations($database, $console)->migrate(new Sharp\Data\MigrateOptions('M20261214190000_CreatePosts'));
+        $reverted[$driver] = implode(' ', array_map('trim', $console->written)) . ' exit ' . $exit->code . "\n" . report($database, $driver);
+    });
 }
 $first = reset($reports);
 echo $first, "\n";
