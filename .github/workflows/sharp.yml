@@ -1635,7 +1635,7 @@ jobs:
         uses: ./.github/actions/archive
         with:
           sharp: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/sharp
-          php: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php
+          php: ${{ github.workspace }}/sharp/build/darwin-arm64/sapi/cli/php
           php-http: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php-http
           library-code: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/library-code
           folder: ${{ runner.temp }}/install
