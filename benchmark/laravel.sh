@@ -7,7 +7,7 @@
 # The app is Laravel 13.45.0 with Octane 2.26.0 and the files in benchmark/laravel/: /plaintext, /json, and /db, which
 # reads one of 10,000 SQLite rows through Eloquent, with no middleware group. It is installed inside <image>-dev with
 # the image's own release of heyjordanparker/php-sharp-composer and heyjordanparker/mago-sharp, compiled with that
-# release's `mago compile`, then given Composer's authoritative class map and `artisan optimize`, into the local image
+# release's `sharp build`, then given Composer's authoritative class map and `artisan optimize`, into the local image
 # php-sharp-laravel:<version>-<hash of benchmark/laravel's files>, which a call builds only when docker lacks it. The
 # FrankenPHP and oha images are tagged by their pinned versions the same way. Every setup runs that one copy with
 # opcache on and no preload, on one worker per CPU of its CPU set:
@@ -78,7 +78,7 @@ if missing "$app_image"; then
             heyjordanparker/php-sharp-composer:$version heyjordanparker/mago-sharp:$version &&
         sed -i -e 's/^APP_ENV=.*/APP_ENV=production/' -e 's/^APP_DEBUG=.*/APP_DEBUG=false/' .env &&
         php artisan key:generate --quiet && touch database/database.sqlite && php artisan migrate --quiet --force &&
-        vendor/bin/mago --threads 4 compile &&
+        vendor/bin/sharp --threads 4 build &&
         php /tmp/composer.phar dump-autoload --quiet --classmap-authoritative &&
         php artisan optimize --quiet &&
         chmod -R a+rwX storage bootstrap/cache database" >/dev/null

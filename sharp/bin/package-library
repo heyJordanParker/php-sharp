@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# sharp/bin/package-library <folder>: copies the standard library this tree's mago compiled into sharp/composer/.sharp
+# sharp/bin/package-library <folder>: copies the standard library this tree's sharp compiled into sharp/composer/.sharp
 # to <folder>/.sharp, as a php-sharp-composer package ships it: the objects store, which holds every compiled file and
 # tree, the generations folder, whose refs name the root tree a reader opens, and the library's codex. That is what
 # library_codex in sharp/mago/src/commands/compile.rs and the engine read from an installed package, so this is the one
@@ -17,7 +17,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 library="$root/sharp/composer/.sharp"
 
 if ! compgen -G "$library/generations/[0-9]*" > /dev/null; then
-  echo "$library holds no generation: mago compile in sharp/composer compiles the standard library into it." >&2
+  echo "$library holds no generation: sharp build in sharp/composer compiles the standard library into it." >&2
   exit 1
 fi
 mkdir -p "$folder/.sharp"

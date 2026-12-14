@@ -41,9 +41,9 @@ remove_project($root);
 ?>
 --EXPECT--
 ran
-CompileError: Shop.sharp is out of date (composer.lock changed). Run vendor/bin/mago compile.
+CompileError: Shop.sharp is out of date (composer.lock changed). Run vendor/bin/sharp build.
 ran
-CompileError: Shop.sharp is out of date (composer.lock changed). Run vendor/bin/mago compile.
+CompileError: Shop.sharp is out of date (composer.lock changed). Run vendor/bin/sharp build.
 ran
 ran
-CompileError: Deploy.sharp is out of date (Position.php changed). Run vendor/bin/mago compile.
+CompileError: Deploy.sharp is out of date (Position.php changed). Run vendor/bin/sharp build.

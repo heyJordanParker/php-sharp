@@ -337,6 +337,12 @@ path = "src/main.rs"
 # No unit test lives in src/main.rs, so no bin test binary builds. A unit test added there removes this line.
 test = false
 
+[[bin]]
+name = "sharp"
+path = "src/sharp_main.rs"
+# No unit test lives in src/sharp_main.rs, so no bin test binary builds. A unit test added there removes this line.
+test = false
+
 # Each crate's integration test takes the crate's name, so `cargo test --workspace --test mago` builds this one alone.
 [[test]]
 name = "mago"

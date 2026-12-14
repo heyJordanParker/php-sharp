@@ -5,7 +5,7 @@ With sharp.compile_command set, the engine runs it in the project root once per 
 require __DIR__ . '/project.inc';
 
 $root = compile_project('compile-command', ['Counter.sharp' => COUNTER]);
-$settings = ['sharp.compile_command' => 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check compile'];
+$settings = ['sharp.compile_command' => 'echo run >> runs.log && ' . escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build'];
 
 file_put_contents("$root/Counter.sharp", COUNTER . "\n");
 file_put_contents("$root/Shop.sharp", SHOP);
@@ -80,7 +80,7 @@ var_dump(file_exists("$root/nested.log"));
 
 // A command that fails gives the refusal how it ended and its last three lines of stderr, of its last 1,024 bytes.
 refusal("$root/Torn.sharp", ['sharp.compile_command' => 'for n in 1 2 3 4 5; do echo line $n >&2; done; exit 3']);
-refusal("$root/Torn.sharp", ['sharp.compile_command' => './no-such-mago compile']);
+refusal("$root/Torn.sharp", ['sharp.compile_command' => './no-such-sharp build']);
 refusal("$root/Torn.sharp", ['sharp.compile_command' => 'kill -9 $$']);
 ob_start();
 refusal("$root/Torn.sharp", ['sharp.compile_command' => 'printf %3000s | tr -c x x >&2; echo >&2; echo end >&2; exit 1']);
@@ -153,21 +153,21 @@ line 31: Invalid return type for method `Order.label`: expected `string`, but fo
   help: Change the return value to match `string`, or update the method's return type declaration.
 run
 run
-CompileError: Broken.sharp isn't compiled. Run vendor/bin/mago compile.
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile.
+CompileError: Broken.sharp isn't compiled. Run vendor/bin/sharp build.
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build.
 run
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile.
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build.
 compiling=1
 CompileError: Torn.sharp has 1 error:
 line 5: Unexpected `=>`
 bool(false)
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `for n in 1 2 3 4 5; do echo line $n >&2; done; exit 3` failed with exit 3: line 3
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `for n in 1 2 3 4 5; do echo line $n >&2; done; exit 3` failed with exit 3: line 3
   line 4
   line 5
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `./no-such-mago compile` failed with exit 127: %s
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `kill -9 $$` was killed by signal 9
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `printf %3000s | tr -c x x >&2; echo >&2; echo end >&2; exit 1` failed with exit 1: x * 1019
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `./no-such-sharp build` failed with exit 127: %s
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `kill -9 $$` was killed by signal 9
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `printf %3000s | tr -c x x >&2; echo >&2; echo end >&2; exit 1` failed with exit 1: x * 1019
   end
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `echo run` couldn't start in %s/sharp-test-compile-command-%d: posix_spawn failed: No such file or directory
-CompileError: /%s/sharp-test-compile-command-unrooted-%d/Shop.sharp isn't compiled. Run vendor/bin/mago compile.
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `echo run` couldn't start in %s/sharp-test-compile-command-%d: posix_spawn failed: No such file or directory
+CompileError: /%s/sharp-test-compile-command-unrooted-%d/Shop.sharp isn't compiled. Run vendor/bin/sharp build.
 bool(false)

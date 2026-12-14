@@ -47,6 +47,7 @@ use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::substitution::SubstitutionArgs;
 use crate::commands::args::substitution::substitute;
 use crate::commands::compile::compile_for_hosts;
+use crate::commands::compile::hosts_of_current_compile;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
@@ -197,6 +198,10 @@ pub struct LintCommand {
     /// File-content substitutions (`--substitute ORIG=TEMP`).
     #[clap(flatten)]
     pub substitution: SubstitutionArgs,
+
+    /// The run's own compile of the extension hosts' folder is current, which `build` sets after its analysis.
+    #[arg(skip)]
+    pub hosts_compiled: bool,
 }
 
 impl LintCommand {
@@ -267,7 +272,11 @@ impl LintCommand {
         let orchestrator_init_duration = orchestrator_init_start.map(|s| s.elapsed());
 
         let load_database_start = trace_enabled.then(Instant::now);
-        let (extension_hosts, _) = compile_for_hosts(&configuration)?;
+        let extension_hosts = if self.hosts_compiled {
+            hosts_of_current_compile(&configuration)?
+        } else {
+            compile_for_hosts(&configuration)?.0
+        };
         let extension_hosts = &extension_hosts;
         let extension_host_enabled = extension_hosts.values().any(|host| host.enabled);
         let php_version = configuration.php_version;

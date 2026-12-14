@@ -550,6 +550,18 @@ pub(crate) fn compile_for_hosts(
     Ok((hosts.extension_hosts, compiled))
 }
 
+/// The project's extension hosts, each enabled one given the folder [`compile_for_hosts`] compiles into, for a run whose
+/// own compile of that folder is current, as the compile of a `build` that reaches its lint is.
+///
+/// # Errors
+///
+/// Returns the error of reading the project's folders.
+pub(crate) fn hosts_of_current_compile(
+    configuration: &Configuration,
+) -> Result<BTreeMap<String, ExtensionHostConfiguration>, Error> {
+    Ok(HostsCompile::new(configuration)?.extension_hosts)
+}
+
 /// Runs `compile` with its own thread's log silenced, as the hosts' compile runs: the run with the hosts that follows
 /// reports the project's errors.
 fn silenced<T>(compile: impl FnOnce() -> T) -> T {
@@ -1304,7 +1316,9 @@ fn write_hosts(
     hashes.record = match record {
         Some(record) => {
             let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
-            record.write(&record_path, Outcome::default(), database, stamped.into_iter().chain(listed))?
+            record
+                .write(&record_path, Outcome::default(), database, stamped.into_iter().chain(listed))?
+                .map(|(hash, _)| hash)
         }
         None => None,
     };
@@ -2551,7 +2565,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let hosts = HostsCompile::new(configuration)?;
     let key = hosts_key(configuration);
     let keeping = Keeping::Hosts(key);
-    let (outcome, compiled_database, loaded, started, kept) =
+    let (outcome, compiled_database, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
     if let Some(refused) = outcome.report_library_refusal() {
         return Ok(refused);
@@ -2559,7 +2573,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     if let Some(errors) = kept.as_ref().and_then(|kept| kept.hosts_errors.clone()) {
         return outcome.with_hosts_errors(errors).print(compiled_database, configuration, color_choice);
     }
-    let marker = kept.as_ref().map(|kept| kept.marker);
+    let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
     // The hosts run while this holds them, so their reads are there once the analysis is done.
     let running = started.clone();
     let (server, issues) = hosted(configuration, color_choice, started, loaded, kept, &folders)?;
@@ -2569,8 +2583,8 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
         issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
     });
     let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
-    if let (Some(marker), Some(reads)) = (marker, host_reads(hosts.extension_hosts())) {
-        keep_hosts_run(configuration, marker, key, &reads, &errors, &database)?;
+    if let (Some((marker, held)), Some(reads)) = (&held, host_reads(hosts.extension_hosts())) {
+        keep_hosts_run(configuration, *marker, held, key, &reads, &errors, &database)?;
     }
     drop(running);
     let printed = outcome.with_hosts_errors(errors).print(database, configuration, color_choice);
@@ -2760,6 +2774,7 @@ fn hosted(
 fn keep_hosts_run(
     configuration: &Configuration,
     marker: i64,
+    held: &BTreeSet<String>,
     key: [u8; 16],
     reads: &Reads,
     errors: &IssueCollection,
@@ -2769,16 +2784,11 @@ fn keep_hosts_run(
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
-    let Some(record) = Record::read(&compiled_folder.join(INPUTS))
-        .filter(|record| record.marker == marker && record.build == BUILD_ID)
-    else {
-        return Ok(());
-    };
     let stamps = unit::Stamps::new(&root);
     let mut paths = Vec::new();
     for path in &reads.paths {
         let name = source_name(&root, path);
-        if record.files.contains_key(&name) || record.inputs.iter().any(|(held, ..)| *held == name) {
+        if held.contains(&name) {
             continue;
         }
         let Ok(input) = stamps.stamp(name.as_bytes()) else {
@@ -2867,10 +2877,18 @@ pub(crate) struct Unchanged {
     record: Record,
 }
 
+/// A record's marker and the name of each file and input it holds.
+type Marked = (i64, BTreeSet<String>);
+
+/// The hash of a record's bytes and the name of each file and input it holds.
+type Sealed = ([u8; 16], BTreeSet<String>);
+
 /// The record the `.sharp` folder keeps once [`compiled`] is done, as the run holds it in place of reading it again:
 /// its marker, and the tree its [`ANALYSIS`] ref names, when the run read the ref.
 struct Kept {
     marker: i64,
+    /// The name of each file and input the record holds.
+    names: BTreeSet<String>,
     analysis: Option<ObjectId>,
     /// The errors the extension hosts reported the last time they ran, when that run stands for this one: the record
     /// holds them, and every file and variable the hosts read is as they read it. The run prints them and starts no
@@ -2915,6 +2933,7 @@ pub(crate) fn compile_with_hosts(
     configuration: &Configuration,
     color_choice: ColorChoice,
     analysis: bool,
+    keeps_hosts_run: bool,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2924,12 +2943,26 @@ pub(crate) fn compile_with_hosts(
     };
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
-    let (outcome, _, loaded, started, kept) =
+    let (outcome, _, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
     if !(analysis && hosts.enabled) || outcome.refused_library {
         return Ok((started, outcome, loaded));
     }
+    let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
     let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, kept, &folders)?;
+    if let (true, Some((marker, held)), Some(reads)) = (keeps_hosts_run, &held, host_reads(hosts.extension_hosts())) {
+        let database = server.database().read_only();
+        let lowered =
+            |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
+        let errors = issues
+            .iter()
+            .filter(|issue| {
+                issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == *issue)
+            })
+            .cloned();
+        let errors = Hidden::new(configuration)?.shown(IssueCollection::from_iter(errors), &database);
+        keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
+    }
 
     Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
 }
@@ -3085,6 +3118,7 @@ fn compiled(
 
         let outcome = std::mem::take(&mut record.outcome);
         let marker = record.marker;
+        let names = record.files.keys().cloned().chain(record.inputs.iter().map(|(name, ..)| name.clone())).collect();
         let loaded = last.map_or(Loaded::Nothing, |record| Loaded::Unchanged(Box::new(Unchanged { listing, record })));
 
         return Ok((
@@ -3092,7 +3126,7 @@ fn compiled(
             database,
             loaded,
             (!refused_library && hosts_errors.is_none()).then(start).flatten(),
-            Some(Kept { marker, analysis, hosts_errors }),
+            Some(Kept { marker, names, analysis, hosts_errors }),
         ));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
@@ -3199,7 +3233,7 @@ fn compiled(
                     database,
                     loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
                     started,
-                    kept.map(|marker| Kept { marker, analysis: None, hosts_errors: None }),
+                    kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None }),
                 ));
             }
         };
@@ -3618,7 +3652,7 @@ fn compiled(
     if let Some(error) = unloaded {
         return Err(error.into());
     }
-    let kept = kept.map(|marker| Kept { marker, analysis: stored_tree, hosts_errors: None });
+    let kept = kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None });
 
     Ok((outcome, database, loaded, started, kept))
 }
@@ -3637,11 +3671,11 @@ fn finish(
     outcome: Outcome,
     database: &Database<'_>,
     inputs: impl IntoIterator<Item = Stamp>,
-) -> Result<(Outcome, ReadDatabase, Option<i64>), Error> {
+) -> Result<(Outcome, ReadDatabase, Option<Marked>), Error> {
     let kept = match record {
         Some(record) => {
             let marker = record.marker;
-            record.write(path, outcome.clone(), database, inputs)?.map(|_| marker)
+            record.write(path, outcome.clone(), database, inputs)?.map(|(_, names)| (marker, names))
         }
         None => None,
     };
@@ -3700,6 +3734,11 @@ impl Outcome {
 
             ExitCode::FAILURE.into()
         })
+    }
+
+    /// The line the compile prints last.
+    pub(crate) fn summary(&self) -> &str {
+        &self.summary
     }
 
     /// The issues of each file the compile refused, and each other error it found.
@@ -3921,12 +3960,15 @@ struct Record {
     lost: bool,
 }
 
+#[cfg(test)]
 impl Record {
     /// The record at `path`, or none when no record the compile reads is there.
     fn read(path: &Path) -> Option<Self> {
         Self::decode(&std::fs::read(path).ok()?)
     }
+}
 
+impl Record {
     /// The record `bytes` hold, or none when they hold no record the compile reads.
     fn decode(bytes: &[u8]) -> Option<Self> {
         serde_json::from_slice(bytes).ok()
@@ -4066,8 +4108,8 @@ impl Record {
     /// the compile took. Each output keeps the status [`Self::output`] took when the compile wrote or kept it, so an
     /// output that changes after that, as a file someone swapped in or a compile that ran at once changes it, differs
     /// from its record, and the next compile writes it again. A compile one of whose outputs had no status keeps no
-    /// record. Gives the hash of the record's bytes, which the run holds in place of reading the record back, or none
-    /// when it keeps no record.
+    /// record. Gives the hash of the record's bytes, which the run holds in place of reading the record back, and the
+    /// name of each file and input it holds, or none when it keeps no record.
     ///
     /// # Errors
     ///
@@ -4078,7 +4120,7 @@ impl Record {
         outcome: Outcome,
         database: &impl DatabaseReader,
         inputs: impl IntoIterator<Item = Stamp>,
-    ) -> Result<Option<[u8; 16]>, Error> {
+    ) -> Result<Option<Sealed>, Error> {
         if self.lost {
             return Ok(None);
         }
@@ -4113,7 +4155,12 @@ impl Record {
             written => {
                 written.map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
 
-                Ok(Some(unit::source_hash(&bytes)))
+                let names = std::mem::take(&mut self.files)
+                    .into_keys()
+                    .chain(std::mem::take(&mut self.inputs).into_iter().map(|(name, ..)| name))
+                    .collect();
+
+                Ok(Some((unit::source_hash(&bytes), names)))
             }
         }
     }
@@ -5206,12 +5253,27 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
         };
 
         mago_compile();
         assert_eq!(written_under(&folder, whole_analyze), BTreeSet::new(), "the whole analyze after the compile");
         assert_eq!(written_under(&folder, mago_compile), BTreeSet::new(), "the compile after the whole analyze");
+    }
+
+    /// `sharp build` keeps the extension hosts' run in `.sharp/hosted.json`, as `mago compile` does, and `mago analyze`
+    /// keeps none.
+    #[test]
+    fn a_whole_analyze_keeps_the_hosts_run_only_when_asked() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        let hosted = root.join(unit::COMPILED_FOLDER).join(HOSTED);
+
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+        assert!(!hosted.exists(), "the analyze that keeps nothing");
+
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true).unwrap();
+        assert!(hosted.exists(), "the analyze that keeps the hosts' run");
     }
 
     /// Spec section 27: the hosts' folder is a cache of its own, current by its own record, so a run whose hosts'

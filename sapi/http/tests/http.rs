@@ -293,7 +293,7 @@ const LIBRARY: &str = "vendor/heyjordanparker/php-sharp-composer";
 /// An application of a test's own in the system's temporary folder, removed when the test ends, as
 /// Zend/tests/sharp/program.inc's program_project writes one: the PHP# package as a release installs it, its sources and
 /// the compiled files sharp/bin/build-mago compiles into sharp/composer/.sharp, a Composer loader serving `App\` from
-/// app/, and the test's files. `TEST_MAGO_EXECUTABLE` names the mago that compiles it.
+/// app/, and the test's files. `TEST_SHARP_EXECUTABLE` names the mago that compiles it.
 struct Project {
     root: PathBuf,
 }
@@ -370,11 +370,11 @@ impl Project {
     }
 
     fn mago_compile(&self) -> std::process::Output {
-        let mago = std::env::var("TEST_MAGO_EXECUTABLE").expect("TEST_MAGO_EXECUTABLE names the mago that compiles");
+        let mago = std::env::var("TEST_SHARP_EXECUTABLE").expect("TEST_SHARP_EXECUTABLE names the mago that compiles");
         Command::new(mago)
             .args(["--no-version-check", "--colors", "never", "--workspace"])
             .arg(&self.root)
-            .arg("compile")
+            .arg("build")
             .output()
             .expect("mago runs")
     }
