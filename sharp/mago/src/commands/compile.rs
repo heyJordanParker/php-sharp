@@ -139,6 +139,7 @@ use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::project_shape;
 use crate::config::Configuration;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
@@ -2656,8 +2657,8 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let keeping = Keeping::Hosts(key);
     let (outcome, compiled_database, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
-    if let Some(refused) = outcome.report_library_refusal() {
-        return Ok(refused);
+    if outcome.refused() {
+        return outcome.print(compiled_database, configuration, color_choice);
     }
     if let Some(errors) = kept.as_ref().and_then(|kept| kept.hosts_errors.clone()) {
         return outcome.with_hosts_errors(errors).print(compiled_database, configuration, color_choice);
@@ -3048,7 +3049,7 @@ pub(crate) fn compile_with_hosts(
     let folders = CanonicalFolders::default();
     let (outcome, _, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
-    if !(analysis && hosts.enabled) || outcome.refused_library {
+    if !(analysis && hosts.enabled) || outcome.refused {
         return Ok((started, outcome, loaded));
     }
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
@@ -3171,9 +3172,9 @@ fn compiled(
             collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
         }
         drop(writing);
-        let refused_library = record.outcome.refused_library;
+        let refused = record.outcome.refused;
         if let Some((hosts, Locked { lock, held, exclusive, stale, record: hosts_record, recorded })) = hosts {
-            let (compiled, recorded) = if stale && !refused_library {
+            let (compiled, recorded) = if stale && !refused {
                 let phase = Phase::start("hosts");
                 let (compiled, last) = silenced(|| {
                     compile_into(
@@ -3200,7 +3201,7 @@ fn compiled(
         // The hosts' last run stands for this one when every file it read is among the inputs that held above, and the
         // variables it read are as it read them: the run starts no host.
         let hosts_run = match keeping {
-            Keeping::Hosts(key) if !refused_library => {
+            Keeping::Hosts(key) if !refused => {
                 Hosted::read(&compiled_folder, record.marker).filter(|hosted| hosted.is_current(key, &root, &stamps))
             }
             _ => None,
@@ -3228,7 +3229,7 @@ fn compiled(
             outcome,
             database,
             loaded,
-            (!refused_library && hosts_errors.is_none()).then(start).flatten(),
+            (!refused && hosts_errors.is_none()).then(start).flatten(),
             Some(Kept { marker, names, analysis, hosts_errors }),
         ));
     }
@@ -3316,30 +3317,35 @@ fn compiled(
     load.end();
 
     let mut errors = Vec::new();
-    let library =
-        match standard_library(&root, &database).and_then(|library| Ok((library, library_codex(&root, &database)?))) {
-            Ok(library) => library,
-            Err(refusal) => {
-                let outcome =
-                    Outcome { errors, summary: refusal, failed: true, refused_library: true, ..Outcome::default() };
-                let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
-                drop(writing);
-                // A stale hosts' folder's record is deleted above, so the folder keeps none, and a current one keeps
-                // the record the lock read.
-                let stale = hosts.is_some();
-                if let Some((hosts, lock, held, exclusive, recorded)) = held {
-                    hosts.hold(lock, held, exclusive, None, recorded.filter(|_| !stale))?;
-                }
-
-                return Ok((
-                    outcome,
-                    database,
-                    loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
-                    started,
-                    kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None }),
-                ));
+    // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library
+    // the compile can't read does.
+    let refusal = match outside_the_shape(&database) {
+        Some(outcome) => Err(outcome),
+        None => standard_library(&root, &database)
+            .and_then(|library| Ok((library, library_codex(&root, &database)?)))
+            .map_err(|refusal| Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() }),
+    };
+    let library = match refusal {
+        Ok(library) => library,
+        Err(outcome) => {
+            let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
+            drop(writing);
+            // A stale hosts' folder's record is deleted above, so the folder keeps none, and a current one keeps
+            // the record the lock read.
+            let stale = hosts.is_some();
+            if let Some((hosts, lock, held, exclusive, recorded)) = held {
+                hosts.hold(lock, held, exclusive, None, recorded.filter(|_| !stale))?;
             }
-        };
+
+            return Ok((
+                outcome,
+                database,
+                loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
+                started,
+                kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None }),
+            ));
+        }
+    };
     let (library, codex) = library;
     let library_classes = library_classes(&root, &database, codex.as_deref());
     // The library's own package, whose root is the project's, compiles the library once for every platform, as PHP#
@@ -3764,6 +3770,23 @@ fn compiled(
     Ok((outcome, database, loaded, started, kept))
 }
 
+/// The refusal of a project that has a PHP# file outside `app/` and `tests/`, spec section 35, with one `project-shape`
+/// error for each, or none when every PHP# file of the project holds the shape.
+fn outside_the_shape(database: &Database<'_>) -> Option<Outcome> {
+    let issues = project_shape::files_outside_the_shape(database);
+    let refused = match issues.len() {
+        0 => return None,
+        1 => "1 PHP# file was refused".to_string(),
+        count => format!("{count} PHP# files were refused"),
+    };
+    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
+
+    Some(Outcome {
+        refused: true,
+        ..Outcome::new(IssueCollection::from_iter(issues), database, Vec::new(), summary, true)
+    })
+}
+
 /// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input and output is as
 /// it was, with `inputs`, the stamps the compile took. An output that changes after the compile differs from the status
 /// the record holds, so the next compile finds it and writes it again. Gives `outcome`, with `database`, which holds the
@@ -3806,9 +3829,10 @@ pub(crate) struct Outcome {
     summary: String,
     /// Whether the compile failed, which its exit status says.
     failed: bool,
-    /// Whether the compile refused the project's standard library, the summary, so the run starts no extension host,
-    /// whose code compiles against the library.
-    refused_library: bool,
+    /// Whether the compile refused the project before any analysis, for its standard library, the summary, or for a
+    /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
+    /// reports the refusal alone.
+    refused: bool,
 }
 
 impl Outcome {
@@ -3830,17 +3854,30 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused_library: false }
+        Self { issues, issue_files, errors, summary, failed, refused: false }
     }
 
-    /// Reports the refusal of the project's standard library, when the compile refused it, and gives the run's exit
-    /// status, so a run with extension hosts reports it alone, as a run with none does.
-    pub(crate) fn report_library_refusal(&self) -> Option<CommandOutcome> {
-        self.refused_library.then(|| {
-            tracing::error!("{}", self.summary);
+    /// Whether the compile refused the project before any analysis, which the run reports alone.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
+    }
 
-            ExitCode::FAILURE.into()
-        })
+    /// Prints a refusal, which the files named by its issues are in `root`, and gives the run's exit status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the files or of printing the report.
+    pub(crate) fn print_refusal(
+        self,
+        root: &Path,
+        configuration: &Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<CommandOutcome, Error> {
+        let database = self
+            .report_database(root)?
+            .expect("a refusal's issues are in files of the project, which the report reads from disk");
+
+        self.print(database, configuration, color_choice)
     }
 
     /// The line the compile prints last.
