@@ -617,9 +617,9 @@ impl<'ctx> Services<'ctx> {
         })
         .chain([STANDARD_LIBRARY_NAMESPACE.as_bytes()]);
         let tested = self.tested.get(&service);
-        let namespaced =
+        let reached =
             namespaces.map(|namespace| self.serving.get(namespace).and_then(|services| services.get(&service)));
-        for modules in std::iter::once(tested).chain(namespaced) {
+        for modules in std::iter::once(tested).chain(reached) {
             for (module, bindings) in modules.into_iter().flatten() {
                 let targeted = bindings.iter().find(|binding| {
                     binding.target.zip(requester).is_some_and(|(target, requester)| {
