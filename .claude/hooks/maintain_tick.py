@@ -206,6 +206,34 @@ def shipped_open():
             if ready else "")
 
 
+def finished_worktrees():
+    """Each worktree under worktrees/ whose branch has no open pull request, and each loose file there: a hosted runner
+    deletes a job's workspace when the job ends, and on 12-14 eleven finished trees held 5.2 GB of the checkout's 9.2."""
+    root = os.path.join(PROJECT, "worktrees")
+    try:
+        heads = set(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit",
+                                    "200", "--json", "headRefName", "--jq", ".[].headRefName"],
+                                   capture_output=True, text=True, timeout=20).stdout.split())
+        listed = subprocess.run(["git", "-C", PROJECT, "worktree", "list", "--porcelain"], capture_output=True,
+                                text=True, timeout=20).stdout
+    except subprocess.TimeoutExpired as error:
+        return f"WORKTREES, ACT FIRST: the worktrees couldn't be read: {error}.\n\n"
+    branches = {}
+    for block in listed.split("\n\n"):
+        path = re.search(r"^worktree (.+)$", block, re.M)
+        branch = re.search(r"^branch refs/heads/(.+)$", block, re.M)
+        if path:
+            branches[os.path.realpath(path[1])] = branch[1] if branch else ""
+    finished = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        path = os.path.realpath(os.path.join(root, name))
+        if branches.get(path) not in heads:
+            finished.append(name)
+    return (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
+            f"empty, nothing is unpushed and no process works in it, and delete each other entry: {', '.join(finished)}\n\n"
+            if finished else "")
+
+
 def unlogged_failures():
     """Each run of the last 6 hours, of any workflow but a pull request's, that failed and that no log.md line names by
     its run id. A pull request's run is its builder's. The 12-04 10:5xZ retro found queue run 47290794291 in no log
@@ -529,18 +557,36 @@ def lanes():
 
 
 def targets():
-    """The orchestration and speed targets, each measured now, from targets.py."""
+    """The orchestration and speed targets, each measured now, from targets.py. A run that passes 30 s keeps running and
+    writes the next snapshot, and the tick shows the last finished one with its time, as a dashboard shows its newest
+    sample: at load 200 to 350 on 12-14 from 21:00Z, another project's 220 browser processes on this MacBook, every
+    tick lost its targets and goal board to TICK INPUT MISSING, and the language owner saw the goals disappear."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "targets.py")
-    try:
-        out = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=30)
-    except subprocess.TimeoutExpired:
-        # Under `taskpolicy -c utility` its GitHub and git reads ran 30 to 50 s against 8 to 11 s at normal priority, four
-        # runs each on 12-07 21:3xZ, so the report runs at normal priority: it reads, and builds nothing.
-        return (f"TICK INPUT MISSING: {script} took over 30 s. Run the report at normal priority, never under taskpolicy, "
-                "then fix whatever else slows it before any other step of this tick.")
-    if out.returncode != 0 or not out.stdout.strip():
-        return f"TICK INPUT MISSING: {script} exited {out.returncode}: {out.stderr.strip()[-400:]}. Fix that first."
-    return out.stdout.strip()
+    snapshot = os.path.join(LOOP, "targets.out")
+    part = snapshot + ".part"
+    # Under `taskpolicy -c utility` its GitHub and git reads ran 30 to 50 s against 8 to 11 s at normal priority, four
+    # runs each on 12-07 21:3xZ, so the report runs at normal priority: it reads, and builds nothing.
+    running = os.path.exists(part) and time.time() - os.path.getmtime(part) < 300
+    if not running:
+        run = subprocess.Popen(["/bin/sh", "-c", f'"$0" "$1" > "$2" 2> "$2.err" && mv "$2" "$3"',
+                                sys.executable, script, part, snapshot], start_new_session=True)
+        try:
+            run.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        if run.returncode not in (None, 0):
+            with open(part + ".err", encoding="utf-8", errors="replace") as fh:
+                return f"TICK INPUT MISSING: {script} exited {run.returncode}: {fh.read().strip()[-400:]}. Fix that first."
+    if not os.path.exists(snapshot):
+        return f"TICK INPUT MISSING: {script} has no finished run yet. Run it at normal priority and fix what slows it."
+    with open(snapshot, encoding="utf-8") as fh:
+        out = fh.read().strip()
+    age = (time.time() - os.path.getmtime(snapshot)) / 60
+    if age > 1:
+        stamp = datetime.datetime.fromtimestamp(os.path.getmtime(snapshot), datetime.timezone.utc)
+        out = (f"TARGETS AS OF {stamp:%H:%M}Z, {age:.0f} min old: this tick's run passed 30 s and writes the next one. "
+               f"Find what slows it.\n" + out)
+    return out
 
 
 # The speed targets, by the name targets.py prints. The language owner set speed as a standing priority on 11-24,
@@ -952,6 +998,7 @@ def state(session):
         reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
         unowned_f = pool.submit(unowned)
         failures_f = pool.submit(unlogged_failures)
+        worktrees_f = pool.submit(finished_worktrees)
         shipped_f = pool.submit(shipped_open)
         mods_f = pool.submit(mods_off, session)
         archive_finished()
@@ -970,7 +1017,7 @@ def state(session):
         # The goal board ranks above every other line (process review 12-14, P2).
         goal = re.search(r"^GOAL.*?(?=^CRITICAL PATH)", status, re.S | re.M)
         status = status.replace(goal.group(0), "") if goal else status
-        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
