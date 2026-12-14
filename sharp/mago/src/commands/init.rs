@@ -949,7 +949,6 @@ mod tests {
         generate_config_content(
             project_root,
             &create_project_settings("8.2", &["src"], &[]),
-            &[],
             "[formatter]\nprint-width = 120\ntab-width = 4\nuse-tabs = false",
             &create_default_analyzer_settings(),
         )
@@ -974,7 +973,6 @@ mod tests {
         let content = generate_config_content(
             project_root.path(),
             &create_project_settings("8.2", &["src"], &[]),
-            &[],
             &formatter_config,
             &create_default_analyzer_settings(),
         );
@@ -1110,7 +1108,6 @@ mod tests {
         let content = generate_config_content(
             project_root.path(),
             &create_project_settings("8.3", &["src"], &[]),
-            &[],
             formatter_config,
             &settings,
         );
