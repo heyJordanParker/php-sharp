@@ -18,10 +18,44 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, incremental, toolchain, cargo_home, target_dir, all]
+        variant: [baseline, sparse, token]
     steps:
       - name: git checkout
+        if: matrix.variant != 'sparse'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout as BUILD_MAGO_ENGINE does
+        if: matrix.variant == 'sparse'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/docker/runtime/configure-options
+            /sharp/engine-deps/curl-8.11.1.tar.xz
+            /sharp/engine-deps/libzip-1.11.2.tar.xz
+            /sharp/engine-deps/onig-6.9.10.tar.gz
+            /sharp/engine-deps/postgresql-17.12.tar.bz2
+            /sharp/mago/Cargo.toml
+            /sharp/mago/crates/objects/
+            /buildconf
+            /configure.ac
+            /win32/build/config.w32.h.in
+            /win32/build/config.w32.phpize.in
+            /win32/build/phpize.js.in
+            /.gdbinit
+            /run-tests.php
+            /build/
+            /scripts/
+            /pear/
+            /Zend/
+            !/Zend/tests/
+            /TSRM/
+            /main/
+            /ext/
+            !/ext/*/tests/
+            /sapi/
       - name: Install what the PHP# engine builds with
         uses: ./.github/actions/engine-packages
       - name: The release's toolchain step
@@ -49,6 +83,7 @@ jobs:
         shell: bash
         env:
           MAGO_RELEASE: 0.15.4
+          GH_TOKEN: ${{ matrix.variant == 'token' && github.token || '' }}
         run: sharp/bin/build-mago --engine
       - name: The engine's build id and its Rust library
         shell: bash
