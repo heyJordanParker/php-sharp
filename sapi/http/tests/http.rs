@@ -573,7 +573,7 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
     assert_eq!(output[listening + 1..], Vec::<String>::new(), "{output:?}");
 }
 
-/// Spec section 32: a host builds every singleton its app's modules bind when it starts. A mailer whose build throws,
+/// Spec section 32: a host builds every singleton its app's modules bind when it starts. A courier whose build throws,
 /// which no class the front controller takes needs, stops php-http before it says it is listening, and its error names
 /// the singleton and the `ValueError`.
 #[test]
@@ -583,13 +583,13 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
         &[
             (
                 "app/Module.sharp",
-                "namespace App;\n\nimport App.Mail.Mailer;\n\nmodule\n{\n    \
-                 singleton Mailer = Mailer.read();\n}\n",
+                "namespace App;\n\nimport App.Delivery.Courier;\n\nmodule\n{\n    \
+                 singleton Courier = Courier.read();\n}\n",
             ),
             (
-                "app/Mail/Mailer.sharp",
-                "namespace App.Mail;\n\npublic class Mailer\n{\n    public static Mailer read()\n    {\n        \
-                 throw new ValueError(\"Mailer: the mail level is not set\");\n    }\n}\n",
+                "app/Delivery/Courier.sharp",
+                "namespace App.Delivery;\n\npublic class Courier\n{\n    public static Courier read()\n    {\n        \
+                 throw new ValueError(\"Courier: the courier level is not set\");\n    }\n}\n",
             ),
             (
                 "app/Web.sharp",

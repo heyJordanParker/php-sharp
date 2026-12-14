@@ -1,23 +1,23 @@
 --TEST--
-A TestServer's first request builds every singleton of the app's modules, so a test of the production module set whose front controller takes no Mailer throws the ContainerError that names the singleton and holds the ValueError, and with a valid MAIL_LEVEL the request answers
+A TestServer's first request builds every singleton of the app's modules, so a test of the production module set whose front controller takes no Courier throws the ContainerError that names the singleton and holds the ValueError, and with a valid COURIER_LEVEL the request answers
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
 
 $root = container_project('test-server-singletons', [
-    'app/Mail/Mailer.sharp' => <<<'SHARP'
-namespace App.Mail;
+    'app/Delivery/Courier.sharp' => <<<'SHARP'
+namespace App.Delivery;
 
-public class Mailer
+public class Courier
 {
-    public static Mailer read(string level)
+    public static Courier read(string level)
     {
         List<string> known = ["Information"];
         if (known.indexOf(level) == null) {
-            throw new ValueError(`Mailer: the mail level "${level}" is not Information`);
+            throw new ValueError(`Courier: the courier level "${level}" is not Information`);
         }
 
-        return new Mailer();
+        return new Courier();
     }
 }
 
@@ -25,12 +25,12 @@ SHARP,
     'app/Module.sharp' => <<<'SHARP'
 namespace App;
 
-import App.Mail.Mailer;
+import App.Delivery.Courier;
 import Sharp.System.Environment;
 
 module
 {
-    singleton Mailer(Environment environment) = Mailer.read(environment.variable("MAIL_LEVEL") ?? "Information");
+    singleton Courier(Environment environment) = Courier.read(environment.variable("COURIER_LEVEL") ?? "Information");
 }
 
 SHARP,
@@ -67,15 +67,15 @@ SHARP,
 require "$root/tests/WebTest.sharp";
 
 foreach (['info', 'Information'] as $level) {
-    putenv("MAIL_LEVEL=$level");
+    putenv("COURIER_LEVEL=$level");
     $test = new Tests\WebTest('serves');
     $test->__sharpStartTest();
-    echo "MAIL_LEVEL=$level\n";
+    echo "COURIER_LEVEL=$level\n";
     try {
         echo '  ', $test->serves(), "\n";
     } catch (Throwable $error) {
         echo '  ', get_class($error), "\n";
-        echo str_contains($error->getMessage(), 'The singleton') && str_contains(strtolower($error->getMessage()), 'mailer') ? "  names the singleton\n" : "  names no singleton\n";
+        echo str_contains($error->getMessage(), 'The singleton') && str_contains(strtolower($error->getMessage()), 'courier') ? "  names the singleton\n" : "  names no singleton\n";
         echo get_class($error->getPrevious()), "\n";
     }
     $test->__sharpEndTest();
@@ -84,9 +84,9 @@ foreach (['info', 'Information'] as $level) {
 remove_project($root);
 ?>
 --EXPECT--
-MAIL_LEVEL=info
+COURIER_LEVEL=info
   Sharp\ContainerError
   names the singleton
 ValueError
-MAIL_LEVEL=Information
+COURIER_LEVEL=Information
   served
