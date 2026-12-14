@@ -688,6 +688,21 @@ fn date(out: &mut Vec<u8>) {
     });
 }
 
+/// Writes `number` in decimal into `out`, with no allocation.
+fn decimal(out: &mut Vec<u8>, mut number: usize) {
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[start..]);
+}
+
 /// How a response's head frames its body.
 enum Framing {
     /// `content-length`, the body's whole length, known as the request ends.
@@ -745,7 +760,7 @@ fn head(writing: &mut Writing, status: StatusCode, headers: &[u8], framing: Fram
     match framing {
         Framing::Length(length) => {
             out.extend_from_slice(b"content-length: ");
-            out.extend_from_slice(length.to_string().as_bytes());
+            decimal(out, length);
             out.extend_from_slice(b"\r\n");
         }
         Framing::Chunked => out.extend_from_slice(b"transfer-encoding: chunked\r\n"),
