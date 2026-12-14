@@ -7,9 +7,9 @@ pdo_sqlite
 require __DIR__ . '/vendor/autoload.php';
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-$database->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, sku TEXT, total INTEGER)');
+Sharp\Internal\drive($database->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, sku TEXT, total INTEGER)'));
 foreach ([[1, 'a', 5], [2, 'b', 20], [3, 'c', 30], [4, 'd', 40]] as $row) {
-    $database->execute('INSERT INTO orders (id, sku, total) VALUES (?, ?, ?)', $row);
+    Sharp\Internal\drive($database->execute('INSERT INTO orders (id, sku, total) VALUES (?, ?, ?)', $row));
 }
 
 function show(Sharp\Data\Page $page): void
@@ -26,12 +26,12 @@ function show(Sharp\Data\Page $page): void
 }
 
 $all = 'SELECT id, sku FROM orders ORDER BY id';
-show($database->page($all, [], 1, 2));
-show($database->page($all, [], 2, 2));
-show($database->page('SELECT id, sku FROM orders WHERE total > ? ORDER BY id', [10], 1, 2));
+show(Sharp\Internal\drive($database->page($all, [], 1, 2)));
+show(Sharp\Internal\drive($database->page($all, [], 2, 2)));
+show(Sharp\Internal\drive($database->page('SELECT id, sku FROM orders WHERE total > ? ORDER BY id', [10], 1, 2)));
 foreach ([[0, 2], [1, 0]] as [$index, $size]) {
     try {
-        $database->page($all, [], $index, $size);
+        Sharp\Internal\drive($database->page($all, [], $index, $size));
     } catch (ValueError $e) {
         echo get_class($e), ': ', $e->getMessage(), "\n";
     }

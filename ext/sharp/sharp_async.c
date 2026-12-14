@@ -7,6 +7,7 @@
 #include <poll.h>
 
 #include "zend_hrtime.h"
+#include "php_sharp.h"
 #include "sharp_async.h"
 
 /* Whether `generator` has run nothing yet. A generator that has yielded, runs now, waits in a `yield from` or has ended
@@ -298,6 +299,15 @@ ZEND_FUNCTION(Sharp_Internal_drive)
 	ZEND_PARSE_PARAMETERS_END();
 
 	sharp_async_drive(async, return_value);
+	/* Plain PHP that drives a call gets its result as plain PHP holds it, as it gets the result of a call it makes
+	 * itself: each Map and Set in it as its PHP array, and each Bytes as its string, spec sections 12 and 18. */
+	if (!EG(exception) && !sharp_code_at(execute_data->prev_execute_data)) {
+		zval plain;
+
+		sharp_array_of(&plain, return_value);
+		zval_ptr_dtor(return_value);
+		ZVAL_COPY_VALUE(return_value, &plain);
+	}
 }
 
 /* `Sharp\Internal\timeout(\Generator $async, int $nanoseconds): array`: runs the Async a `timeout` gives under a limit

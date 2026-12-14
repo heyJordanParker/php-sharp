@@ -13,7 +13,7 @@ public class Visitor
         private Sessions sessions,
     ) {}
 
-    public async async void main(HttpContext context)
+    public async void main(HttpContext context)
     {
         const request = context.request;
         const response = context.response;

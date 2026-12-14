@@ -222,7 +222,19 @@ impl<'src> TextEditor<'src> {
         }
     }
 
+    /// Whether an applied edit has the range and the text of `edit`, so applying `edit` again changes nothing new.
+    fn holds(&self, edit: &TextEdit) -> bool {
+        let first = self.edits.partition_point(|applied| applied.range.end < edit.range.start);
+
+        self.edits[first..]
+            .iter()
+            .take_while(|applied| applied.range.start <= edit.range.start)
+            .any(|applied| applied.range == edit.range && applied.new_text == edit.new_text)
+    }
+
     /// Applies a single edit.
+    ///
+    /// An edit that an applied one repeats, as two fixes of one file that each insert the same text, applies once.
     ///
     /// Uses binary search to check for overlaps in O(log N).
     /// Rejects edits that exceed the safety threshold.
@@ -238,6 +250,10 @@ impl<'src> TextEditor<'src> {
 
         if edit.range.end > self.original_len || edit.range.start > edit.range.end {
             return ApplyResult::OutOfBounds;
+        }
+
+        if self.holds(&edit) {
+            return ApplyResult::Applied;
         }
 
         let search_idx = self.edits.partition_point(|e| e.range.end <= edit.range.start);
@@ -280,6 +296,10 @@ impl<'src> TextEditor<'src> {
             }
         }
 
+        new_edits.retain(|edit| !self.holds(edit));
+        if new_edits.is_empty() {
+            return ApplyResult::Applied;
+        }
         new_edits.sort_by(|a, b| a.range.start.cmp(&b.range.start).then_with(|| a.range.end.cmp(&b.range.end)));
 
         for i in 0..new_edits.len() {

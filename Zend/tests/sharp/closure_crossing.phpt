@@ -13,12 +13,12 @@ $path = sys_get_temp_dir() . '/sharp-closure-crossing-' . getmypid() . '.sqlite'
 $cache = new Sharp\Data\SystemCache($path);
 foreach (['int' => fn () => 42, 'kept' => Library::kept(fn () => 42)] as $key => $make) {
     try {
-        $cache->getOrCreate($key, $make);
+        Sharp\Internal\drive($cache->getOrCreate($key, $make));
     } catch (TypeError $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
-var_dump($cache->getOrCreate('text', fn () => 'text'));
+var_dump(Sharp\Internal\drive($cache->getOrCreate('text', fn () => 'text')));
 unset($cache);
 unlink($path);
 

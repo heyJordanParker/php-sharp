@@ -19,14 +19,14 @@ var_dump($process->id() === getmypid());
 $php = getenv('TEST_PHP_EXECUTABLE');
 $classes = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';';
 
-$result = $process->run($php, ['-n', '-r', $classes . ' $c = new Sharp\IO\SystemConsole(); $c->write("out"); $c->writeError("err"); exit(3);']);
+$result = Sharp\Internal\drive($process->run($php, ['-n', '-r', $classes . ' $c = new Sharp\IO\SystemConsole(); $c->write("out"); $c->writeError("err"); exit(3);']));
 var_dump($result->exitCode, $result->output, $result->errorOutput, $result->successful);
 
 // The argument reaches the program as it is written, with no shell to read its quotes and semicolons.
-$echoed = $process->run($php, ['-n', '-r', 'echo $argv[1];', '--', '"quoted"; $(id)']);
+$echoed = Sharp\Internal\drive($process->run($php, ['-n', '-r', 'echo $argv[1];', '--', '"quoted"; $(id)']));
 var_dump($echoed->output, $echoed->successful);
 
-$exited = $process->run($php, ['-n', '-r', $classes . ' try { (new Sharp\System\SystemProcess())->exit(new Sharp\System\ExitCode(4)); } finally { echo "finally ran"; }']);
+$exited = Sharp\Internal\drive($process->run($php, ['-n', '-r', $classes . ' try { (new Sharp\System\SystemProcess())->exit(new Sharp\System\ExitCode(4)); } finally { echo "finally ran"; }']));
 var_dump($exited->exitCode, $exited->output);
 
 // An ExitCode past 255 is refused, as a negative one is, so the process keeps running.
@@ -37,11 +37,11 @@ foreach ([-1, 256] as $code) {
         echo $e::class, ': ', $e->getMessage(), "\n";
     }
 }
-$highest = $process->run($php, ['-n', '-r', $classes . ' (new Sharp\System\SystemProcess())->exit(new Sharp\System\ExitCode(255));']);
+$highest = Sharp\Internal\drive($process->run($php, ['-n', '-r', $classes . ' (new Sharp\System\SystemProcess())->exit(new Sharp\System\ExitCode(255));']));
 var_dump($highest->exitCode);
 
 try {
-    $process->run($php, ['-n', '-r', 'sleep(5);'], Duration::ofMilliseconds(200));
+    Sharp\Internal\drive($process->run($php, ['-n', '-r', 'sleep(5);'], Duration::ofMilliseconds(200)));
 } catch (RuntimeException $e) {
     echo $e::class, ': ', str_replace($php, '<php>', $e->getMessage()), "\n";
 }

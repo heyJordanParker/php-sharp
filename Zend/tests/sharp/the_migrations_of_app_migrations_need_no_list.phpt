@@ -37,7 +37,7 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
         {
             public Commands(private Migrations migrations) { }
 
-            public ExitCode main() => this.migrations.migrate(new MigrateOptions());
+            public async ExitCode main() => await this.migrations.migrate(new MigrateOptions());
         }
         SHARP,
     'app/Migrations/M20261213000002_AddTotal.sharp' => <<<'SHARP'
@@ -50,9 +50,9 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
         {
             public override string id => "M20261213000002_AddTotal";
 
-            public override void up(Database database)
+            public override async void up(Database database)
             {
-                database.execute("ALTER TABLE orders ADD COLUMN total INTEGER");
+                await database.execute("ALTER TABLE orders ADD COLUMN total INTEGER");
             }
         }
         SHARP,
@@ -66,9 +66,9 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
         {
             public override string id => "M20261213000001_CreateOrders";
 
-            public override void up(Database database)
+            public override async void up(Database database)
             {
-                database.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
+                await database.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
             }
         }
         SHARP,
@@ -76,7 +76,7 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
 container_load($root);
 
 $container = new Sharp\Container();
-echo $container->get('App\Commands')->main()->code, "\n";
+echo Sharp\Internal\drive($container->get('App\Commands')->main())->code, "\n";
 remove_project($root);
 ?>
 --EXPECT--

@@ -27,18 +27,18 @@ $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
 $jobs = new Sharp\Jobs\Jobs($database, $clock, new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 
-$rows = fn (string $event) => $database->query('SELECT COUNT(*) AS n FROM sharp_jobs WHERE event = ?', [$event])[0]['n'];
+$rows = fn (string $event) => Sharp\Internal\drive($database->query('SELECT COUNT(*) AS n FROM sharp_jobs WHERE event = ?', [$event]))[0]['n'];
 
-$jobs->enqueue(new App\Billing\InvoiceDue(7));
-$jobs->enqueue(new App\Billing\InvoiceDue(7));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(7)));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(7)));
 echo 'the same payload twice: ', $rows('App.Billing.InvoiceDue'), " row\n";
-$jobs->enqueue(new App\Billing\InvoiceDue(8));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(8)));
 echo 'a different payload: ', $rows('App.Billing.InvoiceDue'), " rows\n";
-$jobs->enqueue(new App\Billing\Reminder(7));
-$jobs->enqueue(new App\Billing\Reminder(7));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\Reminder(7)));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\Reminder(7)));
 echo 'an event with no UniqueFor, twice: ', $rows('App.Billing.Reminder'), " rows\n";
 $clock->advance(new Sharp\Time\Duration(61 * 1_000_000_000));
-$jobs->enqueue(new App\Billing\InvoiceDue(7));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(7)));
 echo 'the same payload after 61 s: ', $rows('App.Billing.InvoiceDue'), " rows\n";
 
 // Eight connections enqueue the same 60 payloads at the same moment, on SQLite, and on PostgreSQL and MySQL when the environment
@@ -55,9 +55,9 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
 }
 $agree = [];
 foreach ($connections as $provider => $connect) {
-    $connect()->execute('DROP TABLE IF EXISTS sharp_jobs');
-    (new Sharp\Jobs\Jobs($connect(), new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1)))
-        ->enqueue(new App\Billing\Reminder(1));
+    Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_jobs'));
+    Sharp\Internal\drive((new Sharp\Jobs\Jobs($connect(), new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1)))
+        ->enqueue(new App\Billing\Reminder(1)));
     $start = microtime(true) + 1.5;
     $children = [];
     for ($child = 0; $child < 8; $child++) {
@@ -69,7 +69,7 @@ foreach ($connections as $provider => $connect) {
             }
             try {
                 for ($order = 100; $order < 160; $order++) {
-                    $jobs->enqueue(new App\Billing\InvoiceDue($order));
+                    Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue($order)));
                 }
             } catch (Throwable $e) {
                 fwrite(STDERR, $e->getMessage());
@@ -82,7 +82,7 @@ foreach ($connections as $provider => $connect) {
     foreach ($children as $pid) {
         pcntl_waitpid($pid, $status);
     }
-    $agree[] = $connect()->scalar("SELECT COUNT(*) FROM sharp_jobs WHERE event = 'App.Billing.InvoiceDue'");
+    $agree[] = Sharp\Internal\drive($connect()->scalar("SELECT COUNT(*) FROM sharp_jobs WHERE event = 'App.Billing.InvoiceDue'"));
 }
 echo 'eight connections at once, the rows each database stores: ', implode(',', array_unique($agree)), "\n";
 @unlink($path);

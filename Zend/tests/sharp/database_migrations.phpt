@@ -17,9 +17,9 @@ $root = container_project('database-migrations', [
         {
             public override string id => "2026_12_11_create_orders";
 
-            public override void up(Database database)
+            public override async void up(Database database)
             {
-                database.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
+                await database.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
             }
         }
         SHARP,
@@ -33,9 +33,9 @@ $root = container_project('database-migrations', [
         {
             public override string id => "2026_12_11_add_total";
 
-            public override void up(Database database)
+            public override async void up(Database database)
             {
-                database.execute("ALTER TABLE orders ADD COLUMN total INTEGER");
+                await database.execute("ALTER TABLE orders ADD COLUMN total INTEGER");
             }
         }
         SHARP,
@@ -50,9 +50,9 @@ $root = container_project('database-migrations', [
         {
             public override string id => "2026_12_11_break";
 
-            public override void up(Database database)
+            public override async void up(Database database)
             {
-                database.execute("CREATE TABLE broken (id INTEGER)");
+                await database.execute("CREATE TABLE broken (id INTEGER)");
 
                 throw new RuntimeException("no way");
             }
@@ -68,9 +68,9 @@ $root = container_project('database-migrations', [
         {
             public override string id => "2026_12_11_create_orders";
 
-            public override void up(Database database)
+            public override async void up(Database database)
             {
-                database.execute("CREATE TABLE orders_again (id INTEGER PRIMARY KEY)");
+                await database.execute("CREATE TABLE orders_again (id INTEGER PRIMARY KEY)");
             }
         }
         SHARP,
@@ -96,13 +96,13 @@ function tables(Sharp\Data\Database $database): array
         default => 'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY 1',
     };
 
-    return array_map(fn (array $row): string => $row['name'] ?? $row['NAME'] ?? $row['TABLE_NAME'], $database->query($sql));
+    return array_map(fn (array $row): string => $row['name'] ?? $row['NAME'] ?? $row['TABLE_NAME'], Sharp\Internal\drive($database->query($sql)));
 }
 
 function clear(Sharp\Data\Database $database): void
 {
     foreach (['sharp_migrations', 'orders', 'orders_again', 'broken'] as $table) {
-        $database->execute("DROP TABLE IF EXISTS $table");
+        Sharp\Internal\drive($database->execute("DROP TABLE IF EXISTS $table"));
     }
 }
 
@@ -113,7 +113,7 @@ function cases(Sharp\Data\Database $database): array
     $lines = [];
     $run = function (string $case, array $list) use ($database, &$lines): void {
         $console = new Sharp\Testing\FakeConsole();
-        $code = (new Sharp\Data\Migrations($database, $console, $list))->migrate(new Sharp\Data\MigrateOptions())->code;
+        $code = Sharp\Internal\drive((new Sharp\Data\Migrations($database, $console, $list))->migrate(new Sharp\Data\MigrateOptions()))->code;
         $lines[] = "$case: exit $code, stdout " . json_encode($console->written) . ', stderr ' . json_encode($console->writtenErrors);
     };
     $create = new App\Migrations\CreateOrders();
@@ -122,7 +122,7 @@ function cases(Sharp\Data\Database $database): array
     $run('two migrations', [$create, $add]);
     $run('again', [$create, $add]);
     $run('a third that throws', [$create, $add, new App\Migrations\Breaks()]);
-    $lines[] = 'recorded: ' . implode(', ', array_column($database->query('SELECT id FROM sharp_migrations ORDER BY id'), 'id'));
+    $lines[] = 'recorded: ' . implode(', ', array_column(Sharp\Internal\drive($database->query('SELECT id FROM sharp_migrations ORDER BY id')), 'id'));
     $brokenStays = in_array('broken', tables($database), true);
     clear($database);
     $present = tables($database);

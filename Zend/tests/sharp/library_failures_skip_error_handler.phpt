@@ -35,11 +35,11 @@ outcome(fn () => Regex::parse('([')->unwrap());
 outcome(fn () => Compression::uncompress('nope'));
 outcome(fn () => Hex::decode('abc')->ok());
 outcome(fn () => Serialized::decode('not serialized')->ok());
-outcome(fn () => $files->copy("$folder/missing", "$folder/copy"));
-outcome(fn () => $files->move("$folder/missing", "$folder/moved"));
-outcome(fn () => $files->createDirectory("$file/below"));
-outcome(fn () => $files->deleteDirectory("$folder/missing"));
-outcome(fn () => $files->write("$folder/missing/file", 'text'));
+outcome(fn () => Sharp\Internal\drive($files->copy("$folder/missing", "$folder/copy")));
+outcome(fn () => Sharp\Internal\drive($files->move("$folder/missing", "$folder/moved")));
+outcome(fn () => Sharp\Internal\drive($files->createDirectory("$file/below")));
+outcome(fn () => Sharp\Internal\drive($files->deleteDirectory("$folder/missing")));
+outcome(fn () => Sharp\Internal\drive($files->write("$folder/missing/file", 'text')));
 outcome(fn () => (new SystemEnvironment())->changeDirectory("$folder/missing"));
 outcome(fn () => @hex2bin('abc'));
 

@@ -53,9 +53,9 @@ final class WatchedClock extends Sharp\Testing\FakeClock
         parent::__construct(new Sharp\Time\Instant(1_000_000));
     }
 
-    public function sleep(Sharp\Time\Duration $duration): void
+    public function sleep(Sharp\Time\Duration $duration): Generator
     {
-        $row = $this->database->query('SELECT attempts, state, run_at FROM sharp_jobs')[0];
+        $row = (yield from $this->database->query('SELECT attempts, state, run_at FROM sharp_jobs'))[0];
         $now = $this->now()->epochSeconds;
         if ($row['attempts'] !== $this->seen) {
             $this->seen = $row['attempts'];
@@ -75,15 +75,15 @@ $clock = new WatchedClock($database);
 $console = new Sharp\Testing\FakeConsole();
 $jobs = new Sharp\Jobs\Jobs($database, $clock, $console, new Sharp\Testing\FakeRandom(1));
 
-$jobs->enqueue(new App\Billing\InvoiceDue(7));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(7)));
 try {
-    $jobs->work(new Sharp\Jobs\WorkOptions());
+    Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions()));
 } catch (RuntimeException $e) {
     echo $e->getMessage(), "\n";
 }
 echo implode("\n", $clock->notes), "\n";
 echo 'listener ran: ', count(App\Billing\Log::$lines), " times\n";
-$row = $database->query('SELECT state, attempts, error FROM sharp_jobs')[0];
+$row = Sharp\Internal\drive($database->query('SELECT state, attempts, error FROM sharp_jobs'))[0];
 echo "row: {$row['state']} after {$row['attempts']} attempts, {$row['error']}\n";
 $errors = $console->writtenErrors;
 echo 'console: ', count($errors), " lines, the last: ", trim(end($errors)), "\n";

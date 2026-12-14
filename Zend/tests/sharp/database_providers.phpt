@@ -39,16 +39,16 @@ watching('watching-database', 'uses Database');
 watching('watching-none', 'uses none');
 
 $postgres = new Sharp\Testing\FakePostgresDatabase([], [new Sharp\Data\Notification('orders', '42', 7)]);
-var_dump((new Demo\OrderWatcher($postgres))->next());
+var_dump(Sharp\Internal\drive((new Demo\OrderWatcher($postgres))->next()));
 var_dump($postgres->listened);
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-var_dump($database->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, sku TEXT)'));
-var_dump($database->execute('INSERT INTO orders (sku) VALUES (?), (?)', ['tea', 'cake']));
-var_dump($database->query('SELECT sku FROM orders ORDER BY id'));
-var_dump($database->scalar('SELECT COUNT(*) FROM orders'));
-var_dump($database->transaction(fn () => $database->execute('DELETE FROM orders WHERE sku = ?', ['cake'])));
-var_dump($database->scalar('SELECT COUNT(*) FROM orders'));
+var_dump(Sharp\Internal\drive($database->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, sku TEXT)')));
+var_dump(Sharp\Internal\drive($database->execute('INSERT INTO orders (sku) VALUES (?), (?)', ['tea', 'cake'])));
+var_dump(Sharp\Internal\drive($database->query('SELECT sku FROM orders ORDER BY id')));
+var_dump(Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM orders')));
+var_dump(Sharp\Internal\drive($database->transaction(fn () => $database->execute('DELETE FROM orders WHERE sku = ?', ['cake']))));
+var_dump(Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM orders')));
 ?>
 --EXPECTF--
 uses Database: compiled
