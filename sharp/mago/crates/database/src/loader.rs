@@ -1107,6 +1107,32 @@ impl Manifest {
         self.is_project
     }
 
+    /// The path of the `composer.json` itself.
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
+        self.directory.join("composer.json")
+    }
+
+    /// The folders its PSR-4 map, `autoload`'s and `autoload-dev`'s, gives the dot-separated `namespace`, as Composer
+    /// resolves it: each folder mapped for a prefix of the namespace, the folder joined with the namespace's remaining
+    /// parts, the longest prefix first.
+    #[must_use]
+    pub fn namespace_folders(&self, namespace: &str) -> Vec<PathBuf> {
+        let parts: Vec<&str> = namespace.split('.').filter(|part| !part.is_empty()).collect();
+        let mut folders: Vec<(usize, PathBuf)> = Vec::new();
+        for folder in &self.folders {
+            let prefix: Vec<&str> = folder.namespace.split('.').filter(|part| !part.is_empty()).collect();
+            if parts.starts_with(&prefix) {
+                let mut directory = folder.directory.clone();
+                directory.extend(&parts[prefix.len()..]);
+                folders.push((prefix.len(), directory));
+            }
+        }
+        folders.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+
+        folders.into_iter().map(|(_, directory)| directory).collect()
+    }
+
     /// The namespace of each PSR-4 folder `autoload` maps, dot-separated, in the order `composer.json` writes them.
     pub fn namespaces(&self) -> impl Iterator<Item = &str> {
         self.folders.iter().filter(|folder| !folder.is_test).map(|folder| folder.namespace.as_str())
