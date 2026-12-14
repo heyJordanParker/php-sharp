@@ -775,7 +775,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/release" "v$VERSION"
           tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
           (cd "$RUNNER_TEMP/release/sharp/composer" \
-            && "$RUNNER_TEMP/sharp-$VERSION-x86_64-unknown-linux-gnu/sharp" --no-version-check build)
+            && "$RUNNER_TEMP/sharp-$VERSION-x86_64-unknown-linux-gnu/bin/sharp" --no-version-check build)
       # A release's tag here becomes the plugin release of the same version: the split plus a commit that adds the
       # release's docs/spec.md as spec.md, so a project reads the spec its version follows at
       # vendor/heyjordanparker/php-sharp-composer/spec.md, and the library the step above compiled, as the release's
@@ -912,7 +912,7 @@ jobs:
         run: |
           sharp/bin/network gh release download "v$VERSION" --pattern "sharp-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
-          echo "sharp=$RUNNER_TEMP/sharp-$VERSION-$TARGET/sharp" >> "$GITHUB_OUTPUT"
+          echo "sharp=$RUNNER_TEMP/sharp-$VERSION-$TARGET/bin/sharp" >> "$GITHUB_OUTPUT"
           digest=$(basename "$RUNNER_TEMP"/digest/*)
           echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
