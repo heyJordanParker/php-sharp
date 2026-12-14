@@ -490,6 +490,9 @@ struct Services<'ctx> {
     codebase: &'ctx CodebaseMetadata,
     /// The modules that serve each service id in each namespace.
     serving: HashMap<&'ctx [u8], HashMap<Word, Serving<'ctx>>>,
+    /// The test modules that serve each service id to every class, whatever namespace their headers name, as the
+    /// container reads the running test's module before every namespace's.
+    tested: HashMap<Word, Serving<'ctx>>,
     /// What each binding the set has walked builds, by the binding.
     built: RefCell<HashMap<*const BindingMetadata, Rc<[Built<'ctx>]>>>,
 }
@@ -577,9 +580,14 @@ impl<'ctx> Services<'ctx> {
     /// The set that reads `overrides` before every folder's base module.
     fn reading(codebase: &'ctx CodebaseMetadata, overrides: Vec<&'ctx ModuleMetadata>) -> Self {
         let mut serving: HashMap<&[u8], HashMap<Word, Serving<'ctx>>> = HashMap::default();
+        let mut tested: HashMap<Word, Serving<'ctx>> = HashMap::default();
         let base = codebase.modules.iter().filter(|module| module.kind == ModuleKind::Base);
         for module in overrides.into_iter().chain(base) {
-            let services = serving.entry(module.namespace.as_bytes()).or_default();
+            let services = if module.kind == ModuleKind::Test {
+                &mut tested
+            } else {
+                serving.entry(module.namespace.as_bytes()).or_default()
+            };
             for binding in &module.bindings {
                 let modules = services.entry(binding.service_id).or_default();
                 match modules.last_mut() {
@@ -589,13 +597,13 @@ impl<'ctx> Services<'ctx> {
             }
         }
 
-        Self { codebase, serving, built: RefCell::default() }
+        Self { codebase, serving, tested, built: RefCell::default() }
     }
 
-    /// The binding that serves the service of the id `service` to `requester`, a class of `namespace`: the nearest
-    /// namespace's module first, up to the root namespace's, then the standard library's module, as the container
-    /// reads them, an override before its base module, and in one module a binding `for` the requester before one for
-    /// any class.
+    /// The binding that serves the service of the id `service` to `requester`, a class of `namespace`: a test
+    /// module's first, whatever namespace its header names, then the nearest namespace's module, up to the root
+    /// namespace's, then the standard library's module, as the container reads them, an override before its base
+    /// module, and in one module a binding `for` the requester before one for any class.
     fn binding_for(
         &self,
         namespace: &[u8],
@@ -608,8 +616,10 @@ impl<'ctx> Services<'ctx> {
             (!namespace.is_empty()).then(|| &namespace[..above])
         })
         .chain([STANDARD_LIBRARY_NAMESPACE.as_bytes()]);
-        for namespace in namespaces {
-            let modules = self.serving.get(namespace).and_then(|services| services.get(&service));
+        let tested = self.tested.get(&service);
+        let reached =
+            namespaces.map(|namespace| self.serving.get(namespace).and_then(|services| services.get(&service)));
+        for modules in std::iter::once(tested).chain(reached) {
             for (module, bindings) in modules.into_iter().flatten() {
                 let targeted = bindings.iter().find(|binding| {
                     binding.target.zip(requester).is_some_and(|(target, requester)| {

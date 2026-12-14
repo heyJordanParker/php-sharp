@@ -1,4 +1,5 @@
 import { defineRule } from '@cmodjs/rulebook'
+import { setting } from '../rulebook-lib/private.ts'
 
 // A reload of a builder's plugins stops the turn it is in: on 12-14 at 11:03Z a reload left the engine lane idle for
 // 17 to 26 minutes mid-turn (process review 12-14, P7). `maintain_tick.py lanes` prints the minutes since each
@@ -18,7 +19,7 @@ export default defineRule({
   files: ['@command'],
   create(context) {
     const folder = `${import.meta.dir}/../..`
-    const state = Bun.spawnSync(['cat', `${process.env.HOME}/.claude/orchestrate/php-sharp/state.md`]).stdout.toString()
+    const state = Bun.spawnSync(["cat", `${setting("SHARP_LOOP")}/state.md`]).stdout.toString()
     const builders = [...state.matchAll(BUILDERS)].map((found) => found[1])
     return {
       Command(command) {

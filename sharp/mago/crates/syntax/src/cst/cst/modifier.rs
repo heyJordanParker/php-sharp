@@ -39,6 +39,8 @@ pub enum Modifier<'arena> {
     Lazy(Keyword<'arena>),
     /// PHP#'s `late`, which marks an instance member with storage that the constructor may leave unset, spec section 6.
     Late(Keyword<'arena>),
+    /// PHP#'s `async`, which marks a method whose call gives an `Async<T>`, spec section 34.
+    Async(Keyword<'arena>),
     /// PHP#'s `internal`, spec section 5's access to a namespace and every namespace below it. PHP has no such access,
     /// so the visibility queries leave it out.
     Internal(Keyword<'arena>),
@@ -69,6 +71,7 @@ impl<'arena> Modifier<'arena> {
             Modifier::Extern(k) => k,
             Modifier::Lazy(k) => k,
             Modifier::Late(k) => k,
+            Modifier::Async(k) => k,
             Modifier::Internal(k) => k,
             Modifier::Effect(k) => k,
             Modifier::Ref(k) => k,
@@ -181,6 +184,7 @@ impl HasSpan for Modifier<'_> {
             | Modifier::Extern(value)
             | Modifier::Lazy(value)
             | Modifier::Late(value)
+            | Modifier::Async(value)
             | Modifier::Internal(value)
             | Modifier::Effect(value)
             | Modifier::Ref(value) => value.span(),
@@ -220,6 +224,8 @@ pub trait ModifierSequenceExt<'arena> {
     fn contains_internal(&self) -> bool;
     /// Whether the sequence holds PHP#'s `late`, spec section 6.
     fn contains_late(&self) -> bool;
+    /// Whether the sequence holds PHP#'s `async`, spec section 34.
+    fn contains_async(&self) -> bool;
 }
 
 impl<'arena> ModifierSequenceExt<'arena> for Sequence<'arena, Modifier<'arena>> {
@@ -299,6 +305,11 @@ impl<'arena> ModifierSequenceExt<'arena> for Sequence<'arena, Modifier<'arena>> 
     #[inline]
     fn contains_internal(&self) -> bool {
         self.iter().any(|modifier| matches!(modifier, Modifier::Internal(..)))
+    }
+
+    #[inline]
+    fn contains_async(&self) -> bool {
+        self.iter().any(|modifier| matches!(modifier, Modifier::Async(..)))
     }
 
     #[inline]

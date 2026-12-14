@@ -147,6 +147,7 @@ pub fn check_class<'ast, 'arena>(class: &'ast Class<'arena>, context: &mut Conte
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
             | Modifier::Late(_)
+            | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
             | Modifier::Ref(_) => {}
@@ -1234,6 +1235,7 @@ pub fn check_anonymous_class<'ast, 'arena>(
             | Modifier::Extern(_)
             | Modifier::Lazy(_)
             | Modifier::Late(_)
+            | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
             | Modifier::Ref(_) => {}

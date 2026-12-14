@@ -270,6 +270,8 @@ let empty = true;           // compiles
 const print = "draft";      // compiles
 const @emit = 1;            // compiles: @ makes a keyword a name
 const match = 1;            // compile error: match is a keyword; write @match
+const await = 1;            // compile error: await is a keyword; write @await
+const @async = 1;           // compiles: async is a keyword too, and @ makes it a name
 ```
 
 **`@this` is a name like any other,** and a bare `this` stays the object the method runs on. A name before `:` is never the object, so the named argument `this:` passes the parameter `@this`, as `class:` passes `@class`. PHP# has no other `@`: a call's failure is the value it returns (section 23).
@@ -1068,6 +1070,8 @@ Pairs.tagged(...tags);                // compile error: tags may not fill count
 Pairs.tagged(1, ...tags);             // compiles
 Math.max(0, ...numbers);              // compiles: into plain PHP's max(mixed $value, mixed ...$values) too
 ```
+
+**A method that waits for I/O is written `async`,** as `public async User profile(string id)`, and a call of it is an `Async<T>` that runs when it is awaited (section 34).
 
 **A class has one method per name, so there is no overloading by argument types.** A second method with the same name is a compile error, whatever it takes. Give each method a name that says what it takes, so a reader of the call knows which one runs:
 
@@ -2774,7 +2778,7 @@ public List<Order> recent() { yield this.latest; }               // compile erro
 - **Each yielded value is checked against `T`.**
 - **`yield ...other;` replaces PHP's `yield from`,** with PHP#'s spread. `other` is an `Iterable<T>`.
 - **The body runs only when a loop or `toList()` reads the result,** so an error inside it surfaces at the loop, not at the call.
-- **A method with `yield` compiles to a PHP generator.** PHP's `send()` and two-way generators are not part of PHP#, so `yield` is a statement and gives no value back. Async is a separate future design.
+- **A method with `yield` compiles to a PHP generator.** PHP's `send()` and two-way generators are not part of PHP#, so `yield` is a statement and gives no value back.
 
 ## 13. `readonly`
 
@@ -8198,6 +8202,44 @@ public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContex
 
 A web app signs a link and refuses a link that was changed or has expired through `SignedLinks`, in `Sharp.Net`, which a module binds `singleton SignedLinks(Clock clock) = new SignedLinks(clock)`, as it binds `Authentication`. `links.path(paths.order, route, Duration.ofMinutes(5))` gives the path of `route` as `RoutePath.path` builds it, with one more query field, `signature`, which holds the path with its query and the second the link expires, stored encrypted under `SHARP_KEYS` as a `Secret` field is, so a link signed under an older key of the ring still opens after a new key is put first. `links.required` is a route group's filter, named as `Authentication.required` is: it answers 403 as problem details to a request with no `signature`, one the key ring does not decrypt, one whose path or query, the `signature` field left out, differs from the signed one, and one whose expiry has passed, and runs `next` for any other. Every signed link expires, since a link that never does can't be revoked short of rotating the ring. A test binds `Sharp.Testing.FakeClock` as the `Clock`, and advances it.
 
+An app keeps its own values in a cookie that the key ring encrypts through `ProtectedCookie`, in `Sharp.Net`, the class `Sessions` and `Authentication` use: `protect(value)` gives the cookie's value for a struct whose every field is a `Secret`, and `unprotect<T>(cookie)` gives the struct, or null for a value the key ring did not encrypt as a `T`, so each struct is its own purpose, and any other `T` is a compile error that names the field.
+
+<!-- example protected-cookie -->
+```csharp
+// app/DraftCookie.sharp
+namespace App;
+
+import Sharp.Security.Secret;
+
+internal struct DraftCookie
+{
+    internal DraftCookie(
+        internal Secret<string> draft { get; },
+    ) {}
+}
+```
+
+<!-- example protected-cookie -->
+```csharp
+// app/Drafts.sharp
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.ProtectedCookie;
+import Sharp.Security.Secret;
+
+public class Drafts
+{
+    public Drafts(private Console console) { }
+
+    public void main()
+    {
+        const cookie = ProtectedCookie.protect(new DraftCookie(new Secret<string>("my draft")));   // compiles
+        this.console.writeLine(ProtectedCookie.unprotect<DraftCookie>(cookie)?.draft.value ?? "none");   // compiles
+    }
+}
+```
+
 A web app shows its text in the request's language through `Localizer`, in `Sharp.Globalization`. Each culture has one JSON file, `<folder>/<culture>.json`, that holds a `Map<string, string>` of message keys to ICU messages, and `Localizer.read(files, folder, cultures, fallback)` reads them all with `files.read`, so a module binds it `singleton Localizer(Files files) = Localizer.read(files, "lang", ["en", "fr"], "en");` and the files are read once as the module builds it, a path relative to the server's working directory. A culture whose file doesn't exist throws a `RuntimeException` that names its path. `localizer.culture(request)` gives the culture of `cultures` that the request's `Accept-Language` header asks for first, each tag ordered by its `q` quality and then by its place in the header, matched as PHP's `locale_lookup` matches (`fr-BE` asks for `fr`, and `fr-CH` for `fr_CH` when `cultures` holds it), and spelled as `cultures` spells it. A request with no header, or with no tag that matches, gets `fallback`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so a request finds the header however it was written, and two header names that differ only in case throw `ValueError`. `localizer.text(culture, key, arguments)` formats the message `key` of `culture` in ICU's message syntax, so `{count, plural, one {# order} other {# orders}}` and `{name}` take their values from `arguments`, a `Map<string, Any?>`. A key `culture` has no message for takes the message of `fallback`. A key in neither throws an `OutOfBoundsException` that names the key and both cultures, and a message ICU can't format throws a `ValueError` that names the key.
 
 A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `SystemHttpResponseFeature` under php-http and `Sharp.Testing.FakeHttpResponseFeature` under `TestServer`, so a cookie is the header `set-cookie` in both.
@@ -8771,6 +8813,8 @@ app/
 
 An effect is anything a method does beyond computing its result: database, network, files, clock, randomness, mail. PHP# tracks effects through the objects a class holds, a model called object capabilities. It also records every call into plain PHP, whose effects its `extern` line states, and every `emit`, which raises an event and has the effect `Events` (section 15).
 
+**A call of an `async` method has the method's effects, whether it is awaited at once or later** (section 34). `await` adds none of its own, and a method that awaits a call needs the effects the call's method has, as one that calls it plainly does.
+
 **Any PHP# code may call plain PHP that an `extern` line declares,** such as a library's classes, facades and models. Most libraries are plain PHP, so this is how PHP# code uses them. PHP's own built-in functions are the exception: the standard library replaces them (section 8).
 
 <!-- example plain-php-calls -->
@@ -8869,6 +8913,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Random`, in `Sharp`, replaces `random_int`.
 - `Cache`, in `Sharp.Data`, replaces the APCu functions.
   - `Cache.set` and `Cache.getOrCreate` take `tags` after `expiresAfter`, as ASP.NET Core's `HybridCache` does, and `Cache.removeByTag(tag)` removes every entry set with the tag, and no error when the tag has none. An entry set again takes the tags of its last `set`.
+  - `Cache.increment(key, by = 1, expiresAfter = null)` adds `by` to the number the key holds in one step no other process interleaves with, and gives the new value, as Redis' `INCRBY` does: `SystemCache` runs one SQLite statement, an upsert with `RETURNING`, so processes that share a cache file count one key exactly. A missing or expired key starts from 0 and takes `expiresAfter`, and a later increment keeps the expiry already set, as `EXPIRE … NX` does, so the first hit of a window sets the window's end, which makes a fixed-window rate limit. A key whose value is no number throws `UnexpectedValueException`. `FakeCache.increment` adds the same way, and no entry of a `FakeCache` expires.
 - `Locks`, in `Sharp.Data`, keeps named locks in the app's database as Laravel's database lock store does: the table `sharp_locks`, made on first use, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported.
 - `Mail`, in `Sharp.Net`, replaces `mail()`.
 - `Dns`, in `Sharp.Net`, replaces `dns_get_record()` and `gethostbyname()`.
@@ -9458,7 +9503,26 @@ public static class Paths
 
 `path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`. With no value, `path()` gives a pattern that has no `{name}` segment as it is, so `Paths.health.path()` is `/health`, and it throws `ValueError` for a pattern that has one: `` RoutePath `/users/{email}` fills `{email}` from a `Shop.CreateUser`: pass one to path ``.
 
-Two mistakes throw `ValueError`. A `{name}` segment that names no field of `TRoute` throws from the constructor, naming the struct by its full name: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``. A route registered inside a group whose pattern doesn't start with the group's prefix throws from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
+A segment is one of four templates, which read a path as endpoint routing reads it. `{name}` takes one segment, and the field's type is its type constraint: a segment that doesn't read as the field's `int`, `float`, `bool` or backed enum matches no route, so the next route is tried, as `{id:int}` does, and no `:int` is written. `{name?}` is optional: its field must be nullable, and the path matches with or without the segment. `{**name}` takes the rest of the path, slashes included, so it is the last segment, and its field must be a `string`. `{name:regex(pattern)}` takes a segment that the pattern matches, or the route doesn't match:
+
+- `new RoutePath<OrderRoute>("/orders/{id}")` with `int id` matches `/orders/7` and not `/orders/abc`.
+- `new RoutePath<PostsRoute>("/posts/{page?}")` with `int? page` matches `/posts` and `/posts/2`.
+- `new RoutePath<DocsRoute>("/docs/{**path}")` with `string path` matches `/docs/a/b/c` with `path` = `a/b/c`, and `/docs` with an empty `path`.
+- `new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}")` matches `/tags/ab` and not `/tags/Ab1`.
+
+`path(route)` leaves out a `{name?}` segment whose value is null and keeps the slashes of a `{**name}` value: `new RoutePath<PostsRoute>("/posts/{page?}").path(new PostsRoute(null))` is `/posts`, and `new RoutePath<DocsRoute>("/docs/{**path}").path(new DocsRoute("a/b/c"))` is `/docs/a/b/c`.
+
+`Routes.map(methods, path, handler)` registers one route for each method of a `List<HttpMethod>`, as `get` registers one for GET. `Routes.fallback(handler)` answers every request that no route answered, with the response its handler returns, and returns `void`, so no route can follow it. A path segment the field can't read matches no route, so it answers 404 where no other route or the fallback answers it. The 400 for a value the struct can't read stays for the values of the query and the body.
+
+Each wrong template throws `ValueError`, from the constructor, naming the struct by its full name and what to write:
+
+- A `{name}` segment that names no field of `TRoute`: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``.
+- A `{name?}` segment on a field that isn't nullable: `` `{page?}` is optional, so `Shop.OrderRoute.page` must be nullable: write `int? page`. ``
+- A `{**name}` segment that isn't last: `` `{**path}` takes the rest of the path, so it is the last segment. ``
+- A `{**name}` segment on a field that isn't a `string`: `` `{**path}` is text: `Shop.FileRoute.path` must be a `string`. ``
+- A constraint other than `regex(pattern)`, or a pattern that doesn't compile: `` RoutePath: `{id:int}` takes only `regex(pattern)` as a constraint, with a pattern that compiles, since the field's type is its other constraint ``.
+
+A route registered inside a group whose pattern doesn't start with the group's prefix throws `ValueError` from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
 
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 
@@ -9775,7 +9839,7 @@ module
 }
 ```
 
-**The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one.
+**The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one. A host builds every `singleton` of the app's modules when it starts, so one that can't be built fails the start with its error, and a `scoped` or `transient` binding is built only in its scope.
 
 **A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job, as `Jobs.work` does (section 15). Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
 
@@ -10286,6 +10350,68 @@ public final class Order
 
 - **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
 - **Every error points at the line and the column of the `.sharphtml` file.**
+
+## 34. `async`, `await` and `Async<T>`
+
+**A method that waits for I/O is written `async`.** `async` is a method modifier written before the return type, and the return type is what the method gives once it ran. A call of an `async` method has the type `Async<T>`, `T` its return type. The call runs nothing, so `Async<T>` is a value: a plan to run the method once. `await` runs it, waits until it ends and gives the `T`:
+
+<!-- example async-method: members
+private Http http = new FakeHttp([]);
+-->
+```csharp
+import Sharp.Net.Http;
+import Sharp.Net.HttpResponse;
+import Sharp.Testing.FakeHttp;
+
+public async HttpResponse fetch(string id)
+{
+    const response = await this.http.get("/users/" + id);   // runs now, and waits for the answer
+
+    return response;
+}
+
+public async HttpResponse later(string id)
+{
+    const plan = this.fetch(id);                            // an Async<HttpResponse>: nothing has run
+    const response = await plan;                            // runs now
+
+    return response;
+}
+```
+
+- **`await` runs its call to its end.** The request's thread sleeps while the call's I/O waits, as it sleeps inside any blocking call, and the call's I/O runs on threads apart from php-http's request threads. Calls awaited one after the other run one after the other.
+- **`await` stands only in an `async` method.** A method that awaits and isn't `async` is a compile error that names the method and writes its declaration, and a lambda can't await.
+- **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `LogicException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
+- **An `Async<T>` that nothing awaits, passes on or returns never runs,** so it is a compile error, as is a value of the type `Async<T>` where its `T` is needed: it stands for a missing `await`.
+- **`--fix` writes the missing `await` and the missing `async`,** up a call chain, so a method that gives an `Async<T>` to its caller gets its caller declared `async` in the same run.
+- **`Http.get` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
+
+<!-- example async-errors: members
+private Http http = new FakeHttp([]);
+-->
+```csharp
+import Sharp.Net.Http;
+import Sharp.Testing.FakeHttp;
+
+public string dashboard(string id)
+{
+    return (await this.http.get(id)).body.toText();   // compile error: `dashboard` awaits on line 3, so it's async. Declare it `public async string dashboard(string id)`.
+}
+
+public async void drop(string id)
+{
+    this.http.get(id);                                // compile error: `this.http.get(id)` is an Async<HttpResponse> that is never awaited, so it never runs. Write `await this.http.get(id)`.
+}
+
+public async string name()
+{
+    const label = "ada";
+
+    return await label;                               // compile error: `label` is a string, not an Async, so there is nothing to await. Remove the `await`.
+}
+```
+
+**When a program's time limit passes while it awaits a call,** the call stops at its `await`. Its `finally` blocks and its `dispose()` run, as for any other exit, and its `catch` blocks don't, so no code of the program answers the limit. An `await` in that cleanup runs to its end, and the request then ends with the time-limit error.
 
 ## 35. Project shape
 

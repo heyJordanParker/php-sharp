@@ -1,4 +1,5 @@
 mod generation;
+mod http;
 mod native;
 
 pub use generation::OBJECTS;

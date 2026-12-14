@@ -91,6 +91,12 @@ pub struct Context<'ctx, 'arena> {
     /// The name of each PHP# `let` local where code changes the collection it holds, by a `ref` member call or an
     /// index write, spec section 2. The name is no read of the local there.
     pub(crate) local_changes: HashSet<Span>,
+    /// Each PHP# expression of the type `Async<T>`, by its span, which an error there explains as the missing `await`.
+    pub(crate) async_reads: HashMap<Span, crate::async_call::AsyncRead>,
+    /// Each PHP# local that holds the `Async<T>` a call made.
+    pub(crate) async_stored: Vec<crate::async_call::AsyncStored>,
+    /// The calls whose `Async<T>` some code reads through a local.
+    pub(crate) async_read_origins: HashSet<Span>,
 }
 
 impl<'ctx, 'arena> Context<'ctx, 'arena> {
@@ -131,6 +137,9 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             unnarrowed_branches: HashMap::default(),
             pattern_tests: HashMap::default(),
             local_changes: HashSet::default(),
+            async_reads: HashMap::default(),
+            async_stored: Vec::new(),
+            async_read_origins: HashSet::default(),
         }
     }
 
@@ -297,6 +306,13 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
     /// [`crate::artifacts::AnalysisArtifacts`] for its caller after analysis completes.
     pub fn finish_collector(self, analysis_result: &mut AnalysisResult) {
         let issues = self.collector.finish();
+        let issues = crate::async_call::explain_async_issues(
+            issues,
+            &self.async_reads,
+            &self.async_stored,
+            &self.async_read_origins,
+            self.source_file.id,
+        );
         analysis_result.issues.extend(explain_unnarrowed_reads(
             issues,
             &self.unnarrowed_reads,

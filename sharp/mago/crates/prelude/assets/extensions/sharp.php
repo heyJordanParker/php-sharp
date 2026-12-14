@@ -1123,6 +1123,24 @@ function runFront(string $class, object $context): void {}
 function runScoped(\Closure $body): mixed {}
 
 /**
+ * Runs the Async a call of an `async` method gave to its end and gives what the method returns, as a program's driver
+ * does for its `main`. A test method that has no `async` of its own calls it.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $async
+ *
+ * @return T
+ */
+function drive(\Generator $async): mixed {}
+
+/**
+ * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
+ * $request`, which hands the request to the program's driver, and the call's value is the driver's answer.
+ */
+function suspend(string $request): string {}
+
+/**
  * What `emit` runs: hands `$event` and one function per listener of it to the app's dispatcher, the service named
  * `$dispatcher`, or holds it while a `Database.transaction` is open. The standard library's `Jobs` runs it for the event
  * it stored, which `emit` can't name statically.

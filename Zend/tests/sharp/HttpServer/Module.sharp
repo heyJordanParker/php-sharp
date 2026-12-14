@@ -2,8 +2,6 @@ namespace Served;
 
 import Sharp.Data.Cache;
 import Sharp.Data.SystemCache;
-import Sharp.Logging.Logger;
-import Sharp.Logging.SystemLogger;
 import Sharp.Net.Authentication;
 import Sharp.Net.Authorization;
 import Sharp.Net.RateLimits;
@@ -18,7 +16,7 @@ module
     singleton Authorize = Authorize;
     scoped Visit = Visit;
     singleton Counter = Counter;
-    singleton Failing = Failing.make();
+    transient Failing = Failing.make();
     singleton Orders = Orders;
     transient Page = Page;
     singleton Cache(Environment environment) = new SystemCache(environment.variable("SESSION_CACHE") ?? "");
@@ -26,5 +24,4 @@ module
     singleton Authentication(Clock clock) = new Authentication(clock);
     singleton Authorization(Authentication authentication) = new Authorization(authentication);
     singleton RateLimits = new SystemRateLimits();
-    singleton Logger = new SystemLogger();
 }

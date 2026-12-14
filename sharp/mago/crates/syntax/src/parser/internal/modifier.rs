@@ -165,6 +165,7 @@ impl<'arena> Parser<'_, 'arena> {
                     Some(b"extern") => Modifier::Extern(self.expect_any_keyword()?),
                     Some(b"lazy") => Modifier::Lazy(self.expect_any_keyword()?),
                     Some(b"late") => Modifier::Late(self.expect_any_keyword()?),
+                    Some(b"async") => Modifier::Async(self.expect_any_keyword()?),
                     Some(b"internal") => Modifier::Internal(self.expect_any_keyword()?),
                     Some(b"ref") => Modifier::Ref(self.expect_any_keyword()?),
                     _ => return Ok(None),
@@ -178,5 +179,5 @@ impl<'arena> Parser<'_, 'arena> {
 /// Whether `word` is a PHP# member's modifier written as a word rather than a keyword, as `virtual` and `internal` are,
 /// which a `(` that opens the member's type may follow.
 pub(crate) fn is_member_modifier_word(word: &[u8]) -> bool {
-    matches!(word, b"virtual" | b"override" | b"required" | b"extern" | b"lazy" | b"late" | b"internal")
+    matches!(word, b"virtual" | b"override" | b"required" | b"extern" | b"lazy" | b"late" | b"async" | b"internal")
 }
