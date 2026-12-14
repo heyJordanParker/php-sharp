@@ -954,6 +954,32 @@ fn a_test_files_class_starts_each_test_with_the_test_module_and_ends_it_after() 
     assert!(!methods.iter().any(|method| method == "__sharpStartTest" || method == "__sharpEndTest"), "{methods:?}");
 }
 
+/// Spec section 32: PHPUnit 13's `TestCase::__construct` is final, so a test class's main constructor lowers to no PHP
+/// constructor. The container fills its services in `__sharpStartTest`, through `__sharpServices`, which holds the
+/// constructor's body and declares the property each parameter promotes.
+#[test]
+fn a_test_class_with_a_main_constructor_declares_no_php_constructor() {
+    let library = [
+        ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic class Checkout\n{\n}\n"),
+        (
+            "vendor/phpunit/phpunit/src/Framework/TestCase.php",
+            "<?php namespace PHPUnit\\Framework; abstract class TestCase { final public function __construct(string $name) {} }",
+        ),
+    ];
+    let code = "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n}\n";
+    let lowered = Lowered(common::checked("tests/Shop/CheckoutTest.sharp", code, &library, lower));
+    let methods: Vec<String> = lowered
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == sharp_kind::SHARP_AST_METHOD)
+        .map(|node| lowered.text(node.text))
+        .collect();
+
+    assert!(!methods.iter().any(|method| method == "__construct"), "{methods:?}");
+    assert!(methods.iter().any(|method| method == "__sharpServices"), "{methods:?}");
+    assert!(methods.iter().any(|method| method == "__sharpStartTest"), "{methods:?}");
+}
+
 /// Spec section 32: the container fills a class's main constructor, and reads each parameter's service from its PHP
 /// type. A `List` runs as `array`, so a constructor's collection of objects names its service in an attribute, and no
 /// other parameter does: a collection of values is no service. Each row is a parameter and the attributes the PHP of
