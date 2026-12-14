@@ -261,7 +261,7 @@ jobs:
       # the runtime image it is released with was built from too, since a compiled file names one engine build, and the
       # build id of an engine built here differs from it: libsharp.a, which the id's checksum covers, came out 23,768,824
       # bytes from a full checkout and 25,400,188 from BUILD_MAGO_ENGINE's sparse one (#2686). The Mac has no image, so it
-      # builds its own, which sharp/bin/build-mago --engine builds for the runner's own platform.
+      # builds its own for the runner's own platform.
       - name: Build the engine mago links
         if: runner.os == 'macOS'
         shell: bash
@@ -293,7 +293,7 @@ jobs:
           path: ${{ runner.temp }}/engine
           run-id: ${{ steps.staging.outputs.staging }}
           github-token: ${{ github.token }}
-      # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where sharp/bin/build-mago --engine makes it.
+      # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where build-mago makes it.
       - name: Unpack the engine mago links
         if: runner.os == 'Linux'
         shell: bash
