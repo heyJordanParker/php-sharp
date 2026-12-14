@@ -24,6 +24,7 @@ export default defineConfig({
     'sharp/block-local-suites': 'error',
     'sharp/block-pattern-kills': 'error',
     'sharp/block-working-builder-reloads': 'error',
+    'sharp/block-setup-specifics': 'error',
     'sharp/block-deletes-from-listings': 'error',
     'sharp/block-builder-deletes': 'error',
     'sharp/block-builder-fingerprint-moves': 'error',
