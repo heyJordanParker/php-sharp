@@ -2,10 +2,18 @@ use std::collections::BTreeMap;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use mago_database::Database;
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_database::file::FileId;
+use mago_database::file::FileType;
+use mago_database::loader::Admits;
+use mago_orchestrator::Orchestrator;
+use mago_orchestrator::OrchestratorError;
 
 use crate::error::Error;
 use crate::extensions::HostsLease;
@@ -20,10 +28,43 @@ pub struct CommandOutcome {
     pub(crate) carries: Carries,
 }
 
-/// What an analysis hands the linter and the guard of its `build`, so the build starts the extension hosts once.
+/// What an analysis hands the linter and the guard of its `build`, so the build reads the project once and starts the
+/// extension hosts once.
 #[derive(Debug, Default)]
 pub(crate) struct Carries {
     pub(crate) hosts: Option<HostsLease>,
+    /// Each file of the project the analysis read, but the builtin ones.
+    pub(crate) files: Option<Arc<[Arc<File>]>>,
+}
+
+/// The database of the `files` an analysis read that `orchestrator`'s own walk of `workspace` lists, which a command
+/// that follows the analysis of one `build` reads in place of walking the project again: the project's own files
+/// when `include_externals` is unset, and the files of the `includes` too when it is set.
+///
+/// # Errors
+///
+/// Returns the error of an invalid `excludes` glob pattern.
+pub(crate) fn database_of_files(
+    orchestrator: &Orchestrator<'_>,
+    workspace: &Path,
+    include_externals: bool,
+    files: &[Arc<File>],
+) -> Result<Database<'static>, OrchestratorError> {
+    let configuration = orchestrator.database_configuration(workspace, include_externals);
+    let admits = Admits::new(&configuration).map_err(OrchestratorError::Database)?;
+    let hosts = !orchestrator.config.paths.is_empty();
+    let mut database = Database::new(configuration.into_static());
+    for file in files {
+        let Some(path) = file.path.as_deref() else {
+            continue;
+        };
+        let listed = if file.file_type == FileType::Host { hosts } else { include_externals };
+        if listed && admits.admits(path) {
+            database.add(Arc::clone(file));
+        }
+    }
+
+    Ok(database)
 }
 
 impl CommandOutcome {
