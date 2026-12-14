@@ -6,8 +6,11 @@ import { defineRule } from '@cmodjs/rulebook'
 // cleared to land, and PR #2330 failed Spec guard on a fence `sharp/bin/spec` would have refused (retros 12-11 00:50Z
 // finding 3 and 03:52Z finding 2). So a push of Rust under sharp/mago waits for a Clippy run, and a push of docs/spec.md
 // for a `sharp/bin/spec` run, each since the branch's newest commit, read from the session's record tool_record.py keeps.
-const CHECKS: { changed: RegExp; ran: RegExp; name: string }[] = [
-  { changed: /^sharp\/mago\/.*\.rs$/m, ran: /\bsharp\/bin\/build-mago\b(?![^\n]*--(?:bin|engine|test-run|profiling)\b)/, name: 'the lint CI runs (`sharp/bin/build-mago`, or `--crate <package>`)' },
+// The Clippy run needs the Studio: the MacBook's linker refuses the proc-macro dylibs cargo builds there ("mis-aligned
+// LINKEDIT string pool", #2517 on 12-14). While monitor.sh's studio.down says the Studio refuses ssh, the pull request's
+// MAGO_CHECKS is the only machine that can run it, so the Rust check waits for none.
+const CHECKS: { changed: RegExp; ran: RegExp; name: string; studio?: true }[] = [
+  { changed: /^sharp\/mago\/.*\.rs$/m, ran: /\bsharp\/bin\/build-mago\b(?![^\n]*--(?:bin|engine|test-run|profiling)\b)/, name: 'the lint CI runs (`sharp/bin/build-mago`, or `--crate <package>`)', studio: true },
   { changed: /^docs\/spec\.md$/m, ran: /\bsharp\/bin\/spec\b/, name: '`php sharp/bin/spec --base origin/master`' },
 ]
 
@@ -39,7 +42,8 @@ export default defineRule({
           .filter((call) => call.name === 'Bash' && !call.isError && Date.parse(call.at) >= since)
           .map((call) => call.input?.command ?? '')
           .join('\n')
-        const missing = CHECKS.filter((check) => check.changed.test(changed) && !check.ran.test(ran))
+        const studioDown = existsSync(`${homedir()}/.claude/orchestrate/php-sharp/studio.down`)
+        const missing = CHECKS.filter((check) => !(check.studio && studioDown) && check.changed.test(changed) && !check.ran.test(ran))
         if (missing.length > 0) context.report({ node: command, message: `Run ${missing.map((check) => check.name).join(' and ')} on this commit before the push.` })
       },
     }
