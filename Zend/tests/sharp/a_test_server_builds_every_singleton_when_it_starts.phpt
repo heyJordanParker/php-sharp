@@ -1,19 +1,35 @@
 --TEST--
-A TestServer's first request builds every singleton of the app's modules, so a test of the production module set whose front controller takes no Logger throws the ContainerError that names the singleton and holds the ValueError, and with a valid LOG_LEVEL the request answers
+A TestServer's first request builds every singleton of the app's modules, so a test of the production module set whose front controller takes no Mailer throws the ContainerError that names the singleton and holds the ValueError, and with a valid MAIL_LEVEL the request answers
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
 
 $root = container_project('test-server-singletons', [
+    'app/Mail/Mailer.sharp' => <<<'SHARP'
+namespace App.Mail;
+
+public class Mailer
+{
+    public static Mailer read(string level)
+    {
+        if (level != "Information") {
+            throw new ValueError(`Mailer: the mail level "${level}" is not Information`);
+        }
+
+        return new Mailer();
+    }
+}
+
+SHARP,
     'app/Module.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.Logging.Logger;
-import Sharp.Logging.SystemLogger;
+import App.Mail.Mailer;
+import Sharp.System.Environment;
 
 module
 {
-    singleton Logger = new SystemLogger();
+    singleton Mailer(Environment environment) = Mailer.read(environment.variable("MAIL_LEVEL") ?? "Information");
 }
 
 SHARP,
@@ -50,15 +66,15 @@ SHARP,
 require "$root/tests/WebTest.sharp";
 
 foreach (['info', 'Information'] as $level) {
-    putenv("LOG_LEVEL=$level");
+    putenv("MAIL_LEVEL=$level");
     $test = new Tests\WebTest('serves');
     $test->__sharpStartTest();
-    echo "LOG_LEVEL=$level\n";
+    echo "MAIL_LEVEL=$level\n";
     try {
         echo '  ', $test->serves(), "\n";
     } catch (Throwable $error) {
         echo '  ', get_class($error), "\n";
-        echo str_contains($error->getMessage(), 'The singleton') && str_contains(strtolower($error->getMessage()), 'logger') ? "  names the singleton\n" : "  names no singleton\n";
+        echo str_contains($error->getMessage(), 'The singleton') && str_contains(strtolower($error->getMessage()), 'mailer') ? "  names the singleton\n" : "  names no singleton\n";
         echo get_class($error->getPrevious()), "\n";
     }
     $test->__sharpEndTest();
@@ -67,9 +83,9 @@ foreach (['info', 'Information'] as $level) {
 remove_project($root);
 ?>
 --EXPECT--
-LOG_LEVEL=info
+MAIL_LEVEL=info
   Sharp\ContainerError
   names the singleton
 ValueError
-LOG_LEVEL=Information
+MAIL_LEVEL=Information
   served
