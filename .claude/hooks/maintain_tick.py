@@ -835,7 +835,7 @@ def report(measured=None, lane_rows=None):
                              "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],
                             capture_output=True, text=True, timeout=60).stdout.split()
     failed = subprocess.run(["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--workflow", "release.yml",
-                             "--limit", "1", "--json", "databaseId,conclusion", "--jq",
+                             "--branch", "master", "--limit", "1", "--json", "databaseId,conclusion", "--jq",
                              ".[]|select(.conclusion==\"failure\")|.databaseId"],
                             capture_output=True, text=True, timeout=60).stdout.split()
     if drafts and failed:
@@ -1135,9 +1135,11 @@ def main():
                                  "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],
                                 capture_output=True, text=True, timeout=60).stdout.split()
         failed = subprocess.run(["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--workflow", "release.yml",
-                                 "--limit", "1", "--json", "databaseId,conclusion", "--jq",
+                                 "--branch", "master", "--limit", "1", "--json", "databaseId,conclusion", "--jq",
                                  ".[]|select(.conclusion==\"failure\")|.databaseId"],
                                 capture_output=True, text=True, timeout=60).stdout.split()
+        # Only a run on master is a release: on 12-14 a builder's scratch release run on issue/2767-fix-release, which
+        # reproduced its bug on purpose, held the turn as a blocked release.
         # A failed release run blocks with no draft too: on 12-09 the 22:24Z run failed on HTTP 403 before it made one,
         # v0.13.249 never shipped, and no entry was opened (retro 23:2xZ, finding 5).
         # A run named only in state.md left the release blocked with no issue: on 12-11 release runs failed on Sigstore
