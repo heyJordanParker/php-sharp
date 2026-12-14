@@ -1851,7 +1851,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     });
                     // Spec section 32: PHPUnit creates a test class and an extension with `new`, so their main
                     // constructor runs as `__sharpServices`, which the container calls with their services, and each
-                    // property it promotes is declared beside it.
+                    // property it promotes is declared beside it. A test class gets no PHP constructor, since
+                    // PHPUnit 13's `TestCase::__construct` is final, and an extension's PHP constructor fills it.
                     self.promoted_beside |= self.filled.is_some();
                     if self.promoted_beside {
                         for parameter in promoted() {
@@ -1869,7 +1870,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                         self.nodes[constructor as usize].attr = (self.nodes[constructor as usize].attr
                             & !(ZEND_ACC_PRIVATE | ZEND_ACC_PROTECTED))
                             | ZEND_ACC_PUBLIC;
-                        members.push(self.filled_constructor(filled, method));
+                        if filled == FilledClass::Extension {
+                            members.push(self.extension_constructor(method));
+                        }
                     }
 
                     constructor
@@ -3225,28 +3228,14 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         Some(self.node(SHARP_AST_SHARP_TYPE_ARGS, 0, line, &[bounds, checks]))
     }
 
-    /// The PHP constructor of a class PHPUnit creates, whose main constructor `method` runs as `__sharpServices`, spec
-    /// section 32: a test class's takes the test's name, as PHPUnit's `TestCase` does, and passes it on, and an
-    /// extension's takes nothing and has the container fill its services.
-    fn filled_constructor(&mut self, filled: FilledClass, method: &Method) -> u32 {
+    /// The PHP constructor of a PHPUnit extension, whose main constructor `method` runs as `__sharpServices`, spec
+    /// section 32: it takes nothing and has the container fill the extension's services. A test class has none, since
+    /// `\Sharp\Internal\fillTest` fills its services in `__sharpStartTest`.
+    fn extension_constructor(&mut self, method: &Method) -> u32 {
         let line = self.line(method.name.span);
-        let (parameters, statement) = match filled {
-            FilledClass::Test => {
-                let hint = self.string(ZEND_NAME_NOT_FQ, line, b"string");
-                let name = self.string(0, line, b"name");
-                let parameter = self.node(SHARP_AST_PARAM, 0, line, &[hint, name, NULL, NULL, NULL, NULL]);
-                let passed = self.variable(method.name.span, b"name");
-                let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[passed]);
-
-                (vec![parameter], self.parent_construct(line, arguments))
-            }
-            FilledClass::Extension => {
-                let this = self.variable(method.name.span, b"this");
-
-                (Vec::new(), self.global_call(line, b"Sharp\\Internal\\fillExtension", &[this]))
-            }
-        };
-        let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &parameters);
+        let this = self.variable(method.name.span, b"this");
+        let statement = self.global_call(line, b"Sharp\\Internal\\fillExtension", &[this]);
+        let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
         let body = self.node(SHARP_AST_STMT_LIST, 0, line, &[statement]);
 
         self.declaration(
