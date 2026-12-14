@@ -2090,6 +2090,177 @@ fn a_compile_runs_the_hooks_again_once_a_folder_a_host_listed_gains_a_file() {
     assert_eq!(hook_runs(root), ["a.txt", "a.txt,b.txt"]);
 }
 
+/// The host [`MARKER_HOST`] split in two files: the entry file `tools/host.php`, which requires `tools/rule.php`, and the
+/// rule, which reports an error at each `marker` in a file and logs each file it sees to `host.log`.
+fn host_with_its_rule_in_another_file(marker: &str) -> (String, String) {
+    let (head, rest) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
+    let (rule, worker) = rest.split_once("(new Worker").unwrap();
+    let entry = format!("{head}require_once __DIR__ . '/rule.php';\n\n(new Worker{worker}");
+    let contents = "$contents = $context->analysis->getSourceFile()->contents;";
+    let rule = format!("{head}final class MarkerRule{rule}")
+        .replace(
+            contents,
+            &format!(
+                "file_put_contents('host.log', \"{{$context->analysis->file}}\\n\", FILE_APPEND);\n        {contents}"
+            ),
+        )
+        .replace("host-error-here", marker);
+
+    (entry, rule)
+}
+
+/// A rule saved into a file a host's entry file requires makes the next compile check every file the host checks, so it
+/// reports a file it refuses that no edit touched, as a compile from scratch does, and a compile after that with no change
+/// reports the same and runs no hook.
+#[test]
+fn a_new_rule_in_a_file_a_host_requires_reports_the_file_it_refuses_in_the_next_compile() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_requiring_its_rule("never-written-anywhere");
+    let root = directory.path();
+    compile_succeeds(root);
+
+    write(root, "tools/rule.php", &host_with_its_rule_in_another_file("host-error-here").1);
+    let second = compile(root);
+    let hooks = hook_runs(root).len();
+    let third = compile(root);
+
+    assert_eq!(second.status.code(), Some(1), "{}", printed(&second));
+    assert!(printed(&second).contains("acme/no-marker"), "{}", printed(&second));
+    assert_eq!(third.status.code(), Some(1), "{}", printed(&third));
+    assert!(printed(&third).contains("acme/no-marker"), "{}", printed(&third));
+    assert_eq!(hook_runs(root).len(), hooks, "the third compile ran no hook");
+}
+
+/// A project with the host [`host_with_its_rule_in_another_file`] whose rule reports `marker`, and a file that holds
+/// `host-error-here`.
+fn project_with_a_host_requiring_its_rule(marker: &str) -> tempfile::TempDir {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Marked.sharp",
+        "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
+    );
+    let (entry, rule) = host_with_its_rule_in_another_file(marker);
+    write(root, "tools/host.php", &entry);
+    write(root, "tools/rule.php", &rule);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
+    );
+    directory
+}
+
+/// A watch reports the file a new rule refuses, in the round after the save of the rule's file, though the host's worker
+/// loaded the file before and no edit touched the refused file.
+#[test]
+fn a_watch_reports_a_new_rule_saved_into_a_file_a_host_requires_after_the_save() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_requiring_its_rule("never-written-anywhere");
+    let root = directory.path();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = Watch::start(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .env("MAGO_LOG", "info")
+            .env("MAGO_REPORTING_FORMAT", "medium")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root)
+            .stdout(reports.reopen().unwrap()),
+        WATCH_DEADLINE,
+    );
+    let report = || std::fs::read_to_string(reports.path()).unwrap();
+
+    let started = watch.until(|seen| seen.contains("Initial analysis complete"));
+    let quiet = !report().contains("acme/no-marker");
+    write(root, "tools/rule.php", &host_with_its_rule_in_another_file("host-error-here").1);
+    let restarted = started && watch.until(|seen| seen.matches("Initial analysis complete").count() >= 2);
+    let reported = restarted && report().contains("acme/no-marker");
+    let failure = format!("{}{}", report(), watch.stop());
+
+    assert!(started, "{failure}");
+    assert!(quiet, "{failure}");
+    assert!(reported, "{failure}");
+}
+
+/// The host [`MARKER_HOST`] whose entry file loads every rule file in `tools/rules/` as it starts, each of which returns
+/// its plugin.
+fn host_loading_each_rule_of_a_folder() -> String {
+    let (head, rest) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
+    let (_, worker) = rest.split_once("(new Worker").unwrap();
+    let worker = worker.replace(
+        "analyzerPlugins: [new MarkerRule()]",
+        "analyzerPlugins: array_map(static fn (string $file): Plugin => require $file, glob(__DIR__ . '/rules/*.php') ?: [])",
+    );
+
+    format!("{head}(new Worker{worker}")
+}
+
+/// The rule file that reports an error at each `marker` in a file, as the class `name` of the plugin `plugin`, which
+/// returns it.
+fn rule_file(name: &str, plugin: &str, marker: &str) -> String {
+    let (head, rest) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
+    let (rule, _) = rest.split_once("(new Worker").unwrap();
+
+    format!("{head}final class {name}{rule}return new {name}();\n")
+        .replace("host-error-here", marker)
+        .replace("'acme', 'Acme rules'", &format!("'{plugin}', 'Rules of {plugin}'"))
+}
+
+/// A watch that started before a rule file existed reports the file the new rule refuses in the round after the file is
+/// saved into the folder the host loads its rules from, and stops reporting it in the round after the file is deleted.
+#[test]
+fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Marked.sharp",
+        "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
+    );
+    write(root, "tools/host.php", &host_loading_each_rule_of_a_folder());
+    write(root, "tools/rules/quiet.php", &rule_file("QuietRule", "quiet", "never-written-anywhere"));
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
+    );
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = Watch::start(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .env("MAGO_LOG", "info")
+            .env("MAGO_REPORTING_FORMAT", "medium")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root)
+            .stdout(reports.reopen().unwrap()),
+        WATCH_DEADLINE,
+    );
+    let report = || std::fs::read_to_string(reports.path()).unwrap();
+    let rounds = |seen: &str| seen.matches("Initial analysis complete").count();
+
+    let started = watch.until(|seen| rounds(seen) >= 1);
+    let quiet = !report().contains("acme/no-marker");
+    write(root, "tools/rules/loud.php", &rule_file("LoudRule", "acme", "host-error-here"));
+    let created = started && watch.until(|seen| rounds(seen) >= 2);
+    let reported = created && report().contains("acme/no-marker");
+    let before = report().len();
+    std::fs::remove_file(root.join("tools/rules/loud.php")).unwrap();
+    let deleted = created && watch.until(|seen| rounds(seen) >= 3);
+    let cleared = deleted && !report()[before..].contains("acme/no-marker");
+    let failure = format!("{}{}", report(), watch.stop());
+
+    assert!(started, "{failure}");
+    assert!(quiet, "{failure}");
+    assert!(reported, "the round after the file was created reports its rule's error: {failure}");
+    assert!(cleared, "the round after the file was deleted reports no error: {failure}");
+}
+
 /// An extension host that deletes `app/Gone.sharp` as its analysis starts, once the compile has read the file, as an
 /// editor deletes a file while a compile runs.
 const HOST_DELETING_A_SOURCE: &str = r#"<?php
@@ -2908,10 +3079,10 @@ final class MarkerRule implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule()])))->run();
 "#;
 
-/// `mago compile` hides what `mago analyze` hides: an error of a host's rule that an `ignore` entry or the baseline
-/// targets refuses no file, as `tsc` and `tsc --noEmit` report the same errors.
+/// `mago compile` hides what `mago analyze` hides: an error of a host's rule that an `ignore` entry targets refuses no
+/// file, as `tsc` and `tsc --noEmit` report the same errors.
 #[test]
-fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_analyze() {
+fn compile_hides_the_host_errors_an_ignore_entry_hides_from_analyze() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
@@ -2922,11 +3093,6 @@ fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_anal
         "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
     );
     write(root, "tools/host.php", MARKER_HOST);
-    write(
-        root,
-        "baseline.toml",
-        "variant = \"loose\"\n\n[[issues]]\nfile = \"app/Marked.sharp\"\ncode = \"acme/no-marker\"\nmessage = \"The marker `host-error-here` is here.\"\ncount = 1\n",
-    );
     let config = |analyzer: &str| {
         format!(
             "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\n{analyzer}\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n"
@@ -2938,12 +3104,10 @@ fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_anal
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains("acme/no-marker"), "{}", printed(&output));
 
-    for hidden in ["ignore = [\"acme/no-marker\"]", "baseline = \"baseline.toml\""] {
-        write(root, "mago.toml", &config(hidden));
-        let output = compile(root);
-        assert!(output.status.success(), "{hidden}: {}", printed(&output));
-        assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{hidden}");
-    }
+    write(root, "mago.toml", &config("ignore = [\"acme/no-marker\"]"));
+    let output = compile(root);
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some());
 }
 
 /// A host's rule reports only on the project's own files, never on a Composer package's `.sharp` file the compile checks
@@ -3686,12 +3850,6 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
 #[test]
 fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() {
     let directory = project(ORDER, MONEY);
-    write(directory.path(), "baseline.toml", "variant = \"loose\"\nissues = []\n");
-    write(
-        directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\nbaseline = \"baseline.toml\"\n",
-    );
     let counting = |root: &Path| {
         process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
     };

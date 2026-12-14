@@ -10,7 +10,8 @@ use mago_database::change::ChangeLog;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
-use mago_linter::integration::IntegrationSet;
+use mago_formatter::settings::FormatSettings;
+use mago_guard::settings::Settings as GuardSettings;
 use mago_linter::settings::RulesSettings;
 use mago_linter::settings::Settings;
 use mago_orchestrator::Orchestrator;
@@ -25,7 +26,6 @@ use crate::error::Error;
 pub mod git;
 pub mod logger;
 pub mod progress;
-pub mod version;
 
 /// Writes `bytes` to a new file beside `path` and renames it over `path`, so a reader sees the old file or the new
 /// one, never part of one. The file gets the mode any new file gets, `0644` under the usual umask, so a server that
@@ -88,34 +88,19 @@ pub fn configure_colors(color_choice: ColorChoice) {
 pub(crate) fn create_orchestrator<'a>(
     configuration: &'a Configuration,
     color_choice: ColorChoice,
-    pedantic_linter: bool,
     use_progress_bars: bool,
     enable_diff: bool,
 ) -> Orchestrator<'a> {
     let glob = configuration.source.glob.to_database_settings();
-    let linter_settings = if pedantic_linter {
-        Settings {
-            php_version: configuration.php_version,
-            integrations: IntegrationSet::all(),
-            rules: RulesSettings::default(),
-            glob,
-        }
-    } else {
-        Settings {
-            php_version: configuration.php_version,
-            integrations: IntegrationSet::from_slice(&configuration.linter.integrations),
-            rules: configuration.linter.rules.clone(),
-            glob,
-        }
-    };
+    let linter_settings = Settings { php_version: configuration.php_version, rules: RulesSettings::default(), glob };
 
     let orchestrator_config = OrchestratorConfiguration {
         php_version: configuration.php_version,
         parser_settings: configuration.parser.to_settings(),
         analyzer_settings: configuration.analyzer.to_settings(configuration.php_version, color_choice, enable_diff),
         linter_settings,
-        guard_settings: configuration.guard.settings.clone(),
-        formatter_settings: configuration.formatter.settings,
+        guard_settings: GuardSettings::default(),
+        formatter_settings: FormatSettings::default(),
         disable_default_analyzer_plugins: configuration.analyzer.disable_default_plugins,
         analyzer_plugins: configuration.analyzer.plugins.clone(),
         use_progress_bars,

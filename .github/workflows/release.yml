@@ -328,6 +328,20 @@ jobs:
           SHARP
           "$mago" build
 
+      # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
+      # binary whose engine wrote it. sharp/bin/build-mago writes it for the engine it links, as sharp.yml's LIBRARY_CODE
+      # and MAC_TESTS write it, beside the mago it builds, and the release's binary reads it from beside itself, so the
+      # step copies it there. The engine is the one the step above built, whose build id is the release binary's.
+      - name: Write the standard library's code for this build's engine
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          SHARP: ${{ steps.bin.outputs.BIN_PATH }}
+        run: |
+          platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --test-run
+          cp -R "sharp/build/$platform/mago/test-run/library-code" "$(dirname "$SHARP")/library-code"
+
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
       # test-run sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
       - name: Run mago from Composer on plain PHP with the release binary
@@ -339,6 +353,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/target/test-run"
           cp "$SHARP" "$RUNNER_TEMP/target/test-run/sharp"
+          cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       - name: create tarball (main binary)
@@ -354,8 +369,9 @@ jobs:
           ARCHIVE_DIR="${PKG_STAGING}/sharp-${VERSION}-${TARGET}/"
           mkdir -p "${ARCHIVE_DIR}"
 
-          # Binary
+          # Binary, and the standard library's code for its engine
           cp "${{ steps.bin.outputs.BIN_PATH }}" "$ARCHIVE_DIR"
+          cp -R "$(dirname "${{ steps.bin.outputs.BIN_PATH }}")/library-code" "$ARCHIVE_DIR"
 
           # Docs and licenses
           cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true
@@ -695,7 +711,8 @@ jobs:
       # PHP# compiles the standard library once, at its release, for every platform: the release's own Linux sharp
       # compiles sharp/composer at the release's tag into its .sharp folder with the library's codex, the command
       # sharp/bin/build-mago runs for a source build. Every project's compile reads the library from that folder in
-      # place of its sources.
+      # place of its sources. The library's code is no part of it: each platform's archive carries the code of its own
+      # engine beside its mago.
       - name: Compile the release's standard library with the release's mago
         if: env.VERSION
         run: |

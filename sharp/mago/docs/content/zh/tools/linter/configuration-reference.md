@@ -22,9 +22,6 @@ ambiguous-function-call = { enabled = false }
 # Change a rule's severity level
 no-else-clause = { level = "warning" }
 
-# Configure a rule's specific options
-cyclomatic-complexity = { threshold = 20 }
-
 # Exclude specific paths from one rule
 prefer-static-closure = { exclude = ["tests/"] }
 ```
@@ -85,17 +82,17 @@ no-global            = { exclude = ["**/*Test.php"] }
 
 ### 规则专属选项
 
-部分规则接受额外选项。`cyclomatic-complexity` 是一个典型例子:
+部分规则接受额外选项。`disallowed-functions` 是一个典型例子:
 
 ```toml
 [linter.rules]
-cyclomatic-complexity = { level = "error", threshold = 15 }
+disallowed-functions = { level = "error", functions = ["eval"] }
 ```
 
 要查看某条规则的专属选项,可询问 Mago:
 
 ```sh
-mago lint --explain cyclomatic-complexity
+mago lint --explain disallowed-functions
 ```
 
 完整的逐规则参考见[规则页面](/tools/linter/rules/)。

@@ -174,5 +174,5 @@ void zend_optimize_temporary_variables(zend_op_array *op_array, zend_optimizer_c
 	}
 
 	zend_arena_release(&ctx->arena, checkpoint);
-	op_array->T = max + 1 + ZEND_OBSERVER_ENABLED; // reserve last temporary for observers if enabled
+	op_array->T = max + 1 + ZEND_OBSERVER_LAYOUT; // reserve last temporary for observers if enabled
 }

@@ -18,7 +18,6 @@ use schemars::schema_for;
 use serde_json::Value;
 
 use mago_linter::category::Category;
-use mago_linter::integration::IntegrationSet;
 use mago_linter::registry::RuleRegistry;
 use mago_linter::requirements::RuleRequirements;
 use mago_linter::rule::AnyRule;
@@ -195,8 +194,6 @@ fn render_all_rules(
 
     out.push_str("</div>\n\n");
 
-    out.push_str(&render_integration_index(strings, rules));
-
     for (category, mut rules_in_category) in by_category {
         rules_in_category.sort_by(|left, right| {
             level_rank(left.level).cmp(&level_rank(right.level)).then_with(|| left.code.cmp(&right.code))
@@ -217,80 +214,6 @@ fn render_all_rules(
     }
 
     out
-}
-
-fn render_integration_index(strings: &I18nMap, rules: &[RuleEntry]) -> String {
-    let mut by_integration: BTreeMap<String, Vec<&RuleEntry>> = BTreeMap::new();
-    for rule in rules {
-        for set in rule.requirements.required_integrations() {
-            for integration in integrations_in_set(set) {
-                by_integration.entry(integration.to_string()).or_default().push(rule);
-            }
-        }
-    }
-
-    if by_integration.is_empty() {
-        return String::new();
-    }
-
-    let mut out = String::new();
-    out.push_str(&format!(
-        "<h2 id=\"integration-specific-rules\">{}</h2>\n\n",
-        t(strings, "rules_integration_title", "Integration-specific rules"),
-    ));
-    out.push_str(&t(
-        strings,
-        "rules_integration_blurb",
-        "Some rules only fire when Mago detects a particular library or framework. Each rule is linked to its full description in the section above.",
-    ));
-    out.push_str("\n\n");
-
-    for (integration, mut integration_rules) in by_integration {
-        integration_rules.sort_by(|left, right| left.code.cmp(&right.code));
-        let slug = integration_slug(&integration);
-        out.push_str(&format!("<h3 id=\"{slug}\">{integration}</h3>\n\n"));
-        for rule in integration_rules {
-            out.push_str(&format!("- [`{}`](#{})\n", rule.code, rule.code));
-        }
-        out.push('\n');
-    }
-
-    out
-}
-
-fn integrations_in_set(set: IntegrationSet) -> Vec<mago_linter::integration::Integration> {
-    use mago_linter::integration::Integration;
-    const ALL: &[Integration] = &[
-        Integration::Psl,
-        Integration::Guzzle,
-        Integration::Monolog,
-        Integration::Carbon,
-        Integration::Amphp,
-        Integration::ReactPHP,
-        Integration::Symfony,
-        Integration::Laravel,
-        Integration::Tempest,
-        Integration::Neutomic,
-        Integration::Spiral,
-        Integration::CakePHP,
-        Integration::Yii,
-        Integration::Laminas,
-        Integration::Cycle,
-        Integration::Doctrine,
-        Integration::WordPress,
-        Integration::Drupal,
-        Integration::Magento,
-        Integration::PHPUnit,
-        Integration::Pest,
-        Integration::Behat,
-        Integration::Codeception,
-        Integration::PHPSpec,
-    ];
-    ALL.iter().copied().filter(|integration| set.contains(*integration)).collect()
-}
-
-fn integration_slug(name: &str) -> String {
-    format!("integration-{}", name.to_ascii_lowercase())
 }
 
 fn category_display(strings: &I18nMap, category: Category) -> String {
@@ -429,42 +352,6 @@ fn render_requirements(strings: &I18nMap, req: &RuleRequirements) -> String {
         }
     }
 
-    let integration_groups: Vec<Vec<String>> = req
-        .required_integrations()
-        .into_iter()
-        .map(|set| integrations_in_set(set).iter().map(|i| i.to_string()).collect::<Vec<_>>())
-        .filter(|group| !group.is_empty())
-        .collect();
-
-    if integration_groups.len() == 1 {
-        let group = &integration_groups[0];
-        let names: Vec<String> = group.iter().map(|i| integration_link_html(i)).collect();
-        let joined = join_with_and(strings, &names);
-        let key = if names.len() == 1 { "rules_integration_one" } else { "rules_integration_many" };
-        let fallback = if names.len() == 1 {
-            "This rule requires the {names} integration to be enabled."
-        } else {
-            "This rule requires the {names} integrations to be enabled."
-        };
-        sentences.push(t_format(strings, key, fallback, &[("names", &joined)]));
-    } else if integration_groups.len() > 1 {
-        let alternatives: Vec<String> = integration_groups
-            .iter()
-            .map(|group| {
-                let names: Vec<String> = group.iter().map(|i| integration_link_html(i)).collect();
-                join_with_and(strings, &names)
-            })
-            .collect();
-        let separator = t(strings, "rules_integration_alternative_separator", "; or ");
-        let joined = alternatives.join(&separator);
-        sentences.push(t_format(
-            strings,
-            "rules_integration_alternatives",
-            "This rule requires one of the following integration sets to be enabled: {alternatives}.",
-            &[("alternatives", &joined)],
-        ));
-    }
-
     if sentences.is_empty() {
         return String::new();
     }
@@ -510,32 +397,6 @@ fn version_as_string(value: &Value) -> Option<String> {
         }
     }
     None
-}
-
-fn integration_link_html(name: &str) -> String {
-    let slug = integration_slug(name);
-    format!("<a href=\"#{slug}\"><code>{name}</code></a>")
-}
-
-fn join_with_and(strings: &I18nMap, items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [single] => single.clone(),
-        [first, second] => {
-            t_format(strings, "rules_join_and_two", "{first} and {second}", &[("first", first), ("second", second)])
-        }
-        _ => {
-            let last = items.last().expect("non-empty slice");
-            let head = &items[..items.len() - 1];
-            let separator = t(strings, "rules_join_separator", ", ");
-            t_format(
-                strings,
-                "rules_join_and_many",
-                "{head}, and {last}",
-                &[("head", &head.join(&separator)), ("last", last)],
-            )
-        }
-    }
 }
 
 fn render_config_table(
@@ -634,26 +495,12 @@ mod tests {
     #[test]
     fn referenced_level_uses_default_value_type() {
         let schema = serde_json::to_value(schema_for!(RulesSettings)).unwrap();
-        let rule = schema_property(&schema, &schema, "cyclomatic-complexity").unwrap();
+        let rule = schema_property(&schema, &schema, "no-goto").unwrap();
         let level = schema_property(&schema, rule, "level").unwrap();
         assert!(schema_type_label(level).is_none());
         assert_eq!(
-            json_type_label(&serde_json::to_value(RulesSettings::default()).unwrap()["cyclomatic-complexity"]["level"]),
+            json_type_label(&serde_json::to_value(RulesSettings::default()).unwrap()["no-goto"]["level"]),
             "string"
         );
-    }
-
-    #[test]
-    fn nullable_threshold_types_come_from_schema() {
-        let schema = serde_json::to_value(schema_for!(RulesSettings)).unwrap();
-        for (rule, option) in [
-            ("cyclomatic-complexity", "method-threshold"),
-            ("excessive-parameter-list", "constructor-threshold"),
-            ("excessive-nesting", "function-like-threshold"),
-        ] {
-            let rule_schema = schema_property(&schema, &schema, rule).unwrap();
-            let option_schema = schema_property(&schema, rule_schema, option).unwrap();
-            assert_eq!(schema_type_label(option_schema).as_deref(), Some("number or null"));
-        }
     }
 }

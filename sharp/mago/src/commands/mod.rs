@@ -24,7 +24,6 @@
 //!
 //! # Available Commands
 //!
-//! - **`init`** ([`InitCommand`]): Initialize a new Mago configuration file
 //! - **`config`** ([`ConfigCommand`]): Display the effective configuration
 //! - **`list-files`** ([`ListFilesCommand`]): List files that will be processed
 //! - **`lint`** ([`LintCommand`]): Run linting rules on PHP code
@@ -76,8 +75,8 @@ use crate::commands::format::FormatCommand;
 use crate::commands::generate_completions::GenerateCompletionsCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
 use crate::commands::guard::GuardCommand;
-use crate::commands::init::InitCommand;
 use crate::commands::inspect_baseline::InspectBaselineCommand;
+use crate::commands::library_code::LibraryCodeCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
@@ -102,14 +101,16 @@ pub mod format;
 pub mod generate_completions;
 pub mod generate_key;
 pub mod guard;
-pub mod init;
 pub mod inspect_baseline;
+pub mod library_code;
 pub mod lint;
 pub mod list_files;
 pub mod machine;
 pub mod r#move;
 mod outcome;
 pub mod outline;
+pub mod project;
+pub mod project_shape;
 pub mod publish;
 pub mod self_update;
 pub mod sharp;
@@ -161,21 +162,10 @@ pub const CLAP_STYLING: Styles = Styles::styled()
 ///
 /// - **`self-update`**: Handled before configuration loading since it doesn't need
 ///   project configuration
-/// - **`init`**: Interactive command that creates a new configuration file
 /// - **`config`**: Diagnostic command that displays the effective configuration
 /// - **`list-files`**: Diagnostic command that shows which files will be processed
 #[derive(Parser, Debug)]
 pub enum MagoCommand {
-    /// Initialize a new Mago configuration file.
-    ///
-    /// Creates a new `mago.toml` configuration file in the workspace directory with
-    /// default settings. This command is interactive and will prompt for various
-    /// options if not provided via command-line arguments.
-    ///
-    /// **Usage**: `mago init`
-    #[command(name = "init")]
-    Init(InitCommand),
-
     /// Display the effective configuration.
     ///
     /// Shows the final, merged configuration that Mago is using after combining
@@ -265,6 +255,16 @@ pub enum MagoCommand {
     /// **Usage**: `mago publish`
     #[command(name = "publish")]
     Publish(PublishCommand),
+
+    /// Write the code of the standard library for the engine this mago holds.
+    ///
+    /// Compiles the trees of the standard library's compiled files, which every platform's checker reads, to the
+    /// code of one engine build, and writes it under a folder named by that build. The engine of the build loads
+    /// the code from beside itself.
+    ///
+    /// **Usage**: `mago library-code <folder>`
+    #[command(name = "library-code")]
+    LibraryCode(LibraryCodeCommand),
 
     /// Raise plain PHP class files into PHP#, in place.
     ///

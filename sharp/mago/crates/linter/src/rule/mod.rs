@@ -7,7 +7,6 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
 
 use crate::context::LintContext;
-use crate::integration::IntegrationSet;
 use crate::rule_meta::RuleMeta;
 use crate::settings::RuleSettings;
 #[cfg(feature = "serde")]
@@ -74,8 +73,8 @@ pub trait LintRule {
 
     #[inline]
     #[must_use]
-    fn is_enabled_for(php_version: PHPVersion, integrations: IntegrationSet) -> bool {
-        Self::meta().requirements.are_met_by(php_version, integrations)
+    fn is_enabled_for(php_version: PHPVersion) -> bool {
+        Self::meta().requirements.are_met_by(php_version)
     }
 
     fn build(settings: &RuleSettings<Self::Config>) -> Self;
@@ -113,7 +112,7 @@ macro_rules! define_rules {
                     } else {
                         let is_enabled = include_disabled || (
                             settings.rules.$module.is_enabled()
-                            && $rule::is_enabled_for(settings.php_version, settings.integrations)
+                            && $rule::is_enabled_for(settings.php_version)
                         );
 
                         if is_enabled {
@@ -172,20 +171,19 @@ macro_rules! define_rules {
             }
         }
 
-        /// Filters rule settings based on PHP version and integration requirements.
+        /// Filters rule settings based on PHP version requirements.
         ///
         /// Returns a JSON map containing only rules whose requirements are met
-        /// by the given PHP version and integrations.
+        /// by the given PHP version.
         #[cfg(feature = "serde")]
         #[must_use]
         pub fn filter_rules_settings(
             rules: &RulesSettings,
             php_version: PHPVersion,
-            integrations: IntegrationSet,
         ) -> serde_json::Map<String, serde_json::Value> {
             let mut map = serde_json::Map::new();
             $(
-                if $rule::is_enabled_for(php_version, integrations) {
+                if $rule::is_enabled_for(php_version) {
                     if let Ok(value) = serde_json::to_value(&rules.$module) {
                         map.insert(
                             stringify!($module).replace('_', "-"),
@@ -202,27 +200,16 @@ macro_rules! define_rules {
 define_rules! {
     AmbiguousConstantAccess(ambiguous_constant_access @ AmbiguousConstantAccessRule),
     AmbiguousFunctionCall(ambiguous_function_call @ AmbiguousFunctionCallRule),
-    UseDedicatedExpectation(use_dedicated_expectation @ UseDedicatedExpectationRule),
-    UseSimplerExpectation(use_simpler_expectation @ UseSimplerExpectationRule),
-    UseSpecificExpectations(use_specific_expectations @ UseSpecificExpectationsRule),
-    NoOnly(no_only @ NoOnlyRule),
     ArrayStyle(array_style @ ArrayStyleRule),
     AssertDescription(assert_description @ AssertDescriptionRule),
-    AssertionStyle(assertion_style @ AssertionStyleRule),
     BlockStatement(block_statement @ BlockStatementRule),
     BracedStringInterpolation(braced_string_interpolation @ BracedStringInterpolationRule),
     ClassName(class_name @ ClassNameRule),
     CombineConsecutiveIssets(combine_consecutive_issets @ CombineConsecutiveIssetsRule),
     ConstantName(constant_name @ ConstantNameRule),
-    CyclomaticComplexity(cyclomatic_complexity @ CyclomaticComplexityRule),
     DisallowedFunctions(disallowed_functions @ DisallowedFunctionsRule),
     DisallowedTypeInstantiation(disallowed_type_instantiation @ DisallowedTypeInstantiationRule),
     EnumName(enum_name @ EnumNameRule),
-    ExcessiveNesting(excessive_nesting @ ExcessiveNestingRule),
-    ExcessiveParameterList(excessive_parameter_list @ ExcessiveParameterListRule),
-    FinalController(final_controller @ FinalControllerRule),
-    Halstead(halstead @ HalsteadRule),
-    KanDefect(kan_defect @ KanDefectRule),
     LiteralNamedArgument(literal_named_argument @ LiteralNamedArgumentRule),
     LoopDoesNotIterate(loop_does_not_iterate @ LoopDoesNotIterateRule),
     LowercaseKeyword(lowercase_keyword @ LowercaseKeywordRule),
@@ -237,13 +224,7 @@ define_rules! {
     DeprecatedCast(deprecated_cast @ DeprecatedCastRule),
     DeprecatedShellExecuteString(deprecated_shell_execute_string @ DeprecatedShellExecuteStringRule),
     DeprecatedSwitchSemicolon(deprecated_switch_semicolon @ DeprecatedSwitchSemicolonRule),
-    PreferInterface(prefer_interface @ PreferInterfaceRule),
-    PreferAnonymousMigration(prefer_anonymous_migration @ PreferAnonymousMigrationRule),
-    PreferArrayValidationRules(prefer_array_validation_rules @ PreferArrayValidationRulesRule),
-    PreferCastsMethod(prefer_casts_method @ PreferCastsMethodRule),
     PreferTimestampFactory(prefer_datetimeimmutable_create_from_timestamp @ PreferTimestampFactoryRule),
-    PreferDedicatedStatusAssertion(prefer_dedicated_status_assertion @ PreferDedicatedStatusAssertionRule),
-    PreferFakeHelper(prefer_fake_helper @ PreferFakeHelperRule),
     PreferFirstClassCallable(prefer_first_class_callable @ PreferFirstClassCallableRule),
     NoVoidReferenceReturn(no_void_reference_return @ NoVoidReferenceReturnRule),
     NoUnderscoreClass(no_underscore_class @ NoUnderscoreClassRule),
@@ -276,7 +257,6 @@ define_rules! {
     NoProtectedInFinal(no_protected_in_final @ NoProtectedInFinalRule),
     RedundantStatic(redundant_static @ RedundantStaticRule),
     NoPhpTagTerminator(no_php_tag_terminator @ NoPhpTagTerminatorRule),
-    NonceVerification(nonce_verification @ NonceVerificationRule),
     NoNoop(no_noop @ NoNoopRule),
     NoMultiAssignments(no_multi_assignments @ NoMultiAssignmentsRule),
     NoNegatedTernary(no_negated_ternary @ NoNegatedTernaryRule),
@@ -321,33 +301,17 @@ define_rules! {
     ReadableLiteral(readable_literal @ ReadableLiteralRule),
     ExplicitNullableParam(explicit_nullable_param @ ExplicitNullableParamRule),
     PreferArrowFunction(prefer_arrow_function @ PreferArrowFunctionRule),
-    PreparedSql(prepared_sql @ PreparedSqlRule),
     PreferEarlyContinue(prefer_early_continue @ PreferEarlyContinueRule),
     PreferEarlyReturn(prefer_early_return @ PreferEarlyReturnRule),
     PreferStaticClosure(prefer_static_closure @ PreferStaticClosureRule),
-    PreferTestAttribute(prefer_test_attribute @ PreferTestAttributeRule),
-    PreferViewArray(prefer_view_array @ PreferViewArrayRule),
     PreferWhileLoop(prefer_while_loop @ PreferWhileLoopRule),
-    PslArrayFunctions(psl_array_functions @ PslArrayFunctionsRule),
-    PslDataStructures(psl_data_structures @ PslDataStructuresRule),
-    PslDatetime(psl_datetime @ PslDatetimeRule),
-    PslMathFunctions(psl_math_functions @ PslMathFunctionsRule),
-    PslOutput(psl_output @ PslOutputRule),
-    PslRandomnessFunctions(psl_randomness_functions @ PslRandomnessFunctionsRule),
-    PslRegexFunctions(psl_regex_functions @ PslRegexFunctionsRule),
-    PslSleepFunctions(psl_sleep_functions @ PslSleepFunctionsRule),
-    PslStringFunctions(psl_string_functions @ PslStringFunctionsRule),
     StrContains(str_contains @ StrContainsRule),
     StrStartsWith(str_starts_with @ StrStartsWithRule),
     StrictBehavior(strict_behavior @ StrictBehaviorRule),
     StrictTypes(strict_types @ StrictTypesRule),
     TaggedFixme(tagged_fixme @ TaggedFixmeRule),
     TaggedTodo(tagged_todo @ TaggedTodoRule),
-    TooManyEnumCases(too_many_enum_cases @ TooManyEnumCasesRule),
-    TooManyMethods(too_many_methods @ TooManyMethodsRule),
-    TooManyProperties(too_many_properties @ TooManyPropertiesRule),
     TraitName(trait_name @ TraitNameRule),
-    ValidatedSanitizedInput(validated_sanitized_input @ ValidatedSanitizedInputRule),
     ValidDocblock(valid_docblock @ ValidDocblockRule),
     VariableName(variable_name @ VariableNameRule),
     ConstantCondition(constant_condition @ ConstantConditionRule),
@@ -363,11 +327,6 @@ define_rules! {
     SensitiveParameter(sensitive_parameter @ SensitiveParameterRule),
     PropertyName(property_name @ PropertyNameRule),
     NoUnsafeFinally(no_unsafe_finally @ NoUnsafeFinallyRule),
-    StrictAssertions(strict_assertions @ StrictAssertionsRule),
-    UseSpecificAssertions(use_specific_assertions @ UseSpecificAssertionsRule),
-    NoRequestAll(no_request_all @ NoRequestAllRule),
-    NoServiceStateMutation(no_service_state_mutation @ NoServiceStateMutationRule),
-    MiddlewareInRoutes(middleware_in_routes @ MiddlewareInRoutesRule),
     UseCompoundAssignment(use_compound_assignment @ UseCompoundAssignmentRule),
     RequirePregQuoteDelimiter(require_preg_quote_delimiter @ RequirePregQuoteDelimiterRule),
     RequireNamespace(require_namespace @ RequireNamespaceRule),
@@ -375,16 +334,9 @@ define_rules! {
     StringStyle(string_style @ StringStyleRule),
     SingleClassPerFile(single_class_per_file @ SingleClassPerFileRule),
     YodaConditions(yoda_conditions @ YodaConditionsRule),
-    UseWpFunctions(use_wp_functions @ UseWpFunctionsRule),
-    NoDirectDbQuery(no_direct_db_query @ NoDirectDbQueryRule),
-    NoImplicitModelQuery(no_implicit_model_query @ NoImplicitModelQueryRule),
-    NoDbSchemaChange(no_db_schema_change @ NoDbSchemaChangeRule),
-    NoUnescapedOutput(no_unescaped_output @ NoUnescapedOutputRule),
-    NoRolesAsCapabilities(no_roles_as_capabilities @ NoRolesAsCapabilitiesRule),
     NoLiteralNamespaceString(no_literal_namespace_string @ NoLiteralNamespaceStringRule),
     NoShortBoolCast(no_short_bool_cast @ NoShortBoolCastRule),
     NoAlternativeSyntax(no_alternative_syntax @ NoAlternativeSyntaxRule),
-    PreferPreIncrement(prefer_pre_increment @ PreferPreIncrementRule),
     PreferSelfReturnType(prefer_self_return_type @ PreferSelfReturnTypeRule),
     SwitchContinueToBreak(switch_continue_to_break @ SwitchContinueToBreakRule),
     MissingDocs(missing_docs @ MissingDocsRule),

@@ -47,7 +47,7 @@ $files = [
         {
             public function wrap(string $template, string $word): string
             {
-                return sprintf($template, $word);
+                return vsprintf($template, [$word]);
             }
         }
         PHP,
@@ -112,7 +112,7 @@ remove_project($root);
 bool(false)
 <HI>
 <HI>
-{"Acme\\Libs\\Validator::check":{"calls":1,"ran":{"PDO::query":1}},"Acme\\Libs\\Formatter::format":{"calls":2,"ran":{"sprintf":2}}}
+{"Acme\\Libs\\Validator::check":{"calls":1,"ran":{"PDO::query":1}},"Acme\\Libs\\Formatter::format":{"calls":2,"ran":{"vsprintf":2}}}
 help: `Formatter.format` is declared `uses any`, and used nothing in 2 calls: declare it `uses none`.
 error: `Validator.check` is declared `uses none` (app/Stubs/Libraries.sharp:7), but it ran PDO::query, which has the effect Database.
 mago effects exited 1

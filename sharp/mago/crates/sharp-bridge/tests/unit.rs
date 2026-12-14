@@ -66,6 +66,8 @@ use mago_sharp_bridge::unit::sharp_input;
 use mago_sharp_bridge::unit::sharp_input_path;
 use mago_sharp_bridge::unit::sharp_unit_header;
 use mago_sharp_bridge::unit::source_hash;
+use mago_sharp_bridge::unit::tree;
+use mago_sharp_bridge::unit::with_code;
 use mago_sharp_bridge::unit::with_inputs;
 use mago_word::word;
 use xxhash_rust::xxh3::xxh3_128;
@@ -125,6 +127,7 @@ struct Decoded {
     nodes: Vec<sharp_node>,
     children: Vec<u32>,
     texts: Vec<u8>,
+    code: Vec<u8>,
     input_texts: Vec<u8>,
     /// Where each section starts: inputs, nodes, children, texts, the inputs' texts, and the end.
     offsets: [usize; 6],
@@ -144,7 +147,8 @@ impl Decoded {
         let nodes_at = inputs_at + size_of::<sharp_input_path>() * header.input_count as usize;
         let children_at = nodes_at + size_of::<sharp_node>() * header.node_count as usize;
         let texts_at = children_at + size_of::<u32>() * header.children_count as usize;
-        let input_texts_at = texts_at + header.texts_size as usize;
+        let code_at = texts_at + header.texts_size as usize;
+        let input_texts_at = code_at + header.code_size as usize;
         let end = input_texts_at + header.input_texts_size as usize;
         assert_eq!(end, bytes.len(), "the file ends with the texts of its inputs' paths");
 
@@ -154,6 +158,7 @@ impl Decoded {
             nodes: section(&memory, nodes_at, header.node_count as usize),
             children: section(&memory, children_at, header.children_count as usize),
             texts: section(&memory, texts_at, header.texts_size as usize),
+            code: section(&memory, code_at, header.code_size as usize),
             input_texts: section(&memory, input_texts_at, header.input_texts_size as usize),
             offsets: [inputs_at, nodes_at, children_at, texts_at, input_texts_at, end],
         }
@@ -315,6 +320,34 @@ fn every_node_child_and_text_lies_inside_its_section() {
 }
 
 #[test]
+fn the_engine_compiles_the_tree_of_a_compiled_file_to_code_that_is_kept_beside_it() {
+    let written = encoded(SOURCE);
+    let code = b"the code the engine compiled".to_vec();
+
+    assert_eq!(tree(&written), Some(written.as_slice()), "a file the bridge wrote holds its tree");
+    assert!(header(&written).unwrap().holds_tree);
+    let compiled = with_code(&written, &code).expect("a file that holds a tree takes code");
+    let held = header(&compiled).expect("the file with code is a compiled file");
+    let decoded = Decoded::new(&compiled);
+    let tree_of = |bytes: &[u8]| {
+        let decoded = Decoded::new(bytes);
+        bytes[decoded.offsets[1]..decoded.offsets[3] + decoded.texts.len()].to_vec()
+    };
+
+    assert!(held.holds_tree && held.holds_code);
+    assert_eq!(tree(&compiled), None, "a file with code is not the file the engine compiles");
+    assert_eq!(decoded.code, code);
+    assert_eq!(tree_of(&compiled), tree_of(&written), "the tree stays as it was written");
+    assert_eq!(decoded.header.code_size as usize, code.len());
+    assert_eq!(
+        (held.key, held.source_hash, held.declarations_hash),
+        (KEY, source_hash(SOURCE.as_bytes()), DECLARATIONS)
+    );
+    assert_eq!(input_paths(&compiled), Some(named()), "the file keeps the paths of its inputs");
+    assert_eq!(with_code(&compiled, b"other code"), None, "a file that holds code takes none");
+}
+
+#[test]
 fn every_header_field_and_section_starts_aligned_for_its_type() {
     for (field, offset, align) in [
         ("source_size", offset_of!(sharp_unit_header, source_size), align_of::<u64>()),
@@ -325,6 +358,7 @@ fn every_header_field_and_section_starts_aligned_for_its_type() {
         ("children_count", offset_of!(sharp_unit_header, children_count), align_of::<u32>()),
         ("root", offset_of!(sharp_unit_header, root), align_of::<u32>()),
         ("texts_size", offset_of!(sharp_unit_header, texts_size), align_of::<u32>()),
+        ("code_size", offset_of!(sharp_unit_header, code_size), align_of::<u32>()),
         ("generation's library_version", offset_of!(sharp_generation_header, library_version), align_of::<sharp_str>()),
         ("sharp_input.size", offset_of!(sharp_input, size), align_of::<u64>()),
         ("sharp_input.mtime_ns", offset_of!(sharp_input, mtime_ns), align_of::<i64>()),
@@ -394,6 +428,7 @@ fn header_refuses_a_short_file_a_wrong_magic_a_wrong_abi_a_wrong_length_and_chan
     assert_eq!(header(&bytes[..bytes.len() - 1]), Err(FormatError::Length));
     assert_eq!(header(&changed(offset_of!(sharp_unit_header, node_count))), Err(FormatError::Length));
     assert_eq!(header(&changed(offset_of!(sharp_unit_header, texts_size))), Err(FormatError::Length));
+    assert_eq!(header(&changed(offset_of!(sharp_unit_header, code_size))), Err(FormatError::Length));
     assert_eq!(header(&changed(size_of::<sharp_unit_header>())), Err(FormatError::Sections));
     assert_eq!(header(&changed(bytes.len() - 1)), Err(FormatError::Sections));
     assert_eq!(header(&changed(offset_of!(sharp_unit_header, sections_hash) + 15)), Err(FormatError::Sections));
@@ -953,6 +988,7 @@ fn the_c_header_lays_out_every_type_as_the_bridge_does() {
         ("offsetof(sharp_unit_header, children_count)", offset_of!(sharp_unit_header, children_count)),
         ("offsetof(sharp_unit_header, root)", offset_of!(sharp_unit_header, root)),
         ("offsetof(sharp_unit_header, texts_size)", offset_of!(sharp_unit_header, texts_size)),
+        ("offsetof(sharp_unit_header, code_size)", offset_of!(sharp_unit_header, code_size)),
         ("offsetof(sharp_unit_header, sections_hash)", offset_of!(sharp_unit_header, sections_hash)),
         ("offsetof(sharp_unit_header, declarations_hash)", offset_of!(sharp_unit_header, declarations_hash)),
         ("sizeof(sharp_generation_header)", size_of::<sharp_generation_header>()),

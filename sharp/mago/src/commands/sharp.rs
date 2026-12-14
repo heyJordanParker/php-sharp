@@ -2,9 +2,11 @@
 //! as a [`NotBuilt`] stub.
 
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::SystemTime;
 
 use clap::ColorChoice;
 use clap::CommandFactory;
@@ -24,12 +26,17 @@ use crate::commands::extension::ExtensionCommand;
 use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
-use crate::commands::init::InitCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
 use crate::commands::r#move::MoveCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outline::OutlineCommand;
+use crate::commands::project::CONSOLE;
+use crate::commands::project::MigrationsCommand;
+use crate::commands::project::MigrationsSubcommand;
+use crate::commands::project::NewProjectCommand;
+use crate::commands::project::TestCommand;
+use crate::commands::project::WEB;
 use crate::commands::publish::PublishCommand;
 use crate::commands::stub::NotBuilt;
 use crate::config::Configuration;
@@ -154,12 +161,6 @@ pub enum SharpCommand {
     #[command(name = "completions")]
     Completions(CompletionsCommand),
 
-    /// Initialize a new configuration file.
-    ///
-    /// **Usage**: `sharp init`
-    #[command(name = "init")]
-    Init(InitCommand),
-
     /// Run the project.
     #[command(name = "run")]
     Run(NotBuilt),
@@ -170,7 +171,7 @@ pub enum SharpCommand {
 
     /// Add a migration.
     #[command(name = "migrations")]
-    Migrations(NotBuilt),
+    Migrations(MigrationsCommand),
 
     /// Update the database.
     #[command(name = "database")]
@@ -178,7 +179,7 @@ pub enum SharpCommand {
 
     /// Run the project's tests.
     #[command(name = "test")]
-    Test(NotBuilt),
+    Test(TestCommand),
 
     /// Install the project's packages.
     #[command(name = "restore")]
@@ -238,11 +239,11 @@ pub enum NewSubcommand {
 
     /// Create a web project.
     #[command(name = "web")]
-    Web(NotBuilt),
+    Web(NewProjectCommand),
 
     /// Create a console project.
     #[command(name = "console")]
-    Console(NotBuilt),
+    Console(NewProjectCommand),
 }
 
 /// Top-level CLI arguments parsed by [`clap`].
@@ -365,19 +366,22 @@ pub struct SharpArguments {
 
 impl SharpCommand {
     /// Runs a command that reads no project: the one that prints a key or completions, and a verb a later slice builds.
-    pub fn execute_without_a_project(&self) -> Option<Result<ExitCode, Error>> {
+    pub fn execute_without_a_project(&self, workspace: Option<&Path>) -> Option<Result<ExitCode, Error>> {
         match self {
             Self::Completions(command) => Some(command.execute()),
             Self::New(NewCommand { command: NewSubcommand::Key(_) }) => Some(GenerateKeyCommand.execute()),
-            Self::New(NewCommand { command: NewSubcommand::Web(stub) }) => Some(Ok(stub.execute("new web", 2602))),
-            Self::New(NewCommand { command: NewSubcommand::Console(stub) }) => {
-                Some(Ok(stub.execute("new console", 2602)))
+            Self::New(NewCommand { command: NewSubcommand::Web(command) }) => {
+                Some(Ok(command.execute(WEB, &current_folder(workspace))))
+            }
+            Self::New(NewCommand { command: NewSubcommand::Console(command) }) => {
+                Some(Ok(command.execute(CONSOLE, &current_folder(workspace))))
             }
             Self::Run(stub) => Some(Ok(stub.execute("run", 2601))),
             Self::Watch(stub) => Some(Ok(stub.execute("watch", 2601))),
-            Self::Migrations(stub) => Some(Ok(stub.execute("migrations", 2602))),
+            Self::Migrations(MigrationsCommand { command: MigrationsSubcommand::Add(command) }) => {
+                Some(Ok(command.execute(&current_folder(workspace), SystemTime::now())))
+            }
             Self::Database(stub) => Some(Ok(stub.execute("database", 2602))),
-            Self::Test(stub) => Some(Ok(stub.execute("test", 2602))),
             Self::Restore(stub) => Some(Ok(stub.execute("restore", 2603))),
             Self::Add(stub) => Some(Ok(stub.execute("add", 2603))),
             _ => None,
@@ -430,4 +434,9 @@ impl SharpArguments {
             Err(error) => Err(Error::InvalidPHPVersion(version.clone(), error)),
         }
     }
+}
+
+/// The folder a command that reads no project works in: the workspace the command line names, or the current folder.
+fn current_folder(workspace: Option<&Path>) -> PathBuf {
+    workspace.map_or_else(|| std::env::current_dir().unwrap_or_default(), Path::to_path_buf)
 }

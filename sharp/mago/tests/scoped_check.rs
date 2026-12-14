@@ -187,23 +187,23 @@ fn a_substituted_file_is_checked_in_place_of_the_file_it_replaces() {
     );
 }
 
-/// The plain PHP class `App\Box` of a project whose `composer.json` maps `App` to `src/`, and `drafts/`, which the
+/// The plain PHP class `App\Box` of a project whose `composer.json` maps `App` to `app/`, and `drafts/`, which the
 /// project's `mago.toml` excludes.
 fn namespaced_project() -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary project");
-    std::fs::create_dir_all(directory.path().join("src")).expect("src directory");
+    std::fs::create_dir_all(directory.path().join("app")).expect("src directory");
     std::fs::create_dir_all(directory.path().join("drafts")).expect("drafts directory");
     std::fs::write(
         directory.path().join("composer.json"),
-        "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"src/\"\n        }\n    }\n}\n",
+        "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
     )
     .expect("composer.json");
     std::fs::write(
         directory.path().join("mago.toml"),
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"drafts\"]\nexcludes = [\"drafts\"]\n",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"drafts\"]\nexcludes = [\"drafts\"]\n",
     )
     .expect("mago.toml");
-    std::fs::write(directory.path().join("src/Box.php"), "<?php\n\nnamespace App;\n\nfinal class Box\n{\n}\n")
+    std::fs::write(directory.path().join("app/Box.php"), "<?php\n\nnamespace App;\n\nfinal class Box\n{\n}\n")
         .expect("Box.php");
 
     directory
@@ -230,11 +230,11 @@ fn located(issues: &[Value]) -> Vec<String> {
     located
 }
 
-/// The issues the draft `MISPLACED_BOX` gets where it stands in place of `src/Box.php`, as `src/Box.sharp`.
+/// The issues the draft `MISPLACED_BOX` gets where it stands in place of `app/Box.php`, as `app/Box.sharp`.
 fn in_place_issues() -> Vec<String> {
     let project = namespaced_project();
-    std::fs::remove_file(project.path().join("src/Box.php")).expect("the original moves aside");
-    std::fs::write(project.path().join("src/Box.sharp"), MISPLACED_BOX).expect("the draft in place");
+    std::fs::remove_file(project.path().join("app/Box.php")).expect("the original moves aside");
+    std::fs::write(project.path().join("app/Box.sharp"), MISPLACED_BOX).expect("the draft in place");
 
     located(&issues(&analyze(project.path(), &[])))
 }
@@ -246,7 +246,7 @@ fn in_place_issues() -> Vec<String> {
 fn a_draft_outside_the_project_is_checked_in_place_of_the_file_it_replaces() {
     let in_place = in_place_issues();
     assert!(
-        in_place.contains(&"src/Box.sharp semantics: This file's folder holds the namespace `App`, so the file declares `namespace App;`.".to_owned()),
+        in_place.contains(&"app/Box.sharp semantics: This file's folder holds the namespace `App`, so the file declares `namespace App;`.".to_owned()),
         "{in_place:#?}"
     );
 
@@ -254,7 +254,7 @@ fn a_draft_outside_the_project_is_checked_in_place_of_the_file_it_replaces() {
     let outside = tempfile::tempdir().expect("a folder outside the project");
     let draft = outside.path().join("Box.sharp");
     std::fs::write(&draft, MISPLACED_BOX).expect("the draft");
-    let substitution = format!("{}={}", project.path().join("src/Box.php").display(), draft.display());
+    let substitution = format!("{}={}", project.path().join("app/Box.php").display(), draft.display());
 
     assert_eq!(located(&issues(&analyze(project.path(), &["--substitute", &substitution]))), in_place);
 }
@@ -267,7 +267,7 @@ fn a_draft_in_an_excluded_folder_is_checked_in_place_of_the_file_it_replaces() {
     let project = namespaced_project();
     let draft = project.path().join("drafts/Box.sharp");
     std::fs::write(&draft, MISPLACED_BOX).expect("the draft");
-    let substitution = format!("{}={}", project.path().join("src/Box.php").display(), draft.display());
+    let substitution = format!("{}={}", project.path().join("app/Box.php").display(), draft.display());
 
     assert_eq!(located(&issues(&analyze(project.path(), &["--substitute", &substitution]))), in_place);
 }

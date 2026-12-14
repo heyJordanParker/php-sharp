@@ -42,7 +42,7 @@ Before your first check, read [checks.md](references/checks.md): it names the ch
 
 ## 4. Work in your lane's folders
 
-Every build, test and measurement runs on the Mac Studio, as [studio.md](references/studio.md) says: read it on each dispatch.
+Build, test and measure on the Mac Studio, and on CI while it refuses ssh, as [studio.md](references/studio.md) says: read it on each dispatch.
 - Change only the files the brief lists, plus any test file, fixture or `[dev-dependencies]` line a criterion's test needs. A change that needs any other file is a question for the maintainer, and so is a command, tool or measurement the maintainer named that can't run: a builder never substitutes another.
 - Never edit `docs/spec.md` beyond the spec text the brief quotes. The spec is the language owner's: a rule it seems to need is a question for the maintainer.
 - Make no branch but the brief's, `issue/<issue>` or `blocking/<issue>`, and never make another copy of the repository beyond your lane's Studio tree and one MacBook worktree per open pull request.
@@ -59,7 +59,7 @@ Every build, test and measurement runs on the Mac Studio, as [studio.md](referen
 Commit each issue the moment its acceptance criteria pass, and push it. Each issue's pull request holds only that issue's commits, on its branch made from `origin/master`, since a commit lands or fails with the pull request that carries it. An issue that changes a file your own open pull request changes branches from that pull request's branch instead, so the two never conflict (#1815).
 1. In your worktree, on that branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs #<issue>`, never `Closes`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this issue's commits, and the stacked pull request's.
-3. Push with `git push origin <branch>`, then `gh pr create --base master --head <branch> --fill` and `gh pr merge <branch> --auto --merge`. A fix to your pull request is a new commit on the same branch, pushed, never a rebase or a force-push. Never open a draft pull request, push while its batch is on `staging`, or push an empty commit. Then start one `Monitor` of `bash .claude/hooks/watch_pr.sh <pr>`, from the repository's checkout, and build on: each failed job's fix goes first. An issue is done when its pull request merges.
+3. Push with `git push origin <branch>`, then `gh pr create --base master --head <branch> --fill` and `gh pr merge <branch> --auto --merge`. A fix to your pull request is a new commit on the same branch, pushed, never a rebase or a force-push. Never open a draft pull request, push while its batch is on `staging`, or push an empty commit. Then start one `Monitor` of `bash .claude/hooks/watch_pr.sh <pr>`, from the repository's checkout, and start your next issue while CI runs (section 6): a failed job's fix goes first.
 
 The pull request's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
 
@@ -71,4 +71,4 @@ IF the task is `/implement handoff`:
 ### Hand your lane over
 Finish your step, stop your processes, and write `~/.claude/orchestrate/php-sharp/handoff-<lane>.md`: each open pull request, your trees, the batch left in order, and each item's next command. Report its path.
 
-When the batch is pushed or blocked, send the maintainer its one report with `cmod sessions send 345d8519 "<report>"`. Then read your lane's line in `~/.claude/orchestrate/php-sharp/state.md` and start its first `next:` issue you haven't reported, as the dispatch `/implement #<issue>@<HH:MM>`. End only when `next:` holds none. A blocked issue names the command that shows the block and its output. Per pushed issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
+When the batch is pushed or blocked, send the maintainer its one report with `cmod sessions send 345d8519 "<report>"`, opening with the issue, never the waiting lines. Then start the first `next:` issue you haven't reported on your lane's line in `~/.claude/orchestrate/php-sharp/state.md`. End only when `next:` holds none. A blocked issue names the command that shows the block and its output. Per pushed issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.

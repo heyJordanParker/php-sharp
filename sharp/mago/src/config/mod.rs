@@ -271,8 +271,7 @@ pub struct Configuration {
     ///   version is a hard error.
     /// - `"0.6"`: minor pin; any `0.6.y` satisfies it, and any other minor
     ///   version is a warning. While the major version is 0 a minor release
-    ///   may change the configuration, so `mago init` writes this
-    ///   `{major}.{minor}` pin.
+    ///   may change the configuration.
     /// - `"1.2.3"`: exact pin; any drift is a warning, and this is the only
     ///   form that `mago self-update --to-project-version` can target without
     ///   ambiguity.
@@ -793,10 +792,7 @@ impl Configuration {
 }
 
 impl Configuration {
-    /// Returns a filtered version of the configuration suitable for display.
-    ///
-    /// This method excludes linter rules that don't match the configured integrations,
-    /// so that only applicable rules are shown in the output.
+    /// Returns the configuration in the form `mago config` displays it.
     #[must_use]
     pub fn to_filtered_value(&self) -> Value {
         serde_json::json!({
@@ -809,9 +805,9 @@ impl Configuration {
             "version-drift-fail-level": self.version_drift_fail_level,
             "source": self.source,
             "extension-hosts": self.extension_hosts,
-            "linter": self.linter.to_filtered_value(self.php_version),
+            "linter": self.linter,
             "parser": self.parser,
-            "formatter": self.formatter.to_value(),
+            "formatter": self.formatter,
             "analyzer": self.analyzer,
             "guard": self.guard,
             "server": self.server,
@@ -906,24 +902,6 @@ impl Configuration {
             host.normalize(name, &extension_host_base).map_err(Error::InvalidExtensionHostConfiguration)?;
         }
         self.server.normalize(&self.source.workspace).map_err(Error::InvalidServerConfiguration)?;
-
-        if let Some(b) = self.analyzer.baseline.take() {
-            let resolved = if b.is_relative() { self.source.workspace.join(&b) } else { b };
-            tracing::debug!("Analyzer baseline configuration from {}.", resolved.display());
-            self.analyzer.baseline = Some(resolved);
-        }
-
-        if let Some(b) = self.linter.baseline.take() {
-            let resolved = if b.is_relative() { self.source.workspace.join(&b) } else { b };
-            tracing::debug!("Linter baseline configuration from {}.", resolved.display());
-            self.linter.baseline = Some(resolved);
-        }
-
-        if let Some(b) = self.guard.baseline.take() {
-            let resolved = if b.is_relative() { self.source.workspace.join(&b) } else { b };
-            tracing::debug!("Guard baseline configuration from {}.", resolved.display());
-            self.guard.baseline = Some(resolved);
-        }
 
         Ok(())
     }

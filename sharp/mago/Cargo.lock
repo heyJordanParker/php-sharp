@@ -1556,6 +1556,7 @@ dependencies = [
  "mago-composer",
  "mago-converter",
  "mago-database",
+ "mago-engine",
  "mago-extension",
  "mago-extension-api",
  "mago-formatter",

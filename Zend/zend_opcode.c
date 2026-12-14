@@ -93,7 +93,7 @@ void init_op_array(zend_op_array *op_array, uint8_t type, int initial_ops_size)
 	op_array->sharp_type = NULL;
 
 	ZEND_MAP_PTR_INIT(op_array->run_time_cache, NULL);
-	op_array->cache_size = zend_op_array_extension_handles * sizeof(void*);
+	op_array->cache_size = ZEND_OBSERVER_LAYOUT_HANDLES * sizeof(void*);
 
 	memset(op_array->reserved, 0, ZEND_MAX_RESERVED_RESOURCES * sizeof(void*));
 
@@ -1225,7 +1225,7 @@ ZEND_API void pass_two(zend_op_array *op_array)
 	CG(context).literals_size = op_array->last_literal;
 #endif
 
-    op_array->T += ZEND_OBSERVER_ENABLED; // reserve last temporary for observers if enabled
+    op_array->T += ZEND_OBSERVER_LAYOUT; // reserve last temporary for observers if enabled
 
 	/* Needs to be set directly after the opcode/literal reallocation, to ensure destruction
 	 * happens correctly if any of the following fixups generate a fatal error. */
