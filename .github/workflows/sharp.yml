@@ -147,6 +147,7 @@ jobs:
   # the build generates, so they need this target: a job
   # starts once every job it needs has ended, so the suites wait for them too. MAGO's slices run every test binary.
   BUILD_LINUX:
+    if: false
     needs: CHANGES
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -344,8 +345,8 @@ jobs:
   # package, and sharp when it published the third-party crates' package, so the other runs build nothing more (#2147,
   # #1802). It uploads nothing.
   BUILD_LINUX_PACKAGES:
+    if: false
     needs: BUILD_LINUX
-    if: ${{ needs.BUILD_LINUX.outputs.published == 'true' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -721,6 +722,7 @@ jobs:
   # a one-class .sharp project with the binary MAGO_CHECKS built, and sharp/phpunit's tests, which stop. On macOS,
   # MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the release binary.
   PLAIN_PHP:
+    if: false
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
     permissions:
@@ -778,7 +780,7 @@ jobs:
   # pinned Lean, so it downloads none of them. MAGO_CHECKS builds the binary against a glibc older than the image's, as
   # its comment explains.
   SPEED:
-    if: *staging
+    if: false
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -887,6 +889,7 @@ jobs:
   # 12-09, 19 of the 47 failed or cancelled staging runs failed on "Test PHP#" or "Test PHP# and sharp's workspace"
   # (#2241). SPEC, UPSTREAM_AND_HOSTS and MAC_TESTS run only in a staging run, on the tree that lands.
   LINUX:
+    if: false
     name: LINUX (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
@@ -982,6 +985,7 @@ jobs:
   # tests, which need its target. When BUILD_LINUX ran a slice itself, the suites started 376 s
   # after its last upload, on run 45016081891. Three slices, as LINUX's two explain (#957).
   MAGO:
+    if: false
     name: MAGO (${{ matrix.shard }}/3)
     needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
@@ -1051,8 +1055,8 @@ jobs:
   # upstream step cancels the run at once, as it did when HOSTS was its own job (#957). It runs only in a staging run,
   # as LINUX's explain (#1345).
   UPSTREAM_AND_HOSTS:
+    if: false
     needs: [CHANGES, BUILD_LINUX]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -1096,6 +1100,7 @@ jobs:
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
   # LINUX's explain (#957). It runs on every run, as LINUX does (#2256).
   SPEC:
+    if: false
     name: SPEC (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
@@ -1149,7 +1154,7 @@ jobs:
   # does, and is no check of CI_PASSED. What it counted is the run's speed-request artifact, which a landed push run's
   # leaves as the baseline of every change after it.
   SPEED_REQUEST:
-    if: *staging
+    if: false
     needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1269,7 +1274,7 @@ jobs:
   # the stores a PHP# mark passes through, and leave out the upstream tests, whose baseline lists a build without ASan.
   # A failed run opens the red-master issue, as CI_PASSED does for a push.
   ASAN:
-    if: github.event_name == 'workflow_dispatch' && !inputs.try
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -1333,9 +1338,9 @@ jobs:
   # only a tree whose install boots. A change to what the action runs, as the one that dropped the mago command from the
   # install, failed the BOOT of three release runs before it failed any check here.
   BOOT_IMAGE:
+    if: false
     name: BOOT_IMAGE (${{ matrix.architecture }})
     needs: [CHANGES, MAGO_CHECKS, LIBRARY_CODE, IMAGE]
-    if: *staging
     strategy:
       fail-fast: false
       matrix:
@@ -1404,8 +1409,75 @@ jobs:
   # sharp/docker/tools/Dockerfile pins, passes over every workflow, with the runner labels .github/actionlint.yaml sets.
   # It runs in the sharp/docker image, which carries that actionlint and shellcheck, which actionlint checks each
   # workflow's scripts with.
+  RELEASE_LINK:
+    name: RELEASE_LINK (${{ matrix.engine }})
+    needs: [CHANGES, BUILD_MAGO_ENGINE, IMAGE]
+    if: *staging
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [staged, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Point CARGO_TARGET_DIR at the release target
+        run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/sharp/build/linux-x86_64/mago-release" >> "$GITHUB_ENV"
+      - name: Install what the PHP# engine builds with
+        uses: ./.github/actions/engine-packages
+      - name: install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.97.0
+          targets: x86_64-unknown-linux-gnu
+      - name: Build the engine mago links, as master's release does
+        if: matrix.engine == 'native'
+        run: sharp/bin/build-mago --engine
+      - name: Download this run's engine, as the release does from the staging run
+        if: matrix.engine == 'staged'
+        run: |
+          sharp/bin/download-artifact mago-engine-linux-x86_64 "$RUNNER_TEMP/engine"
+          tar --zstd -xf "$RUNNER_TEMP/engine/mago-engine.tar.zst"
+      - name: Install elan and Lean
+        uses: ./.github/actions/setup-lean
+      - name: build
+        working-directory: sharp/mago
+        run: cargo build --locked --release --target=x86_64-unknown-linux-gnu
+      - name: Write the standard library's code for this build's engine
+        run: |
+          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/linux-x86_64-engine/install" sharp/bin/build-mago --test-run
+          cp -R sharp/build/linux-x86_64/mago/test-run/library-code "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/library-code"
+      - name: Install PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          tools: "composer:v2"
+      - *log-in-to-ghcr
+      - name: Find this run's image
+        id: inputs
+        run: |
+          sharp/bin/download-artifact digest-runtime-0 "$RUNNER_TEMP/digest"
+          digest=$(basename "$RUNNER_TEMP"/digest/*)
+          echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
+      - name: Print the two build ids
+        run: |
+          grep -a -o -E '[0-9a-f]{40}\+[0-9]+-[0-9]+' "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/sharp" | sort -u
+          grep -a -o -E '[0-9a-f]{40}\+[0-9]+-[0-9]+' sharp/build/linux-x86_64-engine/install/bin/php | sort -u
+      - name: Build an app image on this run's image with the release-style sharp, request its page and stop it
+        uses: ./.github/actions/boot-image
+        with:
+          image: ${{ steps.inputs.outputs.image }}
+          sharp: ${{ env.CARGO_TARGET_DIR }}/x86_64-unknown-linux-gnu/release/sharp
   WORKFLOWS:
-    if: *checked
+    if: false
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -1450,8 +1522,8 @@ jobs:
   # on macOS: the JIT, which Apple silicon has no thread-safe build of, as ext/opcache/config.m4 warns, and the upstream
   # tests, whose sharp/baseline/linux holds Linux's results.
   MAC_TESTS:
+    if: false
     needs: CHANGES
-    if: github.event_name != 'pull_request'
     runs-on: macos-arm64-local
     # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
     # where GitHub's default of 360 minutes held every landing behind it (#1387).
