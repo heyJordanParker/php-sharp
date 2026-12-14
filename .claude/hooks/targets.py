@@ -417,7 +417,8 @@ def goal_items():
     for text in parity[missing_at:left_at]:
         found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.$", text)
         if found:
-            design = re.search(r"design: (proposals/\S+\.md)", text)
+            # A design small enough to decide in its brief is that brief, as #2725's forwarded headers were on 12-14.
+            design = re.search(r"design: (proposals/\S+\.md|the Agent Brief on #\d+)", text)
             items.append({"number": int(found[1] or found[3]), "name": found[2][:60], "due": None,
                           "design": design[1] if design else None})
     for text in slices:
@@ -449,7 +450,7 @@ def goal_board():
     pulls = {int(m[1]): pr for pr in gh("pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--json",
                                          "number,headRefName,updatedAt")
              for m in [re.match(r"issue/(\d+)", pr["headRefName"])] if m}
-    rows, alarms = [], []
+    rows, alarms, undesigned = [], [], []
     for item in items:
         n = item["number"]
         issue, pull = issues.get(n, {}), pulls.get(n)
@@ -465,11 +466,19 @@ def goal_board():
             why.append("in no lane's now or first next")
         elif moved and (now - moved).total_seconds() > 2 * 3600:
             why.append(f"nothing new since {moved:%H:%M}Z")
+        # An item with no design, no lane and no pull request is one of many waiting on a design, so it is counted on one
+        # line: on 12-14 19 such rows pushed the report past the 9,000 characters a hook shows (TICK INPUT MISSING).
+        if why == ["no design", "in no lane's now or first next"] and not pull and not item["due"]:
+            undesigned.append(f"#{n}")
+            continue
         if why:
             alarms.append(f"#{n} {', '.join(why)}")
         rows.append(f"    #{n} {item['name']} | due {item['due']:%m-%d %H:%M}Z" if item["due"] else f"    #{n} {item['name']} | no due date")
         rows[-1] += (f" | design {item['design'] or 'none'} | {lanes.get(n, 'no lane')}"
                      f" | {f'PR #{pull['number']}' if pull else 'no PR'}")
+    # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
+    if undesigned:
+        alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR, one designed per tick: {' '.join(undesigned)}")
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
     print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
