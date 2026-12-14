@@ -573,6 +573,57 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
     assert_eq!(output[listening + 1..], Vec::<String>::new(), "{output:?}");
 }
 
+/// Spec section 32: a host builds every singleton its app's modules bind when it starts. A courier whose build throws,
+/// which no class the front controller takes needs, stops php-http before it says it is listening, and its error names
+/// the singleton and the `ValueError`.
+#[test]
+fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
+    let project = Project::new(
+        "singleton-fails-to-start",
+        &[
+            (
+                "app/Module.sharp",
+                "namespace App;\n\nimport App.Delivery.Courier;\n\nmodule\n{\n    \
+                 singleton Courier = Courier.read();\n}\n",
+            ),
+            (
+                "app/Delivery/Courier.sharp",
+                "namespace App.Delivery;\n\npublic class Courier\n{\n    public static Courier read()\n    {\n        \
+                 throw new ValueError(\"Courier: the courier level is not set\");\n    }\n}\n",
+            ),
+            (
+                "app/Web.sharp",
+                "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                 public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n",
+            ),
+        ],
+    );
+    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
+
+    let mut child = Command::new(binary)
+        .arg(project.root.join("app/Web.sharp"))
+        .args(["--listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("php-http starts");
+    let ceiling = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().expect("php-http's status").is_none() && Instant::now() < ceiling {
+        std::thread::park_timeout(Duration::from_millis(50));
+    }
+    let stopped = child.try_wait().expect("php-http's status").is_some();
+    if !stopped {
+        child.kill().expect("php-http stops");
+    }
+    let output = child.wait_with_output().expect("php-http's output");
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    assert!(stopped, "php-http still runs 30 s after it started: {printed}");
+    assert!(!output.status.success(), "{printed}");
+    assert!(!printed.contains("Now listening on"), "{printed}");
+    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+}
+
 /// Spec section 27: a compile's new generation gets workers of its own, each of which builds its app before a request
 /// reaches it: by the first reply from generation 2, every one of its workers has written `built 2`. A request that
 /// reaches generation 1 meanwhile is served by it.
@@ -639,7 +690,7 @@ const BOOTED: &str = "namespace App;\n\nextern Boot uses any;\n\ninternal class 
                       internal int value { get; }\n\n    internal Booted(int value)\n    {\n        this.value = value;\n    }\n\n    \
                       internal static Booted make()\n    {\n        return new Booted(Boot.make());\n    }\n}\n";
 
-const BOOTED_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Booted = Booted.make();\n}\n";
+const BOOTED_MODULE: &str = "namespace App;\n\nmodule\n{\n    transient Booted = Booted.make();\n}\n";
 
 /// A front controller that answers `booted <value> <build>`.
 fn booted_index(build: &str) -> String {
@@ -1718,7 +1769,11 @@ fn a_log_call_at_or_above_the_minimum_level_writes_one_json_line_to_stderr() {
     let reply = server.get("/", &[]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, "done"));
-    assert!(server.writes_to_stderr(r#""message":"order failed""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    assert!(
+        server.writes_to_stderr(r#""message":"order failed""#),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
     let stderr = server.stderr.lock().expect("the stderr buffer");
     let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
     assert_eq!(lines.len(), 1, "{stderr}");
@@ -2347,16 +2402,16 @@ fn a_putenv_ends_with_its_request() {
 
 /// The client reads the response's head and leaves. The front controller, with `ignore_user_abort(true)`, sends the head,
 /// waits on a GET of `/sent` to a port of the test's, which the test answers once the client left, then writes and
-/// flushes a byte at a time until `connection_aborted()` reads 1. It reports what it read by a GET of `/<what it read>`
-/// on the same port. The test waits for each GET 30 s at most.
+/// flushes a byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most. It reports what it read by a GET of
+/// `/<what it read>` on the same port. The test waits for each GET 30 s at most.
 #[test]
 fn a_client_that_leaves_aborts_its_request() {
     assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
 }
 
 /// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
-/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes 256
-/// KiB at a time until `connection_aborted()` reads 1, or 50 times, and reports what it read.
+/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes a
+/// byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most, and reports what it read.
 #[test]
 fn a_client_that_leaves_a_full_socket_aborts_its_request() {
     assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");

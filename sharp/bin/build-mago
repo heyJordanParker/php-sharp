@@ -1245,6 +1245,15 @@ crates_command() {
     test-run) profile=test-run command=(build --profile test-run --bin mago --bin sharp) ;;
   esac
 }
+# Writes the RUSTC_WORKSPACE_WRAPPER at $1, which runs rustc for its probes of the target and refuses every workspace
+# member's compile, so a cargo build with --keep-going builds the third-party units alone.
+refuse_workspace_members() {
+  printf '%s\n' '#!/bin/sh' \
+    '# Runs rustc for its probes of the target, and refuses every workspace member'"'"'s compile.' \
+    'case " $* " in *" --crate-name ___ "*) ;; *" --crate-name "*) exit 1 ;; esac' \
+    'exec "$@"' > "$1"
+  chmod +x "$1"
+}
 third_party_crates() {
   local mode=$1 profile built folder name path recipe target_name built_for shared
   local -a command=() members=() configs=() recipes=()
@@ -1361,11 +1370,7 @@ third_party_crates() {
     rm -rf "$staging"
     mkdir -p "$staging" "$target/packages"
     wrapper="$staging/refuse-workspace-members"
-    printf '%s\n' '#!/bin/sh' \
-      '# Runs rustc for its probes of the target, and refuses every workspace member'"'"'s compile.' \
-      'case " $* " in *" --crate-name ___ "*) ;; *" --crate-name "*) exit 1 ;; esac' \
-      'exec "$@"' > "$wrapper"
-    chmod +x "$wrapper"
+    refuse_workspace_members "$wrapper"
     errors="$staging/errors"
     target=$staging RUSTC_WORKSPACE_WRAPPER=$wrapper cargo_in_target "${command[@]}" --keep-going \
       > /dev/null 2> "$errors" || true
@@ -1413,6 +1418,14 @@ case $mode in
     # no CI build turns it on.
     third_party_crates tests
     if $crates_only; then
+      # The package's clean-copy check reads from these messages which unit the build made: every third-party unit is
+      # fresh once the package is installed, and the workspace's members, which the wrapper refuses, are not its.
+      crates_command tests
+      refuse_workspace_members "$target/refuse-workspace-members.$$"
+      temporaries+=("$target/refuse-workspace-members.$$")
+      RUSTC_WORKSPACE_WRAPPER="$target/refuse-workspace-members.$$" cargo_in_target "${command[@]}" --keep-going \
+        > "$messages.part.$$" 2> /dev/null || true
+      mv "$messages.part.$$" "$messages"
       exit 0
     fi
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
