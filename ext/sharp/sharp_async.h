@@ -12,10 +12,11 @@ ZEND_FUNCTION(Sharp_Internal_timeout);
 ZEND_FUNCTION(Sharp_Internal_expire);
 ZEND_FUNCTION(Sharp_Internal_scoped);
 ZEND_FUNCTION(Sharp_Internal_scopeValue);
-ZEND_FUNCTION(Sharp_Internal_unscope);
 
 /* Runs the generator `async`, a handler's call, until it returns, and gives what it returns in `return_value`. An
  * exception it throws stays the exception of the engine. */
 ZEND_API void sharp_async_drive(zval *async, zval *return_value);
+
+void sharp_scopes_end(void);
 
 #endif

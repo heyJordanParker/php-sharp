@@ -379,8 +379,31 @@ ZEND_FUNCTION(Sharp_Internal_expire)
  * awaited inside a transaction's body sees the transaction, and a call another chain makes does not. */
 ZEND_TLS HashTable *sharp_scopes;
 
+/* Drops the scopes of calls that ended, which also frees the call each scope held. */
+static void sharp_scopes_purge(void)
+{
+	zend_ulong id;
+	zval *held;
+	ZEND_HASH_FOREACH_NUM_KEY_VAL(sharp_scopes, id, held) {
+		zval *call = zend_hash_str_find(Z_ARRVAL_P(held), ZEND_STRL("call"));
+		if (((zend_generator *) Z_OBJ_P(call))->execute_data == NULL) {
+			zend_hash_index_del(sharp_scopes, id);
+		}
+	} ZEND_HASH_FOREACH_END();
+}
+
+/* Ends the request's scopes. */
+void sharp_scopes_end(void)
+{
+	if (sharp_scopes != NULL) {
+		zend_hash_destroy(sharp_scopes);
+		FREE_HASHTABLE(sharp_scopes);
+		sharp_scopes = NULL;
+	}
+}
+
 /* `Sharp\Internal\scoped(string $key, mixed $value, \Generator $call): \Generator`: gives `$call`, which holds `$value`
- * under `$key` for every call it awaits, until `unscope`. */
+ * under `$key` for every call it awaits, until it ends. */
 ZEND_FUNCTION(Sharp_Internal_scoped)
 {
 	zend_string *key;
@@ -396,6 +419,7 @@ ZEND_FUNCTION(Sharp_Internal_scoped)
 		ALLOC_HASHTABLE(sharp_scopes);
 		zend_hash_init(sharp_scopes, 8, NULL, ZVAL_PTR_DTOR, 0);
 	}
+	sharp_scopes_purge();
 	zend_ulong id = (zend_ulong) (uintptr_t) Z_OBJ_P(call);
 	zval *held = zend_hash_index_find(sharp_scopes, id);
 	if (held == NULL) {
@@ -465,18 +489,4 @@ ZEND_FUNCTION(Sharp_Internal_scopeValue)
 		RETURN_NULL();
 	}
 	RETURN_COPY(found);
-}
-
-/* `Sharp\Internal\unscope(\Generator $call): void`: `$call` holds no scope any more. */
-ZEND_FUNCTION(Sharp_Internal_unscope)
-{
-	zval *call;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_OBJECT_OF_CLASS(call, zend_ce_generator)
-	ZEND_PARSE_PARAMETERS_END();
-
-	if (sharp_scopes != NULL) {
-		zend_hash_index_del(sharp_scopes, (zend_ulong) (uintptr_t) Z_OBJ_P(call));
-	}
 }

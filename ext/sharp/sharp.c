@@ -21834,6 +21834,7 @@ static PHP_RINIT_FUNCTION(sharp)
 /* Runs after the request's destructors and before its objects are freed. */
 static PHP_RSHUTDOWN_FUNCTION(sharp)
 {
+	sharp_scopes_end();
 	zend_hash_destroy(&SHARP_G(request_stamps));
 	if (sharp_effect_report) {
 		sharp_write_effect_report();
