@@ -15286,21 +15286,39 @@ static zval *sharp_container_first_row(zval *modules, const zend_class_entry *re
 /* The namespace of the standard library's module, in lowercase, as mago compile writes the namespace of its rows. */
 static const char sharp_library_namespace[] = "sharp";
 
+/* The row of the running test's module that serves id to requester, or NULL: the module replaces a service for every
+ * class, whatever namespace its header names, spec section 32, as the checker checks a test module's bindings against
+ * the app's classes and the test file's alike. A test module's binding is keyed "<namespace> <id>". */
+static zval *sharp_container_test_row(const zend_string *id, const zend_class_entry *requester)
+{
+	zend_string *key;
+	zval *list;
+	if (!SHARP_G(container_test)) {
+		return NULL;
+	}
+	ZEND_HASH_FOREACH_STR_KEY_VAL(SHARP_G(container_test), key, list) {
+		if (ZSTR_LEN(key) > ZSTR_LEN(id) && ZSTR_VAL(key)[ZSTR_LEN(key) - ZSTR_LEN(id) - 1] == ' '
+				&& memcmp(ZSTR_VAL(key) + ZSTR_LEN(key) - ZSTR_LEN(id), ZSTR_VAL(id), ZSTR_LEN(id)) == 0) {
+			zval *row = sharp_container_row(list, requester);
+			if (row) {
+				return row;
+			}
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	return NULL;
+}
+
 /* The row of the modules of the namespace's first length bytes that serves id to requester, or NULL. While a test
- * runs, its module replaces the environment modules, as the checker checks a test module over the base modules
- * alone. */
+ * runs, no environment module serves, as the checker checks a test module over the base modules alone. */
 static zval *sharp_container_namespace_row(
 	const char *namespace, size_t length, const zend_string *id, const zend_class_entry *requester)
 {
 	zend_string *key = sharp_container_key(namespace, length, id);
-	zval *test = SHARP_G(container_test) ? zend_hash_find(SHARP_G(container_test), key) : NULL;
 	zval *environment = SHARP_G(container_test) ? NULL : zend_hash_find(&SHARP_G(container_environment), key);
 	zval *modules = zend_hash_find(&SHARP_G(container_bindings), key);
 	zend_string_release(key);
-	zval *row = test ? sharp_container_row(test, requester) : NULL;
-	if (!row) {
-		row = sharp_container_first_row(environment, requester);
-	}
+	zval *row = sharp_container_first_row(environment, requester);
 	if (!row) {
 		row = sharp_container_first_row(modules, requester);
 	}
@@ -15309,13 +15327,18 @@ static zval *sharp_container_namespace_row(
 }
 
 /* The binding row that serves id to requester, a class of namespace or NULL, or NULL when no module binds it: of the
- * modules of namespace and of each namespace above it, the root one included, then of the standard library's module,
- * which serves every class after them, spec section 32. */
+ * running test's module, which serves every class, then of the modules of namespace and of each namespace above it, the
+ * root one included, then of the standard library's module, which serves every class after them, spec section 32. */
 static zval *sharp_container_binding(const zend_string *id, const zend_string *namespace, const zend_class_entry *requester)
 {
 	sharp_container_read_library();
 	if (EG(exception)) {
 		return NULL;
+	}
+
+	zval *test = sharp_container_test_row(id, requester);
+	if (test) {
+		return test;
 	}
 
 	for (size_t length = ZSTR_LEN(namespace);;) {
@@ -19666,29 +19689,16 @@ ZEND_METHOD(Sharp_Internal_Listener, __construct)
 	ZEND_PARSE_PARAMETERS_NONE();
 }
 
-/* The namespace whose binding of the dispatcher, the service of the id dispatcher names, serves the whole app, as spec
- * section 15's "An app replaces the dispatcher once at startup" says: the running test module's, whatever namespace its
- * header names; else that of the app's top modules that bind it, which mago compile writes in the listener table of the
- * event's project, whose modules are read here; else the root namespace, which the standard library's module serves.
- * Returns NULL and throws when the table is damaged. */
-static zend_string *sharp_dispatcher_namespace(zend_class_entry *event, const zend_string *dispatcher)
+/* The namespace whose binding of the dispatcher serves the whole app, as spec
+ * section 15's "An app replaces the dispatcher once at startup" says: that of the app's top modules that bind it, which
+ * mago compile writes in the listener table of the event's project, whose modules are read here; else the root
+ * namespace, which the standard library's module serves. The running test module's binding serves it first whatever
+ * namespace this is, as it serves every class, see sharp_container_test_row. Returns NULL and throws when the table is
+ * damaged. */
+static zend_string *sharp_dispatcher_namespace(zend_class_entry *event)
 {
-	zend_string *key;
 	size_t root_length;
 
-	if (SHARP_G(container_test)) {
-		/* A test module's binding is keyed "<namespace> <id>". */
-		ZEND_HASH_FOREACH_STR_KEY(SHARP_G(container_test), key) {
-			if (ZSTR_LEN(key) > ZSTR_LEN(dispatcher)) {
-				size_t namespace_length = ZSTR_LEN(key) - ZSTR_LEN(dispatcher) - 1;
-
-				if (ZSTR_VAL(key)[namespace_length] == ' '
-						&& memcmp(ZSTR_VAL(key) + namespace_length + 1, ZSTR_VAL(dispatcher), ZSTR_LEN(dispatcher)) == 0) {
-					return zend_string_init(ZSTR_VAL(key), namespace_length, 0);
-				}
-			}
-		} ZEND_HASH_FOREACH_END();
-	}
 	if (event->type == ZEND_USER_CLASS && sharp_find_root(event->info.user.filename, &root_length)) {
 		HashTable *table = sharp_listener_table(ZSTR_VAL(event->info.user.filename), root_length);
 		zval *namespace;
@@ -19718,7 +19728,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 	if (!sharp_listeners_for(event, &listeners)) {
 		return;
 	}
-	namespace = sharp_dispatcher_namespace(Z_OBJCE_P(event), id);
+	namespace = sharp_dispatcher_namespace(Z_OBJCE_P(event));
 	if (!namespace) {
 		zval_ptr_dtor(&listeners);
 		return;
