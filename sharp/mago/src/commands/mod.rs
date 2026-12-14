@@ -112,6 +112,7 @@ pub mod machine;
 pub mod r#move;
 mod outcome;
 pub mod outline;
+pub mod project;
 pub mod publish;
 pub mod self_update;
 pub mod sharp;

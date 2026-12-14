@@ -1,0 +1,3 @@
+[source]
+paths = ["app", "tests"]
+includes = ["vendor"]

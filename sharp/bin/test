@@ -1489,8 +1489,35 @@ check_phpunit() {
   done
 }
 
+# The project sharp new web writes passes its own test: in an empty folder, sharp new web shop, the PHP# package from
+# this tree installed as a path repository in place of the release its composer.json names, then sharp test, which
+# builds the project and runs HomeTest under PHPUnit on the built engine.
+check_new_project() {
+  local scratch="$TMPDIR/new-project" shop repository
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  repository="{\"type\": \"path\", \"url\": \"$root/sharp/composer\", \"options\": {\"symlink\": false, \"versions\": {\"heyjordanparker/php-sharp-composer\": \"dev-master\"}}}"
+  if ! (cd "$scratch" && "$sharp_executable" --no-version-check --colors never new web shop) \
+    || ! composer config --no-interaction --working-dir="$shop" allow-plugins.heyjordanparker/php-sharp-composer true \
+    || ! composer config --no-interaction --working-dir="$shop" --json repositories.tree "$repository" \
+    || ! composer require --no-interaction --no-progress --quiet --working-dir="$shop" 'heyjordanparker/php-sharp-composer:*@dev' \
+    || ! composer run-script --no-interaction post-autoload-dump --working-dir="$shop"; then
+    failed+=("sharp new web shop and its install")
+    return
+  fi
+  if ! PATH="$(dirname "$php"):$PATH" "$sharp_executable" --no-version-check --colors never --workspace "$shop" test; then
+    failed+=("sharp test in the project sharp new web wrote")
+  fi
+}
+
 if $phpunit; then
   add_unit 1 "a PHP# test class under PHPUnit, in sharp/phpunit" '' "$root" check_phpunit
+  ready_unit "$unit"
+fi
+
+if $phpunit; then
+  add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
   ready_unit "$unit"
 fi
 
