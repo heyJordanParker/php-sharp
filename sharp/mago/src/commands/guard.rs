@@ -40,12 +40,14 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::ColorChoice;
 use clap::Parser;
 
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_guard::settings::GuardMode;
 use mago_prelude::Prelude;
@@ -54,6 +56,7 @@ use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::substitution::SubstitutionArgs;
 use crate::commands::args::substitution::substitute;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::database_of_files;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -127,6 +130,11 @@ pub struct GuardCommand {
     /// End at once, and silently, when no rule is configured, as `build` does.
     #[arg(skip)]
     pub ends_without_rules: bool,
+
+    /// The files of the project the analysis of this `build` read, which the run checks in place of walking the project
+    /// again.
+    #[arg(skip)]
+    pub files: Option<Arc<[Arc<File>]>>,
 }
 
 impl GuardCommand {
@@ -220,8 +228,16 @@ impl GuardCommand {
         let orchestrator_init_duration = orchestrator_init_start.map(|s| s.elapsed());
 
         let load_database_start = trace_enabled.then(Instant::now);
-        let mut database =
-            orchestrator.load_database(&configuration.source.workspace, true, Some(database), stdin_override)?;
+        let mut database = match self.files.as_deref() {
+            Some(files) => {
+                let mut read = database_of_files(&orchestrator, &configuration.source.workspace, true, files)?;
+                read.merge_base(database);
+                read
+            }
+            None => {
+                orchestrator.load_database(&configuration.source.workspace, true, Some(database), stdin_override)?
+            }
+        };
         substitute(&substitutions, &mut database, &configuration.source.workspace)?;
         let load_database_duration = load_database_start.map(|s| s.elapsed());
 

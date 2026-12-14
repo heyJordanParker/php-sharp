@@ -548,6 +548,10 @@ impl AnalyzeCommand {
         }
 
         let drop_server_start = trace_enabled.then(Instant::now);
+        if self.keeps_hosts_run {
+            outcome.carries.files =
+                compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
+        }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());
 

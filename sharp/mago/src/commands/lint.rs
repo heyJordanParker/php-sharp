@@ -37,6 +37,7 @@ use clap::Parser;
 use colored::Colorize;
 
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_linter::registry::RuleRegistry;
 use mago_linter::rule::AnyRule;
 use mago_linter::rule_meta::RuleEntry;
@@ -49,6 +50,7 @@ use crate::commands::args::substitution::substitute;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::hosts_of_current_compile;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::database_of_files;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::consts::MARKUP_EXTENSION;
@@ -202,6 +204,11 @@ pub struct LintCommand {
     /// The run's own compile of the extension hosts' folder is current, which `build` sets after its analysis.
     #[arg(skip)]
     pub hosts_compiled: bool,
+
+    /// The files of the project the analysis of this `build` read, which the run lints in place of walking the project
+    /// again.
+    #[arg(skip)]
+    pub files: Option<Arc<[Arc<File>]>>,
 }
 
 impl LintCommand {
@@ -289,7 +296,10 @@ impl LintCommand {
                 })
             });
 
-            let database = orchestrator.load_database(&configuration.source.workspace, false, None, stdin_override);
+            let database = match self.files.as_deref() {
+                Some(files) => database_of_files(&orchestrator, &configuration.source.workspace, false, files),
+                None => orchestrator.load_database(&configuration.source.workspace, false, None, stdin_override),
+            };
             let external_linter = external_linter
                 .map(|handle| {
                     handle.join().map_err(|_| {

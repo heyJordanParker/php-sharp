@@ -987,6 +987,57 @@ impl ExcludedFolders {
     }
 }
 
+/// What a walk of a [`DatabaseConfiguration`] lists, asked of a file another walk found.
+///
+/// A file is admitted when it has one of the configuration's extensions, no `excludes` entry leaves it out, and no
+/// folder it sits in is skipped. A command that reads the files of the walk before it asks this of each, and reads the
+/// ones its own walk would have listed.
+#[derive(Debug)]
+pub struct Admits {
+    extensions: HashSet<OsString>,
+    globs: GlobSet,
+    excluded: ExcludedFolders,
+}
+
+impl Admits {
+    /// What the walk of `configuration` lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DatabaseError`] if an `excludes` glob pattern is invalid.
+    pub fn new(configuration: &DatabaseConfiguration<'_>) -> Result<Self, DatabaseError> {
+        let extensions =
+            configuration.extensions.iter().map(|extension| bytes_to_os_str(extension.as_ref()).into_owned()).collect();
+        let patterns = configuration.excludes.iter().filter_map(|exclusion| match exclusion {
+            Exclusion::Pattern(pattern) => Some(pattern.as_ref()),
+            Exclusion::Path(_) => None,
+        });
+
+        Ok(Self {
+            extensions,
+            globs: build_glob_set(patterns, configuration.glob)?,
+            excluded: ExcludedFolders::from_configuration(configuration)?,
+        })
+    }
+
+    /// Whether the walk lists the file at `path`, as the walk reaches it.
+    #[must_use]
+    pub fn admits(&self, path: &Path) -> bool {
+        if !path.extension().is_some_and(|extension| self.extensions.contains(extension)) {
+            return false;
+        }
+
+        if !self.globs.is_empty()
+            && (self.globs.is_match(path)
+                || self.globs.is_match(workspace_relative_string(path, &self.excluded.workspace)))
+        {
+            return false;
+        }
+
+        !path.ancestors().any(|folder| self.excluded.contains(folder))
+    }
+}
+
 /// Warns that the link at `path` reaches `ancestor`, a folder above it, which a walk leaves out, as it would walk forever.
 fn warn_link_loop(path: &Path, ancestor: &Path) {
     tracing::warn!("Skipping symlink loop at `{}`: link cycles back to `{}`.", path.display(), ancestor.display());

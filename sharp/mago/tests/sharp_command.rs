@@ -169,6 +169,39 @@ fn build_lints_the_php_files_beside_a_sharp_file() {
     assert!(!printed.contains("does not support PHP# files"), "{printed}");
 }
 
+/// A build reads the project once, into the analysis, so a file only `analyzer.excludes` names is in no check's files.
+#[test]
+fn build_lints_no_file_that_only_the_analyzer_excludes() {
+    let directory = lint_workspace("@file_get_contents($f)");
+    std::fs::write(
+        directory.path().join("mago.toml"),
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n\n[analyzer]\nexcludes = [\"src/b.php\"]\n",
+    )
+    .unwrap();
+
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    assert_eq!(output.status.code(), Some(0), "{printed}");
+    assert!(!printed.contains("no-error-control-operator"), "{printed}");
+}
+
+#[test]
+fn build_lints_no_file_that_the_linter_excludes() {
+    let directory = lint_workspace("@file_get_contents($f)");
+    std::fs::write(
+        directory.path().join("mago.toml"),
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n\n[linter]\nexcludes = [\"src/b.php\"]\n",
+    )
+    .unwrap();
+
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    assert_eq!(output.status.code(), Some(0), "{printed}");
+    assert!(!printed.contains("no-error-control-operator"), "{printed}");
+}
+
 #[test]
 fn build_runs_no_integration_rule_on_a_project_that_names_none() {
     let directory = lint_workspace("file_get_contents($f)");
