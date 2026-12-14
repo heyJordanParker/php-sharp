@@ -18,10 +18,6 @@
 # so start-up cancels out. valgrind runs with --fair-sched=yes, which gives php-http's threads their turns in a fixed
 # order: with its default scheduler, the timer wheel's and the worker threads' idle polling, the functions whose counts
 # differed most between two runs of one build, followed the timing of the load generator and moved a count by up to 2%.
-# oha sends 200 requests a second (-q), so php-http finds its connection idle before each request: at full speed, whether the
-# next request had arrived as php-http finished one changed how often its workers parked, which moved the scheduler's and
-# the allocator's counts by up to 3.3% between runs of one build (#2451). The count names that rate in its platform, so a
-# baseline counted at another rate compares none.
 # The count is the median of 3 such pairs, each of 3,200 requests less 200, over 3,000, and
 # its spread is the 3 counts' range over their median: a change counts only when it moves the median by more than that
 # spread, as rustc-perf's significance threshold does (#2451). It prints that count and spread, then the medians of the
@@ -34,9 +30,13 @@
 # [--baseline <file>] [--write <file>]`, inside the sharp/docker image, which carries valgrind, Composer and PHP. <install>
 # is the engine's install folder, whose bin/php-http it serves with, <mago> the test-run mago that compiles the project,
 # which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
-# runs under cachegrind on the first CPU and oha on the second, and a request's count is the median of 3 pairs of runs
-# answering 3,200 and 200 requests, over 3,000, as above. The engine is the debug one the suites run on, so the count
-# is that engine's own and no release image's. It prints
+# runs under callgrind on the first CPU and oha on the second, at full speed on one connection. A run answers 200
+# requests, dumps callgrind's counts, answers 3,000 more and dumps again, and a count is the second dump's instructions
+# over 3,000, so start-up and compile are in the first dump and cancel exactly, where a run's total less another run's
+# left their run-to-run difference in the count. The second dump leaves out the async runtime's functions (tokio's and
+# mio's), the clock's and the atomics' helpers, the workers parking and the timer wheel turning, which follow the load
+# generator's timing: with them a build's counts ranged 1.14% (#2451). The count is the median of 3 such runs. The
+# engine is the debug one the suites run on, so the count is that engine's own and no release image's. It prints
 #
 #   runtime built instructions_per_request=<n> spread=<percent>% platform=<cpu model>
 #
@@ -48,7 +48,6 @@
 set -euo pipefail
 
 REQUEST_GROWTH=1.015
-REQUEST_RATE=200
 
 # The median of the counts it gets, then their range over that median in percent, on one line.
 median_and_spread() {
@@ -76,7 +75,6 @@ if [ "${1:-}" = --built ]; then
     trap 'rm -rf "$work"' EXIT
     platform=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)
     platform=${platform:-$(uname -m)}
-    platform="$platform, $REQUEST_RATE requests a second"
     commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
 
     cp "$here/runtime/Plaintext.sharp" "$here/runtime/composer.json" "$work"
@@ -86,10 +84,14 @@ if [ "${1:-}" = --built ]; then
         composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
         "$mago" --no-version-check compile >&2
     )
-    # The instructions php-http retires under cachegrind on the first CPU, answering $1 requests on one connection.
+    # The instructions a request retires, from one php-http under callgrind on the first CPU: 200 requests on one connection
+    # start it, callgrind_control dumps its counts, 3,000 more requests follow, and a second dump holds only what those
+    # 3,000 cost, so start-up and compile, which differ between runs, are in the first dump. The second dump's functions
+    # are counted but the async runtime's, the clock's and the atomics' own, which are the workers parking and the timer
+    # wheel turning, and follow the load generator's timing, not the request.
     instructions() {
         local server
-        taskset -c 0 valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file="$work/cachegrind.out" \
+        taskset -c 0 valgrind --tool=callgrind --fair-sched=yes --callgrind-out-file="$work/callgrind.out" \
             "$install/bin/php-http" "$work/Plaintext.sharp" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
         until taskset -c 1 "$oha" --no-tui -n 1 http://127.0.0.1:8080/ 2>"$work/oha.err" | grep -q '\[200\]'; do
@@ -99,7 +101,10 @@ if [ "${1:-}" = --built ]; then
                 exit 1
             fi
         done
-        taskset -c 1 "$oha" --no-tui -n "$(($1 - 1))" -c 1 -q "$REQUEST_RATE" --output-format json http://127.0.0.1:8080/ >"$work/oha.json"
+        taskset -c 1 "$oha" --no-tui -n 199 -c 1 http://127.0.0.1:8080/ >/dev/null
+        callgrind_control --dump "$server" >/dev/null
+        taskset -c 1 "$oha" --no-tui -n 3000 -c 1 --output-format json http://127.0.0.1:8080/ >"$work/oha.json"
+        callgrind_control --dump "$server" >/dev/null
         # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
         php -r '
             $run = json_decode(file_get_contents($argv[1]), true);
@@ -111,13 +116,26 @@ if [ "${1:-}" = --built ]; then
         ' "$work/oha.json"
         kill -TERM "$server"
         wait "$server" || true
-        awk '/^summary:/ { print $2 }' "$work/cachegrind.out"
+        awk '
+            /^c?fn=/ {
+                id = $0; sub(/^c?fn=/, "", id); name = id; sub(/ .*/, "", id); sub(/^[^ ]* ?/, "", name)
+                if (name != "") names[id] = name
+                if ($0 ~ /^fn=/) current = id
+                next
+            }
+            /^calls=/ { callee = 1; next }
+            /^[0-9+*-]/ { if (callee) { callee = 0 } else { cost[current] += $2 }; next }
+            END {
+                for (id in cost) {
+                    if (names[id] !~ /tokio|mio::|Timespec|Instant|poll_fn|clock_gettime|__aarch64_/) sum += cost[id]
+                }
+                printf "%d\n", sum / 3000
+            }
+        ' "$work/callgrind.out.2"
     }
     counts=()
     for _ in 1 2 3; do
-        started=$(instructions 200)
-        served=$(instructions 3200)
-        counts+=("$(((served - started) / 3000))")
+        counts+=("$(instructions)")
     done
     read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 
