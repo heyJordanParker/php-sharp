@@ -26,7 +26,6 @@ use crate::error::Error;
 pub mod git;
 pub mod logger;
 pub mod progress;
-pub mod version;
 
 /// Writes `bytes` to a new file beside `path` and renames it over `path`, so a reader sees the old file or the new
 /// one, never part of one. The file gets the mode any new file gets, `0644` under the usual umask, so a server that
