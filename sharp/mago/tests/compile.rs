@@ -2199,12 +2199,15 @@ fn host_loading_each_rule_of_a_folder() -> String {
     format!("{head}(new Worker{worker}")
 }
 
-/// The rule file that reports an error at each `marker` in a file, as the class `name`, which returns its plugin.
-fn rule_file(name: &str, marker: &str) -> String {
+/// The rule file that reports an error at each `marker` in a file, as the class `name` of the plugin `plugin`, which
+/// returns it.
+fn rule_file(name: &str, plugin: &str, marker: &str) -> String {
     let (head, rest) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
     let (rule, _) = rest.split_once("(new Worker").unwrap();
 
-    format!("{head}final class {name}{rule}return new {name}();\n").replace("host-error-here", marker)
+    format!("{head}final class {name}{rule}return new {name}();\n")
+        .replace("host-error-here", marker)
+        .replace("'acme', 'Acme rules'", &format!("'{plugin}', 'Rules of {plugin}'"))
 }
 
 /// A watch that started before a rule file existed reports the file the new rule refuses in the round after the file is
@@ -2221,7 +2224,7 @@ fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() 
         "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
     );
     write(root, "tools/host.php", &host_loading_each_rule_of_a_folder());
-    write(root, "tools/rules/quiet.php", &rule_file("QuietRule", "never-written-anywhere"));
+    write(root, "tools/rules/quiet.php", &rule_file("QuietRule", "quiet", "never-written-anywhere"));
     write(
         root,
         "mago.toml",
@@ -2243,7 +2246,7 @@ fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() 
 
     let started = watch.until(|seen| rounds(seen) >= 1);
     let quiet = !report().contains("acme/no-marker");
-    write(root, "tools/rules/loud.php", &rule_file("LoudRule", "host-error-here"));
+    write(root, "tools/rules/loud.php", &rule_file("LoudRule", "acme", "host-error-here"));
     let created = started && watch.until(|seen| rounds(seen) >= 2);
     let reported = created && report().contains("acme/no-marker");
     let before = report().len();
