@@ -193,18 +193,6 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
 
     configuration.check_versions()?;
 
-    // A project builds with the PHP# release its lock pins, so a sharp of another release refuses it.
-    let workspace = configuration.source.workspace.clone();
-    if let Some(refusal) = std::fs::read_to_string(workspace.join("composer.lock"))
-        .ok()
-        .and_then(|lock| version_check::composer_lock_pin(&lock))
-        .and_then(|pinned| version_check::pin_refusal(&pinned, consts::VERSION))
-    {
-        eprintln!("{refusal}");
-
-        return Ok(ExitCode::FAILURE);
-    }
-
     let rayon_init_start = trace_enabled.then(Instant::now);
     rayon::ThreadPoolBuilder::new()
         .num_threads(configuration.threads)
@@ -224,8 +212,6 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     let command_start = trace_enabled.then(Instant::now);
     let environment = configuration.environment.clone();
     let result = match command {
-        SharpCommand::Restore(cmd) => Ok(cmd.execute(&workspace)),
-        SharpCommand::Add(cmd) => Ok(cmd.execute(&workspace)),
         MagoCommand::Init(cmd) => cmd.execute(configuration, None),
         MagoCommand::Config(cmd) => cmd.execute(configuration),
         MagoCommand::Extension(cmd) => cmd.execute(configuration),
@@ -332,6 +318,18 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
 
     configuration.check_versions()?;
 
+    // A project builds with the PHP# release its lock pins, so a sharp of another release refuses it.
+    let workspace = configuration.source.workspace.clone();
+    if let Some(refusal) = std::fs::read_to_string(workspace.join("composer.lock"))
+        .ok()
+        .and_then(|lock| version_check::composer_lock_pin(&lock))
+        .and_then(|pinned| version_check::pin_refusal(&pinned, consts::VERSION))
+    {
+        eprintln!("{refusal}");
+
+        return Ok(ExitCode::FAILURE);
+    }
+
     let rayon_init_start = trace_enabled.then(Instant::now);
     rayon::ThreadPoolBuilder::new()
         .num_threads(configuration.threads)
@@ -352,6 +350,8 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let environment = configuration.environment.clone();
     let result = match command {
         SharpCommand::Init(cmd) => cmd.execute(configuration, None),
+        SharpCommand::Restore(cmd) => Ok(cmd.execute(&workspace)),
+        SharpCommand::Add(cmd) => Ok(cmd.execute(&workspace)),
         SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
