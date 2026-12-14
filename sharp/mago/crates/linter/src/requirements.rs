@@ -16,6 +16,7 @@ pub enum RuleRequirements {
 
 impl RuleRequirements {
     /// Finds the PHP version requirement, if any.
+    #[must_use]
     pub fn php_version_ranges(&self) -> Vec<PHPVersionRange> {
         match self {
             Self::PHPVersion(range) => vec![*range],

@@ -48,7 +48,7 @@ pub struct MissingDocsConfig {
     /// Per-declaration-kind regular expressions that exempt matching names from
     /// requiring a docblock. A declaration is exempt only when *every* name it
     /// declares matches at least one pattern for its kind.
-    pub exclusions: MissingDocsExclusions,
+    pub exclusions: Box<MissingDocsExclusions>,
 }
 
 /// Regular expressions, grouped by declaration kind, that exempt matching names
@@ -125,7 +125,7 @@ impl Default for MissingDocsConfig {
             statics: true,
             methods: true,
             properties: true,
-            exclusions: MissingDocsExclusions::default(),
+            exclusions: Box::default(),
         }
     }
 }
