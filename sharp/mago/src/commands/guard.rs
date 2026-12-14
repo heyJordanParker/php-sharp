@@ -123,6 +123,10 @@ pub struct GuardCommand {
     /// File-content substitutions (`--substitute ORIG=TEMP`).
     #[clap(flatten)]
     pub substitution: SubstitutionArgs,
+
+    /// End at once, and silently, when no rule is configured, as `build` does.
+    #[arg(skip)]
+    pub ends_without_rules: bool,
 }
 
 impl GuardCommand {
@@ -157,6 +161,13 @@ impl GuardCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
         let command_start = trace_enabled.then(Instant::now);
+
+        if self.ends_without_rules
+            && configuration.guard.settings.should_run_perimeter() != Some(true)
+            && configuration.guard.settings.should_run_structural() != Some(true)
+        {
+            return Ok(ExitCode::SUCCESS.into());
+        }
 
         let prelude_start = trace_enabled.then(Instant::now);
         let Prelude { database, metadata, .. } = if self.no_stubs {

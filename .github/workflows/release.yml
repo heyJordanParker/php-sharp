@@ -1,11 +1,11 @@
 name: Release
 
-# Builds and publishes the release of master's tip: the mago binary per platform, Mago's source
+# Builds and publishes the release of master's tip: the sharp binary per platform, Mago's source
 # archives, the SHA-256 of every asset, the release's notes, the runtime images, and the Composer packages' tags. PHP#
 # and Mago release at one version, which queue.yml wrote into the tip's message as its Version trailer, so the staging
 # run that landed the tip built its runtime images at that version, and PUBLISH tags those images rather than build
 # them again (#1454). VERSION reads it, and the build job sets it as MAGO_RELEASE, which
-# sharp/mago/build.rs builds into mago and ext/sharp/Makefile.frag into the engine's sharp_version.h, as rustc's
+# sharp/mago/build.rs builds into sharp and ext/sharp/Makefile.frag into the engine's sharp_version.h, as rustc's
 # release builds take CFG_RELEASE: every crate stays 0.0.0, which cargo hashes into its symbols, so the release's
 # symbols are its profile's wherever their code is the same (#1164). The notes are the ## Changelog sections of the pull requests the release merges since the last
 # release, so the list of releases on GitHub is the changelog.
@@ -21,7 +21,7 @@ name: Release
 # release: once the version moved to the start of each cycle, every run on next built the profile-guided release, and
 # run 44997846679 took 45 minutes, 16.5 of them the release build alone after every check had ended. A failed release
 # job opens the red-master issue from red_master_issue and is fixed forward, and the next release of a newer tip takes
-# that tip's version. install.sh and mago self-update check each download against the SHA-256 the release's sums file
+# that tip's version. install.sh and sharp self-update check each download against the SHA-256 the release's sums file
 # names for it, so a release depends on GitHub and these runners alone.
 on:
   workflow_dispatch:
@@ -120,7 +120,7 @@ jobs:
         with:
           end: true
     outputs:
-      bin-name: "mago"
+      bin-name: "sharp"
       version: ${{ needs.VERSION.outputs.version }}
       msrv: ${{ steps.crate_metadata.outputs.msrv }}
 
@@ -146,14 +146,14 @@ jobs:
 
           STAGING="${{ env.CICD_INTERMEDIATES_DIR }}/source"
           mkdir -p "${STAGING}"
-          rsync -a . "${STAGING}/mago-${VERSION}/"
-          TAR_NAME="mago-${VERSION}-source.tar.gz"
-          tar -czf "${STAGING}/${TAR_NAME}" -C "${STAGING}" "mago-${VERSION}"
+          rsync -a . "${STAGING}/sharp-${VERSION}/"
+          TAR_NAME="sharp-${VERSION}-source.tar.gz"
+          tar -czf "${STAGING}/${TAR_NAME}" -C "${STAGING}" "sharp-${VERSION}"
           echo "TAR_NAME=${TAR_NAME}" >> "$GITHUB_OUTPUT"
           echo "TAR_PATH=${STAGING}/${TAR_NAME}" >> "$GITHUB_OUTPUT"
-          ZIP_NAME="mago-${VERSION}-source.zip"
+          ZIP_NAME="sharp-${VERSION}-source.zip"
           cd "${STAGING}"
-          zip -r "${ZIP_NAME}" "mago-${VERSION}"
+          zip -r "${ZIP_NAME}" "sharp-${VERSION}"
           cd -
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "ZIP_PATH=${STAGING}/${ZIP_NAME}" >> "$GITHUB_OUTPUT"
@@ -182,7 +182,7 @@ jobs:
   # Apple silicon runners, since GitHub's macos-latest never started on throwaway bump #248: twice its jobs ended "not
   # acquired by Runner of type hosted even after multiple attempts", for macOS arm64's capacity, so a release that waits
   # on it can't publish. And glibc 2.39 or later Linux on arm64 and x86_64, each built on an Ubuntu 24.04 runner of its
-  # own architecture, which builds the PHP# engine mago links from 24.04's static archives, as BUILD_MAGO_ENGINE does.
+  # own architecture, which builds the PHP# engine sharp links from 24.04's static archives, as BUILD_MAGO_ENGINE does.
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
@@ -196,7 +196,7 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-arm64-local }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
-    # The release's version, which mago and the engine read, as the workflow's header explains.
+    # The release's version, which sharp and the engine read, as the workflow's header explains.
     env:
       MAGO_RELEASE: ${{ needs.crate_metadata.outputs.version }}
 
@@ -209,7 +209,7 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
 
-      # mago's cache folder, where the law checker builds its Lean library, in the checkout's build folder, as
+      # sharp's cache folder, where the law checker builds its Lean library, in the checkout's build folder, as
       # sharp/docker/run puts it on Linux, so no job reads a build an earlier job left in the runner's home.
       - name: Keep mago's cache folder in the checkout
         if: runner.os == 'macOS'
@@ -256,13 +256,13 @@ jobs:
           cargo -V
           rustc -V
 
-      # The PHP# engine mago links, which sharp/bin/build-mago --engine builds for the runner's own platform.
+      # The PHP# engine sharp links, which sharp/bin/build-mago --engine builds for the runner's own platform.
       - name: Build the engine mago links
         shell: bash
         working-directory: ${{ github.workspace }}
         run: sharp/bin/build-mago --engine
 
-      # The pinned Lean, whose lake sharp-lean's build script builds the law checker mago embeds with. The Mac keeps it,
+      # The pinned Lean, whose lake sharp-lean's build script builds the law checker sharp embeds with. The Mac keeps it,
       # so the step downloads none there.
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
@@ -297,8 +297,8 @@ jobs:
         run: |
           mago="${{ steps.bin.outputs.BIN_PATH }}"
           output=$("$mago" --version)
-          if [[ "$output" != "mago $VERSION" ]]; then
-            echo "::error::The built mago prints \"$output\", not \"mago $VERSION\"."
+          if [[ "$output" != "sharp $VERSION" ]]; then
+            echo "::error::The built sharp prints \"$output\", not \"sharp $VERSION\"."
             exit 1
           fi
           project="$RUNNER_TEMP/project"
@@ -326,8 +326,7 @@ jobs:
               }
           }
           SHARP
-          "$mago" analyze
-          "$mago" compile
+          "$mago" build
 
       # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
       # binary whose engine wrote it: the mago above compiles the library's trees and writes their code for its own
@@ -340,7 +339,7 @@ jobs:
           (cd sharp/composer && "$MAGO" --no-version-check compile && "$MAGO" --no-version-check library-code "$(dirname "$MAGO")/library-code")
 
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
-      # test-run mago from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
+      # test-run sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
       - name: Run mago from Composer on plain PHP with the release binary
         if: runner.os == 'macOS'
         shell: bash
@@ -349,7 +348,7 @@ jobs:
           MAGO: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
           mkdir -p "$RUNNER_TEMP/target/test-run"
-          cp "$MAGO" "$RUNNER_TEMP/target/test-run/mago"
+          cp "$MAGO" "$RUNNER_TEMP/target/test-run/sharp"
           cp -R "$(dirname "$MAGO")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
@@ -359,11 +358,11 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.VERSION }}"
           TARGET="${{ matrix.job.target }}"
-          PKG_NAME="mago-${VERSION}-${TARGET}.tar.gz"
+          PKG_NAME="sharp-${VERSION}-${TARGET}.tar.gz"
           echo "PKG_NAME=${PKG_NAME}" >> "$GITHUB_OUTPUT"
 
           PKG_STAGING="${{ env.CICD_INTERMEDIATES_DIR }}/package"
-          ARCHIVE_DIR="${PKG_STAGING}/mago-${VERSION}-${TARGET}/"
+          ARCHIVE_DIR="${PKG_STAGING}/sharp-${VERSION}-${TARGET}/"
           mkdir -p "${ARCHIVE_DIR}"
 
           # Binary, and the standard library's code for its engine
@@ -374,7 +373,7 @@ jobs:
           cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true
 
           pushd "${PKG_STAGING}/" >/dev/null
-          tar czf "${PKG_NAME}" "mago-${VERSION}-${TARGET}"/*
+          tar czf "${PKG_NAME}" "sharp-${VERSION}-${TARGET}"/*
           popd >/dev/null
 
           echo "PKG_PATH=${PKG_STAGING}/${PKG_NAME}" >> "$GITHUB_OUTPUT"
@@ -394,7 +393,7 @@ jobs:
 
       # Every process the job started ends with it, however the job ended, the way systemd's KillMode=control-group
       # ends every process of a unit when it stops. The Mac runner keeps its machine between jobs, and on 11-25 it held
-      # two sapi/cli/php -t servers and a debug mago analyze --watch of finished jobs, the oldest 5 days old: a killed
+      # two sapi/cli/php -t servers and a debug sharp build --watch of finished jobs, the oldest 5 days old: a killed
       # test binary never runs Watch's drop guard. A process of the job is one whose command line names the job's
       # workspace, which awk reads from its environment, so its own command line never names it.
       - name: End every process the job started
@@ -431,7 +430,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mago-${{ needs.crate_metadata.outputs.version }}-*
+          pattern: sharp-${{ needs.crate_metadata.outputs.version }}-*
           path: assets
           merge-multiple: true
       - name: Download every asset, the second try
@@ -439,7 +438,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mago-${{ needs.crate_metadata.outputs.version }}-*
+          pattern: sharp-${{ needs.crate_metadata.outputs.version }}-*
           path: assets
           merge-multiple: true
 
@@ -447,11 +446,11 @@ jobs:
         shell: bash
         run: |
           sort > expected-assets.txt <<EOF
-          mago-${VERSION}-source.tar.gz
-          mago-${VERSION}-source.zip
-          mago-${VERSION}-aarch64-apple-darwin.tar.gz
-          mago-${VERSION}-aarch64-unknown-linux-gnu.tar.gz
-          mago-${VERSION}-x86_64-unknown-linux-gnu.tar.gz
+          sharp-${VERSION}-source.tar.gz
+          sharp-${VERSION}-source.zip
+          sharp-${VERSION}-aarch64-apple-darwin.tar.gz
+          sharp-${VERSION}-aarch64-unknown-linux-gnu.tar.gz
+          sharp-${VERSION}-x86_64-unknown-linux-gnu.tar.gz
           EOF
           find assets -type f -printf '%f\n' | sort > downloaded-assets.txt
           diff -u expected-assets.txt downloaded-assets.txt || {
@@ -462,7 +461,7 @@ jobs:
       - name: Write the SHA-256 of every asset
         shell: bash
         run: |
-          sums="$RUNNER_TEMP/mago-${VERSION}-sha256sums.txt"
+          sums="$RUNNER_TEMP/sharp-${VERSION}-sha256sums.txt"
           (cd assets && sha256sum -- *) > "$sums"
           cat "$sums"
 
@@ -470,7 +469,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sha256sums
-          path: ${{ runner.temp }}/mago-${{ env.VERSION }}-sha256sums.txt
+          path: ${{ runner.temp }}/sharp-${{ env.VERSION }}-sha256sums.txt
           if-no-files-found: error
 
   # Fills the draft GitHub release of the version VERSION found with the files this run built, once every job before it
@@ -526,7 +525,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mago-${{ env.VERSION }}-*
+          pattern: sharp-${{ env.VERSION }}-*
           path: assets
           merge-multiple: true
       - name: Download the assets, the second try
@@ -534,7 +533,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mago-${{ env.VERSION }}-*
+          pattern: sharp-${{ env.VERSION }}-*
           path: assets
           merge-multiple: true
       - name: Download the SHA-256s
@@ -573,7 +572,7 @@ jobs:
       - name: The assets are the ones the SHA-256s name
         if: contains(env.MISSING, 'assets')
         run: |
-          sums="mago-$VERSION-sha256sums.txt"
+          sums="sharp-$VERSION-sha256sums.txt"
           { cut -d ' ' -f 3- "assets/$sums"; echo "$sums"; } | sort > expected-assets.txt
           find assets -type f -printf '%f\n' | sort > downloaded-assets.txt
           diff -u expected-assets.txt downloaded-assets.txt || {
@@ -686,9 +685,9 @@ jobs:
           path: sharp/build/php-sharp-composer
           fetch-depth: 0
       # A release's heyjordanparker/mago-sharp version is the split plus a commit that adds the release's SHA-256s as
-      # composer/sha256sums.txt, and its version as composer/bin/version, which composer/bin/mago downloads the binary
-      # of, so `composer require --dev heyjordanparker/mago-sharp` alone gives a mago that runs, where 0.8.4's refused
-      # every run with "mago's binary is not installed" (#862). php-sharp-composer's plugin refuses an archive whose
+      # composer/sha256sums.txt, and its version as composer/bin/version, which composer/bin/sharp downloads the binary
+      # of, so `composer require --dev heyjordanparker/mago-sharp` alone gives a sharp that runs, where 0.8.4's refused
+      # every run with "sharp's binary is not installed" (#862). php-sharp-composer's plugin refuses an archive whose
       # SHA-256 differs, as the launcher does, so the package
       # version pins the exact binary, as esbuild's and Biome's npm packages do. The tag pins them for good, so they are
       # the release's sums file, which install.sh checks a download against, and every asset a user downloads from the
@@ -701,12 +700,12 @@ jobs:
         run: |
           published="$RUNNER_TEMP/published"
           sharp/bin/network gh release download "v$VERSION" --dir "$published"
-          if ! (cd "$published" && sha256sum --check --strict "mago-$VERSION-sha256sums.txt"); then
+          if ! (cd "$published" && sha256sum --check --strict "sharp-$VERSION-sha256sums.txt"); then
             echo "::error::An asset of release v$VERSION has a SHA-256 other than its sums file names, so no Composer tag is pushed."
             exit 1
           fi
-      # PHP# compiles the standard library's trees once, at its release, for every platform: the release's own Linux
-      # mago compiles sharp/composer at the release's tag into its .sharp folder with the library's codex, the command
+      # PHP# compiles the standard library once, at its release, for every platform: the release's own Linux sharp
+      # compiles sharp/composer at the release's tag into its .sharp folder with the library's codex, the command
       # sharp/bin/build-mago runs for a source build. Every project's compile reads the library from that folder in
       # place of its sources. The library's code is no part of it: each platform's archive carries the code of its own
       # engine beside its mago.
@@ -714,9 +713,9 @@ jobs:
         if: env.VERSION
         run: |
           git worktree add --detach "$RUNNER_TEMP/release" "v$VERSION"
-          tar -xzf "$RUNNER_TEMP/published/mago-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
           (cd "$RUNNER_TEMP/release/sharp/composer" \
-            && "$RUNNER_TEMP/mago-$VERSION-x86_64-unknown-linux-gnu/mago" --no-version-check compile)
+            && "$RUNNER_TEMP/sharp-$VERSION-x86_64-unknown-linux-gnu/sharp" --no-version-check build)
       # A release's tag here becomes the plugin release of the same version: the split plus a commit that adds the
       # release's docs/spec.md as spec.md, so a project reads the spec its version follows at
       # vendor/heyjordanparker/php-sharp-composer/spec.md, and the library the step above compiled, as the release's
@@ -765,10 +764,8 @@ jobs:
             exit 0
           fi
           git push origin "FETCH_HEAD:$GITHUB_REF"
-      # A rerun finds the tag an earlier attempt pushed, and leaves it. The tag also carries schema.json, the editor
-      # schema of the release's configuration, from the release's own Linux binary run outside any project, which the
-      # library's compile extracted, so no start and no install of the package writes it.
-      - name: Push the release's tag, with the SHA-256 of every release asset, its version and its configuration's schema
+      # A rerun finds the tag an earlier attempt pushed, and leaves it.
+      - name: Push the release's tag, with the SHA-256 of every release asset
         if: env.VERSION
         working-directory: sharp/build/mago-sharp
         run: |
@@ -778,19 +775,18 @@ jobs:
           fi
           git fetch "$GITHUB_WORKSPACE" refs/heads/mago-release
           git switch --detach FETCH_HEAD
-          cp "$RUNNER_TEMP/published/mago-$VERSION-sha256sums.txt" composer/sha256sums.txt
+          cp "$RUNNER_TEMP/published/sharp-$VERSION-sha256sums.txt" composer/sha256sums.txt
           echo "$VERSION" > composer/bin/version
-          (cd "$RUNNER_TEMP" && "./mago-$VERSION-x86_64-unknown-linux-gnu/mago" config --schema) > schema.json
-          git add composer/sha256sums.txt composer/bin/version schema.json
+          git add composer/sha256sums.txt composer/bin/version
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit --message "The SHA-256 of every mago $VERSION release asset, its version and its configuration's schema"
+            commit --message "The SHA-256 of every sharp $VERSION release asset and its version"
           git push origin "HEAD:refs/tags/v$VERSION"
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
         with:
           end: true
-  # Each platform's release mago and its staging runtime image, tested together before PUBLISH tags the image: the mago
+  # Each platform's release sharp and its staging runtime image, tested together before PUBLISH tags the image: the sharp
   # from RELEASE's draft compiles .github/actions/boot-image's one-class app, an app image built FROM the staging run's
   # digest for the platform serves its page on 8080, and docker stop ends it with exit 0. IMAGE's matrix uploads
   # linux/amd64's digest as digest-runtime-0 and linux/arm64's as digest-runtime-1.
@@ -853,9 +849,9 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          sharp/bin/network gh release download "v$VERSION" --pattern "mago-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/mago-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
-          echo "mago=$RUNNER_TEMP/mago-$VERSION-$TARGET/mago" >> "$GITHUB_OUTPUT"
+          sharp/bin/network gh release download "v$VERSION" --pattern "sharp-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
+          echo "mago=$RUNNER_TEMP/sharp-$VERSION-$TARGET/sharp" >> "$GITHUB_OUTPUT"
           digest=$(basename "$RUNNER_TEMP"/digest/*)
           echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io

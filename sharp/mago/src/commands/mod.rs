@@ -91,6 +91,7 @@ use crate::error::Error;
 mod args;
 
 pub mod analyze;
+pub mod build;
 pub mod compile;
 pub mod config;
 pub mod convert;
@@ -113,7 +114,9 @@ mod outcome;
 pub mod outline;
 pub mod publish;
 pub mod self_update;
+pub mod sharp;
 pub mod stdin_input;
+pub mod stub;
 
 /// ANSI color styling configuration for Mago's CLI output.
 ///

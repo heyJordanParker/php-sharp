@@ -44,4 +44,4 @@ object(Sharp\Security\Secret)#%d (1) {
   [0]=>
   string(10) "**********"
 }
-RuntimeException: a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/mago generate-key`.
+RuntimeException: a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp new key`.

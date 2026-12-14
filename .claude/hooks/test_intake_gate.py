@@ -315,6 +315,35 @@ class BreakingTitles(unittest.TestCase):
                 self.assertTrue(refused, title)
 
 
+class TrueMerges(unittest.TestCase):
+    def test_a_pull_request_is_merged_only_as_github_has_it(self):
+        # 12-14 00:5xZ: the log read staging's merge commit e515dc56e80 as "#2563 merged", and staging then failed it.
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        for state, compared, refused in (("OPEN", "diverged", True), ("MERGED", "behind", False)):
+
+            class Done:
+                def __init__(self, stdout):
+                    self.stdout = stdout
+
+            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done(
+                state if argv[1] == "pr" else compared))})
+            try:
+                gate["require_true_merges"]("- 12-14 00:5xZ #2563 merged as e515dc56e80 (preload loader)")
+                self.assertFalse(refused, state)
+            except gate["Refused"]:
+                self.assertTrue(refused, state)
+                self.assertIn("PR #2563 is OPEN", gate["REFUSALS"][0])
+            gate["REFUSALS"].clear()
+
+    def test_a_record_command_is_read_for_merge_claims(self):
+        event = {"tool_name": "Bash", "tool_input": {"command": "printf '%s\\n' '- #1 merged as 0000000' >> log.md"}}
+        out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                             timeout=60).stdout
+        self.assertIn("is not on master", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
+
+
 class ResearchLimit(unittest.TestCase):
     def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
         # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.

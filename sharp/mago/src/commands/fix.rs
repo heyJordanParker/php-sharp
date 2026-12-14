@@ -73,6 +73,22 @@ pub struct FixCommand {
 }
 
 impl FixCommand {
+    /// `sharp format`: every safe fix, then the formatter, until a pass changes nothing.
+    pub fn every_tool(path: Vec<PathBuf>) -> Self {
+        Self {
+            path,
+            no_guard: false,
+            no_analyze: false,
+            no_lint: false,
+            no_fmt: false,
+            potentially_unsafe: false,
+            r#unsafe: false,
+            ignore_baseline: false,
+            fail_on_remaining: false,
+            max_passes: 10,
+        }
+    }
+
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         if self.no_guard && self.no_analyze && self.no_lint && self.no_fmt {
             tracing::info!("All tools are disabled; nothing to fix.");
@@ -179,6 +195,7 @@ mod tests {
         CommandOutcome {
             exit_code: ExitCode::SUCCESS,
             changed_files: BTreeMap::from([(FileId::new(b"test.php"), content)]),
+            summary: None,
         }
     }
 

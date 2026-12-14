@@ -61,5 +61,5 @@ two
 exit 0
 php app/Run.sharp < /dev/null
   started
-%A  Fatal error: app/Greeting.sharp is out of date (app/Greeting.sharp changed). Run vendor/bin/mago compile. in %s on line %d
+%A  Fatal error: app/Greeting.sharp is out of date (app/Greeting.sharp changed). Run vendor/bin/sharp build. in %s on line %d
 exit 101

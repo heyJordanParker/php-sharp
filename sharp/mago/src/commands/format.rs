@@ -135,6 +135,11 @@ pub struct FormatCommand {
     /// - Not in a git repository
     #[arg(long, short = 's', conflicts_with_all = ["dry_run", "check", "stdin_input", "path"])]
     pub staged: bool,
+
+    /// Print `error: <file> would change: run sharp format.` for each file `check` finds, which `sharp format
+    /// --verify-no-changes` sets.
+    #[arg(skip)]
+    pub name_each_change: bool,
 }
 
 impl FormatCommand {
@@ -205,6 +210,19 @@ impl FormatCommand {
             tracing::info!("All files are already formatted.");
 
             return Ok(ExitCode::SUCCESS.into());
+        }
+
+        if self.check && self.name_each_change {
+            let mut names = Vec::with_capacity(changed_files_count);
+            for (file_id, _) in result.changed_files() {
+                names.push(mago_bytes::BytesDisplay(&database.get_ref(file_id)?.name).to_string());
+            }
+            names.sort();
+            for name in names {
+                eprintln!("error: {name} would change: run sharp format.");
+            }
+
+            return Ok(ExitCode::FAILURE.into());
         }
 
         if self.check {

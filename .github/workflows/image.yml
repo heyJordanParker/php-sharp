@@ -235,7 +235,7 @@ jobs:
             echo "::error::php -m in the $PLATFORM image lists no sharp extension."
             exit 1
           fi
-      # mago reads the Lean of its compile from lean/lean-<version>-<platform>/ in Mago's cache folder, which XDG_CACHE_HOME
+      # sharp reads the Lean of its compile from lean/lean-<version>-<platform>/ in Mago's cache folder, which XDG_CACHE_HOME
       # puts in /var/cache/mago, so a compile in the -dev image downloads nothing, run by any user.
       - name: A user other than root runs the -dev image's Lean and writes in Mago's cache folder
         env:
