@@ -1146,6 +1146,30 @@ function timeout(\Generator $async, int $nanoseconds): array {}
 function expire(int $levels): void {}
 
 /**
+ * Gives `$call`, which holds `$value` under `$key` for each call it awaits, directly or through others, until
+ * `unscope`. `Database.transaction` holds its open transaction so.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $call
+ *
+ * @return \Sharp\Async<T>
+ */
+function scoped(string $key, mixed $value, \Generator $call): \Generator {}
+
+/**
+ * What the nearest `scoped` call up the chain of the calling `async` method holds under `$key`, null when none does.
+ */
+function scopeValue(string $key): mixed {}
+
+/**
+ * `$call` holds no value any more.
+ *
+ * @param \Sharp\Async<mixed> $call
+ */
+function unscope(\Generator $call): void {}
+
+/**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
  * $request`, which hands the request to the program's driver, and the call's value is the driver's answer.
  */

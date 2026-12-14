@@ -85,7 +85,7 @@ public effect class ExpiringCache : Cache
 
     public override async Bytes getOrCreate(
         string key,
-        Function<Bytes()> create,
+        Function<Async<Bytes>()> create,
         Duration? expiresAfter = null,
         List<string> tags = [],
     ) {
@@ -93,7 +93,7 @@ public effect class ExpiringCache : Cache
         if (held != null) {
             return held;
         }
-        const made = create();
+        const made = await create();
         await this.set(key, made, expiresAfter, tags);
 
         return made;

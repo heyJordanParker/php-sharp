@@ -373,3 +373,110 @@ ZEND_FUNCTION(Sharp_Internal_expire)
 	ended->expired = true;
 	zend_throw_graceful_exit();
 }
+
+/* The values a call chain carries, spec section 34: each `scoped` call holds its keys and values under the generator it
+ * gives, and `scopeValue` reads the nearest one up the chain of generators that wait on the running one, so a call
+ * awaited inside a transaction's body sees the transaction, and a call another chain makes does not. */
+ZEND_TLS HashTable *sharp_scopes;
+
+/* `Sharp\Internal\scoped(string $key, mixed $value, \Generator $call): \Generator`: gives `$call`, which holds `$value`
+ * under `$key` for every call it awaits, until `unscope`. */
+ZEND_FUNCTION(Sharp_Internal_scoped)
+{
+	zend_string *key;
+	zval *value, *call;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_STR(key)
+		Z_PARAM_ZVAL(value)
+		Z_PARAM_OBJECT_OF_CLASS(call, zend_ce_generator)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (sharp_scopes == NULL) {
+		ALLOC_HASHTABLE(sharp_scopes);
+		zend_hash_init(sharp_scopes, 8, NULL, ZVAL_PTR_DTOR, 0);
+	}
+	zend_ulong id = (zend_ulong) (uintptr_t) Z_OBJ_P(call);
+	zval *held = zend_hash_index_find(sharp_scopes, id);
+	if (held == NULL) {
+		zval fresh;
+		array_init(&fresh);
+		add_assoc_zval_ex(&fresh, ZEND_STRL("call"), call);
+		Z_ADDREF_P(call);
+		zval values;
+		array_init(&values);
+		add_assoc_zval_ex(&fresh, ZEND_STRL("values"), &values);
+		held = zend_hash_index_add_new(sharp_scopes, id, &fresh);
+	}
+	zval *values = zend_hash_str_find(Z_ARRVAL_P(held), ZEND_STRL("values"));
+	Z_ADDREF_P(value);
+	zend_hash_update(Z_ARRVAL_P(values), key, value);
+
+	RETURN_COPY(call);
+}
+
+/* The value `key` has for the generator `waited`, or for the nearest generator that waits on it, directly or through
+ * others, which `scoped` gave one. */
+static zval *sharp_scope_find(zend_generator *waited, zend_string *key, int depth)
+{
+	if (sharp_scopes == NULL || depth > 4096) {
+		return NULL;
+	}
+	zval *held = zend_hash_index_find(sharp_scopes, (zend_ulong) (uintptr_t) &waited->std);
+	if (held != NULL) {
+		zval *values = zend_hash_str_find(Z_ARRVAL_P(held), ZEND_STRL("values"));
+		zval *found = zend_hash_find(Z_ARRVAL_P(values), key);
+		if (found != NULL) {
+			return found;
+		}
+	}
+	if (waited->node.children == 1) {
+		return sharp_scope_find(waited->node.child.single, key, depth + 1);
+	}
+	if (waited->node.children > 1) {
+		zval *child;
+		ZEND_HASH_FOREACH_VAL(waited->node.child.ht, child) {
+			zval *found = sharp_scope_find((zend_generator *) Z_PTR_P(child), key, depth + 1);
+			if (found != NULL) {
+				return found;
+			}
+		} ZEND_HASH_FOREACH_END();
+	}
+
+	return NULL;
+}
+
+/* `Sharp\Internal\scopeValue(string $key): mixed`: what the nearest `scoped` call up the chain of the generator that calls
+ * it holds under `$key`, null when none does. */
+ZEND_FUNCTION(Sharp_Internal_scopeValue)
+{
+	zend_string *key;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(key)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_execute_data *caller = execute_data->prev_execute_data;
+	if (caller == NULL || caller->func == NULL || !(caller->func->common.fn_flags & ZEND_ACC_GENERATOR)) {
+		RETURN_NULL();
+	}
+	zval *found = sharp_scope_find((zend_generator *) caller->return_value, key, 0);
+	if (found == NULL) {
+		RETURN_NULL();
+	}
+	RETURN_COPY(found);
+}
+
+/* `Sharp\Internal\unscope(\Generator $call): void`: `$call` holds no scope any more. */
+ZEND_FUNCTION(Sharp_Internal_unscope)
+{
+	zval *call;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJECT_OF_CLASS(call, zend_ce_generator)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (sharp_scopes != NULL) {
+		zend_hash_index_del(sharp_scopes, (zend_ulong) (uintptr_t) Z_OBJ_P(call));
+	}
+}

@@ -6,21 +6,17 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Demo\Library;
 
-// A release let each result in unchecked, and Cache.set failed reading `.data` of it. A string crosses into `Bytes` as
+// A release let each result in unchecked, and a Bytes result failed where code read `.data` of it. A string crosses into `Bytes` as
 // its bytes, as an argument does, and a closure kept for `() => string` is checked for `() => Bytes` where it crosses
 // again.
-$path = sys_get_temp_dir() . '/sharp-closure-crossing-' . getmypid() . '.sqlite';
-$cache = new Sharp\Data\SystemCache($path);
 foreach (['int' => fn () => 42, 'kept' => Library::kept(fn () => 42)] as $key => $make) {
     try {
-        Sharp\Internal\drive($cache->getOrCreate($key, $make));
+        Library::bytes($make);
     } catch (TypeError $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
-var_dump(Sharp\Internal\drive($cache->getOrCreate('text', fn () => 'text')));
-unset($cache);
-unlink($path);
+var_dump(Library::bytes(fn () => 'text'));
 
 // That release kept the byte E9, so the text was not UTF-8.
 $made = Library::made(fn () => "caf\xE9");

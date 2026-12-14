@@ -50,7 +50,7 @@ Sharp\Internal\drive($cache->remove('never-set'));
 var_dump(Sharp\Internal\drive($cache->get('rate')));
 $made = 0;
 // The function returns PHP's string, which crosses into Bytes as its bytes, and plain PHP gets the bytes back as it.
-$make = function () use (&$made) { $made++; return "made $made"; };
+$make = function () use (&$made): Generator { $made++; return "made $made"; yield; };
 var_dump(Sharp\Internal\drive($cache->getOrCreate('lazy', $make)), Sharp\Internal\drive($cache->getOrCreate('lazy', $make)), $made);
 try {
     Sharp\Internal\drive($cache->get(''));

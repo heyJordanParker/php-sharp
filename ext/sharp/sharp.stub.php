@@ -266,6 +266,12 @@ function timeout(\Generator $async, int $nanoseconds): array {}
 
 function expire(int $levels): void {}
 
+function scoped(string $key, mixed $value, \Generator $call): \Generator {}
+
+function scopeValue(string $key): mixed {}
+
+function unscope(\Generator $call): void {}
+
 function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}

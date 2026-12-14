@@ -18,7 +18,7 @@ foreach ($caches as $name => $cache) {
     Sharp\Internal\drive($cache->removeByTag('nothing-has-this'));
     echo $name, ': ', json_encode(array_map(fn (string $key) => Sharp\Internal\drive($cache->get($key)), ['a', 'b', 'c', 'd'])), "\n";
     $made = 0;
-    Sharp\Internal\drive($cache->getOrCreate('e', function () use (&$made) { $made++; return 'six'; }, null, ['recent']));
+    Sharp\Internal\drive($cache->getOrCreate('e', function () use (&$made): Generator { $made++; return 'six'; yield; }, null, ['recent']));
     Sharp\Internal\drive($cache->removeByTag('recent'));
     echo $name, ' after recent: ', json_encode(array_map(fn (string $key) => Sharp\Internal\drive($cache->get($key)), ['b', 'c', 'd', 'e'])), "\n";
 }

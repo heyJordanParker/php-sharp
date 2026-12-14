@@ -6651,8 +6651,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 if let UnaryPrefixOperator::Await(_) = unary.operator {
                     let awaited = self.expression(unary.operand);
                     let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[awaited]);
+                    let waited = self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed]);
 
-                    return self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed]);
+                    return match self.types.awaited_check(unary.operand) {
+                        Some((text, target)) => self.verified(line, waited, &text, target.as_bytes()),
+                        None => waited,
+                    };
                 }
 
                 if let UnaryPrefixOperator::Negation(operator) = unary.operator
