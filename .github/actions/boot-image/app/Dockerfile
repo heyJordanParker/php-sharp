@@ -1,4 +1,6 @@
 ARG IMAGE
 FROM ${IMAGE}
+ARG PHP_HTTP
+ENV PHP_HTTP=${PHP_HTTP}
 COPY . /app
-CMD ["/usr/local/libexec/sharp/php-http", "/app/public/Front.sharp", "--listen", "0.0.0.0:8080"]
+CMD exec "$PHP_HTTP" /app/public/Front.sharp --listen 0.0.0.0:8080
