@@ -153,29 +153,11 @@ static const zend_function_entry engine_functions[] = {
 	ZEND_FE_END
 };
 
-/* The engine registers an observer that observes nothing, so each op array it compiles holds the temporary, the extension
- * handles and the handlers a run that observes calls needs, and a run that doesn't leaves them unused. */
-static zend_observer_fcall_handlers engine_observe_nothing(zend_execute_data *execute_data)
-{
-	(void) execute_data;
-
-	return (zend_observer_fcall_handlers){NULL, NULL};
-}
-
-static PHP_MINIT_FUNCTION(mago_engine)
-{
-	(void) type;
-	(void) module_number;
-	zend_observer_fcall_register(engine_observe_nothing);
-
-	return SUCCESS;
-}
-
 static zend_module_entry engine_module = {
 	STANDARD_MODULE_HEADER,
 	"mago-engine",
 	engine_functions,
-	PHP_MINIT(mago_engine),
+	NULL,
 	NULL,
 	NULL,
 	NULL,

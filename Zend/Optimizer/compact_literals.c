@@ -28,6 +28,7 @@
 #include "zend_execute.h"
 #include "zend_vm.h"
 #include "zend_extensions.h"
+#include "zend_observer.h"
 
 #define DEBUG_COMPACT_LITERALS 0
 
@@ -481,7 +482,7 @@ void zend_optimizer_compact_literals(zend_op_array *op_array, zend_optimizer_ctx
 		jmp_slot = method_slot + j;
 
 		/* Update opcodes to use new literals table */
-		cache_size = zend_op_array_extension_handles * sizeof(void*);
+		cache_size = ZEND_OBSERVER_LAYOUT_HANDLES * sizeof(void*);
 		opline = op_array->opcodes;
 		end = opline + op_array->last;
 		while (opline < end) {

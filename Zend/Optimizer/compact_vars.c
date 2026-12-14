@@ -118,7 +118,7 @@ void zend_optimizer_compact_vars(zend_op_array *op_array) {
 		op_array->last_var = num_cvs;
 	}
 
-	op_array->T = num_tmps + ZEND_OBSERVER_ENABLED; // reserve last temporary for observers if enabled
+	op_array->T = num_tmps + ZEND_OBSERVER_LAYOUT; // reserve last temporary for observers if enabled
 
 	free_alloca(vars_map, use_heap2);
 }

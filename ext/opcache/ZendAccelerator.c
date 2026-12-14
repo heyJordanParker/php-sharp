@@ -2106,7 +2106,7 @@ ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle
 	CG(rtd_key_counter) = 0;
 	CG(compiler_options) |= ZEND_COMPILE_HANDLE_OP_ARRAY | ZEND_COMPILE_DELAYED_BINDING
 		| ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION | ZEND_COMPILE_IGNORE_OTHER_FILES | ZEND_COMPILE_IGNORE_OBSERVER
-		| ZEND_COMPILE_WITH_FILE_CACHE | ZEND_COMPILE_IGNORE_INTERNAL_CLASSES;
+		| ZEND_COMPILE_WITH_FILE_CACHE | ZEND_COMPILE_IGNORE_INTERNAL_CLASSES | ZEND_COMPILE_OBSERVABLE_LAYOUT;
 	op_array = zend_compile_file_with(file_handle, ZEND_INCLUDE, parse ? parse : zendparse);
 	CG(compiler_options) = orig_compiler_options;
 	CG(active_op_array) = orig_active_op_array;
@@ -2140,7 +2140,7 @@ ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle
 	zend_string_hash_val(script->script.filename);
 	script->ping_auto_globals_mask = ping_auto_globals_mask;
 
-	CG(compiler_options) |= ZEND_COMPILE_WITH_FILE_CACHE;
+	CG(compiler_options) |= ZEND_COMPILE_WITH_FILE_CACHE | ZEND_COMPILE_OBSERVABLE_LAYOUT;
 	zend_optimize_script(&script->script, optimization_level, 0);
 	zend_accel_finalize_delayed_early_binding_list(script);
 	CG(compiler_options) = orig_compiler_options;
