@@ -433,7 +433,7 @@ ZEND_FUNCTION(Sharp_Internal_scoped)
 		held = zend_hash_index_add_new(sharp_scopes, id, &fresh);
 	}
 	zval *values = zend_hash_str_find(Z_ARRVAL_P(held), ZEND_STRL("values"));
-	Z_ADDREF_P(value);
+	Z_TRY_ADDREF_P(value);
 	zend_hash_update(Z_ARRVAL_P(values), key, value);
 
 	RETURN_COPY(call);
