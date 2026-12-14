@@ -10,7 +10,9 @@ public class Ledger
     ) {}
 
     public async List<string> skus(string keySku) =>
-        (await this.database.query("SELECT sku FROM orders ORDER BY id")).map(row => row.get(keySku) is string sku ? sku : "");
+        (await this.database.query("SELECT sku FROM orders ORDER BY id")).map(row => row.get(keySku) is string sku
+            ? sku
+            : "");
 
     public async int? cheapest(string keyCents)
     {
