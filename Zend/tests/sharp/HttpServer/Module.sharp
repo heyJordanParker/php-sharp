@@ -18,7 +18,7 @@ module
     singleton Authorize = Authorize;
     scoped Visit = Visit;
     singleton Counter = Counter;
-    singleton Failing = Failing.make();
+    transient Failing = Failing.make();
     singleton Orders = Orders;
     transient Page = Page;
     singleton Cache(Environment environment) = new SystemCache(environment.variable("SESSION_CACHE") ?? "");

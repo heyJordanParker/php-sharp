@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 3f0492139ede3d5b204a4c8f3ca5acdd82a501de */
+ * Stub hash: 410416ab485a167928390caa2ca68917f1c1f973 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -348,6 +348,14 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_runScoped, 0, 1, IS_MIXED, 0)
 	ZEND_ARG_OBJ_INFO(0, body, Closure, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_claim, 0, 1, Generator, 0)
+	ZEND_ARG_OBJ_INFO(0, async, Generator, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_drive, 0, 1, IS_MIXED, 0)
+	ZEND_ARG_OBJ_INFO(0, async, Generator, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_building, 0, 1, _IS_BOOL, 0)
@@ -708,6 +716,8 @@ ZEND_FUNCTION(Sharp_Internal_startProgram);
 ZEND_FUNCTION(Sharp_Internal_runProgram);
 ZEND_FUNCTION(Sharp_Internal_runFront);
 ZEND_FUNCTION(Sharp_Internal_runScoped);
+ZEND_FUNCTION(Sharp_Internal_claim);
+ZEND_FUNCTION(Sharp_Internal_drive);
 ZEND_FUNCTION(Sharp_Internal_building);
 ZEND_FUNCTION(Sharp_Internal_build);
 ZEND_FUNCTION(Sharp_Internal_emit);
@@ -856,6 +866,8 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runProgram"), zif_Sharp_Internal_runProgram, arginfo_Sharp_Internal_runProgram, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runFront"), zif_Sharp_Internal_runFront, arginfo_Sharp_Internal_runFront, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runScoped"), zif_Sharp_Internal_runScoped, arginfo_Sharp_Internal_runScoped, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "claim"), zif_Sharp_Internal_claim, arginfo_Sharp_Internal_claim, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "drive"), zif_Sharp_Internal_drive, arginfo_Sharp_Internal_drive, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "building"), zif_Sharp_Internal_building, arginfo_Sharp_Internal_building, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "build"), zif_Sharp_Internal_build, arginfo_Sharp_Internal_build, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "emit"), zif_Sharp_Internal_emit, arginfo_Sharp_Internal_emit, 0, NULL, NULL)

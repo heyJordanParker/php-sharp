@@ -415,7 +415,7 @@ def goal_items():
     slices = (LOOP / "proposals/concurrency-slices.md").read_text().split("\n")
     items = []
     for text in parity[missing_at:left_at]:
-        found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.", text)
+        found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.$", text)
         if found:
             design = re.search(r"design: (proposals/\S+\.md)", text)
             items.append({"number": int(found[1] or found[3]), "name": found[2][:60], "due": None,
@@ -740,13 +740,16 @@ def release_eta():
     published = git("rev-list", "-n", "1", releases[-1]["tagName"]).strip() if releases else ""
     # Since #1023 only the Release workflow, which queue.yml starts on master, publishes: on 11-28 the line read "no
     # staging run is open" while run 46144351603 built 0.8.63.
+    # Only a run on master publishes: on 12-14 this line timed 0.15.0 from run 49301015247, a builder's dispatch on the
+    # scratch branch issue/2686-scratch-fix that proves a workflow change and stops after the engine.
     pushes = sorted((r for r in listed if r["workflowName"] == "Release" and r["status"] != "completed"
-                     and r["headSha"] != published), key=lambda r: r["createdAt"])
+                     and r["headSha"] != published and r.get("headBranch") == "master"), key=lambda r: r["createdAt"])
+    ended = [r for r in all_runs if r.get("headBranch") == "master"]
     # A failed release run means the next one fails the same way until its fix lands: on 12-14 this line timed 0.15.0
     # from a run on c7009b50dc9 that lacked #2686's fix, after four runs had failed on it (process review 12-14, P3).
-    ended = sorted((r for r in all_runs if r["workflowName"] == "Release" and r["status"] == "completed"
+    ended = sorted((r for r in ended if r["workflowName"] == "Release" and r["status"] == "completed"
                     and (not releases or r["createdAt"] > releases[-1].get("publishedAt", ""))), key=lambda r: r["createdAt"])
-    if ended and ended[-1].get("conclusion") == "failure":
+    if ended and ended[-1].get("conclusion") == "failure" and not any(r["createdAt"] > ended[-1]["createdAt"] for r in pushes):
         return f"  release ETA: none: the last release run failed, and no release publishes {flight} until its fix lands"
     if not pushes:
         # queue.yml starts a release only once a pull request merged since the newest release has a `## Changelog`

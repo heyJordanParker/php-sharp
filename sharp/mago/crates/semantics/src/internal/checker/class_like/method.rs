@@ -255,6 +255,7 @@ pub fn check_method<'ast, 'arena>(
             | Modifier::Required(_)
             | Modifier::Lazy(_)
             | Modifier::Late(_)
+            | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
             | Modifier::Ref(_) => {}

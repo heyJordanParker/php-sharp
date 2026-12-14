@@ -2515,6 +2515,7 @@ fn create_static_method(
         assertions_inferred: false,
         globals_accessed: WordSet::default(),
         has_docblock: false,
+        is_async: false,
         flags: MetadataFlags::POPULATED,
         version_constraint: crate::metadata::version_constraint::VersionConstraint::unconstrained(),
     }

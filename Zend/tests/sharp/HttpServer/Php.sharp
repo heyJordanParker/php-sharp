@@ -20,6 +20,9 @@ public static class Php
     [Import("sleep")]
     public static int sleep(int seconds);
 
+    [Import("usleep")]
+    public static void sleepMicroseconds(int microseconds);
+
     [Import("session_start")]
     public static bool sessionStart();
 

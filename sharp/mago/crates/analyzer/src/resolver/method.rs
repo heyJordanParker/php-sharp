@@ -271,6 +271,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
         block_context.flags.set_receives_member(true);
     }
     analyze_member_object(context, block_context, artifacts, object, is_null_safe)?;
+    crate::async_call::check_receiver(context, block_context, artifacts, object, selector.span());
 
     let resolved_selectors = resolve_member_selector(context, block_context, artifacts, selector, false)?;
 

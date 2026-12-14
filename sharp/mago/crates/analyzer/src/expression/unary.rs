@@ -56,6 +56,7 @@ use mago_text_edit::TextEdit;
 
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
+use crate::async_call::analyze_await;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -191,6 +192,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
                 } else {
                     artifacts.set_expression_type(self, get_mixed());
                 }
+            }
+            UnaryPrefixOperator::Await(_) => {
+                let awaited = analyze_await(context, block_context, self, operand_type.as_deref());
+                artifacts.set_expression_type(self, awaited);
             }
             UnaryPrefixOperator::Plus(_) => {
                 if let Some(operand_type) = operand_type {
