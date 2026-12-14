@@ -3850,6 +3850,10 @@ fn check_abstract_method_signatures<'ctx>(
                         &mut issues,
                     );
 
+                    if is_test_class_main_constructor(context, class_like_metadata, *method_name_atom) {
+                        issues.clear();
+                    }
+
                     for incompatibility in issues {
                         if widens_parameter(
                             artifacts,
@@ -4391,6 +4395,15 @@ fn apply_template_substitution_to_method(
     }
 
     substituted_method
+}
+
+/// Spec section 32: a test class's main constructor is no PHP constructor, since PHPUnit 13's `TestCase::__construct` is
+/// final. The container fills its parameters in `__sharpStartTest`, so it replaces nothing `TestCase` declares.
+fn is_test_class_main_constructor(context: &Context<'_, '_>, class: &ClassLikeMetadata, method: Word) -> bool {
+    context.dialect.is_sharp()
+        && class.flags.is_sharp()
+        && method.as_bytes().eq_ignore_ascii_case(b"__construct")
+        && context.codebase.class_extends(class.name, word("PHPUnit\\Framework\\TestCase"))
 }
 
 /// Records the parameter `incompatibility` names in `artifacts` when the bridge widens it, and returns whether it did:

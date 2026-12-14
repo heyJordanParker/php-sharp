@@ -6,7 +6,3 @@ php-version = "8.4"
 paths = ["src"]
 includes = ["vendor"]
 excludes = []
-
-[linter.rules]
-single-class-per-file = { enabled = false }
-file-name = { enabled = false }

@@ -18,7 +18,7 @@ nav_section = "基础"
 [linter.rules]
 no-shorthand-ternary = { enabled = false }
 no-eval = { exclude = ["src/Templating/Compiler.php"] }
-cyclomatic-complexity = { threshold = 6, exclude = ["src/Legacy/", "**/*Test.php"] }
+no-goto = { exclude = ["src/Legacy/", "**/*Test.php"] }
 ```
 
 [Linter 配置参考](/tools/linter/configuration-reference/)列出了所有选项。

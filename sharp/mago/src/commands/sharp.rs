@@ -27,7 +27,6 @@ use crate::commands::extension::ExtensionCommand;
 use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
-use crate::commands::init::InitCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
 use crate::commands::r#move::MoveCommand;
@@ -163,12 +162,6 @@ pub enum SharpCommand {
     /// **Usage**: `sharp completions <shell>`
     #[command(name = "completions")]
     Completions(CompletionsCommand),
-
-    /// Initialize a new configuration file.
-    ///
-    /// **Usage**: `sharp init`
-    #[command(name = "init")]
-    Init(InitCommand),
 
     /// Run the project.
     #[command(name = "run")]

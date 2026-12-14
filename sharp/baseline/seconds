@@ -123,7 +123,7 @@
 8	sharp/mago/tests/laws.rs::a_law_reasons_about_a_union_of_one_machine_s_cases
 8	sharp/mago/tests/laws.rs::a_law_whose_proof_runs_out_of_time_is_not_proven_and_its_other_cases_still_run
 8	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_calls_leave_out_defaulted_arguments
-8	sharp/mago/tests/laws.rs::compile_refuses_an_unproven_law_whatever_ignore_entry_or_baseline_entry_targets_it
+8	sharp/mago/tests/laws.rs::compile_refuses_an_unproven_law_whatever_ignore_entry_targets_it
 7	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_theorem_counts_the_same_heartbeats_on_every_run
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_constructor_body_that_does_more_than_check_and_throw_is_refused
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_float_is_refused
@@ -183,10 +183,8 @@
 5	sharp/mago/tests/laws.rs::compile_proves_a_module_law_by_its_body
 5	sharp/mago/tests/laws.rs::compile_refuses_a_law_an_edit_of_the_operator_its_lists_compare_by_breaks
 5	sharp/mago/tests/laws.rs::compile_refuses_a_module_outside_module_sharp_on_its_own_file_and_proves_module_sharp
-5	sharp/mago/tests/main.rs::compile::compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_analyze
+5	sharp/mago/tests/main.rs::compile::compile_hides_the_host_errors_an_ignore_entry_hides_from_analyze
 5	sharp/mago/tests/main.rs::external_analyzer_lifecycle::an_after_analysis_hook_that_never_finishes_fails_at_the_deadline_naming_its_hook
-5	sharp/mago/tests/main.rs::fix::fixes_dependent_rules_in_order_and_is_idempotent
-5	sharp/mago/tests/main.rs::fix::unfixable_issues_do_not_stop_other_fixes
 5	sharp/mago/tests/main.rs::sharp::a_mago_ignore_or_mago_expect_comment_hides_nothing_in_a_php_or_a_sharp_file
 5	sharp/mago/tests/main.rs::sharp::analyze_reports_an_extern_method_in_a_project_file
 5	sharp/mago/tests/main.rs::sharp::compile_inlines_a_vendored_library_form_into_a_project_caller

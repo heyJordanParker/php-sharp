@@ -163,31 +163,35 @@ fn issues_in(stdout: &str, file: &str) -> Vec<String> {
 fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
     let directory = workspace(&valid_report());
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\"\n}\n");
+    write(directory.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"app\"]\n");
+    std::fs::create_dir_all(directory.path().join("app/Demo")).unwrap();
+    std::fs::rename(directory.path().join("src/Demo/Report.sharp"), directory.path().join("app/Demo/Report.sharp"))
+        .unwrap();
     let cart = "namespace App.Shop;\n\npublic class Cart : Priced\n{\n    public const int LIMIT = 3;\n\n    public const int FLOOR = 0;\n\n    public int items => 0;\n\n    public int total() => this.count();\n\n    public int count() => 1;\n\n    public int size() => 2;\n\n    public int spare() => 3;\n\n    public int price() => this.size();\n\n    public int tax() => 4;\n}\n";
-    write(directory.path(), "src/App/Shop/Cart.sharp", cart);
+    write(directory.path(), "app/Shop/Cart.sharp", cart);
     write(
         directory.path(),
-        "src/App/Shop/Priced.sharp",
+        "app/Shop/Priced.sharp",
         "namespace App.Shop;\n\ninternal interface Priced\n{\n    int price();\n}\n",
     );
     write(
         directory.path(),
-        "src/App/Shop/Till.sharp",
+        "app/Shop/Till.sharp",
         "namespace App.Shop;\n\nclass Till\n{\n    public int charge(Cart cart) => cart.tax();\n}\n",
     );
     write(
         directory.path(),
-        "src/App/Shop/Orders/Line.sharp",
+        "app/Shop/Orders/Line.sharp",
         "namespace App.Shop.Orders;\n\nimport App.Shop.Cart;\n\nclass Line\n{\n    public int price(Cart cart) => cart.size() + cart.price();\n}\n",
     );
     write(
         directory.path(),
-        "src/App/Web/Page.sharp",
+        "app/Web/Page.sharp",
         "namespace App.Web;\n\nimport App.Shop.Cart;\n\nclass Page\n{\n    public int show(Cart cart) => cart.total() + Cart.LIMIT;\n}\n",
     );
     write(
         directory.path(),
-        "src/App/Shop/Basket.php",
+        "app/Shop/Basket.php",
         "<?php\n\nnamespace App\\Shop;\n\nfinal class Basket\n{\n    public function total(): int\n    {\n        return $this->count();\n    }\n\n    public function count(): int\n    {\n        return 1;\n    }\n}\n",
     );
 
@@ -201,7 +205,7 @@ fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
     };
 
     assert_eq!(
-        too_wide("src/App/Shop/Cart.sharp"),
+        too_wide("app/Shop/Cart.sharp"),
         [
             "13:16 too-wide-member",
             "15:16 too-wide-member",
@@ -213,16 +217,16 @@ fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("src/App/Shop/Cart.sharp:13:16:error - too-wide-member: `Cart.count` is public, and nothing outside `Cart` uses it."),
+        stdout.contains("app/Shop/Cart.sharp:13:16:error - too-wide-member: `Cart.count` is public, and nothing outside `Cart` uses it."),
         "{stdout}"
     );
     for file in [
-        "src/App/Shop/Priced.sharp",
-        "src/App/Shop/Till.sharp",
-        "src/App/Shop/Orders/Line.sharp",
-        "src/App/Web/Page.sharp",
-        "src/App/Shop/Basket.php",
-        "src/Demo/Report.sharp",
+        "app/Shop/Priced.sharp",
+        "app/Shop/Till.sharp",
+        "app/Shop/Orders/Line.sharp",
+        "app/Web/Page.sharp",
+        "app/Shop/Basket.php",
+        "app/Demo/Report.sharp",
     ] {
         assert_eq!(too_wide(file), Vec::<String>::new(), "{file}: {stdout}");
     }
@@ -240,6 +244,8 @@ fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
     let hooks = "namespace App.Payments;\n\nimport Acme.Events.Listen;\n\npublic class Hooks\n{\n    [Listen]\n    public void paid() { }\n\n    public void settled() { }\n}\n";
     let directory = compiled_library_workspace("namespace App;\n\nclass Page\n{\n}\n");
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\"\n}\n");
+    std::fs::create_dir_all(directory.path().join("app/App")).unwrap();
+    std::fs::rename(directory.path().join("src/App/Page.sharp"), directory.path().join("app/App/Page.sharp")).unwrap();
     write(
         directory.path(),
         "mago.toml",
@@ -891,7 +897,7 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
     write(root, "mago.toml", "php-version = \"8.4\"\n");
     write(
         root,
-        "library/Sharp/Text/StringMembers.sharp",
+        "app/library/Sharp/Text/StringMembers.sharp",
         include_str!("../../composer/library/Sharp/Text/StringMembers.sharp"),
     );
 
@@ -900,7 +906,7 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
     assert!(
-        generation_file(&newest_generation(root).join("library/Sharp/Text/StringMembers.sharpc")).is_none(),
+        generation_file(&newest_generation(root).join("app/library/Sharp/Text/StringMembers.sharpc")).is_none(),
         "{printed}"
     );
     assert!(printed.contains("native-body-outside-library"), "{printed}");
@@ -1010,18 +1016,25 @@ fn a_member_read_through_data_is_no_string_fixed_at_compile_time() {
     );
     write(
         directory.path(),
-        "src/App/Feature.sharp",
+        "app/App/Feature.sharp",
         "namespace App;\n\npublic enum Feature : string\n{\n    case Reports = \"reports\";\n    case Exports = \"exports\";\n}\n",
     );
     write(
         directory.path(),
-        "src/App/Limit.sharp",
+        "app/App/Limit.sharp",
         "namespace App;\n\npublic enum Limit : string\n{\n    case Seats = \"seats\";\n}\n",
     );
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/app\",\n    \"type\": \"project\"\n}\n");
     write(
         directory.path(),
-        "src/App/Order.sharp",
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
+    );
+    std::fs::create_dir_all(directory.path().join("app/App")).unwrap();
+    std::fs::rename(directory.path().join("src/App/Page.sharp"), directory.path().join("app/App/Page.sharp")).unwrap();
+    write(
+        directory.path(),
+        "app/App/Order.sharp",
         "namespace App;\n\npublic class Order\n{\n    public Order(public string status { get; }) { }\n}\n",
     );
 
@@ -1034,9 +1047,9 @@ fn a_member_read_through_data_is_no_string_fixed_at_compile_time() {
             .filter(|line| line.contains(" - invalid-operand: ") || line.contains(" - invalid-array-index: "))
             .collect::<Vec<_>>(),
         [
-            "src/App/Page.sharp:13:40:error - invalid-operand: `==` compares `order.status` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "src/App/Page.sharp:15:45:error - invalid-operand: `==` compares `feature.value` with `\"reports\"`, a string fixed at compile time, so it selects one of a closed set of values.",
-            "src/App/Page.sharp:17:41:error - invalid-operand: `==` compares `status` with `Feature.Reports.value`, a string fixed at compile time, so it selects one of a closed set of values.",
+            "app/App/Page.sharp:13:40:error - invalid-operand: `==` compares `order.status` with `\"paid\"`, a string fixed at compile time, so it selects one of a closed set of values.",
+            "app/App/Page.sharp:15:45:error - invalid-operand: `==` compares `feature.value` with `\"reports\"`, a string fixed at compile time, so it selects one of a closed set of values.",
+            "app/App/Page.sharp:17:41:error - invalid-operand: `==` compares `status` with `Feature.Reports.value`, a string fixed at compile time, so it selects one of a closed set of values.",
         ]
     );
 }
@@ -2002,6 +2015,84 @@ fn move_takes_a_namespace_with_its_module_and_deletes_the_folder_it_empties() {
         MOVED_PROJECT[4].1.replace(r"\App\Shop\Order", r"\App\Store\Order").replace(r"use App\Shop", r"use App\Store")
     );
     analyzes_clean(root);
+}
+
+/// A project whose `composer.json` maps `Database\Migrations\` and `Database\Migrations\Platform\` to folders spelled
+/// unlike their namespaces, and `App\` to `app/`, with 3 classes of `Database.Migrations.Platform` and a class of
+/// `Database.Migrations` that names one of them.
+fn write_psr4_project(root: &Path) {
+    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"database\", \"app\"]\n");
+    write(
+        root,
+        "composer.json",
+        r#"{"type": "library", "autoload": {"psr-4": {"Database\\Migrations\\": "database/migrations/", "Database\\Migrations\\Platform\\": "database/migrations/platform/", "App\\": "app/"}}}"#,
+    );
+    write(root, "app/Kernel.sharp", "namespace App;\n\npublic class Kernel\n{\n}\n");
+    write(
+        root,
+        "database/migrations/platform/Seed.sharp",
+        "namespace Database.Migrations.Platform;\n\npublic class Seed\n{\n    public int rows() => 3;\n}\n",
+    );
+    write(
+        root,
+        "database/migrations/platform/Table.sharp",
+        "namespace Database.Migrations.Platform;\n\npublic class Table\n{\n    public Seed seed() => new Seed();\n}\n",
+    );
+    write(
+        root,
+        "database/migrations/platform/Index.sharp",
+        "namespace Database.Migrations.Platform;\n\npublic class Index\n{\n    public Table table() => new Table();\n}\n",
+    );
+    write(
+        root,
+        "database/migrations/Runner.sharp",
+        "namespace Database.Migrations;\n\nimport Database.Migrations.Platform.Index;\n\npublic class Runner\n{\n    public Index index() => new Index();\n}\n",
+    );
+    analyzes_clean(root);
+}
+
+/// `mago move` finds a namespace's folder through `composer.json`'s PSR-4 map, longest prefix first, as Composer does,
+/// so it moves classes whose folders aren't spelled like their namespaces.
+#[test]
+fn move_finds_a_namespaces_folder_through_the_psr4_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_psr4_project(root);
+
+    let output = run(root, "move", &["Database.Migrations.Platform", "App.Database.Migrations.Platform"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+
+    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!root.join("database/migrations/platform").exists(), "{stdout}");
+    for class in ["Seed", "Table", "Index"] {
+        assert!(
+            read(&format!("app/Database/Migrations/Platform/{class}.sharp"))
+                .starts_with("namespace App.Database.Migrations.Platform;\n"),
+            "{class}"
+        );
+    }
+    assert_eq!(
+        read("database/migrations/Runner.sharp"),
+        "namespace Database.Migrations;\n\nimport App.Database.Migrations.Platform.Index;\n\npublic class Runner\n{\n    public Index index() => new Index();\n}\n"
+    );
+    analyzes_clean(root);
+    compiles_clean(root);
+}
+
+/// A target namespace no PSR-4 folder holds is refused, and the refusal names the `composer.json` to add it to.
+#[test]
+fn move_refuses_a_target_no_psr4_folder_holds_and_names_the_composer_json() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_psr4_project(root);
+
+    let output = run(root, "move", &["Database.Migrations.Platform", "Elsewhere.Platform"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("composer.json"), "{stderr}");
+    assert!(root.join("database/migrations/platform/Seed.sharp").exists());
 }
 
 /// `Y : X` names `Z`, all three of `App.Parts`, and two moves take `X` and `Y` into `App` in either order. Whichever

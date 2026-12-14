@@ -8,8 +8,3 @@ includes = []
 
 [analyzer]
 minimum-fail-level = "note"
-
-[linter.rules]
-single-class-per-file = { enabled = false }
-file-name = { enabled = false }
-function-name = { enabled = false }

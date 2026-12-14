@@ -15,7 +15,6 @@
 //!
 //! Mago provides several commands for different tasks:
 //!
-//! - `mago init`: Initialize a new Mago configuration file
 //! - `mago config`: Display the current configuration
 //! - `mago lint`: Run linting rules on PHP code
 //! - `mago analyze`: Perform static analysis
@@ -212,7 +211,6 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     let command_start = trace_enabled.then(Instant::now);
     let environment = configuration.environment.clone();
     let result = match command {
-        MagoCommand::Init(cmd) => cmd.execute(configuration, None),
         MagoCommand::Config(cmd) => cmd.execute(configuration),
         MagoCommand::Extension(cmd) => cmd.execute(configuration),
         MagoCommand::ListFiles(cmd) => cmd.execute(configuration, arguments.colors),
@@ -349,9 +347,6 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let command_start = trace_enabled.then(Instant::now);
     let environment = configuration.environment.clone();
     let result = match command {
-        SharpCommand::Init(cmd) => cmd.execute(configuration, None),
-        SharpCommand::Restore(cmd) => Ok(cmd.execute(&workspace)),
-        SharpCommand::Add(cmd) => Ok(cmd.execute(&workspace)),
         SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),

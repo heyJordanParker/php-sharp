@@ -24,7 +24,6 @@ use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_database::file::File;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
-use mago_linter::rule::cyclomatic_complexity;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::binding::php_method_name;
@@ -37,6 +36,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::AttributeList;
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassConstantAccess;
@@ -1281,4 +1281,41 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
 
         self.refer(name, span, ReferenceKind::Type, None, target);
     }
+}
+
+/// The cyclomatic complexity of `node`, a method, a function or any other code: its decision points plus one, which
+/// `mago outline` prints for each function.
+fn cyclomatic_complexity(node: Node<'_, '_>) -> usize {
+    complexity_of_children_and_self(node) + 1
+}
+
+#[inline]
+fn complexity_of_children_and_self(node: Node<'_, '_>) -> usize {
+    let mut number = 0;
+
+    node.visit_children(&mut |child| number += complexity_of_children_and_self(child));
+
+    match node {
+        Node::If(_)
+        | Node::IfStatementBodyElseIfClause(_)
+        | Node::IfColonDelimitedBodyElseIfClause(_)
+        | Node::For(_)
+        | Node::Foreach(_)
+        | Node::ForOf(_)
+        | Node::While(_)
+        | Node::DoWhile(_)
+        | Node::TryCatchClause(_)
+        | Node::Conditional(_) => number += 1,
+        Node::Binary(operation) => match operation.operator {
+            operator if operator.is_logical() || operator.is_null_coalesce() => number += 1,
+            BinaryOperator::Spaceship(_) => number += 2,
+            _ => (),
+        },
+        Node::SwitchCase(case) if case.is_default() => {
+            number += 1;
+        }
+        _ => (),
+    }
+
+    number
 }

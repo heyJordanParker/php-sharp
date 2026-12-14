@@ -131,9 +131,16 @@ def unreviewed():
     return [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
             if not any(heads.get(commit.get("oid"), pr["number"]) != pr["number"] for commit in pr["commits"])
             and pr["statusCheckRollup"]
-            and not any((check.get("context") or check.get("name")) == "REVIEW" for check in pr["statusCheckRollup"])
+            and not any(check.get("context") == "REVIEW" and not stale_pending(check) for check in pr["statusCheckRollup"])
             and all((check.get("conclusion") or check.get("state")) in ("SUCCESS", "SKIPPED", "NEUTRAL")
-                    for check in pr["statusCheckRollup"])]
+                    for check in pr["statusCheckRollup"] if check.get("context") != "REVIEW")]
+
+
+def stale_pending(check):
+    """Whether a REVIEW status has sat pending over 30 minutes: PR #2681 sat green with REVIEW pending from 09:28Z on
+    12-14 while this list skipped any pull request with a REVIEW status at all (process review 12-14, R7)."""
+    started = datetime.datetime.fromisoformat(check.get("startedAt", "").replace("Z", "+00:00") or "9999-01-01T00:00:00+00:00")
+    return check.get("state") == "PENDING" and datetime.datetime.now(datetime.timezone.utc) - started > datetime.timedelta(minutes=30)
 
 
 def reviews():
@@ -253,12 +260,32 @@ def unowned():
             capture_output=True, text=True, timeout=30).stdout or "[]")
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"UNOWNED, ACT FIRST: the open issues couldn't be read: {error}.\n\n"
-    # An issue is held only by a lane line's `now:` or `open:` field, the work a builder is on: any other mention, as
-    # `next:`, `done:` or a waiting line, masked #1731's unwritten proposal and #1926's unrerun repro (retro 10:3xZ).
+    # An issue is held only by a lane line's `now:` field or the stamped first issue of its `next:` column, the work a
+    # builder is on or pulls next: any other mention, as `open:`, `done:` or a waiting line, masked #1731's unwritten
+    # proposal and #1926's unrerun repro (retro 10:3xZ), and on 12-14 the eight missing capabilities parked in `open:`
+    # (process review 12-14, R1).
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
-        fields = [field for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed):", line)
-                  for field in line.split("|") if re.match(r"\s*(now|open):", field)]
+        fields = [" ".join(re.findall(r"#\d+@\d\d:\d\d", field)) if re.match(r"\s*next:", field) else field
+                  for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed):", line)
+                  for field in line.split("|") if re.match(r"\s*(now|next):", field)]
     held = set(re.findall(r"#(\d+)", "\n".join(fields)))
+    # A pull request from `issue/<n>`, open or merged in the last week, holds its issue: the lane that pushed it owns it
+    # until it lands, and a landed fix waits on the release, not on a lane.
+    pulls = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all", "--limit", "200",
+                            "--search", "updated:>=" + (datetime.datetime.now(datetime.timezone.utc)
+                                                         - datetime.timedelta(days=7)).strftime("%Y-%m-%d"),
+                            "--json", "headRefName,state", "--jq", '.[]|select(.state!="CLOSED")|.headRefName'],
+                           capture_output=True, text=True, timeout=30).stdout.split()
+    held |= {branch.split("/", 1)[1] for branch in pulls if re.fullmatch(r"(issue|blocking)/\d+", branch)}
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    landed = subprocess.run(["git", "-C", repo, "log", "origin/master", "--since=7.days", "--format=%s"],
+                            capture_output=True, text=True, timeout=30).stdout
+    held |= set(re.findall(r"#(\d+)", landed)) | set(re.findall(r"(?:issue|blocking)/(\d+)", landed))
+    # targets.py's goal board owns every goal item and names each one no lane holds, so this check leaves them to it.
+    goal = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "php-sharp", "goal.json")
+    if os.path.exists(goal):
+        with open(goal, encoding="utf-8") as fh:
+            held |= {str(number) for number in json.load(fh)}
     # One issue has one lane: on 12-07 #2005's cut 3 research went to laws while the engine line still held its cuts
     # (retro 02:3xZ, finding 8).
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
@@ -318,27 +345,28 @@ def stray():
 
 
 def unworked(measured):
-    """Each target `measured`, targets.py's output, shows ROSE with no `target <name>: #<issue or PR>` line in log.md in
-    the last 4 hours. The 11-30 retro found four ROSE targets with no change in 4 h, against loop.md §1 step 7. A line
-    counts once per change: the 12-13 10:48Z retro found a 60-minute window filled 46 of 107 log lines with restated
-    targets that named no change."""
+    """The worst ROSE target, the one furthest off its goal, when the speed lane's `now` issue names neither it nor a
+    `blocking` fix: on 12-14 speed's target, build folders on the Studio, rose from 37.8 to 40.5 GiB while its `now` was
+    #2679, which doesn't move it, and log lines naming an issue per target passed the old check (process review 12-14,
+    P6 and R8)."""
     rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
-    try:
-        log = open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8").read().splitlines()
-    except OSError as error:
-        return f"UNWORKED: log.md could not be read: {error}.\n\n"
-    now = datetime.datetime.now(datetime.timezone.utc)
-    recent = []
-    for line in log[-200:]:
-        stamp = re.match(r"- (\d\d)-(\d\d) (\d\d):(\d\d)Z ", line)
-        if stamp:
-            at = now.replace(month=int(stamp[1]), day=int(stamp[2]), hour=int(stamp[3]), minute=int(stamp[4]))
-            if 0 <= (now - at).total_seconds() <= 4 * 3600:
-                recent.append(line)
-    missing = [name for name in rose
-               if not any(re.search(rf"target {re.escape(name)}: .*#\d+", line) for line in recent)]
-    return (f"UNWORKED, ACT FIRST: ROSE with no `target <name>: #<issue or PR>` log line in 4 h: {'; '.join(missing)}\n\n"
-            if missing else "")
+    off = {m.group(1): float(m.group(2)) for m in re.finditer(r"^\s+(.+?): .* x([\d.]+)$", measured, re.MULTILINE)}
+    if not rose:
+        return ""
+    worst = max(rose, key=lambda name: off.get(name, 0))
+    with open(STATE, encoding="utf-8") as fh:
+        line = next((text for text in fh.read().splitlines() if text.startswith("- speed:")), "")
+    now = re.search(r"\|\s*now:\s*#(\d+)", line)
+    if not now:
+        return f"UNWORKED, ACT FIRST: the speed lane holds no `now` issue, and {worst} is the worst ROSE target.\n\n"
+    issue = json.loads(subprocess.run(["gh", "issue", "view", now.group(1), "--repo", "heyJordanParker/php-sharp", "--json",
+                                       "labels,comments"], capture_output=True, text=True, timeout=30).stdout or "{}")
+    if any(label["name"] == "blocking" for label in issue.get("labels", [])):
+        return ""
+    if worst in "\n".join(comment["body"] for comment in issue.get("comments", [])):
+        return ""
+    return (f"UNWORKED, ACT FIRST: {worst} is the worst ROSE target, and the speed lane's `now` #{now.group(1)} names "
+            "neither it nor a `blocking` fix: brief its scenario and bar, first in the speed column.\n\n")
 
 
 def lanes():
@@ -468,7 +496,7 @@ def lanes():
 
 def targets():
     """The orchestration and speed targets, each measured now, from targets.py."""
-    script = os.path.expanduser("~/.claude/orchestrate/php-sharp/targets.py")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "targets.py")
     try:
         out = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
@@ -905,7 +933,10 @@ def state(session):
         # The report's table already shows every TARGETS and TREND line, so only the status and critical path above them
         # follow it: with both copies the context passed 9,000 characters on 12-13 and showed as a preview only.
         status = measured.split("\nTARGETS", 1)[0]
-        context = f"{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        # The goal board ranks above every other line (process review 12-14, P2).
+        goal = re.search(r"^GOAL.*?(?=^CRITICAL PATH)", status, re.S | re.M)
+        status = status.replace(goal.group(0), "") if goal else status
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
@@ -1070,10 +1101,27 @@ def main():
         # v0.13.249 never shipped, and no entry was opened (retro 23:2xZ, finding 5).
         # A run named only in state.md left the release blocked with no issue: on 12-11 release runs failed on Sigstore
         # from 08:07Z, and #2364 was filed at 11:35Z (retro 14:52Z, finding 3). So the run's id must be in an issue.
-        if failed and not issue_names(failed[0]):
-            held = (f"RELEASE BLOCKED: release run {failed[0]} failed" + (f", {', '.join(drafts)} drafts behind it" if drafts
-                    else "") + ": read its failed step, file a `blocking` issue whose body names the run's id, and give "
-                    "its fix to the lane whose commit caused it, first in that lane's batch.\n" + held)
+        # The block holds until a release publishes, an issue naming the run or not: on 12-14 it went quiet once #2686
+        # named the failed run, and seven runs failed over six hours with no hold (process review 12-14, P3).
+        # GitHub's latest-release endpoint answers in under a second; `gh release list --exclude-pre-releases` pages
+        # through every deps-* prerelease and passed 60 s at 12:5xZ on 12-14.
+        newest = [json.loads(subprocess.run(["gh", "api", "repos/heyJordanParker/php-sharp/releases/latest", "--jq",
+                                             "{tagName: .tag_name, publishedAt: .published_at}"],
+                                            capture_output=True, text=True, timeout=60).stdout or "null")]
+        newest = [release for release in newest if release]
+        age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(
+            newest[0]["publishedAt"].replace("Z", "+00:00"))).total_seconds() / 3600 if newest else 0
+        unreleased = int(subprocess.run(["git", "-C", repo, "rev-list", "--count", "--no-merges",
+                                         f"{newest[0]['tagName']}..origin/master"], capture_output=True, text=True,
+                                        timeout=30).stdout.strip() or 0) if newest else 0
+        if failed or (age > 2 and unreleased):
+            named = bool(failed) and issue_names(failed[0])
+            held = ((f"RELEASE BLOCKED: release run {failed[0]} failed" if failed else
+                     f"RELEASE STALE: {newest[0]['tagName']} published {age:.1f} h ago, {unreleased} commits since")
+                    + (f", {', '.join(drafts)} drafts behind it" if drafts else "")
+                    + (": move its `blocking` issue's fix to its next stage this turn, on the speed lane.\n" if named or not failed
+                       else ": read its failed step, file a `blocking` issue whose body names the run's id, and give its "
+                       "fix to the speed lane, first in its column.\n") + held)
         # The hook holds a turn on the loop's own cadence, once each 30 minutes, as the tick does: on 12-11 it held every turn
         # end, about 50 in an hour, each with the same list while every item waited on one pull request's CI, and each held
         # turn filled the context with nothing. The block it gives still names every open item.

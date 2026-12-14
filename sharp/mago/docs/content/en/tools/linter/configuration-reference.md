@@ -22,9 +22,6 @@ ambiguous-function-call = { enabled = false }
 # Change a rule's severity level
 no-else-clause = { level = "warning" }
 
-# Configure a rule's specific options
-cyclomatic-complexity = { threshold = 20 }
-
 # Exclude specific paths from one rule
 prefer-static-closure = { exclude = ["tests/"] }
 ```
@@ -85,17 +82,17 @@ Per-rule `exclude` is not the same as `[linter].excludes`:
 
 ### Rule-specific options
 
-Some rules accept additional options. `cyclomatic-complexity` is a typical example:
+Some rules accept additional options. `disallowed-functions` is a typical example:
 
 ```toml
 [linter.rules]
-cyclomatic-complexity = { level = "error", threshold = 15 }
+disallowed-functions = { level = "error", functions = ["eval"] }
 ```
 
 To discover the options for any specific rule, ask Mago:
 
 ```sh
-mago lint --explain cyclomatic-complexity
+mago lint --explain disallowed-functions
 ```
 
 The full per-rule reference is on the [rules page](/tools/linter/rules/).

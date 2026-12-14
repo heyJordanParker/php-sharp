@@ -182,12 +182,13 @@ jobs:
   # Apple silicon runners, since GitHub's macos-latest never started on throwaway bump #248: twice its jobs ended "not
   # acquired by Runner of type hosted even after multiple attempts", for macOS arm64's capacity, so a release that waits
   # on it can't publish. And glibc 2.39 or later Linux on arm64 and x86_64, each built on an Ubuntu 24.04 runner of its
-  # own architecture, which builds the PHP# engine sharp links from 24.04's static archives, as BUILD_MAGO_ENGINE does.
+  # own architecture, which links the engine BUILD_MAGO_ENGINE built, and the Mac builds its own.
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
     needs: crate_metadata
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -256,11 +257,48 @@ jobs:
           cargo -V
           rustc -V
 
-      # The PHP# engine sharp links, which sharp/bin/build-mago --engine builds for the runner's own platform.
+      # The PHP# engine sharp links. A Linux platform's is the one the staging run that landed this commit built, which
+      # the runtime image it is released with was built from too, since a compiled file names one engine build, and the
+      # build id of an engine built here differs from it: libsharp.a, which the id's checksum covers, came out 23,768,824
+      # bytes from a full checkout and 25,400,188 from BUILD_MAGO_ENGINE's sparse one (#2686). The Mac has no image, so it
+      # builds its own for the runner's own platform.
       - name: Build the engine mago links
+        if: runner.os == 'macOS'
         shell: bash
         working-directory: ${{ github.workspace }}
         run: sharp/bin/build-mago --engine
+
+      # As BOOT finds it: LAND moved master to the commit of the staging run that passed.
+      - name: Find the staging run that built this commit's engine
+        if: runner.os == 'Linux'
+        id: staging
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          staging=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$GITHUB_SHA" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -z $staging ]]; then
+            echo "::error::No green staging run built commit $GITHUB_SHA's engine."
+            exit 1
+          fi
+          echo "staging=$staging" >> "$GITHUB_OUTPUT"
+      - name: Download the staging run's engine for this platform
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mago-engine-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+          path: ${{ runner.temp }}/engine
+          run-id: ${{ steps.staging.outputs.staging }}
+          github-token: ${{ github.token }}
+      # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where build-mago makes it.
+      - name: Unpack the engine mago links
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: tar --zstd -xf "$RUNNER_TEMP/engine/mago-engine.tar.zst"
 
       # The pinned Lean, whose lake sharp-lean's build script builds the law checker sharp embeds with. The Mac keeps it,
       # so the step downloads none there.

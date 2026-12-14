@@ -13,7 +13,7 @@ description: Run PHP#'s 4-hourly process retro, a review of the orchestrator's o
 
 ## 1. Read the results
 
-- The Goal: the server replaces Laravel, then the speed targets. Read `~/.claude/orchestrate/php-sharp/proposals/laravel-parity.md` and `state.md`: capabilities shipped and missing, each missing one's stage, and the runtime's time per request against its goal.
+- The Goal: the server replaces Laravel, then concurrency, then the speed targets. Read the GOAL board `python3 .claude/hooks/targets.py` prints: each goal item from `laravel-parity.md` and `concurrency-slices.md`, its design, lane, pull request and due date. Grade each item over the window: moved, stalled, or past due.
 - What shipped: `gh release list`, `gh pr list --state merged` and `gh issue list --state closed` for the window, split into Goal work and loop or CI work.
 
 ## 2. Read the orchestrator's behavior
@@ -33,11 +33,11 @@ For each behavior above, find the SOP that produced it: `.claude/loop/loop.md`, 
 
 ## 4. Report
 
-Rank by turns or hours each costs the Goal. Each finding names the result, the behavior that caused it, the SOP line or check that caused the behavior, and its change: the text or check to delete, or the step to restructure as its precedent does. Deleting comes first. A new sentence in loop.md is never the change: loop.md is one part, and hook.py refuses a longer one.
+Each goal item that stalled or passed its due date is finding 1, with its cause. A target is a finding only when the board marks it ROSE, above its 7-day range. Then rank by turns or hours each costs the Goal. Each finding names the result, the behavior that caused it, the SOP line or check that caused the behavior, and its change: the text or check to delete, or the step to restructure as its precedent does. Deleting comes first. A new sentence in loop.md is never the change: loop.md is one part, and hook.py refuses a longer one.
 
 Template:
   ## Retro <window start>Z to <window end>Z
-  - The Goal: <shipped and missing, each missing one's stage; time per request against its goal>
+  - The Goal: <each goal item: moved, stalled, or past due; time per request against its goal>
   - Last retro's changes: <each one, held or not, with what shows it>
   | orchestrator turns | Goal decisions | briefs and dispatches | gate refusals and retries | record boxes | replies | repeated status |
   1. **<the SOP part that fails>.** Result: <what the Goal lost>. Behavior: <what the orchestrator did, with counts>. Cause: <the SOP line or check, and how its precedent differs>. Change: <what to delete or restructure>.

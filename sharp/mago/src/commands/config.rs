@@ -173,9 +173,8 @@ impl ConfigCommand {
                 serde_json::to_string_pretty(&schema)?
             }
         } else {
-            // Each configuration value becomes a serde_json::Value first, the one serializer Configuration::load and
-            // FormatterConfiguration::to_value use too, so no configuration type compiles a second for the pretty
-            // writer (#1612).
+            // Each configuration value becomes a serde_json::Value first, the one serializer Configuration::load uses
+            // too, so no configuration type compiles a second for the pretty writer (#1612).
             let value = if let Some(section) = self.show {
                 match section {
                     ConfigSection::Source => {
@@ -198,14 +197,14 @@ impl ConfigCommand {
                         if self.default {
                             serde_json::to_value(LinterConfiguration::default())?
                         } else {
-                            configuration.linter.to_filtered_value(configuration.php_version)
+                            serde_json::to_value(&configuration.linter)?
                         }
                     }
                     ConfigSection::Formatter => {
                         if self.default {
-                            FormatterConfiguration::default().to_value()
+                            serde_json::to_value(FormatterConfiguration::default())?
                         } else {
-                            configuration.formatter.to_value()
+                            serde_json::to_value(&configuration.formatter)?
                         }
                     }
                     ConfigSection::Analyzer => {
