@@ -11,7 +11,7 @@ on:
       - master
   # ASAN alone, dispatched on master's tip by release.yml's PUBLISH at most once a day, or by hand, as a fix of a red
   # ASAN run shows it green. With `try`, `gh workflow run sharp.yml --ref <branch> -f try=true` runs every job a staging
-  # push runs on that branch's head, CI_PASSED's cost check included, and none of LAND's steps, the way a bors try
+  # push runs on that branch's head, and none of LAND's steps, the way a bors try
   # build runs a branch through the merge build, so a change to a workflow meets MAC_TESTS and the rest before the queue.
   workflow_dispatch:
     inputs:
@@ -1639,14 +1639,6 @@ jobs:
           if [[ -s $RUNNER_TEMP/failed-steps ]]; then
             exit 1
           fi
-      # A run that costs more CPU or wall than master's last 20 green runs of its event fails, and names the 5 jobs that
-      # rose most, as sharp/bin/check ci-cost explains, so a change that adds a build, a test or a slower step never lands
-      # green (#1845).
-      - name: The run costs no more than master's history
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: sharp/bin/check ci-cost "$GITHUB_RUN_ID"
       # This comments the run, each failed job and each failed step on the pull request, with a test step's Failed
       # lines, which name each failed test, as the queue comments a pull request it leaves out (#943).
       # A push run opens the red-master issue below instead. curl reads each job's log, since gh api refuses a response
@@ -1755,6 +1747,54 @@ jobs:
       - name: Start queue.yml, as staging is free for the next batch
         run: gh workflow run queue.yml --ref master
       - *red-master-issue
+  # After a staging run lands, the CPU cost of the runs master has landed: sharp/bin/check ci-cost --landed compares the
+  # median CPU of the newest 5 with the median of the 20 before them, and a rise past its bar opens one issue naming the
+  # pull requests those 5 runs landed, as rustc-perf counts each merged commit and turns a rise into an issue that reverts
+  # or cuts it. A pull request's run passes or fails on its tests alone, since one run's CPU moves with the hosted runner
+  # it lands on, and the median of 5 runs does not (#2746). A later run past the bar comments on the issue still open.
+  LANDED_COST:
+    needs: [LAND]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /sharp/bin/
+      - name: Open an issue when the landed runs cost more than the ones before them
+        env:
+          TITLE: The CPU cost of the landed staging runs rose past its bar
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          status=0
+          sharp/bin/check ci-cost --landed > "$RUNNER_TEMP/cost" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/cost"
+          if [[ $status -ne 1 ]]; then
+            exit "$status"
+          fi
+          {
+            echo "Staging run $RUN landed, and the newest 5 landed runs cost more CPU than the 20 before them:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/cost"
+            echo '```'
+          } > "$RUNNER_TEMP/body"
+          issue=$(sharp/bin/network gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [[ -n $issue ]]; then
+            gh issue comment "$issue" --body-file "$RUNNER_TEMP/body"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body"
+          fi
   # The runtime image's check on the tree that lands, as image.yml explains: it builds every extension the image ships
   # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
   # it built.
