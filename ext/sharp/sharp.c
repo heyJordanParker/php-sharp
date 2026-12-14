@@ -9181,6 +9181,44 @@ ZEND_FUNCTION(Sharp_Internal_write)
 	sharp_reflected_write(execute_data, receiver, class_name, name, value, return_value);
 }
 
+/* Spec section 25, for the library's `Sharp.Data` namespace alone: the write of `value` into the instance property `name`
+ * that `class_name` declares on `receiver`, from the scope of the class that declares it, so that `DbContext` fills the
+ * `late` key and foreign key an entity declares with a `private set`, as an ORM fills what a row holds after `new`. Code
+ * outside `Sharp\Data` gets the Error PHP gives a write it can't make, and the value is checked against the property's
+ * type as `Property.set` checks it. */
+ZEND_FUNCTION(Sharp_Internal_fill)
+{
+	zend_object *receiver;
+	zend_string *class_name;
+	zend_string *name;
+	zval *value;
+
+	ZEND_PARSE_PARAMETERS_START(4, 4)
+		Z_PARAM_OBJ(receiver)
+		Z_PARAM_STR(class_name)
+		Z_PARAM_STR(name)
+		Z_PARAM_ZVAL(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
+	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
+	if (!scope || ZSTR_LEN(scope->name) < sizeof("Sharp\\Data\\") - 1
+			|| memcmp(ZSTR_VAL(scope->name), "Sharp\\Data\\", sizeof("Sharp\\Data\\") - 1) != 0) {
+		zend_throw_error(NULL, "`fill` is for the code of Sharp.Data alone.");
+		RETURN_THROWS();
+	}
+	bool is_static;
+	zend_class_entry *ce = sharp_property_class(receiver, class_name, name, "fill", &is_static);
+	const zend_property_info *info = ce ? zend_hash_find_ptr(&ce->properties_info, name) : NULL;
+	if (!ce || is_static || !info) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "`fill` writes an instance property, and %s::$%s is none.", ZSTR_VAL(class_name), ZSTR_VAL(name));
+		}
+		RETURN_THROWS();
+	}
+	zend_update_property_ex(info->ce, receiver, name, value);
+}
+
 /* Whether the next use of the statics of `ce` runs code a project wrote, spec section 6: the `#statics` of `ce` or of a
  * class above it, which sets their initial values that aren't constant when the request builds them, or a static
  * constructor that has not run yet, see zend_sharp_static_constructors. */

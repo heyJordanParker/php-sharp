@@ -63,6 +63,7 @@ function drain(Sharp\Jobs\Jobs $jobs): string
 function chain(): array
 {
     $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+    Sharp\Jobs\Jobs::install($database);
     $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = $jobs->enqueue(new App\Chain\A());
     $b = $jobs->continueWith(new App\Chain\B(), $a);
@@ -83,6 +84,7 @@ foreach ($database->query('SELECT event, state FROM sharp_jobs ORDER BY id') as 
 App\Chain\Log::$failB = false;
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+Sharp\Jobs\Jobs::install($database);
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 $a = $jobs->enqueue(new App\Chain\A());
 echo 'A alone: ', drain($jobs), "\n";
@@ -93,6 +95,7 @@ echo 'after A succeeded, C is ', $database->scalar('SELECT state FROM sharp_jobs
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 $database->execute('CREATE TABLE sharp_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, payload TEXT NOT NULL, run_at BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, taken_at BIGINT, error TEXT)');
 $database->execute("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state) VALUES ('App.Chain.A', '{}', 0, 0, 'queued')");
+Sharp\Jobs\Jobs::install($database);
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 $a = $jobs->enqueue(new App\Chain\A());
 $jobs->continueWith(new App\Chain\C(), $a);
@@ -111,6 +114,7 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
 $agree = ['A B C, and with B failing, A and C awaiting'];
 foreach ($connections as $provider => $connect) {
     $connect()->execute('DROP TABLE IF EXISTS sharp_jobs');
+    Sharp\Jobs\Jobs::install($connect());
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = $jobs->enqueue(new App\Chain\A());
     $b = $jobs->continueWith(new App\Chain\B(), $a);
@@ -118,6 +122,7 @@ foreach ($connections as $provider => $connect) {
     $ran = drain($jobs);
     App\Chain\Log::$failB = true;
     $connect()->execute('DROP TABLE sharp_jobs');
+    Sharp\Jobs\Jobs::install($connect());
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = $jobs->enqueue(new App\Chain\A());
     $b = $jobs->continueWith(new App\Chain\B(), $a);

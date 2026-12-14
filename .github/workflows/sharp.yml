@@ -1369,6 +1369,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ASAN_RUSTFLAGS: -Clinker=/src/sharp/build/asan-cc -Clink-arg=-Wl,-rpath,/src/sharp/build/linux-x86_64/install/lib --cfg tokio_unstable
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1386,16 +1387,17 @@ jobs:
       - name: Build with AddressSanitizer
         run: |
           # shellcheck disable=SC2016 # The container's shell expands them.
-          sharp/docker/run sh -c '
+          sharp/docker/run env RUSTFLAGS="$ASAN_RUSTFLAGS" sh -c '
             mkdir -p sharp/build &&
               printf "#!/bin/sh\ncase \" \$* \" in *\" -shared \"*) exec cc \"\$@\" ;; esac\nexec cc -Wl,--no-as-needed \"%s\" \"\$@\"\n" \
                 "$(gcc -print-file-name=libasan.so)" > sharp/build/asan-cc &&
               chmod +x sharp/build/asan-cc &&
-              RUSTFLAGS="-Clinker=/src/sharp/build/asan-cc --cfg tokio_unstable" \
-                CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC -O0" LDFLAGS=-fsanitize=address \
+              CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC -O0" LDFLAGS=-fsanitize=address \
                 sharp/bin/build-mago --engine --debug &&
               readelf -d sharp/build/linux-x86_64/install/bin/php-http | grep NEEDED'
-      # sharp/bin/test builds sharp, and sharp/bin/build-mago the engine it links first.
+      # sharp/bin/test builds sharp, and sharp/bin/build-mago the engine it links first. The mago it builds links the
+      # engine's libphp.so, which needs the ASan runtime, so it builds with the build step's RUSTFLAGS: the same linker,
+      # and the rpath the image's cargo config gives a binary, which a RUSTFLAGS in the environment replaces.
       - name: Test PHP# with AddressSanitizer
         env:
           TEST_PARTS: |
@@ -1405,7 +1407,7 @@ jobs:
             the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
-            LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt sharp/bin/test
+            RUSTFLAGS="$ASAN_RUSTFLAGS" LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt sharp/bin/test
       - *upload-test-report
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for the failed nightly run

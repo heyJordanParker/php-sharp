@@ -139,6 +139,15 @@ pub const PROTECTED_COOKIE: &str = "Sharp\\Net\\ProtectedCookie";
 /// The library's struct that holds a value in memory and stores it encrypted.
 pub const SECRET: &str = "Sharp\\Security\\Secret";
 
+/// The library attribute that marks a generic method whose type argument is an entity class, as `DbContext.set<T>`.
+pub const ENTITY_TYPE: &str = "Sharp\\Internal\\EntityType";
+
+/// The attributes of an entity class and its properties.
+pub const ENTITY_TABLE: &str = "Sharp\\Data\\Table";
+pub const ENTITY_KEY: &str = "Sharp\\Data\\Key";
+pub const ENTITY_PRIMARY_KEY: &str = "Sharp\\Data\\PrimaryKey";
+pub const ENTITY_FOREIGN_KEY: &str = "Sharp\\Data\\ForeignKey";
+
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
 /// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an

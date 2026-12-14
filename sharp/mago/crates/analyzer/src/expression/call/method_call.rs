@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use mago_bytes::BytesDisplay;
 use mago_names::COLUMN_TYPE;
+use mago_names::ENTITY_TYPE;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::word;
@@ -60,6 +61,7 @@ use crate::expression::call::analyze_extension_access;
 use crate::expression::call::analyze_extension_call;
 use crate::expression::call::analyze_invocation_targets;
 use crate::expression::call::column_type::check_column_type_argument;
+use crate::expression::call::entity_type::check_entity_type_argument;
 use crate::expression::call::function_call::Given;
 use crate::expression::call::function_call::resolve_callable_targets;
 use crate::expression::call::record_external_method_call;
@@ -579,6 +581,15 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
             .then(|| display_member(context, *class, metadata.original_name))
     });
 
+    let entity_type = context.dialect.is_sharp()
+        && invocation_targets.iter().any(|target| {
+            matches!(
+                target,
+                InvocationTarget::FunctionLike { metadata, .. }
+                    if metadata.has_attribute(context.codebase, word(ENTITY_TYPE))
+            )
+        });
+
     record_external_method_call(context, artifacts, &invocation_targets, span);
     if !method_resolution.undocumented_methods.is_empty() {
         record_external_method_call_targets(
@@ -638,13 +649,18 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
         )?;
     }
 
-    if let Some(member) = column_type
+    if (column_type.is_some() || entity_type)
         && let Some(value) =
             artifacts.inferred_type_arguments.get(&(span.start.offset, span.end.offset)).and_then(|t| t.first())
         && (type_arguments.is_some() || !value.is_mixed())
     {
         let value = value.clone();
-        check_column_type_argument(context, &member, &value, span);
+        if let Some(member) = column_type {
+            check_column_type_argument(context, &member, &value, span);
+        }
+        if entity_type {
+            check_entity_type_argument(context, &value, span);
+        }
     }
 
     if !method_resolution.undocumented_methods.is_empty() {
