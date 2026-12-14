@@ -1237,6 +1237,93 @@ jobs:
         with:
           end: true
 
+  # The install an archive unpacks, started on a clean Debian with nothing but the install on the machine: the archive
+  # action lays out bin/sharp, the engine, php-http, Composer and the standard library's code from what this run built, and
+  # the container restores a hand-made project's packages with the bundled Composer, builds it with the install's sharp,
+  # starts the install's php-http on it and requests /. release.yml lays the release's archive out with the same action.
+  # The Mac's check runs in MAC_TESTS, since a pull request's run has no Mac.
+  ARCHIVE:
+    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # As CHANGES' checkout explains: the action, php-http's and ext/sharp's sources, and the library the install builds.
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+            /sharp/composer/
+            /sharp/harness/
+            /sharp/mago/
+            /sapi/http/
+            /ext/sharp/
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ needs.CHANGES.outputs.rust }}
+      - name: Download and unpack the engine mago links
+        run: |
+          sharp/bin/download-artifact mago-engine-linux-x86_64 "$RUNNER_TEMP"
+          tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      - name: Download the test-run sharp MAGO_CHECKS built, with the standard library's code for its engine
+        run: |
+          sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/test-run"
+          chmod +x "$RUNNER_TEMP/test-run/sharp" "$RUNNER_TEMP/test-run/mago"
+      - name: Build php-http against the engine
+        working-directory: sapi/http
+        run: |
+          engine="$GITHUB_WORKSPACE/sharp/build/linux-x86_64-engine"
+          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --target-dir "$engine/sapi/http/target"
+          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
+          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ runner.temp }}/test-run/sharp
+          php: ${{ env.ENGINE_PHP }}
+          php-http: ${{ env.PHP_HTTP }}
+          library-code: ${{ runner.temp }}/test-run/library-code
+          folder: ${{ runner.temp }}/install
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      - name: Restore, build and serve a project on a clean Debian with the install alone
+        run: |
+          mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+          git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
+          cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
+          docker run --rm \
+            --volume "$RUNNER_TEMP/install:/install" --volume "$GITHUB_WORKSPACE:/repository" \
+            --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
+            ghcr.io/heyjordanparker/debian:trixie \
+            /repository/.github/actions/archive/check /install /repository /library /project
+      - *cancel-failed-run
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+
   # The engine built with AddressSanitizer, so a memory error of the engine fails a test, on master's tip
   # once a day that a release ships, as release.yml's PUBLISH dispatches it.
   # sharp/bin/build-mago --engine --debug builds the engine the suites run on, with php-http and its tests, as
@@ -1526,6 +1613,23 @@ jobs:
           cp sharp/build/darwin-arm64/mago/debug/sharp "$RUNNER_TEMP/target/test-run/sharp"
           cp -R sharp/build/darwin-arm64/mago/debug/library-code "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
+      # The install an archive unpacks, from this job's debug build, started with a PATH that holds no Homebrew PHP or
+      # Composer, as ARCHIVE starts it on a clean Debian.
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/sharp
+          php: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php
+          php-http: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php-http
+          library-code: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/library-code
+          folder: ${{ runner.temp }}/install
+      - name: Restore, build and serve a project with the install alone
+        run: |
+          mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+          git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
+          cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
+          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
+            .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1566,6 +1670,7 @@ jobs:
       - SPEC
       - WORKFLOWS
       - BOOT_IMAGE
+      - ARCHIVE
       - MAC_TESTS
       - IMAGE
     runs-on: ubuntu-24.04
@@ -1665,7 +1770,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES, BOOT_IMAGE' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES, BOOT_IMAGE, ARCHIVE' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue
