@@ -90,6 +90,10 @@ pub struct PropertyMetadata {
     /// `Mago\AvailableSince` / `Mago\AvailableUntil` attributes during
     /// scanning.
     pub version_constraint: VersionConstraint,
+
+    /// The pattern a PHP# property's value builds a `Sharp\Net\RoutePath` from, when its initial value or its getter is
+    /// `new RoutePath<T>("<pattern>")`, as a static of an app's `Paths` declares a route, spec section 29.
+    pub route_pattern: Option<Word>,
 }
 
 impl PropertyMetadata {
@@ -112,6 +116,7 @@ impl PropertyMetadata {
             attributes: Vec::new(),
             hooks: WordMap::default(),
             version_constraint: VersionConstraint::unconstrained(),
+            route_pattern: None,
         }
     }
 

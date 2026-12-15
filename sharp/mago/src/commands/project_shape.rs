@@ -10,8 +10,10 @@ use mago_span::Span;
 
 /// The `project-shape` error of each PHP# file of the project in `database` that is outside `app/` and `tests/`, in the
 /// order of their paths. A file under `vendor/` is a package's, never the project's, and one under `.sharp/` is the compiled
-/// folder's, which holds the program `sharp database update` generates for its run.
-pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader) -> Vec<Issue> {
+/// folder's, which holds the program `sharp database update` generates for its run. `hosts` holds the file of each
+/// `[extension-hosts]` entry, relative to the project's root: a refused file in the folder of one is that host's code,
+/// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
+pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader, hosts: &[String]) -> Vec<Issue> {
     let mut outside: Vec<_> = database
         .files()
         .filter(|file| file.is_project)
@@ -23,8 +25,17 @@ pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader) -> Vec<Iss
     outside
         .into_iter()
         .map(|(name, file)| {
-            let tail = name.split_once('/').map_or(name.as_str(), |(_, rest)| rest);
-            let message = format!("`{name}` is outside app/ and tests/. Move it to app/{tail}.");
+            let message = match hosts.iter().find_map(|host| {
+                let folder = host.rsplit_once('/')?.0;
+                name.strip_prefix(folder)?.starts_with('/').then_some((folder, host))
+            }) {
+                Some((folder, host)) => format!(
+                    "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{}/`, and set `file = \"app/{}\"` under `[extension-hosts]` in mago.toml.",
+                    beside_app(folder),
+                    beside_app(host),
+                ),
+                None => format!("`{name}` is outside app/ and tests/. Move it to app/{}.", beside_app(&name)),
+            };
             let start = Position::new(0);
 
             Issue::error(message).with_code(IssueCode::ProjectShape.as_str()).with_annotation(
@@ -33,4 +44,9 @@ pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader) -> Vec<Iss
             )
         })
         .collect()
+}
+
+/// The path under `app/` that `path` moves to: the path past its first folder.
+fn beside_app(path: &str) -> &str {
+    path.split_once('/').map_or(path, |(_, rest)| rest)
 }
