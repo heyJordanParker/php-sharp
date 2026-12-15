@@ -1771,6 +1771,61 @@ fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_ma
     }
 }
 
+/// Spec section 35: a PHP# file of an application beside an extension host's file is that host's code, which the host loads from its own
+/// folder, so its `project-shape` refusal names the move of the folder whole and of the host's `file` in mago.toml, and a
+/// project moved so builds cold with `sharp build`, the host loading its code. The moved rule is public and only the host
+/// calls it, so the build still reports it too wide, which this test leaves aside.
+#[test]
+fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_project_builds_cold() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("'App\\\\' => '/app/'", "'App\\\\Mago\\\\' => '/Mago/'");
+    let rule = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
+    let hosts = |file: &str| {
+        format!(
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\nexcludes = [\"{file}\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
+        )
+    };
+    let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
+    let root = directory.path();
+    write(root, "mago.toml", &hosts("tools/Mago/worker.php"));
+    write(
+        root,
+        "composer.json",
+        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+    );
+    let build = |cache: &Path| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("XDG_CACHE_HOME", cache)
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+    let cache = tempfile::tempdir().unwrap();
+
+    let refused = build(cache.path());
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::rename(root.join("tools/Mago"), root.join("app/Mago")).unwrap();
+    write(root, "mago.toml", &hosts("app/Mago/worker.php"));
+    let moved_cache = tempfile::tempdir().unwrap();
+    let moved = build(moved_cache.path());
+
+    assert!(
+        printed(&refused).contains(
+            "`tools/Mago/Naming.sharp` is host code outside app/ and tests/. Move `tools/Mago/`, the host's file with its code, to `app/Mago/`, and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml."
+        ),
+        "{}",
+        printed(&refused)
+    );
+    assert!(!printed(&moved).contains("could not load"), "{}", printed(&moved));
+    assert!(!printed(&moved).contains("project-shape"), "{}", printed(&moved));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+}
+
 /// The `extern` lines of a file nothing names apply to every file, as an analysis of the whole project applies them, so
 /// a rule a host asks as it loads that calls a Composer `files` helper an `extern` line declares compiles before the
 /// hosts start, and the first compile with the host passes.
