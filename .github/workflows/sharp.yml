@@ -787,6 +787,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/test-run"
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       # sharp/bin/check plain-php runs sharp from Composer on plain PHP, then stops sharp/phpunit's tests on plain PHP
       # before a .sharp test file's source prints, as it does on a machine.
       - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
