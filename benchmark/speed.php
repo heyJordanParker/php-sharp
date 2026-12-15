@@ -244,14 +244,9 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    if (is_executable(dirname($mago) . '/mago')) {
-        install_this_library($project);
-        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
-    } else {
-        bring_to_release($mago, $project, $environment);
-        remove_tree("{$project}/.sharp");
-        remove_tree("{$root}/cache");
-    }
+    bring_to_release($mago, $project, $environment);
+    remove_tree("{$project}/.sharp");
+    remove_tree("{$root}/cache");
 
     $started = microtime(true);
     $log = run_mago($mago, ['build'], $project, $environment);
@@ -301,26 +296,35 @@ function measure_project(string $mago, string $folder, string $root, array $scen
 }
 
 /**
- * Brings the working copy of the project to what the release `$mago` accepts, which ships its standard library compiled in
- * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy, and each
- * `.sharp` file the release's project shape refuses moves to the path its own refusal names, under `app/`, with its
- * namespace kept, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files moved.
+ * Brings the working copy of the project to what `$mago` accepts. A release ships its standard library compiled in
+ * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy. A build of this
+ * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
+ * local build is counted as CI counts a release. Either way Composer takes the old compiler out, each `.sharp` file
+ * the project shape refuses moves to the path its own refusal names, under `app/`, with its namespace kept, each
+ * extension host's folder of code the shape refuses moves whole where its refusal names, with the host's `file` in
+ * `mago.toml` and a PSR-4 entry of its namespace, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files and
+ * folders moved.
  */
 function bring_to_release(string $mago, string $project, array $environment): void
 {
     [, $printed] = output([$mago, '--version'], $project, (array) getenv());
-    $release = substr(trim($printed), strlen('sharp '));
+    $local = is_executable(dirname($mago) . '/mago');
+    $release = $local ? 'this checkout' : substr(trim($printed), strlen('sharp '));
     $manifest = "{$project}/composer.json";
     $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
     foreach (['require', 'require-dev'] as $list) {
-        if (isset($required[$list][STANDARD_LIBRARY])) {
+        if (!$local && isset($required[$list][STANDARD_LIBRARY])) {
             $required[$list][STANDARD_LIBRARY] = $release;
         }
         unset($required[$list][OLD_COMPILER]);
     }
     file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-    run(['composer', 'update', STANDARD_LIBRARY, OLD_COMPILER, '--no-interaction', '--no-plugins', '--no-scripts', '--no-progress',
-        '--with-dependencies'], $project);
+    run(['composer', 'update', ...($local ? [] : [STANDARD_LIBRARY]), OLD_COMPILER, '--no-interaction', '--no-plugins',
+        '--no-scripts', '--no-progress', '--with-dependencies'], $project);
+    if ($local) {
+        install_this_library($project);
+        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+    }
 
     $moved = 0;
     $paths = [];
@@ -345,7 +349,32 @@ function bring_to_release(string $mago, string $project, array $environment): vo
                 }
             }
         }
-    } while ($matches !== []);
+        preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
+            . ' file with its code, to `([^`]+)\/`, and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m',
+            $refusals, $hosts, PREG_SET_ORDER);
+        foreach ($hosts as [, $from, $to, $file]) {
+            if (!is_dir("{$project}/{$from}")) {
+                continue;
+            }
+            if (!is_dir(dirname("{$project}/{$to}"))) {
+                mkdir(dirname("{$project}/{$to}"), recursive: true);
+            }
+            rename("{$project}/{$from}", "{$project}/{$to}");
+            $moved++;
+            foreach (['autoload', 'autoload-dev'] as $list) {
+                foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
+                    $folder = rtrim($path, '/') . '/';
+                    if (str_starts_with("{$from}/", $folder)) {
+                        $inner = str_replace('/', '\\', substr("{$from}/", strlen($folder)));
+                        $required[$list]['psr-4'][$namespace . $inner] = "{$to}/";
+                    }
+                }
+            }
+            $old = $from . substr($file, strlen($to));
+            file_put_contents("{$project}/mago.toml",
+                str_replace("\"{$old}\"", "\"{$file}\"", file_get_contents("{$project}/mago.toml")));
+        }
+    } while ($matches !== [] || $hosts !== []);
     foreach (['autoload', 'autoload-dev'] as $list) {
         foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
             $required[$list]['psr-4'][$namespace] = $paths[rtrim($path, '/') . '/'] ?? $path;
@@ -382,7 +411,8 @@ function working_copy(string $folder): string
 /**
  * Puts this checkout's `sharp/composer` in place of the standard library package `$project` installed, as a Composer
  * path repository installs it: the package's files, without a `.sharp` folder an earlier compile left, and its
- * `installed.json` entry at a dev version, which names no release, so sharp's check of its library's release passes.
+ * `installed.json` and `composer.lock` entries at a dev version, which names no release, so sharp's check of its
+ * library's release and its check of the release the lock pins both pass.
  */
 function install_this_library(string $project): void
 {
@@ -390,16 +420,22 @@ function install_this_library(string $project): void
     remove_tree($package);
     run(['cp', '-R', realpath(__DIR__ . '/../sharp/composer'), $package], getcwd());
     remove_tree("{$package}/.sharp");
-    $listing = "{$project}/vendor/composer/installed.json";
-    $installed = json_decode(file_get_contents($listing), true, flags: JSON_THROW_ON_ERROR);
-    foreach ($installed['packages'] as &$entry) {
-        if ($entry['name'] === STANDARD_LIBRARY) {
-            $entry['version'] = 'dev-master';
-            $entry['version_normalized'] = 'dev-master';
+    foreach (["{$project}/vendor/composer/installed.json" => ['packages'],
+        "{$project}/composer.lock" => ['packages', 'packages-dev']] as $listing => $lists) {
+        if (!is_file($listing)) {
+            continue;
         }
+        $installed = json_decode(file_get_contents($listing), true, flags: JSON_THROW_ON_ERROR);
+        foreach ($lists as $list) {
+            foreach ($installed[$list] ?? [] as $index => $entry) {
+                if ($entry['name'] === STANDARD_LIBRARY) {
+                    $installed[$list][$index]['version'] = 'dev-master';
+                    $installed[$list][$index]['version_normalized'] = 'dev-master';
+                }
+            }
+        }
+        file_put_contents($listing, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     }
-    unset($entry);
-    file_put_contents($listing, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 }
 
 /** Deletes the folder `$path` and everything under it, when it exists. */
