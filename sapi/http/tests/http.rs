@@ -88,7 +88,10 @@ impl Server {
                 }
             }
         });
-        let line = receiver.recv_timeout(Duration::from_secs(30)).expect("php-http printed its address within 30 s");
+        let line = receiver.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|error| {
+            let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+            panic!("php-http printed its address within 30 s: {error}\n{stderr}")
+        });
         let url = line.trim_end().strip_prefix("Now listening on: ");
         let address = url.and_then(|url| url.split_once("://")).map(|(_, address)| address);
         server.address =
@@ -505,17 +508,37 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
-/// Each worker builds its app's singletons as the app starts, so a singleton whose binding throws is reported on stderr
-/// before any request reaches the worker.
+/// Each worker builds its app's singletons as the app starts, so a singleton whose binding throws stops php-http with
+/// the error before it listens.
 #[test]
-fn a_worker_builds_its_apps_services_before_its_first_request() {
-    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Starting.sharp"));
-    let server = Server::serving(front, &[]);
+fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
+    let failing = "namespace App;\n\npublic class Failing\n{\n    \
+                   public static Failing make()\n    {\n        throw new RuntimeException(\"the service failed to build\");\n    }\n}\n";
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private Failing failing) { }\n\n    \
+               public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
+    let project = Project::new(
+        "failing-singleton",
+        &[
+            ("app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Failing = Failing.make();\n}\n"),
+            ("app/Failing.sharp", failing),
+            ("app/Web.sharp", web),
+        ],
+    );
+    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
+    let ended = Command::new(binary)
+        .arg(project.root.join("app/Web.sharp"))
+        .args(["--listen", "127.0.0.1:0"])
+        .output()
+        .expect("php-http runs");
+    let stdout = String::from_utf8_lossy(&ended.stdout);
+    let stderr = String::from_utf8_lossy(&ended.stderr);
 
+    assert!(!ended.status.success(), "{stdout}");
+    assert!(!stdout.contains("Now listening on:"), "{stdout}");
     assert!(
-        server.writes_to_stderr("the service failed to build"),
-        "{}",
-        server.stderr.lock().expect("the stderr buffer")
+        stderr.contains("The singleton App\\Failing can't be built, so the app can't start: RuntimeException: the service failed to build"),
+        "{stderr}"
     );
 }
 
