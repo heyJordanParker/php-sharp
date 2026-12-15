@@ -630,11 +630,18 @@ fn property_name(name: &mago_word::Word) -> String {
 #[must_use]
 pub fn expression_target(expected: &TUnion) -> Option<TUnion> {
     let named = expected.get_single_named_object()?;
-    if !named.name.as_bytes().eq_ignore_ascii_case(EXPRESSION.as_bytes()) {
+    if !is_expression(named.name.as_bytes()) {
         return None;
     }
 
     named.type_parameters.as_ref()?.first().cloned()
+}
+
+/// Whether a class is `Expression`, whose type parameter the compiler reads where it checks each lambda passed there,
+/// though no member of the class names it.
+#[must_use]
+pub fn is_expression(class: &[u8]) -> bool {
+    class.eq_ignore_ascii_case(EXPRESSION.as_bytes())
 }
 
 /// The type of an argument that `Expression<F>` takes, once the argument is analyzed as an `F`. Reports a lambda the
