@@ -211,6 +211,10 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * which container_activations_cleared counts. */
 	HashTable container_activations;
 	uint32_t container_activations_cleared;
+	/* Each class a scope gave a service for, by its class entry: the binding row of each type it was given, by the
+	 * type's name, as sharp_scope_holds first found it, which every later scope binds again. Emptied with
+	 * container_activations, since the bindings it was found in changed. */
+	HashTable container_scope_rows;
 	sharp_fiber_scopes container_main_scopes;
 	/* Whether the container has registered its disposal as a shutdown function this request. See
 	 * sharp_container_kept. */
@@ -15216,6 +15220,7 @@ ZEND_FUNCTION(Sharp_Internal_includeGlobal)
 static void sharp_container_activations_clear(void)
 {
 	zend_hash_clean(&SHARP_G(container_activations));
+	zend_hash_clean(&SHARP_G(container_scope_rows));
 	SHARP_G(container_activations_cleared)++;
 }
 
@@ -16286,24 +16291,44 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 
 /* Spec section 32: the scope the running fiber runs in holds `value` as the service of the scoped binding of `type`, a
  * class name `length` bytes long, that serves requester, so the container gives it to each service the scope builds and
- * never runs the binding's own value. False after a throw. */
+ * never runs the binding's own value. The first scope of requester finds the binding's row, and a later one holds the
+ * value under that row again, as sharp_container_build binds a constructor's recorded rows. False after a throw. */
 static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value)
 {
-	zend_string *written = zend_string_init(type, length, 0);
-	zend_string *namespace = sharp_container_namespace(requester->name);
-	zend_string *id = sharp_container_id(written);
-	if (requester->type == ZEND_USER_CLASS) {
-		sharp_container_read_modules(requester->info.user.filename, namespace);
-	}
-	zval *row = EG(exception) ? NULL : sharp_container_bound_row(id, written, namespace, NULL);
-	zend_string_release(id);
-	zend_string_release(namespace);
-	zend_string_release(written);
-	if (row == NULL) {
-		return false;
+	zval *rows = zend_hash_index_find(&SHARP_G(container_scope_rows), sharp_address_key(requester));
+	zval *recorded = rows ? zend_hash_str_find(Z_ARRVAL_P(rows), type, length) : NULL;
+	HashTable *row_table;
+	if (recorded) {
+		row_table = Z_ARRVAL_P(recorded);
+	} else {
+		uint32_t cleared = SHARP_G(container_activations_cleared);
+		zend_string *written = zend_string_init(type, length, 0);
+		zend_string *namespace = sharp_container_namespace(requester->name);
+		zend_string *id = sharp_container_id(written);
+		if (requester->type == ZEND_USER_CLASS) {
+			sharp_container_read_modules(requester->info.user.filename, namespace);
+		}
+		zval *row = EG(exception) ? NULL : sharp_container_bound_row(id, written, namespace, NULL);
+		zend_string_release(id);
+		zend_string_release(namespace);
+		zend_string_release(written);
+		if (row == NULL) {
+			return false;
+		}
+		row_table = Z_ARRVAL_P(row);
+		if (cleared == SHARP_G(container_activations_cleared)) {
+			if (!rows) {
+				zval empty;
+				array_init(&empty);
+				rows = zend_hash_index_add_new(&SHARP_G(container_scope_rows), sharp_address_key(requester), &empty);
+			}
+			zval kept;
+			ZVAL_COPY(&kept, row);
+			zend_hash_str_update(Z_ARRVAL_P(rows), type, length, &kept);
+		}
 	}
 	Z_TRY_ADDREF_P(value);
-	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(Z_ARRVAL_P(row)), value);
+	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(row_table), value);
 
 	return true;
 }
@@ -22306,6 +22331,7 @@ static PHP_RINIT_FUNCTION(sharp)
 	zend_hash_init(&SHARP_G(container_singletons), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_started) = false;
 	zend_hash_init(&SHARP_G(container_activations), 8, NULL, ZVAL_PTR_DTOR, false);
+	zend_hash_init(&SHARP_G(container_scope_rows), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_activations_cleared) = 0;
 	SHARP_G(container_disposes) = false;
 	if (sharp_effect_report) {
@@ -22339,6 +22365,7 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	sharp_scope_end(SHARP_G(container_main_scopes).started_in, false);
 	sharp_fiber_scopes_end(&SHARP_G(container_main_scopes));
 	zend_hash_destroy(&SHARP_G(container_activations));
+	zend_hash_destroy(&SHARP_G(container_scope_rows));
 	zend_hash_destroy(&SHARP_G(container_singletons));
 	zend_hash_destroy(&SHARP_G(container_bindings));
 	zend_hash_destroy(&SHARP_G(container_environment));
