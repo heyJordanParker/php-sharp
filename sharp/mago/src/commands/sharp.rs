@@ -1,5 +1,4 @@
-//! The `sharp` command: its arguments, over the global options every command reads, and each verb a later slice builds
-//! as a [`NotBuilt`] stub.
+//! The `sharp` command: its arguments, over the global options every command reads.
 
 use std::io;
 use std::path::Path;
@@ -18,6 +17,7 @@ use clap_complete::generate;
 use mago_php_version::PHPVersion;
 
 use crate::commands::CLAP_STYLING;
+use crate::commands::add::AddCommand;
 use crate::commands::build::BuildCommand;
 use crate::commands::convert::ConvertCommand;
 use crate::commands::cst::CstCommand;
@@ -38,7 +38,10 @@ use crate::commands::project::NewProjectCommand;
 use crate::commands::project::TestCommand;
 use crate::commands::project::WEB;
 use crate::commands::publish::PublishCommand;
-use crate::commands::stub::NotBuilt;
+use crate::commands::restore::RestoreCommand;
+use crate::commands::run::DatabaseCommand;
+use crate::commands::run::RunCommand;
+use crate::commands::watch::WatchCommand;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -161,33 +164,43 @@ pub enum SharpCommand {
     #[command(name = "completions")]
     Completions(CompletionsCommand),
 
-    /// Run the project.
+    /// Build the project and run it.
+    ///
+    /// **Usage**: `sharp run [--urls <url>] [--no-build] [<file.sharp> [<argument>...]]`
     #[command(name = "run")]
-    Run(NotBuilt),
+    Run(RunCommand),
 
     /// Run the project and restart it when a file changes.
+    ///
+    /// **Usage**: `sharp watch [--urls <url>] [<file.sharp> [<argument>...]]`
     #[command(name = "watch")]
-    Watch(NotBuilt),
+    Watch(WatchCommand),
 
     /// Add a migration.
     #[command(name = "migrations")]
     Migrations(MigrationsCommand),
 
     /// Update the database.
+    ///
+    /// **Usage**: `sharp database update`
     #[command(name = "database")]
-    Database(NotBuilt),
+    Database(DatabaseCommand),
 
     /// Run the project's tests.
     #[command(name = "test")]
     Test(TestCommand),
 
     /// Install the project's packages.
+    ///
+    /// **Usage**: `sharp restore`
     #[command(name = "restore")]
-    Restore(NotBuilt),
+    Restore(RestoreCommand),
 
     /// Add a package to the project.
+    ///
+    /// **Usage**: `sharp add package <name>`
     #[command(name = "add")]
-    Add(NotBuilt),
+    Add(AddCommand),
 }
 
 /// The checks that show what the checker sees.
@@ -365,7 +378,7 @@ pub struct SharpArguments {
 }
 
 impl SharpCommand {
-    /// Runs a command that reads no project: the one that prints a key or completions, and a verb a later slice builds.
+    /// Runs a command that reads no project: the one that prints a key or completions, writes a project or a migration, or installs packages.
     pub fn execute_without_a_project(&self, workspace: Option<&Path>) -> Option<Result<ExitCode, Error>> {
         match self {
             Self::Completions(command) => Some(command.execute()),
@@ -376,14 +389,11 @@ impl SharpCommand {
             Self::New(NewCommand { command: NewSubcommand::Console(command) }) => {
                 Some(Ok(command.execute(CONSOLE, &current_folder(workspace))))
             }
-            Self::Run(stub) => Some(Ok(stub.execute("run", 2601))),
-            Self::Watch(stub) => Some(Ok(stub.execute("watch", 2601))),
             Self::Migrations(MigrationsCommand { command: MigrationsSubcommand::Add(command) }) => {
                 Some(Ok(command.execute(&current_folder(workspace), SystemTime::now())))
             }
-            Self::Database(stub) => Some(Ok(stub.execute("database", 2602))),
-            Self::Restore(stub) => Some(Ok(stub.execute("restore", 2603))),
-            Self::Add(stub) => Some(Ok(stub.execute("add", 2603))),
+            Self::Restore(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             _ => None,
         }
     }

@@ -54,6 +54,8 @@ use tracing::trace;
 
 use crate::commands::CliArguments;
 use crate::commands::MagoCommand;
+use crate::commands::run::DatabaseCommand;
+use crate::commands::run::DatabaseSubcommand;
 use crate::commands::sharp::DebugCommand;
 use crate::commands::sharp::DebugSubcommand;
 use crate::commands::sharp::SharpArguments;
@@ -316,6 +318,18 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
 
     configuration.check_versions()?;
 
+    // A project builds with the PHP# release its lock pins, so a sharp of another release refuses it.
+    let workspace = configuration.source.workspace.clone();
+    if let Some(refusal) = std::fs::read_to_string(workspace.join("composer.lock"))
+        .ok()
+        .and_then(|lock| version_check::composer_lock_pin(&lock))
+        .and_then(|pinned| version_check::pin_refusal(&pinned, consts::VERSION))
+    {
+        eprintln!("{refusal}");
+
+        return Ok(ExitCode::FAILURE);
+    }
+
     let rayon_init_start = trace_enabled.then(Instant::now);
     rayon::ThreadPoolBuilder::new()
         .num_threads(configuration.threads)
@@ -341,6 +355,11 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Run(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Watch(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Database(DatabaseCommand { command: DatabaseSubcommand::Update(cmd) }) => {
+            cmd.execute(configuration, arguments.colors)
+        }
         SharpCommand::Debug(DebugCommand { command }) => match command {
             DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
@@ -353,10 +372,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         },
         SharpCommand::Completions(_)
         | SharpCommand::New(_)
-        | SharpCommand::Run(_)
-        | SharpCommand::Watch(_)
         | SharpCommand::Migrations(_)
-        | SharpCommand::Database(_)
         | SharpCommand::Restore(_)
         | SharpCommand::Add(_) => {
             unreachable!("A command that reads no project should have been handled before this point.")

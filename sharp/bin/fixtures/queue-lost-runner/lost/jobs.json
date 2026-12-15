@@ -649,7 +649,7 @@
       },
       {
         "id": 139587196015,
-        "name": "MACOS / aarch64-apple-darwin (macos-arm64-local)",
+        "name": "MACOS / aarch64-apple-darwin (self-hosted)",
         "conclusion": "failure",
         "steps": [
           {

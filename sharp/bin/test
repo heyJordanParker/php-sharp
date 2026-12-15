@@ -1104,7 +1104,7 @@ xml_text() {
 # Adds the units of the tests in every mode. A test sharp/baseline/seconds lists runs alone, and the others in lists of
 # phpt_batch that hold the same conflict keys, which a list runs in 4 modes one after another, so a list's chain is the
 # pool's shortest end: lists of 100 ended shard 1 of LINUX's Test PHP# with one 78.7 s chain, and lists of 10 took it
-# from 138 and 197 s to 114 and 109 s on the Studio (#2447). The lists hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
+# from 138 and 197 s to 114 and 109 s on the build host (#2447). The lists hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
 # before: run-tests.php writes the .php file of each test in the test's own folder, and deletes it before and after the
 # test runs, so one test in two modes at once would delete its other run's. Each unit writes its results, one
 # `RESULT<TAB>path` line for each test it ran, to a file of its mode's, and its tests' times to a JUnit file of its own,
@@ -1493,7 +1493,7 @@ check_phpunit() {
 # this tree installed as a path repository in place of the release its composer.json names, then sharp test, which
 # builds the project and runs HomeTest under PHPUnit on the built engine.
 check_new_project() {
-  local scratch="$TMPDIR/new-project" shop repository
+  local scratch="$TMPDIR/new-project" shop repository install
   rm -rf "$scratch"
   mkdir -p "$scratch"
   shop="$scratch/shop"
@@ -1506,7 +1506,15 @@ check_new_project() {
     failed+=("sharp new web shop and its install")
     return
   fi
-  if ! PATH="$(dirname "$php"):$PATH" "$sharp_executable" --no-version-check --colors never --workspace "$shop" test; then
+  # `sharp test` runs the tests on the engine of its own install, as a release archive lays it out: bin/sharp beside
+  # libexec/sharp/ with the engine, php-http and Composer.
+  install="$scratch/install"
+  mkdir -p "$install/bin" "$install/libexec/sharp"
+  ln "$sharp_executable" "$install/bin/sharp" 2>/dev/null || cp "$sharp_executable" "$install/bin/sharp"
+  ln -s "$php" "$install/libexec/sharp/php"
+  ln -s "$build_dir/install/bin/php-http" "$install/libexec/sharp/php-http"
+  touch "$install/libexec/sharp/composer.phar"
+  if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" test; then
     failed+=("sharp test in the project sharp new web wrote")
   fi
 }

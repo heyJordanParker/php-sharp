@@ -6,6 +6,7 @@ pcntl
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('jobs-retry', [
     'app/Billing/InvoiceDue.sharp' => <<<'SHARP'
@@ -55,7 +56,7 @@ final class WatchedClock extends Sharp\Testing\FakeClock
 
     public function sleep(Sharp\Time\Duration $duration): Generator
     {
-        $row = (yield from $this->database->query('SELECT attempts, state, run_at FROM sharp_jobs'))[0];
+        $row = Sharp\Internal\drive($this->database->query('SELECT attempts, state, run_at FROM sharp_jobs'))[0];
         $now = $this->now()->epochSeconds;
         if ($row['attempts'] !== $this->seen) {
             $this->seen = $row['attempts'];
@@ -67,10 +68,13 @@ final class WatchedClock extends Sharp\Testing\FakeClock
             throw new RuntimeException('the job failed');
         }
         $this->advance(new Sharp\Time\Duration(max(0, $row['run_at'] - $now) * 1_000_000_000));
+        return;
+        yield;
     }
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+install_tables($database, jobs: true, locks: false);
 $clock = new WatchedClock($database);
 $console = new Sharp\Testing\FakeConsole();
 $jobs = new Sharp\Jobs\Jobs($database, $clock, $console, new Sharp\Testing\FakeRandom(1));

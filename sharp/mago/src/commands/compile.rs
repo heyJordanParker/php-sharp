@@ -2043,15 +2043,36 @@ const CODE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The threads that compile each file's tree to code, apart from the threads that run an extension host's worker: a
 /// thread runs one interpreter, so a compile on a worker's thread would stop its interpreter, and its worker with it.
+/// There are as many as the run's `--threads`, which the thread that first compiles to code belongs to a pool of, as
+/// every pool of mago runs the threads its run names.
 fn code_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .thread_name(|index| format!("mago-code-{index}"))
-            .build()
-            .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
-    })
+    POOL.get_or_init(build_code_pool)
+}
+
+/// The pool [`code_pool`] keeps, with as many threads as the pool the caller runs in.
+fn build_code_pool() -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .thread_name(|index| format!("mago-code-{index}"))
+        .build()
+        .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
+}
+
+/// Runs `job` on a thread of [`code_pool`] and returns its result, with the calling thread blocked until it ends. The
+/// call takes no other work meanwhile: `ThreadPool::install` from a thread of another pool runs the jobs of that thread's
+/// pool while it waits, so each file's compile stacked another file's on top of it until the thread's stack ended.
+fn on_code_pool<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    code_pool().spawn(move || {
+        let _ = sender.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+    });
+
+    match receiver.recv().expect("the code pool ends each job it takes with its result") {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
 
 /// The engine that compiles each file's tree to the code the engine loads, which runs in an interpreter of each thread
@@ -2109,13 +2130,12 @@ fn is_standard_library_package(root: &Path) -> bool {
 pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<u8>, DatabaseError> {
     let engine = code_engine()?;
     let arguments = [Value::String(tree.to_vec()), Value::String(name.to_vec())];
-    let code = code_pool()
-        .install(|| {
-            engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
-                Err("a compile asks nothing".to_owned())
-            })
+    let code = on_code_pool(move || {
+        engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+            Err("a compile asks nothing".to_owned())
         })
-        .map_err(|error| failed_to_compile(path, &error.to_string()))?;
+    })
+    .map_err(|error| failed_to_compile(path, &error.to_string()))?;
     let Value::String(code) = code else {
         return Err(failed_to_compile(path, "it gave no code"));
     };
@@ -3670,6 +3690,14 @@ fn compiled(
                 compiled_folder.join(sharp::OBJECTS),
             ])
             .chain(old_generations(&compiled_folder)?)
+            // The program a design-time build generates there is a source of the compile, which it never wrote.
+            .chain(
+                database
+                    .files()
+                    .filter(|file| file.is_project)
+                    .map(|file| source_path(&root, &file))
+                    .filter(|path| path.starts_with(&compiled_folder)),
+            )
             .collect();
         delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)))?;
     }
@@ -4528,6 +4556,13 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
     let mut source = source.clone();
     source.workspace = PathBuf::new();
+    // A build that reads one generated file of the compiled folder besides the project writes what a build of the project
+    // alone does, so the folder's entries stay out of the hash, and the one entry that stands for the whole project, `.`,
+    // is no entry, as a build with no `paths` reads the whole project too.
+    source.paths.retain(|path| !Path::new(path).starts_with(unit::COMPILED_FOLDER));
+    if source.paths == ["."] {
+        source.paths.clear();
+    }
 
     unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
 }
@@ -6284,5 +6319,46 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         let used = std::fs::metadata(&store).unwrap().modified().unwrap();
         assert!(used >= compiled_at, "{used:?} is before the compile at {compiled_at:?}");
+    }
+
+    /// A compile run with `--threads 2` starts the 2 threads that compile trees to code, whatever the machine's cores.
+    #[test]
+    fn the_threads_that_compile_to_code_are_as_many_as_the_run_names() {
+        let run = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let names = run.install(|| build_code_pool().broadcast(|_| std::thread::current().name().map(str::to_owned)));
+
+        assert_eq!(names, [Some("mago-code-0".to_owned()), Some("mago-code-1".to_owned())]);
+    }
+
+    /// A thread of the pool that runs each file's compile waits on the code pool without taking another file's compile
+    /// from its own queue, since a file taken while it waits runs on top of the one it waits for, and a project of
+    /// files stacks one compile on another until the thread's stack ends.
+    #[test]
+    fn a_thread_waiting_on_the_code_pool_takes_no_other_work() {
+        thread_local! {
+            static WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+
+        let (taken_sender, taken) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let worker = std::thread::spawn(move || {
+            pool.install(|| {
+                rayon::spawn(move || {
+                    let _ = taken_sender.send(WAITING.get());
+                });
+                WAITING.set(true);
+                on_code_pool(move || {
+                    let _ = released.recv();
+                });
+                WAITING.set(false);
+            });
+        });
+
+        let taken_while_waiting = taken.recv_timeout(Duration::from_millis(500));
+        release.send(()).unwrap();
+        worker.join().unwrap();
+
+        assert!(taken_while_waiting.is_err(), "the thread took another job while it waited on the code pool");
     }
 }

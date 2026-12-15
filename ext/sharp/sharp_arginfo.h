@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 1a15b17818e4ef6011e09c7348e1760403a49a4a */
+ * Stub hash: 54af7e8fbacd373e260e8245ffda6e19679eba26 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -291,6 +291,13 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_write, 0, 4, IS_VOID, 0)
 	ZEND_ARG_TYPE_INFO(0, receiver, IS_OBJECT, 1)
+	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, property, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_fill, 0, 4, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, receiver, IS_OBJECT, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, property, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
@@ -717,6 +724,7 @@ ZEND_FUNCTION(Sharp_Internal_createDelegate);
 ZEND_FUNCTION(Sharp_Internal_createInvoker);
 ZEND_FUNCTION(Sharp_Internal_read);
 ZEND_FUNCTION(Sharp_Internal_write);
+ZEND_FUNCTION(Sharp_Internal_fill);
 ZEND_FUNCTION(Sharp_Internal_readField);
 ZEND_FUNCTION(Sharp_Internal_writeField);
 ZEND_FUNCTION(Sharp_Internal_defaultValue);
@@ -870,6 +878,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "createInvoker"), zif_Sharp_Internal_createInvoker, arginfo_Sharp_Internal_createInvoker, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "read"), zif_Sharp_Internal_read, arginfo_Sharp_Internal_read, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "write"), zif_Sharp_Internal_write, arginfo_Sharp_Internal_write, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "fill"), zif_Sharp_Internal_fill, arginfo_Sharp_Internal_fill, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "readField"), zif_Sharp_Internal_readField, arginfo_Sharp_Internal_readField, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "writeField"), zif_Sharp_Internal_writeField, arginfo_Sharp_Internal_writeField, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "defaultValue"), zif_Sharp_Internal_defaultValue, arginfo_Sharp_Internal_defaultValue, 0, NULL, NULL)

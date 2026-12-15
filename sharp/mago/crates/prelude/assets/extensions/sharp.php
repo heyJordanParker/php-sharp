@@ -604,6 +604,22 @@ final class DispatchesEmits {}
 final class ParsesTypeArgument {}
 
 /**
+ * Marks a standard library generic method whose type argument is the type of a database column, as `TableBuilder.column<T>`
+ * is. The checker gives each call's type argument the column type check: `int`, `float`, `bool`, `string`, `Instant`,
+ * `Date`, `Decimal`, a backed enum, each with `?`, and no other type.
+ */
+#[\Attribute(\Attribute::TARGET_METHOD)]
+final class ColumnType {}
+
+/**
+ * Marks a standard library generic method whose type argument is an entity class, as `DbContext.set<T>` is. The checker
+ * gives each call's type argument the entity check: the class names its table with `[Table]`, has a `late` key, holds
+ * only what a column holds, and each `[ForeignKey]` is on a relation to an entity and has its key's type.
+ */
+#[\Attribute(\Attribute::TARGET_METHOD)]
+final class EntityType {}
+
+/**
  * Marks the parameter of a standard library method that takes an event, as `Jobs.enqueue`'s. The checker gives each
  * argument for it the check `emit` gives its value, and refuses a value that is no event.
  */
@@ -1057,6 +1073,13 @@ function read(?object $receiver, string $class, string $property): mixed {}
  * @throws \InvalidArgumentException
  */
 function write(?object $receiver, string $class, string $property, mixed $value): void {}
+
+/**
+ * Writes `$value` into the instance property `$property` that `$class` declares on `$receiver`, from the scope of
+ * `$class`, so that `Sharp.Data.DbContext` fills the `late` key and foreign key of an entity, which declare a
+ * `private set`. Only the code of `Sharp.Data` calls it.
+ */
+function fill(object $receiver, string $class, string $property, mixed $value): void {}
 
 /**
  * The value the storage of the field or auto-property `$field` that `$class` declares holds on `$receiver`, or the

@@ -1,18 +1,22 @@
 name: Build an app image on the runtime image and request its page
 description: >-
-  Builds app/, a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http" to
-  its response, with the given sharp, against sharp/composer's standard library built by the same sharp, as an app's build does with
+  Unpacks the given archive into a clean folder, as brew test-bot pours a bottle into a clean prefix, and builds app/,
+  a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http" to its response, with the
+  archive's bin/sharp, against sharp/composer's standard library built by the same sharp, as an app's build does with
   vendor/bin/sharp build. Then builds app/Dockerfile's image FROM the runtime image, as an app's image is built, starts
   it on its default command, requests / on 8080, and stops it with docker stop, which must end it with exit 0 within
   30 seconds. A server that serves no page in 30 seconds, or a stop that fails, fails the step and prints the
-  container's log. release.yml's BOOT runs it on each platform's staging image before PUBLISH tags it.
+  container's log. release.yml's BOOT runs it on each platform's staging image with the release's archive before PUBLISH
+  tags it, and sharp.yml's BOOT_IMAGE with the archive ARCHIVE laid out, so both boot an archive as it ships.
 
 inputs:
   image:
     description: The runtime image the app's image is built FROM, such as ghcr.io/heyjordanparker/php-sharp@sha256:<digest>.
     required: true
-  sharp:
-    description: The sharp binary that builds the standard library and the app, of the image's own release.
+  archive:
+    description: >-
+      The install's archive, a .tar.gz whose one top-level folder holds bin/sharp, the sharp that builds the standard
+      library and the app, of the image's own release.
     required: true
 
 runs:
@@ -22,9 +26,13 @@ runs:
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
-        SHARP: ${{ inputs.sharp }}
+        ARCHIVE: ${{ inputs.archive }}
       run: |
         set -euo pipefail
+        install="$RUNNER_TEMP/boot-install"
+        mkdir "$install"
+        tar -xzf "$ARCHIVE" -C "$install" --strip-components 1
+        SHARP="$install/bin/sharp"
         app="$RUNNER_TEMP/boot-app"
         library="$RUNNER_TEMP/php-sharp-composer"
         cp -R "$GITHUB_ACTION_PATH/app" "$app"
@@ -47,7 +55,10 @@ runs:
         JSON
         composer install --working-dir="$app" --no-interaction --no-progress
         (cd "$app" && "$SHARP" --no-version-check build)
-        docker build --build-arg IMAGE="$IMAGE" --tag boot-app "$app"
+        # Where the image keeps php-http: /usr/local/libexec/sharp, as the release archive lays it out, or on the PATH in a
+        # release before the image took that layout, which a pull request's run boots.
+        php_http="$(docker run --rm "$IMAGE" sh -c 'command -v php-http || echo /usr/local/libexec/sharp/php-http')"
+        docker build --build-arg IMAGE="$IMAGE" --build-arg PHP_HTTP="$php_http" --tag boot-app "$app"
         docker run --detach --name server --publish 8080:8080 boot-app
         for ((second = 1; ; second++)); do
           if response="$(curl --silent --show-error --fail http://localhost:8080/ 2>&1)" \

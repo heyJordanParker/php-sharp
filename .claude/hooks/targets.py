@@ -14,8 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 R = "heyJordanParker/php-sharp"
-REPO = Path.home() / "Developer/php-sharp"
-SPEED = Path.home() / ".claude/orchestrate/php-sharp/speed.json"
+REPO = Path(__file__).resolve().parents[2]
+SPEED = Path(os.path.expanduser(os.environ["SHARP_LOOP"])) / "speed.json"
 # The loop's records, each a log that only gains lines, named for the event it records, in the folder
 # sharp/bin/record keeps builds.jsonl in: runs.jsonl holds each finished CI run with its jobs and steps, and
 # targets.jsonl each reading of the targets.
@@ -29,7 +29,7 @@ HISTORY = RECORDS / "targets.jsonl"
 # (log.md, 11-23 14:38). Reading every issue live cost 4.6 s of that limit, and listing the newest 200 runs 4.5 s at a
 # load of 140 on 11-24, when the tick neared the limit.
 GITHUB = RECORDS / "github.json"
-LOOP = Path.home() / ".claude/orchestrate/php-sharp"
+LOOP = Path(os.path.expanduser(os.environ["SHARP_LOOP"]))
 STATE = LOOP / "state.md"
 START = dt.datetime(2026, 11, 6, 1, 17).astimezone()
 CLOSING = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)"
@@ -336,33 +336,41 @@ def next_version():
 flight_f = pool.submit(next_version)
 since_last = (now - p(releases[-1]["publishedAt"])).total_seconds() / 3600 if releases else 0
 
-# Each open blocking issue's place on its way to users: its newest commit that names it, on the checkout's local master or on
-# its own blocking/<n> branch off origin/master (SHIP.md), and whether that commit passed, landed on master and shipped in a
-# release. The first stage it hasn't reached is what blocks it.
-# origin/blocking/<n> is the remote-tracking ref every lane's `git fetch` already updates, so no fetch runs here.
+# Each open blocking issue's, and each goal item's, place on its way to users: its newest commit that names it, on the
+# checkout's local master, origin/master or its own issue/<n> branch, and whether that commit passed, landed on
+# master and shipped in a release. The first stage it hasn't reached is what blocks it.
+# origin/issue/<n> is the remote-tracking ref every lane's `git fetch` already updates, so no fetch runs here.
 tags = [r["tagName"] for r in releases]
-def stage_of(issue):
+def stage(issue):
     n = issue["number"]
-    own = f"origin/blocking/{n}"
-    refs = ["master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
+    own = f"origin/issue/{n}"
+    refs = ["master", "origin/master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
     sha = git("log", "-1", "--format=%H", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).strip()
     if not sha:
-        # SKILL.md section 1 step 6: a blocking issue with no commit leads its lane's batch; #375 sat in none from 11-17.
-        queued = re.search(rf"#{n}\b", STATE.read_text()) if STATE.is_file() else None
-        return f"  #{n}: no commit" + ("" if queued else ", ACT FIRST: no lane in state.md holds it; it leads a lane's batch")
-    runs_of = runs_by_sha.get(sha, [])
+        return "", "no commit"
     green = green_at(sha)
     landed = subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", sha, "origin/master"]).returncode == 0
     released = subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", sha, tags[-1]]).returncode == 0 if tags else False
     release_tag = git("tag", "--contains", sha, "--sort=v:refname", "--list", "v*").split()[0] if released else None
-    stage = f"shipped in {release_tag}" if release_tag else "landed, not released" if landed else "green, NOT LANDED" if green else "committed, not green"
-    # A blocking issue whose newest commit shipped and that is still open is either fixed, so it closes, or not, so its
-    # next cost needs a commit: on 11-25 #373, #516 and #685 sat open as "shipped" for days (session review).
+    where = f"shipped in {release_tag}" if release_tag else "landed, not released" if landed else "green, NOT LANDED" if green else "committed, not green"
+    # An issue whose newest commit shipped and that is still open is either fixed, so it closes, or not, so its next
+    # cost needs a commit: on 11-25 #373, #516 and #685 sat open as "shipped" for days (session review), and on 12-14
+    # goal item #2590 shipped in v0.16.9 at 17:56Z while the goal board called it past due in no lane until 18:54Z.
     # An issue updated after that release was verified and briefed on it, as #373 was on 0.7.5 at 11-25 02:34.
     shipped = next((r["publishedAt"] for r in releases if r["tagName"] == release_tag), None)
     act = ", ACT FIRST: verify it on that release, then close it or brief what is left" if release_tag and (
         not shipped or p(issue["updatedAt"]) <= p(shipped)) else ""
-    return f"  #{n} {sha[:11]}: {stage}{act}"
+    return sha, where + act
+
+
+def stage_of(issue):
+    n = issue["number"]
+    sha, where = stage(issue)
+    if not sha:
+        # SKILL.md section 1 step 6: a blocking issue with no commit leads its lane's batch; #375 sat in none from 11-17.
+        queued = re.search(rf"#{n}\b", STATE.read_text()) if STATE.is_file() else None
+        return f"  #{n}: no commit" + ("" if queued else ", ACT FIRST: no lane in state.md holds it; it leads a lane's batch")
+    return f"  #{n} {sha[:11]}: {where}"
 
 
 critical = list(pool.map(stage_of, sorted(blocking, key=lambda i: i["number"])))
@@ -390,15 +398,29 @@ print(f"  {flight} {bar(share)}  carries {len(reached)} issues: {staged}, 0 rele
 # "Shipped:" is one shipped on a release, and each numbered line under "Missing" one not yet shipped. It counted
 # closed `server` issues until 12-10, and read 41 of 41 while 19 capabilities had no library (the language owner,
 # 12-10: "our server is complete when it can replace LARAVEL, not when it can do a simple request"; retro 12-10
-# 21:59Z, finding 3). A capability moves to "Shipped:" when the release that carries it is verified (loop.md section 8).
+# 21:59Z, finding 3). A numbered line whose issue closed is shipped too, since an issue closes only on the release
+# that carries it, its repro rerun there: on 12-14 #2725 and #2729 closed on v0.16.18 at 19:2xZ and 19:4xZ, their
+# lines stayed under "Missing", and the bar read 35 of 54 through the language owner's 21:50Z question.
 parity = (LOOP / "proposals/laravel-parity.md").read_text().split("\n")
 shipped_at = parity.index("Shipped:")
 missing_at = next(i for i, text in enumerate(parity) if text.startswith("Missing"))
-capabilities_shipped = sum(1 for text in parity[shipped_at:missing_at] if text.startswith("- "))
-capabilities_missing = sum(1 for text in parity[missing_at:] if re.match(r"\d+\. ", text))
+numbered = [re.search(r"\(#(\d+)\)", text) for text in parity[missing_at:] if re.match(r"\d+\. ", text)]
+closed_lines = sum(1 for found in numbered if found and everything.get(int(found[1]), {}).get("state") == "CLOSED")
+capabilities_shipped = sum(1 for text in parity[shipped_at:missing_at] if text.startswith("- ")) + closed_lines
+capabilities_missing = len(numbered) - closed_lines
 capabilities = capabilities_shipped + capabilities_missing
 print(f"  Server {bar(capabilities_shipped / capabilities)}  {capabilities_shipped} of {capabilities} Laravel "
       f"capabilities shipped, {capabilities_missing} missing")
+# Concurrency is the Goal's second item (state.md), so its slices get a bar of their own, each shipped once its issue
+# closed on a release: on 12-14 21:50Z the language owner asked "what's the progress of multithereaded fucking work",
+# which no bar showed.
+slices = re.findall(r"(?m)^## (S\d+): .*? \(#(\d+)\), due (\d\d-\d\d \d\d:\d\dZ)",
+                    (LOOP / "proposals/concurrency-slices.md").read_text())
+slices_shipped = [s for s in slices if everything.get(int(s[1]), {}).get("state") == "CLOSED"]
+slice_next = next((f"; {s[0]} due {s[2]}" for s in slices if s not in slices_shipped), "")
+if slices:
+    print(f"  Concurrency {bar(len(slices_shipped) / len(slices))}  {len(slices_shipped)} of {len(slices)} slices "
+          f"shipped{slice_next}")
 # The server is complete only when the migrating app holds no Laravel, as the migrator counts it under "## Laravel
 # left in the app": a library PHP# ships that the app doesn't use yet replaces nothing (the language owner, 12-13).
 left_at = parity.index("## Laravel left in the app")
@@ -413,11 +435,18 @@ print(f"  Laravel left in the app: {'; '.join(left) or 'none'}")
 # and concurrency slice 1 passed its due time with no alarm (process review 12-14, P2, approved by jarvis).
 def goal_items():
     slices = (LOOP / "proposals/concurrency-slices.md").read_text().split("\n")
-    items = []
+    items, unread = [], []
     for text in parity[missing_at:left_at]:
+        if not re.match(r"\d+\. ", text):
+            continue
+        # A numbered line the pattern can't read is named on the board, never dropped or raised: on 12-14 a parity line
+        # without its issue number raised a TypeError here, and the whole tick report printed nothing.
         found = re.match(r"\d+\. (?:\(#(\d+)\) )?(.*?)(?: \(#(\d+)\))?\.$", text)
-        if found:
-            design = re.search(r"design: (proposals/\S+\.md)", text)
+        if not found or not (found[1] or found[3]):
+            unread.append(text[:70])
+        else:
+            # A design small enough to decide in its brief is that brief, as #2725's forwarded headers were on 12-14.
+            design = re.search(r"design: (proposals/\S+\.md|the Agent Brief on #\d+)", text)
             items.append({"number": int(found[1] or found[3]), "name": found[2][:60], "due": None,
                           "design": design[1] if design else None})
     for text in slices:
@@ -427,29 +456,36 @@ def goal_items():
                               second=0, microsecond=0)
             items.append({"number": int(found[3]), "name": f"concurrency {found[1]}: {found[2]}"[:60], "due": due,
                           "design": "proposals/concurrency-slices.md"})
-    return items
+    return items, unread
 
 
 def goal_board():
-    items = goal_items()
+    items, unread = goal_items()
     lanes = {}
     for text in STATE.read_text().splitlines():
         lane = re.match(r"- (engine|laws|speed):", text)
         if lane:
             fields = {f.split(":", 1)[0].strip(): f.split(":", 1)[1] for f in text.split("|") if ":" in f}
             now_held = re.findall(r"#(\d+)", fields.get("now", ""))
-            first_next = re.match(r"\s*#(\d+)@\d\d:\d\d", fields.get("next", ""))
+            # A lane builds whole features, each one brief that holds several goal items (the language owner, 12-15:
+            # "an agent can fully implement a FULL feature"), so every item its column names is held, the members a
+            # feature lists in its parentheses included.
+            next_held = re.findall(r"#(\d+)", fields.get("next", ""))
             for number in now_held:
                 lanes[int(number)] = f"{lane[1]} now"
-            if first_next:
-                lanes.setdefault(int(first_next[1]), f"{lane[1]} next")
+            for number in next_held:
+                lanes.setdefault(int(number), f"{lane[1]} next")
     issues = {i["number"]: i for i in gh("issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all",
                                          "--limit", "300", "--search", " ".join(f"#{i['number']}" for i in items) or "#0",
-                                         "--json", "number,state,updatedAt")}
+                                         "--json", "number,state,createdAt,updatedAt")}
     pulls = {int(m[1]): pr for pr in gh("pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--json",
                                          "number,headRefName,updatedAt")
              for m in [re.match(r"issue/(\d+)", pr["headRefName"])] if m}
-    rows, alarms = [], []
+    rows, alarms, undesigned = [], [], []
+    # Each item's stage runs its git commands at once with the others': run one after another, nine items' stages took
+    # 12.9 s of a 24.5 s report at load 200 on 12-14 21:0xZ, each process start slow under that load (TICK INPUT MISSING).
+    staged = dict(zip((n for n in issues if issues[n].get("state") != "CLOSED"),
+                      pool.map(stage, (i for i in issues.values() if i.get("state") != "CLOSED"))))
     for item in items:
         n = item["number"]
         issue, pull = issues.get(n, {}), pulls.get(n)
@@ -462,14 +498,36 @@ def goal_board():
         if not item["design"]:
             why.append("no design")
         if n not in lanes:
-            why.append("in no lane's now or first next")
+            why.append("in no lane's column")
         elif moved and (now - moved).total_seconds() > 2 * 3600:
             why.append(f"nothing new since {moved:%H:%M}Z")
+        # An item with no design, no lane and no pull request is one of many waiting on a design, so it is counted on one
+        # line: on 12-14 19 such rows pushed the report past the 9,000 characters a hook shows (TICK INPUT MISSING).
+        if why == ["no design", "in no lane's column"] and not pull and not item["due"]:
+            undesigned.append(f"#{n}")
+            continue
+        where = staged[n][1] if issue else "no issue"
+        # The board row below says what to do, so the alarm names the stage alone: on 12-15 five shipped items said it
+        # twice each and the report passed 9,000 characters.
+        if "ACT FIRST" in where:
+            why.append(where.split(", ACT FIRST")[0])
         if why:
             alarms.append(f"#{n} {', '.join(why)}")
         rows.append(f"    #{n} {item['name']} | due {item['due']:%m-%d %H:%M}Z" if item["due"] else f"    #{n} {item['name']} | no due date")
         rows[-1] += (f" | design {item['design'] or 'none'} | {lanes.get(n, 'no lane')}"
-                     f" | {f'PR #{pull['number']}' if pull else 'no PR'}")
+                     f" | {f'PR #{pull['number']}' if pull else 'no PR'} | {where}")
+    alarms[:0] = [f"laravel-parity.md has a numbered line with no issue number, so the board can't read it: {text}"
+                  for text in unread]
+    # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
+    if undesigned:
+        alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
+    # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
+    # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
+    designs = RECORDS / "designs.json"
+    before = json.loads(designs.read_text()) if designs.is_file() else {}
+    fell = len(undesigned) < len(before.get("undesigned", undesigned)) or "since" not in before
+    designs.write_text(json.dumps({"undesigned": undesigned,
+                                   "since": now.isoformat() if fell else before["since"]}))
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
     print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
@@ -516,12 +574,12 @@ for kind, (count, wall, cpu_min, peak_gib) in ci_runs.items():
 # The language owner's standing rule of 11-24: every verification loop an agent runs ends within 5 minutes, since an
 # agent can't debug a loop of 20 or 40 minutes. sharp/bin/record logs each local build, test and measurement in
 # builds.jsonl; a top-level run (no parent) of the last 24 hours outside CI is one loop, and the longest one is the target.
-# The lanes build on the Studio, so census.py copies its log beside this one as builds-studio.jsonl.
+# The lanes build on the test host, so census.py copies its log beside this one as builds-host.jsonl.
 day = (now - dt.timedelta(hours=24)).isoformat()
 
 
 def lines_from_end(log, block=1 << 20):
-    """The lines of `log`, last first, read 1 MiB at a time from its end: builds-studio.jsonl reached 212 MB on 12-11,
+    """The lines of `log`, last first, read 1 MiB at a time from its end: builds-host.jsonl reached 212 MB on 12-11,
     and reading it whole each report at load 101 took the report past its 30 s limit."""
     with log.open("rb") as f:
         end = f.seek(0, 2)
@@ -539,10 +597,10 @@ def lines_from_end(log, block=1 << 20):
 def recent_rows(log, since):
     """The rows of `log` written since `since`, read from its end: each log only grows, one row a finished run in the
     order runs end, so a row that started 6 hours before `since` ends the read. Parsing all 46,398 rows of
-    builds-studio.jsonl cost 7.7 of the report's 18.9 s on 12-03."""
+    builds-host.jsonl cost 7.7 of the report's 18.9 s on 12-03."""
     rows = []
     for text in lines_from_end(log):
-        # A row cut short, as the Studio's log held at line 114,341 on 12-11 22:13Z, is printed and left out, as
+        # A row cut short, as the test host's log held at line 114,341 on 12-11 22:13Z, is printed and left out, as
         # Fluent Bit counts a line its parser refuses and reads on, so one bad row never stops the report.
         try:
             row = json.loads(text)
@@ -557,7 +615,7 @@ def recent_rows(log, since):
     return rows
 
 
-ROWS = [row for log in (RECORDS / "builds.jsonl", RECORDS / "builds-studio.jsonl") if log.is_file()
+ROWS = [row for log in (RECORDS / "builds.jsonl", RECORDS / "builds-host.jsonl") if log.is_file()
         for row in recent_rows(log, day)]
 loops = [row for row in ROWS if not row.get("parent") and not row.get("ci") and row.get("start", "") >= day
          and row.get("wall_s")]
@@ -593,10 +651,10 @@ cancelled = sum((p(j["completedAt"]) - p(j["startedAt"])).total_seconds() / 60
                 for j in jobs(r) if on_mac(j) and j.get("conclusion") == "cancelled" and j.get("startedAt") and j.get("completedAt")
                 and p(j["completedAt"]) > p(j["startedAt"]))
 print(f"  Mac minutes cancelled, last 24 h: {cancelled:.0f} min")
-STUDIO_BUILDS = Path.home() / ".claude/orchestrate/php-sharp/studio-builds.json"
-studio = json.loads(STUDIO_BUILDS.read_text()) if STUDIO_BUILDS.is_file() else {}
-print(line("build folders on the Studio", studio.get("gib"), 10, " GiB")
-      + (f", counted {(now.timestamp() - studio["at"]) / 60:.0f} min ago" if studio.get("gib") is not None else ""))
+HOST_BUILDS = LOOP / "host-builds.json"
+host = json.loads(HOST_BUILDS.read_text()) if HOST_BUILDS.is_file() else {}
+print(line("build folders on the test host", host.get("gib"), 10, " GiB")
+      + (f", counted {(now.timestamp() - host["at"]) / 60:.0f} min ago" if host.get("gib") is not None else ""))
 # Merge speed, the language owner's target of 11-25: how fast finished work lands and ships, so merge hell (stacked
 # reruns, superseded and failed runs) shows as a number that must fall. A pull request merged in the last 24 hours is
 # finished when its final commit was pushed, read as the first run GitHub created for that commit; it is merged at

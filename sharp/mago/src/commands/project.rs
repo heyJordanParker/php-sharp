@@ -16,6 +16,7 @@ use clap::Subcommand;
 use mago_database::process;
 
 use crate::commands::build::BuildCommand;
+use crate::commands::restore::Install;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -194,7 +195,7 @@ fn is_migration_name(name: &str) -> bool {
 /// A migration class of the id `id` that changes nothing.
 fn migration(id: &str) -> String {
     format!(
-        "namespace App.Migrations;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class {id} : Migration\n{{\n    public override string id => \"{id}\";\n\n    public override void up(Database database)\n    {{\n    }}\n}}\n"
+        "namespace App.Migrations;\n\nimport Sharp.Data.Migration;\nimport Sharp.Data.MigrationBuilder;\n\npublic class {id} : Migration\n{{\n    public override string id => \"{id}\";\n\n    public override void up(MigrationBuilder schema)\n    {{\n    }}\n\n    public override void down(MigrationBuilder schema)\n    {{\n    }}\n}}\n"
     )
 }
 
@@ -227,6 +228,14 @@ pub struct TestCommand {
 impl TestCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let root: PathBuf = configuration.source.workspace.clone();
+        let install = match Install::find() {
+            Ok(install) => install,
+            Err(message) => {
+                eprintln!("{message}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         let outcome = BuildCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
@@ -239,8 +248,10 @@ impl TestCommand {
             return Ok(ExitCode::FAILURE);
         }
 
-        let mut command = Command::new(&phpunit);
-        command.current_dir(&root).args(["-c", "tests/phpunit.xml"]);
+        // PHPUnit's script starts with a shebang that runs it on the `php` the user's PATH names, so the install's engine
+        // runs it as the script of its own command line.
+        let mut command = Command::new(&install.php);
+        command.current_dir(&root).arg(&phpunit).args(["-c", "tests/phpunit.xml"]);
         if let Some(filter) = &self.filter {
             command.args(["--filter", filter]);
         }

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The Mac CI runner: macOS virtual machines on the Mac Studio, which run every job labelled macos-arm64-local (#1042).
-# A job on the Studio itself shared fseventsd, one daemon per kernel, with the builds and measurements the Studio runs
-# beside it: while one process flooded ~/lanes with file writes, a fresh FSEvents stream heard 1 of 30 writes, and
-# eight staging batches failed MAC_TESTS on its watch tests. A machine has a kernel of its own, so no write on the
-# Studio reaches its file events.
+# The Mac CI runner: macOS virtual machines on the build host, which run every job the repository variable MAC_RUNNER
+# sends to the self-hosted runner (#1042). A job on the build host itself shared fseventsd, one daemon per kernel, with
+# the builds and measurements the build host runs beside it: while one process flooded ~/lanes with file writes, a fresh
+# FSEvents stream heard 1 of 30 writes, and eight staging batches failed MAC_TESTS on its watch tests. A machine has a
+# kernel of its own, so no write on the build host reaches its file events.
 #
 # Each job runs in a fresh clone of one built machine, php-sharp-runner-image, as GitHub's hosted runners run each job
 # on a fresh machine (#1681). One long-lived machine kept every job's writes, and its disk file grew to 68 GB, since
@@ -15,10 +15,10 @@ set -euo pipefail
 # `sharp/bin/mac-runner image` builds the image machine from Cirrus Labs' vanilla macOS 26 image, and builds it again
 # from that image when what it installs changes: the Command Line Tools, Homebrew with the formulae the Mac jobs build
 # and test with, rustup, elan and the GitHub Actions runner, which it registers. Its standard input is the runner's
-# registration token, which the MacBook's gh mints, so the Studio keeps no GitHub credential:
+# registration token, which the MacBook's gh mints, so the build host keeps no GitHub credential:
 #
-#   gh api -X POST repos/heyJordanParker/php-sharp/actions/runners/registration-token --jq .token |
-#     ssh mac-studio <checkout>/sharp/bin/mac-runner image
+#   gh api -X POST repos/{owner}/{repo}/actions/runners/registration-token --jq .token |
+#     ssh <test host> <checkout>/sharp/bin/mac-runner image
 #
 # The token lasts an hour, which the whole build fits in. A rebuild builds the new machine under another name beside
 # the one jobs clone, and renames it once its last step passes, so no job stops for it. Every clone carries the one
@@ -26,9 +26,15 @@ set -euo pipefail
 # job and exits; the machine then shuts itself down. GitHub refuses a second session for one registration, so one
 # clone runs at a time.
 #
-# `image` installs a launchd job on the Studio that runs `sharp/bin/mac-runner serve`, the loop that clones the image
-# machine, runs the clone until its job ends, and deletes it, as the runner's own svc.sh installs a launchd job that
-# runs its runsvc.sh: KeepAlive with SuccessfulExit false starts it again when it stops, and at the Studio's login.
+# `image` installs a launchd job on the build host that runs `sharp/bin/mac-runner serve`, the loop that clones the
+# image machine, runs the clone until its job ends, and deletes it, as the runner's own svc.sh installs a launchd job
+# that runs its runsvc.sh: KeepAlive with SuccessfulExit false starts it again when it stops, and at the build host's
+# login. Every host registers its runner under the one name php-sharp-mac with config.sh's default labels, and
+# `--replace` takes the registration another host held.
+#
+# `sharp/bin/mac-runner host` sets up the build host itself, from a terminal on it: it installs there what the image
+# installs, the Command Line Tools, the Homebrew formulae, rustup and elan, then clones the repository to
+# ~/lanes/<lane>/tree for each lane that has no tree yet.
 #
 # The machine runs with System Integrity Protection off, as GitHub's hosted Mac runners do, since it is a CI runner's
 # machine and runs nothing but its jobs. With SIP on, root can't write the system TCC database, where the image grants
@@ -37,26 +43,29 @@ set -euo pipefail
 
 usage() {
   echo "usage: sharp/bin/mac-runner image [step] < registration-token" >&2
+  echo "       sharp/bin/mac-runner host" >&2
   echo "       sharp/bin/mac-runner serve" >&2
   echo "steps: ${steps[*]}" >&2
   exit 2
 }
 # Each step of a build, in order. `image` runs them all, and `image <step>` runs one, so each runs as a command of its
-# own on the Studio, where every command ends within 5 minutes.
+# own on the build host, where every command ends within 5 minutes.
 steps=(clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path register check rename)
 runner=php-sharp-runner
+runner_name=php-sharp-mac
+lanes=(engine laws speed)
 # The machine each job clones, the one a rebuild builds before it takes that name, and the clone a job runs in.
 built=$runner-image
 next=$runner-image-next
 job=$runner-job
 # Pinned by digest, so a rebuild starts from the image the last one did; the digest moves only with this line.
 vanilla=ghcr.io/cirruslabs/macos-tahoe-vanilla@sha256:eeec54bfe1f076e27786c5d92b89187a05b1d109b5071eb2dcdf02d596e34640
-# Sized to the job, as GitHub's own macOS runners are: a staging job's peak memory is 7.2 to 8.7 GiB at the median,
-# and a machine holds all of its memory on the Studio while it runs, whether a job uses it or not.
+# Sized to the job, as GitHub's own macOS runners are: a staging job's peak memory is 7.2 to 8.7 GiB at the median, and a
+# machine holds all of its memory on the build host while it runs, whether a job uses it or not.
 cpus=8
 memory_mib=16384
-# The image's 50 GB disk leaves 14 GB free once the tools are in, where the Studio's runner's work folder holds 9.6 GB
-# after a job and its toolchain folder 4.9 GB. The disk file grows on the Studio only as the guest writes to it.
+# The image's 50 GB disk leaves 14 GB free once the tools are in, where the runner's work folder holds 9.6 GB after a job
+# and its toolchain folder 4.9 GB. The disk file grows on the build host only as the guest writes to it.
 disk_gb=100
 # Tart from its release, checked against the release's checksums: Homebrew installs it only from a tap it doesn't
 # trust by default.
@@ -67,9 +76,72 @@ packer_version=1.16.3
 home="$HOME/.github-runners/$runner"
 tart="$home/tart-$tart_version/tart.app/Contents/MacOS/tart"
 packer="$home/packer-$packer_version/packer"
-label=actions.runner.heyJordanParker-php-sharp.$runner
-plist="$HOME/Library/LaunchAgents/$label.plist"
-logs="$HOME/Library/Logs/$label"
+# The repository's {owner}/{repo}, from the origin of the checkout this script runs from.
+repository() {
+  git -C "$(dirname "$0")" remote get-url origin | sed -E 's|^.*github\.com[:/]||; s|\.git$||'
+}
+
+# The machine the install steps run on: the image machine in `image`, and this host in `host`.
+machine=guest
+on_host() {
+  "$@"
+}
+
+clt() {
+  # The Command Line Tools, which softwareupdate lists while this file exists, as Homebrew's installer installs them.
+  "$machine" bash -s << 'MACHINE'
+set -euo pipefail
+if xcode-select -p > /dev/null 2>&1; then
+  exit 0
+fi
+pending=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+touch "$pending"
+tools="$(softwareupdate --list | sed -n 's/^\* Label: \(Command Line Tools for Xcode.*\)$/\1/p' | sort -V | tail -n 1)"
+sudo softwareupdate --install "$tools"
+rm -f "$pending"
+MACHINE
+}
+
+homebrew() {
+  # Homebrew from its release's installer, checked against the digest its release lists. The installer gives
+  # /opt/homebrew to the user .homebrew_pkg_user names, where it would take the console's, which an install over ssh
+  # may not have.
+  "$machine" bash -s -- "${1:-admin}" << 'MACHINE'
+set -euo pipefail
+if [[ -x /opt/homebrew/bin/brew ]]; then
+  exit 0
+fi
+brew_version=7.0.18
+curl -fsSLo /tmp/Homebrew.pkg "https://github.com/Homebrew/brew/releases/download/$brew_version/Homebrew.pkg"
+echo "ec946db1fb251f0e83ffca449c7f53857f080fb329a145d4224316ff975e2e65  /tmp/Homebrew.pkg" | shasum -a 256 -c
+sudo defaults write /var/tmp/.homebrew_pkg_user HOMEBREW_PKG_USER "$1"
+sudo installer -pkg /tmp/Homebrew.pkg -target /
+rm /tmp/Homebrew.pkg
+MACHINE
+}
+
+formulae() {
+  # What the Mac jobs run: the engine's build formulae, which their first step checks, CMake for the libraries
+  # sharp/bin/build-mago builds, gh for the packages it publishes, Composer and its PHP, rustup and elan, and bash,
+  # since sharp/bin's scripts run on `#!/usr/bin/env bash` and read bash 5's EPOCHREALTIME, where macOS's is 3.2.
+  "$machine" bash -s << 'MACHINE'
+set -euo pipefail
+HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew install autoconf bison re2c pkgconf cmake gh composer rustup elan-init bash
+MACHINE
+}
+
+host() {
+  local lane
+  clt
+  homebrew "$(id -un)"
+  formulae
+  for lane in "${lanes[@]}"; do
+    if [[ ! -d $HOME/lanes/$lane/tree ]]; then
+      mkdir -p "$HOME/lanes/$lane"
+      git clone -q "https://github.com/$(repository)" "$HOME/lanes/$lane/tree"
+    fi
+  done
+}
 
 if [[ $1 == serve ]]; then
   # A clone a crash left is deleted before the next, so every job starts on the image machine as built.
@@ -82,10 +154,18 @@ if [[ $1 == serve ]]; then
     "$tart" delete "$job"
   done
 fi
+if [[ $1 == host && $# -eq 1 ]]; then
+  machine=on_host
+  host
+  exit 0
+fi
 [[ $1 == image && $# -le 2 ]] || usage
 if [[ $# -eq 2 && " ${steps[*]} " != *" $2 "* ]]; then
   usage
 fi
+label=actions.runner.$(repository | tr / -).$runner
+plist="$HOME/Library/LaunchAgents/$label.plist"
+logs="$HOME/Library/Logs/$label"
 
 mkdir -p "$home" "$logs"
 if [[ ! -x $tart ]]; then
@@ -111,8 +191,8 @@ if [[ ! -x $packer ]]; then
   )
 fi
 
-# A pull needs the image's compressed size free, and the Studio keeps 60 GB free beside it for every lane's build. An
-# image Tart's cache holds clones with no pull, as APFS copies a file's blocks only when one copy writes them.
+# A pull needs the image's compressed size free, and the build host keeps 60 GB free beside it for every lane's build.
+# An image Tart's cache holds clones with no pull, as APFS copies a file's blocks only when one copy writes them.
 if ! "$tart" list --source oci --quiet | grep -qxF "$vanilla"; then
   size="$(curl -fsS "https://ghcr.io/token?scope=repository:cirruslabs/macos-tahoe-vanilla:pull" |
     /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' |
@@ -122,7 +202,7 @@ if ! "$tart" list --source oci --quiet | grep -qxF "$vanilla"; then
   need=$(((size + 999999999) / 1000000000 + 60))
   free="$(df -g /System/Volumes/Data | awk 'NR == 2 {print $4}')"
   if ((free < need)); then
-    echo "The image needs $need GB free on the Studio, its $((size / 1000000000)) GB and 60 more, and $free GB are." >&2
+    echo "The image needs $need GB free on the build host, its $((size / 1000000000)) GB and 60 more, and $free GB are." >&2
     exit 1
   fi
 fi
@@ -203,39 +283,6 @@ work() {
   guest 'sudo diskutil repairDisk disk0 <<< y > /dev/null && sudo diskutil addPartition disk0s3 APFS Work 0 > /dev/null'
 }
 
-clt() {
-  # The Command Line Tools, which softwareupdate lists while this file exists, as Homebrew's installer installs them.
-  guest bash -s << 'GUEST'
-set -euo pipefail
-pending=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-touch "$pending"
-tools="$(softwareupdate --list | sed -n 's/^\* Label: \(Command Line Tools for Xcode.*\)$/\1/p' | sort -V | tail -n 1)"
-sudo softwareupdate --install "$tools"
-rm -f "$pending"
-GUEST
-}
-
-homebrew() {
-  # Homebrew from its release's installer, checked against the digest its release lists. The installer gives
-  # /opt/homebrew to the user .homebrew_pkg_user names, where it would take the console's, which an install over ssh
-  # may not have.
-  guest bash -s << 'GUEST'
-set -euo pipefail
-brew_version=7.0.18
-curl -fsSLo /tmp/Homebrew.pkg "https://github.com/Homebrew/brew/releases/download/$brew_version/Homebrew.pkg"
-echo "ec946db1fb251f0e83ffca449c7f53857f080fb329a145d4224316ff975e2e65  /tmp/Homebrew.pkg" | shasum -a 256 -c
-sudo defaults write /var/tmp/.homebrew_pkg_user HOMEBREW_PKG_USER admin
-sudo installer -pkg /tmp/Homebrew.pkg -target /
-rm /tmp/Homebrew.pkg
-GUEST
-}
-
-formulae() {
-  # What the Mac jobs run: the engine's build formulae, which their first step checks, CMake for the libraries
-  # sharp/bin/build-mago builds, gh for the packages it publishes, Composer and its PHP, rustup and elan, and bash,
-  # since sharp/bin's scripts run on `#!/usr/bin/env bash` and read bash 5's EPOCHREALTIME, where macOS's is 3.2.
-  guest 'HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew install autoconf bison re2c pkgconf cmake gh composer rustup elan-init bash'
-}
 
 runner() {
   # What the Mac jobs find on their runner: the runner's folder holds its RUSTUP_HOME, CARGO_HOME and HOME, which the
@@ -272,16 +319,16 @@ lean() {
 }
 
 path() {
-  # The runner's PATH, as the Studio's runner had it: Homebrew's folders on it, as GitHub's runner images put them, and
-  # the toolchain's cargo first.
+  # The runner's PATH: Homebrew's folders on it, as GitHub's runner images put them, and the toolchain's cargo first.
   guest 'echo "/Volumes/Work/toolchain/cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" > ~/actions-runner/.path'
 }
 
 register() {
-  # The token goes to config.sh on its standard input's first line, so it is never on a command line on the Studio or
-  # in a file. The runner takes the Studio's runner's label, and updates only with a rebuild, since a clone's update
-  # would be lost with the clone. config.sh writes .path from the PATH it runs with, so .path is written again after it.
-  # ssh joins its arguments into one command for the guest's login shell, so the command is one string.
+  # The token goes to config.sh on its standard input's first line, so it is never on a command line on the build host
+  # or in a file. The runner takes config.sh's default labels, which the MAC_RUNNER variable names, and updates only with
+  # a rebuild, since a clone's update would be lost with the clone. config.sh writes .path from the PATH it runs with,
+  # so .path is written again after it. ssh joins its arguments into one command for the guest's login shell, so the
+  # command is one string.
   if [[ -z $token ]]; then
     token="$(cat)"
   fi
@@ -294,8 +341,8 @@ register() {
   # shellcheck disable=SC2016 # The guest's shell expands $token.
   printf '%s\n' "$token" | guest 'cd ~/actions-runner &&
     read -r token &&
-    ./config.sh --unattended --replace --url https://github.com/heyJordanParker/php-sharp --token "$token" \
-      --name jordan-studio-vm --labels macos-arm64-local --work /Volumes/Work/_work --disableupdate > /dev/null'
+    ./config.sh --unattended --replace --url https://github.com/'"$(repository)"' --token "$token" \
+      --name '"$runner_name"' --work /Volumes/Work/_work --disableupdate > /dev/null'
   guest "echo '$path' > ~/actions-runner/.path"
   # In place of svc.sh's launchd job, a daemon runs the runner for one job when a clone boots, as admin, then shuts
   # the clone down, which ends the serve loop's tart run. launchd starts it on its own default PATH, so it exports .path
@@ -390,7 +437,7 @@ PLIST
   if ! launchctl print "gui/$(id -u)/$label" > /dev/null 2>&1; then
     launchctl bootstrap "gui/$(id -u)" "$plist"
   fi
-  echo "launchd's $label clones $built for each job, and its runner jordan-studio-vm takes macos-arm64-local's jobs."
+  echo "launchd's $label clones $built for each job, and its runner $runner_name takes the jobs MAC_RUNNER sends it."
 }
 
 if [[ $# -eq 2 ]]; then

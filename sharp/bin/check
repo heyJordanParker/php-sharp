@@ -20,7 +20,7 @@ usage() {
   echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed]..." >&2
   echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
-  echo "       sharp/bin/check ci-cost <run id>" >&2
+  echo "       sharp/bin/check ci-cost --landed" >&2
   exit 2
 }
 
@@ -28,51 +28,28 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each gate's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/check ]] || exec "$root/sharp/bin/record" sharp/bin/check -- "$0" "$@"
 
-# ci-cost's CPU bar is twice the largest distance from 1 of the CPU ratios the gate gave the last 20 green pull request
-# and staging runs whose compare with the run before changed no workflow, sharp/bin, sharp/docker, Cargo or test file,
-# each against the 100 green runs before it (#1845). On 12-05, staging 47510652586 0.943, 47505915502 0.945,
-# 47493847081 0.923, 47478066550 0.946, 47465765901 0.933, 47437135287 0.929, 47391270348 0.959, 47351875937 0.911,
-# 47348325167 0.940; pull request 47509124284 0.967, 47504360519 0.969, 47492469918 0.988, 47455250733 0.991,
-# 47454619064 0.959, 47431865653 0.972, 47429275080 0.965, 47400170296 0.965, 47384119411 0.999, 47363741685 0.983,
-# 47347843838 0.966. CPU moved at most 0.089. The wall has no bar: GitHub's delay in marking a job complete moves it,
-# which no commit causes, as in staging run 48594426646, whose CPU was 0.875 times its history's and whose wall 1.399
-# times, because SPEED and IMAGE (linux/amd64) each closed 3 minutes after their logs ended (#2301).
+# With ci-cost --landed, it compares what the staging runs that landed cost in CPU, as rustc-perf counts each merged
+# commit and turns a rise into an issue: the median CPU of the newest 5 landed runs over the median of the 20 before
+# them. A landed run is a green push run of sharp.yml on staging whose commit master holds. A run's CPU is its jobs'
+# cpu_seconds, as the usage notice of .github/actions/usage records them, less the cpu_seconds of its `image build` and
+# `package build` notices: a package is built once per key and the image once per version of its inputs, and no later run
+# pays them (#1880, #2199). One run scored 1.09, 1.03 and 1.179 against its jobs' baselines though its commit added no
+# work, as one job's CPU for the same work spread from 991 to 1576 s on one processor model with no steal (#2746), so no
+# single run is judged: the median of 5 runs takes its place. It prints both medians and the 5 jobs whose median CPU
+# rose most, and exits 1 when the ratio passes its bar, with the pull requests the newest 5 runs landed, which
+# sharp.yml's LANDED_COST opens an issue for. GraphQL reads the runs' jobs and notices 10 runs a query, at once, each read
+# through sharp/bin/network.
+#
+# The bar is #1845's 1.18. Its rule, twice the largest distance from 1 among the windows that changed no workflow,
+# sharp/bin, sharp/docker, Cargo or test file, holds no window of 5 landed runs: every one of the 51 windows over the 75 runs
+# landed by 12-14 changed one of them. Those windows scored 0.965 to 1.229, and 20,000 windows drawn at random from
+# the 51 oldest runs scored at most 1.153.
 CI_COST_CPU_BAR=1.18
 
-# With ci-cost, it compares the CPU and wall of a sharp.yml run with master's history, as CI_PASSED does for a pull
-# request or staging run: its history is the last 100 green runs of the same event, and for a push the same branch, and
-# for a try dispatch the staging pushes, of
-# commits master holds, each the head of a merged pull request or a commit of master. A job's baseline is its median
-# cpu_seconds on the run's processor model in that history when that model ran it at least 5 times, since one job's CPU
-# moves with its hosted runner's processor. Otherwise it is the job's median on every model times the processor's
-# speed: the median, over every job that processor ran in the history, of its CPU there over that job's every-model
-# median, or 1 for a processor the history never ran. The CPU ratio is the run's jobs' CPU over the sum of their
-# baselines, and the wall ratio its wall over the history's median. A run's wall runs from its start to the latest end
-# of its jobs but CI_PASSED and LAND, each end less that job's own wait for a runner, from its creation to its start,
-# which is the queue's and no cost of the run, so a runner another run holds fails no pull request (#1911). The REST API
-# gives each job's creation, start and end, a call a run, read at once beside the GraphQL batches. It prints both and the 5 jobs that rose most, and exits 1 when the CPU ratio passes its bar. GraphQL reads the
-# runs' jobs and notices 10 runs a query, at once, each read through sharp/bin/network. The run's wall leaves out the
-# seconds of the `image build` notice sharp/docker/publish prints in CHANGES, which every job waits on: that build is
-# paid once per version of sharp/docker's pinned tools and image inputs, and no later run pays it, so it measures no cost
-# of the run's own work, and so do the CPU-seconds in that notice, which CHANGES' usage notice counts: the run's CPU
-# leaves them out, and every history run's. Run 47533034915 built the image once there in 411 s, and its wall came to
-# 1.441 times the history's with it (#1880). Run 49086678160 built it in 595 s, and its CPU came to 1.337 times the
-# history's, against the bar of 1.18 (#2447). A prebuilt package is built once per key, as a bottle is, so its build and its pour test are
-# no cost of the run: the CPU and the end of each job leave out the seconds of its `package build` notices, in the run and
-# in every history run, so a change that gives a package a new key passes on its steady cost (#2199).
 ci_cost() {
-  local run wanted fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
+  local workflow fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
-  run="$(cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$1")"
-  wanted="event=$(jq -r .event <<< "$run")&status=success&per_page=100"
-  if [[ $(jq -r .event <<< "$run") == push ]]; then
-    wanted+="&branch=$(jq -r .head_branch <<< "$run")"
-  fi
-  # A dispatch's run that reaches CI_PASSED is `gh workflow run sharp.yml -f try=true`, which runs a staging push's jobs
-  # on a branch, so its history is staging's pushes.
-  if [[ $(jq -r .event <<< "$run") == workflow_dispatch ]]; then
-    wanted="event=push&status=success&per_page=100&branch=staging"
-  fi
+  workflow="$(cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/workflows/sharp.yml" --jq .id)"
   for page in 1 2 3; do
     (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/commits?sha=master&per_page=100&page=$page" \
       --jq '[.[] | .sha, .parents[].sha]' > "$fetched/held-$page") &
@@ -80,7 +57,7 @@ ci_cost() {
   done
   for page in 1 2; do
     (cd "$root" && sharp/bin/network gh api \
-      "repos/{owner}/{repo}/actions/workflows/$(jq -r .workflow_id <<< "$run")/runs?$wanted&page=$page" \
+      "repos/{owner}/{repo}/actions/workflows/$workflow/runs?event=push&branch=staging&status=success&per_page=100&page=$page" \
       --jq .workflow_runs > "$fetched/runs-$page") &
     pids+=($!)
   done
@@ -90,9 +67,19 @@ ci_cost() {
   pids=()
   jq -s add "$fetched"/held-* > "$fetched/held"
   jq -s add "$fetched"/runs-* \
-    | jq --slurpfile held "$fetched/held" --argjson run "$run" \
-      '[$run] + [.[] | select(.id != $run.id and (.head_sha | IN($held[0][])))][:100]
-       | map({id, started: .run_started_at, suite: .check_suite_node_id})' > "$fetched/runs"
+    | jq --slurpfile held "$fetched/held" \
+      '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
+      > "$fetched/runs"
+  if [[ $(jq length "$fetched/runs") -lt 25 ]]; then
+    echo "sharp/bin/check ci-cost --landed needs 25 landed staging runs and master holds $(jq length "$fetched/runs")." >&2
+    rm -r "$fetched"
+    return 2
+  fi
+  (cd "$root" && sharp/bin/network gh api --paginate \
+    "repos/{owner}/{repo}/compare/$(jq -r '.[5].sha' "$fetched/runs")...$(jq -r '.[0].sha' "$fetched/runs")" \
+    --jq '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
+      | .commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n' > "$fetched/pulls") &
+  pids+=($!)
   while read -r suites_json; do
     suites=()
     for suite in $(jq -r '.[]' <<< "$suites_json"); do
@@ -102,7 +89,7 @@ ci_cost() {
     # shellcheck disable=SC2016 # The query's $ids is GraphQL's, which the shell must not expand.
     (cd "$root" && sharp/bin/network gh api graphql "${suites[@]}" -f query='query($ids: [ID!]!) {
       nodes(ids: $ids) { ... on CheckSuite { checkRuns(first: 100) {
-        nodes { name startedAt completedAt annotations(first: 50) { nodes { title message } } } } } } }' \
+        nodes { name annotations(first: 50) { nodes { title message } } } } } } }' \
       > "$fetched/nodes-$(printf '%03d' "$batch")") &
     pids+=($!)
   done < <(jq -c '[.[].suite] | range(0; length; 10) as $i | .[$i:$i + 10]' "$fetched/runs")
@@ -114,72 +101,39 @@ ci_cost() {
   rm -r "$fetched"
   return "$status"
 }
-# Prints the comparison of the `runs` and `nodes` files of a folder, as ci_cost fetches them, and exits 1 when a ratio
-# passes its bar.
+# Prints the comparison of the `nodes` and `pulls` files of a folder, as ci_cost fetches them, the newest run first, and
+# exits 1 when the ratio of the medians passes its bar.
 ci_cost_report() {
-  jq -n -r --slurpfile runs "$1/runs" --slurpfile nodes "$1/nodes" --argjson cpu_bar "$CI_COST_CPU_BAR" \
+  jq -n -r --slurpfile nodes "$1/nodes" --rawfile pulls "$1/pulls" --argjson cpu_bar "$CI_COST_CPU_BAR" \
     -f /dev/stdin <<'JQ'
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
-# The sum of one field of a job's `package build` notices, which sharp/bin/build-mago prints for each package it builds and
-# each publish of one.
-def built($field): [.annotations.nodes[] | select(.title == "package build") | .message
-  | capture("(^| )\($field)=(?<n>[0-9]+)").n | tonumber] | add // 0;
-# A check run carries no `needs`, and a job waits only on a job that completed before it started, so a job's package
-# chain is its own package build seconds plus the largest chain of any job completed at or before its start, the jobs
-# taken in the order they started.
-def chains: sort_by(.startedAt) | reduce .[] as $job ([]; . as $done
-  | . + [$job + {chain: ($job.built + ([$done[] | select(.completedAt <= $job.startedAt) | .chain] | max // 0))}]);
-# A run's wall leaves out each job's wait for a runner and its package chain: the latest of its jobs' completedAt less
-# the wait_seconds of its usage notice and its package chain, less the run's start. A notice with no wait_seconds, from
-# before #1911, records no wait, so that job ends at its completedAt.
-def ends: map(. + {built: built("seconds"), notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])})
-  | chains
-  | [.[] | select(.notice != null)
-    | {chain, end: ((.completedAt | fromdate) - ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s // 0 | tonumber) - .chain)}];
-def wall($started): ends | if length == 0 then null else (map(.end) | max) - ($started | fromdate) end;
-# The CPU-seconds of a job's `image build` notice, which sharp/docker/publish prints in CHANGES, and none for a notice from
-# before it printed them.
-def imaged: [.annotations.nodes[] | select(.title == "image build") | .message
+def noted($title): [.annotations.nodes[] | select(.title == $title) | .message
   | capture("(^| )cpu_seconds=(?<n>[0-9]+)").n | tonumber] | add // 0;
-def usages: [.[] | {name, built: built("cpu_seconds"), imaged: imaged, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
-  | select(.notice != null)
-  | {name, built, imaged, cpu: ((.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber) - .built - .imaged), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
-$runs[0] as $runs
-| [$nodes[0][] | jobs] as $all
-| ($all[0] | usages) as $now
-| [$all[1:][] | usages[]] as $history
-| ($history | group_by(.name) | map({key: .[0].name, value: (map(.cpu) | median)}) | from_entries) as $every
-| ($history | map(select($every[.name] > 0)) | group_by(.model)
-    | map({key: .[0].model, value: (map(.cpu / $every[.name]) | median)}) | from_entries) as $speed
-| [$now[] | . as $job
-    | select($every[$job.name] != null)
-    | [$history[] | select(.name == $job.name and .model == $job.model) | .cpu] as $model
-    | . + {baseline: (if ($model | length) >= 5 then $model | median
-        else $every[$job.name] * ($speed[$job.model] // 1) end | . * 10 | round / 10)}] as $compared
-| (($compared | map(.cpu) | add) / ([$compared[].baseline] | add)) as $cpu_ratio
-| ($now | map(.built) | add // 0) as $package_builds
-| ($now | map(.imaged) | add // 0) as $image_cpu
-| ([$all[0][] | select(.name == "CHANGES") | .annotations.nodes[] | select(.title == "image build")
-    | .message | capture("seconds=(?<s>[0-9]+)").s | tonumber] | add // 0) as $image_build
-| (($all[0] | wall($runs[0].started)) - $image_build) as $wall
-| ($all[0] | ends | if length == 0 then 0 else max_by(.end).chain end) as $package_chain
-| [range(1; $runs | length) as $i | $all[$i] | wall($runs[$i].started) | select(. != null)] as $walls
-| (if $walls == [] then null else $walls | median end) as $baseline_wall
-| (if $baseline_wall == null then 0 else $wall / $baseline_wall end) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s\([(if $package_builds > 0 then "\($package_builds) CPU-s of package builds" else empty end), (if $image_cpu > 0 then "\($image_cpu) CPU-s of image build" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\([(if $image_build > 0 then "\($image_build) s of image build" else empty end), (if $package_chain > 0 then "\($package_chain) s of package builds" else empty end)] | if length > 0 then " after " + join(" and ") else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs" end).",
-  "The 5 jobs that rose most against their baselines:",
-  ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
-    | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
-  (if $cpu_ratio > $cpu_bar then
-     "The run costs more than master's history allows.\n" | halt_error(1) else empty end)
+def usages: [.[] | select(any(.annotations.nodes[]; .title == "usage"))
+  | {name, cpu: (([.annotations.nodes[] | select(.title == "usage") | .message
+      | capture("cpu_seconds=(?<n>[0-9]+)").n | tonumber][0]) - noted("package build") - noted("image build"))}];
+def medians($runs): $runs | map(.[]) | group_by(.name) | map({key: .[0].name, value: (map(.cpu) | median)}) | from_entries;
+[$nodes[0][] | jobs | usages] as $landed
+| ($landed | map(map(.cpu) | add)) as $cpu
+| ($cpu[:5] | median) as $newest
+| ($cpu[5:25] | median) as $before
+| ($newest / $before) as $ratio
+| medians($landed[:5]) as $now
+| medians($landed[5:25]) as $then
+| "The newest 5 landed staging runs' median CPU is \($newest) s against \($before) s, the median of the 20 before them: \($ratio * 1000 | round / 1000) times, bar \($cpu_bar).",
+  "The 5 jobs whose median CPU rose most:",
+  ($now | to_entries | sort_by(-(.value - ($then[.key] // 0)))[:5][]
+    | "- \(.key): \(.value) CPU-s, against \($then[.key] // 0) before"),
+  (if $ratio > $cpu_bar then
+     "The pull requests those 5 runs landed: \($pulls | split("\n") | map(select(. != "") | "#" + .) | join(", ")).\nThe landed runs cost more than the ones before them.\n" | halt_error(1) else empty end)
 JQ
 }
 if [[ ${1:-} == ci-cost ]]; then
-  if [[ $# -ne 2 ]]; then
+  if [[ $# -ne 2 || $2 != --landed ]]; then
     usage
   fi
-  ci_cost "$2"
+  ci_cost
   exit 0
 fi
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -506,6 +460,22 @@ queue_lost_runner() {
       return 1
     fi
   done
+}
+# The queue's cancel of try dispatches, on two runs whose Mac job a fake gh answers: run 1001's MAC_TESTS is running on the Mac, where
+# cancelling it throws its minutes away, and run 1002's is queued. Only run 1002 is cancelled (#2772).
+queue_try_cancels_only_a_queued_mac_job() {
+  local cancelled="$TMPDIR/queue-try-cancelled" fixtures="$root/sharp/bin/fixtures/queue-try"
+  : > "$cancelled"
+  (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_CANCELLED="$cancelled" \
+    sharp/bin/queue-try cancel > "$TMPDIR/queue-try.log" 2>&1) || {
+    echo "sharp/bin/queue-try cancel failed on the saved runs:" >&2
+    cat "$TMPDIR/queue-try.log" >&2
+    return 1
+  }
+  if [[ "$(cat "$cancelled")" != 1002 ]]; then
+    echo "sharp/bin/queue-try cancel cancelled runs '$(tr '\n' ' ' < "$cancelled")', where only run 1002, whose MAC_TESTS is queued, belongs: run 1001's MAC_TESTS is running on the Mac." >&2
+    return 1
+  fi
 }
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
@@ -931,34 +901,58 @@ declared_test_parts() {
   done
   [[ -z $refused ]]
 }
-# Staging run 48176318793 built three crates packages, which cost it 13,427 CPU-s against the history's 10,620 and
-# failed CI_PASSED, though every later run installs them. sharp/bin/fixtures/ci-cost/48176318793 holds its `runs` and
-# `nodes` as ci_cost fetches them, with the `package build` notices of those builds, and the comparison passes it once
-# the notices' seconds are left out.
-ci_cost_package_builds() {
+# sharp/bin/fixtures/ci-cost/landed holds the `nodes` and `pulls` of the 25 staging runs master had landed on 12-14, as
+# ci_cost fetches them, the newest first. The newest 5 cost 1.143 times the 20 before them, under the bar, and the
+# comparison passes.
+ci_cost_landed_history_passes() {
   local printed
-  printed="$(ci_cost_report "$root/sharp/bin/fixtures/ci-cost/48176318793" 2>&1)" || {
-    echo "sharp/bin/check ci-cost, on the saved run 48176318793 whose package builds a later run installs, printed:" >&2
+  printed="$(ci_cost_report "$root/sharp/bin/fixtures/ci-cost/landed" 2>&1)" || {
+    echo "sharp/bin/check ci-cost --landed, on the 25 saved landed runs whose newest 5 cost 1.143 times the 20 before them, printed:" >&2
     echo "$printed" >&2
     return 1
   }
 }
-# Staging run 48594426646 cost 0.875 times its history's CPU, and its wall 973 s, 1.399 times their 695.5 s, because
-# GitHub marked SPEED complete 3 minutes after its log ended, and IMAGE (linux/amd64) 3 minutes after its log ended.
-# sharp/bin/fixtures/ci-cost/48594426646 holds its `runs` and `nodes` as ci_cost fetches them, and the comparison passes
-# it, printing the wall.
-ci_cost_wall_is_reported() {
-  local printed
-  printed="$(ci_cost_report "$root/sharp/bin/fixtures/ci-cost/48594426646" 2>&1)" || {
-    echo "sharp/bin/check ci-cost, on the saved run 48594426646 whose CPU is below its history's and whose wall GitHub's delay in closing two jobs raised, printed:" >&2
+# The same history with the CPU of its newest 5 runs 30% higher fails, and names the pull requests those 5 runs landed.
+ci_cost_landed_rise_names_pull_requests() {
+  local folder printed pull
+  folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
+  cp "$root/sharp/bin/fixtures/ci-cost/landed/pulls" "$folder/pulls"
+  jq -c '.[:5] |= map(.checkRuns.nodes |= map(.annotations.nodes |= map(if .title == "usage"
+    then .message |= gsub("cpu_seconds=(?<n>[0-9]+)"; "cpu_seconds=\(.n | tonumber * 1.3 | floor)") else . end)))' \
+    "$root/sharp/bin/fixtures/ci-cost/landed/nodes" > "$folder/nodes"
+  if printed="$(ci_cost_report "$folder" 2>&1)"; then
+    echo "sharp/bin/check ci-cost --landed passed 25 saved landed runs whose newest 5 cost 30% more CPU, and printed:" >&2
     echo "$printed" >&2
-    return 1
-  }
-  if [[ $printed != *'wall 973 s, 1.399 times their'* ]]; then
-    echo "sharp/bin/check ci-cost, on the saved run 48594426646, printed no 'wall 973 s, 1.399 times their' line:" >&2
-    echo "$printed" >&2
+    rm -r "$folder"
     return 1
   fi
+  while read -r pull; do
+    if [[ $printed != *"#$pull"* ]]; then
+      echo "sharp/bin/check ci-cost --landed named no #$pull, which the newest 5 saved runs landed, and printed:" >&2
+      echo "$printed" >&2
+      rm -r "$folder"
+      return 1
+    fi
+  done < "$folder/pulls"
+  rm -r "$folder"
+}
+# A package is built once per key, so the CPU of a `package build` notice is no cost of the run that builds it, and the
+# newest 5 saved runs, each with a 20,000 CPU-s package build in the first job's usage notice, still pass (#2199).
+ci_cost_landed_leaves_out_package_builds() {
+  local folder printed
+  folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
+  cp "$root/sharp/bin/fixtures/ci-cost/landed/pulls" "$folder/pulls"
+  jq -c '.[:5] |= map(.checkRuns.nodes[0].annotations.nodes |= (map(if .title == "usage"
+    then .message |= gsub("cpu_seconds=(?<n>[0-9]+)"; "cpu_seconds=\(.n | tonumber + 20000)") else . end)
+    + [{title: "package build", message: "cpu_seconds=20000 seconds=900"}]))' \
+    "$root/sharp/bin/fixtures/ci-cost/landed/nodes" > "$folder/nodes"
+  printed="$(ci_cost_report "$folder" 2>&1)" || {
+    echo "sharp/bin/check ci-cost --landed counted the CPU of a package build in the newest 5 saved runs, and printed:" >&2
+    echo "$printed" >&2
+    rm -r "$folder"
+    return 1
+  }
+  rm -r "$folder"
 }
 # sharp/bin/relocate writes a placeholder for a folder only where no letter, digit, `_`, `.`, `-` or `/` comes right
 # before it, or right after `-I` or `-L`, and no letter, digit, `_`, `.` or `-` comes right after it, so a package that
@@ -1138,6 +1132,7 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
+  step queue_try_cancels_only_a_queued_mac_job
   step land_master
   step next_version
   step network_retries
@@ -1146,8 +1141,9 @@ gate_workflows() {
   step declared_test_parts
   step build_once
   step artifact_names
-  step ci_cost_package_builds
-  step ci_cost_wall_is_reported
+  step ci_cost_landed_history_passes
+  step ci_cost_landed_rise_names_pull_requests
+  step ci_cost_landed_leaves_out_package_builds
   step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
@@ -1315,10 +1311,6 @@ gate_mago_checks() {
   step workspace_hack
   step composer install --no-interaction --no-progress --quiet
   step vendor/bin/phpunit --configuration composer/phpunit.xml
-  # heyjordanparker/php-sharp-composer installs sharp's binary, so the tests of its download, SHA-256 check and extract
-  # run here too, from the vendor folder its composer.json keeps in sharp/build.
-  step composer install --no-interaction --no-progress --quiet --working-dir="$root/sharp/composer"
-  step "$root/sharp/build/php-sharp-composer/vendor/bin/phpunit" --configuration "$root/sharp/composer/phpunit.xml"
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
   # test-run build compiles the default features of each crate sharp depends on, the code only a build without
   # mago-word's sso or sharp's dhat-heap holds (#957). mago-documentation, the one member sharp doesn't depend on, has no
@@ -1484,61 +1476,24 @@ gate_mago_tests() {
 }
 
 # PLAIN_PHP on this machine's own PHP, with the test-run sharp mago-checks built, or that CI's PLAIN_PHP downloads
-# there. It installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
-# heyjordanparker/php-sharp-composer from sharp/composer. A package that requires upstream's carthage-software/mago at
-# the release this checker left from, as an extension host does, installs no second checker, and one that requires a
-# later release installs nothing. Then sharp runs on a one-class .sharp project, and sharp/phpunit's tests stop before a
-# .sharp test file's source prints.
+# there. It installs heyjordanparker/php-sharp-composer from sharp/composer, which autoloads only and installs no
+# binary, then runs the test-run sharp on a one-class .sharp project, and sharp/phpunit's tests stop before a .sharp
+# test file's source prints.
 composer_install() {
-  local mago="$target/test-run/sharp" version tree triple package="$TMPDIR/mago-sharp-package" project="$TMPDIR/project"
-  local output status
+  local mago="$target/test-run/sharp" version project="$TMPDIR/project" output
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
     return 1
   fi
   php -v
   version="${MAGO_RELEASE:-$(awk -F '"' '/^version = /{ print $2; exit }' "$root/sharp/mago/Cargo.toml")}"
-  mkdir -p "$package" "$project/src/App"
-  # The package's tree is HEAD with the working tree's changes to tracked files under sharp/mago, so the package holds
-  # them, as a commit of them would ship them. It is written from an index of this step's own: git stash create wrote
-  # the checkout's shared index under index.lock, so any git another step ran in the checkout that second made it exit 1
-  # with no message (#1769).
-  local index="$TMPDIR/plain-php-index" errors="$TMPDIR/plain-php-git-errors" command
-  for command in 'read-tree HEAD' 'add -u -- sharp/mago' 'write-tree'; do
-    # shellcheck disable=SC2086 # Each command's words split into git's arguments.
-    output="$(GIT_INDEX_FILE="$index" git -C "$root" $command 2> "$errors")" || {
-      status=$?
-      printf 'git -C %s %s failed with status %s, printing:\n%s\n%s\n' "$root" "$command" "$status" "$output" \
-        "$(< "$errors")" >&2
-      return 1
-    }
-  done
-  tree=$output
-  git -C "$root" archive "$tree" sharp/mago | tar -x -C "$package" --strip-components 2
-  # The tree's version has no release to download, so the package carries the test-run sharp at
-  # composer/bin/<triple>/sharp, where php-sharp-composer's plugin installs a release's binary for this platform, and the
-  # plugin finds it in place.
-  # shellcheck disable=SC2016 # The program is PHP's, whose $argv the shell must not expand.
-  triple="$(php -r 'require $argv[1]; echo PhpSharp\Composer\MagoBinary::triple();' "$root/sharp/composer/src/MagoBinary.php")" || {
-    status=$?
-    printf 'php -r MagoBinary::triple() of %s failed with status %s, printing:\n%s\n' \
-      "$root/sharp/composer/src/MagoBinary.php" "$status" "$triple" >&2
-    return 1
-  }
-  mkdir -p "$package/composer/bin/$triple"
-  install -m 755 "$mago" "$package/composer/bin/$triple/sharp"
-  cp -R "$(dirname "$mago")/library-code" "$package/composer/bin/$triple/library-code"
+  mkdir -p "$project/src/App"
   cd "$project"
   cat > composer.json << JSON
 {
     "type": "library",
     "repositories": [
-        { "type": "path", "url": "$root/sharp/composer" },
-        {
-            "type": "path",
-            "url": "$package",
-            "options": {"symlink": false, "versions": {"heyjordanparker/mago-sharp": "$version"}}
-        }
+        { "type": "path", "url": "$root/sharp/composer" }
     ],
     "autoload": { "psr-4": { "App\\\\": "src/App/" } },
     "config": { "allow-plugins": { "heyjordanparker/php-sharp-composer": true } }
@@ -1564,42 +1519,17 @@ class Counter
 }
 SHARP
   composer require --no-interaction heyjordanparker/php-sharp-composer:@dev
-  composer require --no-interaction --dev "heyjordanparker/mago-sharp:$version"
-  mkdir -p "$TMPDIR/upstream-host"
-  cat > "$TMPDIR/upstream-host/composer.json" << 'JSON'
-{
-    "name": "probe/upstream-host",
-    "version": "0.1.0",
-    "require": { "carthage-software/mago": "^1.50" }
-}
-JSON
-  composer config repositories.upstream-host path "$TMPDIR/upstream-host"
-  composer require --no-interaction --dev probe/upstream-host:0.1.0
-  if [[ -e vendor/carthage-software/mago ]]; then
-    echo "A host that requires carthage-software/mago ^1.50 installed upstream's sharp beside mago-sharp." >&2
+  if [[ -e vendor/bin/sharp ]]; then
+    echo "The plugin installed vendor/bin/sharp, but the plugin autoloads only: sharp is the install's." >&2
     return 1
   fi
-  # A host that needs a later upstream release than the one this checker left from gets no install.
-  mkdir -p "$TMPDIR/later-host"
-  cat > "$TMPDIR/later-host/composer.json" << 'JSON'
-{
-    "name": "probe/later-host",
-    "version": "0.1.0",
-    "require": { "carthage-software/mago": "^1.57" }
-}
-JSON
-  composer config repositories.later-host path "$TMPDIR/later-host"
-  if composer require --no-interaction --dev probe/later-host:0.1.0; then
-    echo "A host that requires carthage-software/mago ^1.57 installed beside mago-sharp." >&2
-    return 1
-  fi
-  output=$(vendor/bin/sharp --version 2>&1)
+  output=$("$mago" --version 2>&1)
   echo "$output"
   if [[ $output != "sharp $version" ]]; then
-    echo "vendor/bin/sharp --version printed \"$output\", not \"sharp $version\"." >&2
+    echo "sharp --version printed \"$output\", not \"sharp $version\"." >&2
     return 1
   fi
-  vendor/bin/sharp build
+  "$mago" --no-version-check build
 }
 # Plain PHP prints a .sharp file's source, and PHPUnit includes the fixture's .sharp test file itself, past the
 # plugin's loader. The fixture's bootstrap, sharp/composer/require-engine.php, stops the run before it does.

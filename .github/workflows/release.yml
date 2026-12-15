@@ -194,7 +194,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-apple-darwin, os: macos-arm64-local }
+          - { target: aarch64-apple-darwin, os: "${{ vars.MAC_RUNNER || 'macos-15' }}" }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
     # The release's version, which sharp and the engine read, as the workflow's header explains.
@@ -273,6 +273,7 @@ jobs:
         if: runner.os == 'Linux'
         id: staging
         shell: bash
+        working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -394,6 +395,28 @@ jobs:
           cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
+      # php-http, the server an app runs in, built in release against the engine the build links, as the runtime image's
+      # build stage builds it (sharp/docker/runtime/runtime.Dockerfile).
+      - name: Build php-http against the engine
+        shell: bash
+        working-directory: ${{ github.workspace }}/sapi/http
+        run: |
+          engine="$GITHUB_WORKSPACE/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)-engine"
+          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --target-dir "$engine/sapi/http/target"
+          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
+          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+
+      # The install an archive unpacks, which sharp.yml's ARCHIVE lays out the same way and starts on a clean machine.
+      - name: Lay out the install
+        uses: ./.github/actions/archive
+        with:
+          sharp: ${{ steps.bin.outputs.BIN_PATH }}
+          php: ${{ env.ENGINE_PHP }}
+          php-http: ${{ env.PHP_HTTP }}
+          folder: ${{ env.CICD_INTERMEDIATES_DIR }}/package/sharp-${{ steps.version.outputs.VERSION }}-${{ matrix.job.target }}
+
       - name: create tarball (main binary)
         id: package
         shell: bash
@@ -405,11 +428,6 @@ jobs:
 
           PKG_STAGING="${{ env.CICD_INTERMEDIATES_DIR }}/package"
           ARCHIVE_DIR="${PKG_STAGING}/sharp-${VERSION}-${TARGET}/"
-          mkdir -p "${ARCHIVE_DIR}"
-
-          # Binary, and the standard library's code for its engine
-          cp "${{ steps.bin.outputs.BIN_PATH }}" "$ARCHIVE_DIR"
-          cp -R "$(dirname "${{ steps.bin.outputs.BIN_PATH }}")/library-code" "$ARCHIVE_DIR"
 
           # Docs and licenses
           cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true
@@ -755,9 +773,9 @@ jobs:
         if: env.VERSION
         run: |
           git worktree add --detach "$RUNNER_TEMP/release" "v$VERSION"
-          tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
-          (cd "$RUNNER_TEMP/release/sharp/composer" \
-            && "$RUNNER_TEMP/sharp-$VERSION-x86_64-unknown-linux-gnu/sharp" --no-version-check build)
+          mkdir "$RUNNER_TEMP/release-install"
+          tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/release-install" --strip-components 1
+          (cd "$RUNNER_TEMP/release/sharp/composer" && "$RUNNER_TEMP/release-install/bin/sharp" --no-version-check build)
       # A release's tag here becomes the plugin release of the same version: the split plus a commit that adds the
       # release's docs/spec.md as spec.md, so a project reads the spec its version follows at
       # vendor/heyjordanparker/php-sharp-composer/spec.md, and the library the step above compiled, as the release's
@@ -887,14 +905,13 @@ jobs:
           path: ${{ runner.temp }}/digest
           run-id: ${{ steps.run.outputs.staging }}
           github-token: ${{ github.token }}
-      - name: Download the platform's sharp from the release's draft
-        id: sharp
+      - name: Download the platform's archive from the release's draft
+        id: archive
         env:
           TARGET: ${{ matrix.target }}
         run: |
           sharp/bin/network gh release download "v$VERSION" --pattern "sharp-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
-          echo "sharp=$RUNNER_TEMP/sharp-$VERSION-$TARGET/sharp" >> "$GITHUB_OUTPUT"
+          echo "archive=$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" >> "$GITHUB_OUTPUT"
           digest=$(basename "$RUNNER_TEMP"/digest/*)
           echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
@@ -903,11 +920,11 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      - name: Build an app image on the staging image with the release's sharp, request its page and stop it
+      - name: Build an app image on the staging image with the release's archive, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
-          image: ${{ steps.sharp.outputs.image }}
-          sharp: ${{ steps.sharp.outputs.sharp }}
+          image: ${{ steps.archive.outputs.image }}
+          archive: ${{ steps.archive.outputs.archive }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage

@@ -6,6 +6,7 @@ pcntl
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('jobs-schedule', [
     'app/Reports/Tick.sharp' => <<<'SHARP'
@@ -59,10 +60,11 @@ function poll(Sharp\Jobs\Jobs $jobs): void
 
 function report(string $label, Sharp\Data\SystemSqliteDatabase $database): void
 {
-    echo $label, ': ran ', count(App\Reports\Log::$lines), ', claimed ', Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM sharp_scheduled')), "\n";
+    echo $label, ': ran ', count(App\Reports\Log::$lines), ', rows ', Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM sharp_scheduled')), "\n";
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+install_tables($database, jobs: true, locks: false);
 $clock = new IdleClock(Sharp\Time\Instant::parse('2026-12-12T00:00:00Z')->unwrap());
 $first = new Sharp\Jobs\Jobs($database, $clock, new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 $second = new Sharp\Jobs\Jobs($database, $clock, new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
@@ -95,8 +97,8 @@ try {
 remove_project($root);
 ?>
 --EXPECT--
-00:04:59: ran 0, claimed 0
-00:05:00: ran 1, claimed 1
-00:31:00: ran 2, claimed 2
+00:04:59: ran 0, rows 0
+00:05:00: ran 1, rows 1
+00:31:00: ran 2, rows 1
 latest due: 2026-12-12T00:30:00Z
 ValueError: Jobs.schedule: "every5" is scheduled already

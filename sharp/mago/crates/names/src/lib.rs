@@ -121,6 +121,40 @@ pub const DISPATCHES_EMITS: &str = "Sharp\\Internal\\DispatchesEmits";
 /// type argument holds.
 pub const PARSES_TYPE_ARGUMENT: &str = "Sharp\\Internal\\ParsesTypeArgument";
 
+/// The library attribute that marks a generic method whose type argument is a database column's type.
+pub const COLUMN_TYPE: &str = "Sharp\\Internal\\ColumnType";
+
+/// The library class an app's migrations extend.
+pub const MIGRATION: &str = "Sharp\\Data\\Migration";
+
+/// The classes a column's type argument names beside the scalars.
+pub const INSTANT: &str = "Sharp\\Time\\Instant";
+pub const DATE: &str = "Sharp\\Time\\Date";
+pub const DECIMAL: &str = "Sharp\\Decimal";
+
+/// The library's one class that keeps a struct of `Secret` fields in a cookie value, whose `protect` and `unprotect`
+/// take only such a struct.
+pub const PROTECTED_COOKIE: &str = "Sharp\\Net\\ProtectedCookie";
+
+/// The library's struct that holds a value in memory and stores it encrypted.
+pub const SECRET: &str = "Sharp\\Security\\Secret";
+
+/// The library attribute that marks a generic method whose type argument is an entity class, as `DbContext.set<T>`.
+pub const ENTITY_TYPE: &str = "Sharp\\Internal\\EntityType";
+
+/// The attributes of an entity class and its properties.
+pub const ENTITY_TABLE: &str = "Sharp\\Data\\Table";
+pub const ENTITY_KEY: &str = "Sharp\\Data\\Key";
+pub const ENTITY_PRIMARY_KEY: &str = "Sharp\\Data\\PrimaryKey";
+pub const ENTITY_FOREIGN_KEY: &str = "Sharp\\Data\\ForeignKey";
+pub const ENTITY_COLUMN: &str = "Sharp\\Data\\Column";
+
+/// The library's decimal number, which SQLite stores as text.
+pub const DECIMAL_CLASS: &str = "Sharp\\Decimal";
+
+/// The library class a lambda is compiled to SQL for: a parameter typed `Expression<F>` takes a lambda of type `F`.
+pub const EXPRESSION: &str = "Sharp\\Data\\Expression";
+
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
 /// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an

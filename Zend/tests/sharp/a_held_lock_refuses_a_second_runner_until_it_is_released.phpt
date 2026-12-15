@@ -5,8 +5,15 @@ pdo_sqlite
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/install_tables.inc';
 
 use Sharp\Time\Duration;
+
+function done(mixed $value): Generator
+{
+    return $value;
+    yield;
+}
 
 // The databases the cases run on: SQLite always, and PostgreSQL and MySQL when the environment names them as
 // "connection|user|password", as `SystemPostgresDatabase` and `SystemMySqlDatabase` take them.
@@ -20,14 +27,9 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
     $providers['mysql'] = new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 
-function done(mixed $value): Generator
-{
-    return $value;
-    yield;
-}
-
 foreach ($providers as $provider => $database) {
     Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS sharp_locks'));
+    install_tables($database, jobs: false, locks: true);
     $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
     $locks = new Sharp\Data\Locks($database, $clock, new Sharp\Testing\FakeRandom(1));
     $hold = Duration::ofSeconds(30);
