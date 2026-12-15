@@ -16369,6 +16369,26 @@ static void sharp_route_dispatch(zval *context)
 	zval_ptr_dtor(&async);
 }
 
+static void sharp_route_call(zval *target, uint32_t count, zval *arguments, zval *return_value);
+
+/* Runs the command the program's Commands recorded with its options, awaited to its end, into `ran`. */
+static void sharp_command_run(zval *ran)
+{
+	HashTable *endpoint = Z_ARRVAL(SHARP_G(route_endpoint));
+	zval *handler = zend_hash_index_find(endpoint, 1);
+	zval *argument = zend_hash_index_find(endpoint, 2);
+	zval returned;
+	ZVAL_UNDEF(&returned);
+	ZVAL_UNDEF(ran);
+	sharp_route_call(handler, 1, argument, &returned);
+	if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+		sharp_async_drive(&returned, ran);
+		zval_ptr_dtor(&returned);
+		return;
+	}
+	ZVAL_COPY_VALUE(ran, &returned);
+}
+
 /* Puts back the route state of the program that ran this one, as sharp_run_program found it. */
 static void sharp_route_restore(zval *groups, zval *endpoint)
 {
@@ -16426,6 +16446,13 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 			/* Spec section 29: the route `main` matched runs once `main` returns, its filters and handler awaited. */
 			if (!EG(exception) && context != NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
 				sharp_route_dispatch(context);
+			}
+			/* The command `main`'s Commands matched runs once `main` returns, and its exit code is the program's. */
+			if (!EG(exception) && context == NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
+				zval ran;
+				sharp_command_run(&ran);
+				zval_ptr_dtor(&returned);
+				ZVAL_COPY_VALUE(&returned, &ran);
 			}
 		} zend_catch {
 			sharp_route_restore(&outer_groups, &outer_endpoint);
