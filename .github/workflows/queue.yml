@@ -34,4 +34,5 @@ jobs:
           git -C "$batch_tree" rev-list --objects --not "$master" HEAD | wc -l
           export GIT_TRACE=1 GIT_TRACE_PACKET=1
           export GIT_SSH_COMMAND="$(git config --get core.sshCommand) -v"
-          git -C "$batch_tree" push --force origin HEAD:refs/heads/scratch-2861 2>&1 | tail -80
+          git push --force origin "$master:refs/heads/scratch-2861b" 2>&1 | tail -3
+          git -C "$batch_tree" push --force origin HEAD:refs/heads/scratch-2861b 2>&1 | grep -v '\.have' | tail -60
