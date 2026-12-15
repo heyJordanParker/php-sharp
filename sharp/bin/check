@@ -508,6 +508,43 @@ queue_dispatches_a_held_try_only_after_staging_ends() {
     fi
   done
 }
+# Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
+# turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
+# `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
+# ever held (#2772).
+sparse_checkouts_suit_their_mode() {
+  local repository="$TMPDIR/sparse-checkouts" listed line values printed status=0
+  mkdir -p "$repository"
+  git -C "$repository" init -q
+  listed="$(cd "$root" && awk '
+    function flush() {
+      if (values != "" && !cone_off) print file ":" start "\t" values
+      values = ""; cone_off = 0; in_map = 0; in_block = 0
+    }
+    FNR == 1 { flush(); file = FILENAME }
+    {
+      indent = match($0, /[^ ]/) - 1
+      if (in_map && $0 ~ /[^ ]/ && indent <= with_indent) flush()
+      if ($0 ~ /^ *with: *$/) { flush(); in_map = 1; with_indent = indent; next }
+      if (!in_map) next
+      if ($0 ~ /^ *sparse-checkout-cone-mode: *false/) { cone_off = 1; in_block = 0; next }
+      if ($0 ~ /^ *sparse-checkout: *[|]/) { in_block = 1; start = FNR; block_indent = indent; next }
+      if ($0 ~ /^ *sparse-checkout: /) { start = FNR; sub(/^ *sparse-checkout: */, ""); values = $0; in_block = 0; next }
+      if (in_block && indent > block_indent) { gsub(/^ +/, ""); values = values (values == "" ? "" : " ") $0; next }
+      in_block = 0
+    }
+    END { flush() }
+  ' .github/workflows/*.yml .github/actions/*/action.yml)"
+  while IFS=$'\t' read -r line values; do
+    [[ -z $line ]] && continue
+    # shellcheck disable=SC2086 # values is a list of folders.
+    if ! printed="$(git -C "$repository" sparse-checkout set --cone -- $values 2>&1)"; then
+      echo "$line: git sparse-checkout set --cone $values printed: $printed" >&2
+      status=1
+    fi
+  done <<< "$listed"
+  return "$status"
+}
 # BATCH's merge step, run from master's workspace as GitHub runs queue.yml from master, on a queue of one ready pull request that
 # changes sharp/bin/network into a script whose usage queue.yml's master doesn't follow: every script the step calls is
 # master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
@@ -1211,6 +1248,7 @@ gate_workflows() {
   step queue_waits_for_a_running_try_dispatch
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
+  step sparse_checkouts_suit_their_mode
   step land_master
   step next_version
   step network_retries

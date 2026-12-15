@@ -236,6 +236,25 @@ jobs:
             echo "::error::php -m in the $PLATFORM image lists no sharp extension."
             exit 1
           fi
+      # The images hold the sharp that LIBRARY_CODE and MAGO_CHECKS built, which reports the version of the commit's Version
+      # trailer, as the engine does, and the tree's 0.0.0 for a commit with none. A project pinned to the release refuses a
+      # sharp that reports another (#2813).
+      - name: The images' sharp prints the version of the commit
+        env:
+          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+          DEV: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
+        run: |
+          version="$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")"
+          version="${version:-$(sed -n '/^version = /{s/^version = "\(.*\)"$/\1/p;q;}' sharp/mago/Cargo.toml)}"
+          status=0
+          for image in "$IMAGE" "$DEV"; do
+            printed="$(docker run --rm "$image" sharp --version)"
+            if [[ $printed != "sharp $version" ]]; then
+              echo "::error::sharp --version in $image printed '$printed', not 'sharp $version'."
+              status=1
+            fi
+          done
+          exit $status
       # sharp reads the Lean of its compile from lean/lean-<version>-<platform>/ in Mago's cache folder, which XDG_CACHE_HOME
       # puts in /var/cache/mago, so a compile in the -dev image downloads nothing, run by any user.
       - name: A user other than root runs the -dev image's Lean and writes in Mago's cache folder
