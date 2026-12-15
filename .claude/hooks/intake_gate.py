@@ -368,10 +368,15 @@ def main(event: dict) -> None:
     for _, _, invocation in gh_issue_calls(command, ("close",)):
         if re.search(r"not.planned|duplicate", invocation):
             continue
-        if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
-            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, and the "
-                 "repro or count you reran on it, in backticks, with what it printed (loop.md section 8). Close one that "
-                 "never shipped with `--reason \"not planned\"` and why.")
+        # A CI, test, build or docs change acts once it merges, since workflows and tests run from master, so it closes
+        # naming its merged pull request: on 12-15 the tick listed #2831 (PR #2832, ci:) as shipped while this check
+        # demanded a release that no CI change ever reaches.
+        body = body_of(invocation)
+        if not re.search(r"v\d+\.\d+\.\d+|on master in PR #\d+", body) or "`" not in body:
+            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, or for a "
+                 "CI, test, build or docs change `on master in PR #<n>`, and the repro or count you reran on it, in "
+                 "backticks, with what it printed (loop.md section 8). Close one that never shipped with "
+                 "`--reason \"not planned\"` and why.")
 
 
 def require_dispatch(batch: str) -> None:
