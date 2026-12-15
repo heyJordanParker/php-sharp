@@ -4,4 +4,6 @@ Merge `origin/master` only to fix a conflict GitHub reports: a run already tests
 
 A test you ran that fails is fixed before you push: on 11-29 #1254 went red twice after pushes made over failing local tests.
 
+A fix to a failed CI job is pushed only after that job's failing test, lint or check passes in your own run on the test host: on 12-15, 57 of 80 extra CI runs followed a failed first run, and at least 14 of them failed the same test, lint or finding again (#2427).
+
 A run counts only for the tree it built. An edit, or a `Brief update:` that changes what you build, voids every run started before it, so stop that run and start it again after your last edit. The stale-run hook names each one after every edit.
