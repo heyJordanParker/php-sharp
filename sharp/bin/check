@@ -461,6 +461,22 @@ queue_lost_runner() {
     fi
   done
 }
+# The queue's cancel of try dispatches, on two runs whose Mac job a fake gh answers: run 1001's MAC_TESTS is running on the Mac, where
+# cancelling it throws its minutes away, and run 1002's is queued. Only run 1002 is cancelled (#2772).
+queue_try_cancels_only_a_queued_mac_job() {
+  local cancelled="$TMPDIR/queue-try-cancelled" fixtures="$root/sharp/bin/fixtures/queue-try"
+  : > "$cancelled"
+  (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_CANCELLED="$cancelled" \
+    sharp/bin/queue-try cancel > "$TMPDIR/queue-try.log" 2>&1) || {
+    echo "sharp/bin/queue-try cancel failed on the saved runs:" >&2
+    cat "$TMPDIR/queue-try.log" >&2
+    return 1
+  }
+  if [[ "$(cat "$cancelled")" != 1002 ]]; then
+    echo "sharp/bin/queue-try cancel cancelled runs '$(tr '\n' ' ' < "$cancelled")', where only run 1002, whose MAC_TESTS is queued, belongs: run 1001's MAC_TESTS is running on the Mac." >&2
+    return 1
+  fi
+}
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
 # whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
@@ -1116,6 +1132,7 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
+  step queue_try_cancels_only_a_queued_mac_job
   step land_master
   step next_version
   step network_retries
