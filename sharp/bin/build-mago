@@ -828,39 +828,23 @@ build_engine() {
     local -a order=()
     for index in "${!generated_folders[@]}"; do order+=("g$index"); done
     for index in "${!upstream_folders[@]}"; do order+=("o$index"); done
-    # Every package found is downloaded at once, with as many downloads in flight as the machine has jobs, since the
-    # install below reads one after another and a download waited on the network for each (#2843).
-    fetches=()
     for kind in "${order[@]}"; do
       index=${kind:1}
       if [[ $kind == g* ]]; then
-        file=${generated_files[index]} url=${generated_urls[index]} noun='generated files'
+        package=${generated_packages[index]} file=${generated_files[index]} url=${generated_urls[index]} noun='generated files'
       else
-        file=${upstream_files[index]} url=${upstream_urls[index]} noun='upstream objects'
+        package=${upstream_packages[index]} file=${upstream_files[index]} url=${upstream_urls[index]} noun='upstream objects'
       fi
       if [[ ! -f $file ]]; then
         found="$(< "$status/${kind:0:1}$index")"
         if [[ $found == 200 ]]; then
           temporaries+=("$file.part.$$")
-          fetches+=("$file" "$url")
+          "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
+          mv "$file.part.$$" "$file"
         elif [[ $found != 404 ]]; then
           echo "$url answered HTTP $found, so the engine's $noun package can't be read" >&2
           exit 1
         fi
-      fi
-    done
-    if ((${#fetches[@]})); then
-      export root part=$$
-      # shellcheck disable=SC2016 # The program is bash's own, whose $1 and $2 this shell must not expand.
-      printf '%s\0' "${fetches[@]}" | xargs -0 -n2 -P"$("$root/sharp/bin/jobs")" bash -c \
-        '"$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$1.part.$part" "$2" && mv "$1.part.$part" "$1"' _
-    fi
-    for kind in "${order[@]}"; do
-      index=${kind:1}
-      if [[ $kind == g* ]]; then
-        package=${generated_packages[index]} file=${generated_files[index]} noun='generated files'
-      else
-        package=${upstream_packages[index]} file=${upstream_files[index]} noun='upstream objects'
       fi
       if [[ -f $file ]]; then
         rm -rf "$stage"
