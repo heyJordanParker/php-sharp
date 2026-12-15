@@ -14,9 +14,33 @@ public final class HttpContext
         internal set;
     } = null;
 
+    // The route `Routes` matched, inside its groups' filters, which the host runs once `main` returns.
+    internal Function<Async<HttpResponse>(HttpContext)>? matched = null;
+
     public HttpContext(HttpRequest request, HttpResponseWriter response)
     {
         this.request = request;
         this.response = response;
+    }
+
+    // Runs the route `Routes` matched, spec section 29, and writes its response. The host calls it once `main` returns.
+    internal async void respond()
+    {
+        if (this.matched is Function<Async<HttpResponse>(HttpContext)> handler) {
+            this.write(await handler(this));
+        }
+    }
+
+    internal void write(HttpResponse response)
+    {
+        this.response.status(response.status);
+        for (const [name, values] of response.headers) {
+            for (const value of values) {
+                this.response.header(name, value);
+            }
+        }
+        if (response.body.length() > 0) {
+            this.response.write(response.body.data);
+        }
     }
 }

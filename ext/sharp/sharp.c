@@ -16361,6 +16361,19 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 				zval_ptr_dtor(&returned);
 				ZVAL_COPY_VALUE(&returned, &driven);
 			}
+			/* Spec section 29: the route `Routes` matched runs once main returns, inside its groups' filters, and its
+			 * response is written. HttpContext.respond gives the generator that runs it, which the driver runs to the
+			 * end. */
+			if (!EG(exception) && takes_context) {
+				zval responding, responded;
+				ZVAL_UNDEF(&responded);
+				zend_call_method_with_0_params(Z_OBJ_P(context), Z_OBJCE_P(context), NULL, "respond", &responding);
+				if (!EG(exception) && Z_TYPE(responding) == IS_OBJECT && instanceof_function(Z_OBJCE(responding), zend_ce_generator)) {
+					sharp_async_drive(&responding, &responded);
+				}
+				zval_ptr_dtor(&responding);
+				zval_ptr_dtor(&responded);
+			}
 		} zend_catch {
 			EG(exit_status) = 101;
 			zend_bailout();
