@@ -748,8 +748,11 @@ next_version() {
 # build-mago publishes a package with gh release create through sharp/bin/network, so one HTTP 500 from GitHub, as run
 # 49641575027's BUILD_MAGO_ENGINE got, doesn't end the job (#2884). A create the 500 cut after it made the release but
 # before its asset finds the release on its retry and is refused as GitHub refuses it, and the package's asset then
-# uploads with --clobber. The function runs with a gh that answers the first create with a 500, and one that made the
-# release first. The waits between tries are 0 here, as network_retries explains.
+# uploads with --clobber. A create makes a draft release, uploads the file and publishes the draft, so one that fails after
+# the draft leaves it beside the published release or alone (#2884), and publish_package leaves no draft of the package's
+# tag, whether the create runs again and publishes or fails for good. The function runs with a gh that answers the first
+# create with a 500, one that made the release first, and two that leave a draft first. The waits between tries are 0
+# here, as network_retries explains.
 publish_package_survives_a_server_error() {
   local fixtures="$root/sharp/bin/fixtures/publish-package" folder="$TMPDIR/publish-package" scenario
   mkdir -p "$folder"
@@ -759,19 +762,30 @@ publish_package_survives_a_server_error() {
     echo "sharp/bin/build-mago has no publish_package function." >&2
     return 1
   fi
-  for scenario in first-create-500 partial-create; do
+  for scenario in first-create-500 partial-create draft-then-500 draft-then-refusal; do
     mkdir -p "$folder/$scenario"
     : > "$folder/$scenario/log"
-    if ! PATH="$fixtures/bin:$PATH" PUBLISH_STATE="$folder/$scenario" PUBLISH_CASE=$scenario root="$root" \
+    published=true
+    PATH="$fixtures/bin:$PATH" PUBLISH_STATE="$folder/$scenario" PUBLISH_CASE=$scenario root="$root" \
       repository=example/repository __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
       bash -euo pipefail -c 'source "$1"; publish_package example-package /tmp/example-package.tar.zst "notes"' _ "$folder/function.sh" \
-      > "$folder/$scenario/out" 2>&1; then
+      > "$folder/$scenario/out" 2>&1 || published=false
+    if [[ $scenario == draft-then-refusal ]]; then
+      if $published; then
+        echo "publish_package returned 0 after a create GitHub refused for good ($scenario)." >&2
+        return 1
+      fi
+    elif ! $published; then
       echo "publish_package failed after a create answered HTTP 500 ($scenario), and printed:" >&2
       tail -n 12 "$folder/$scenario/out" >&2
       return 1
-    fi
-    if ! grep -qx 'example-package.tar.zst' "$folder/$scenario/assets"; then
+    elif ! grep -qx 'example-package.tar.zst' "$folder/$scenario/assets"; then
       echo "publish_package returned 0 after a create answered HTTP 500 ($scenario), and the release has no asset." >&2
+      return 1
+    fi
+    if [[ -e $folder/$scenario/draft ]]; then
+      echo "publish_package left the draft release of its tag after a create that failed after the draft ($scenario):" >&2
+      cat "$folder/$scenario/log" >&2
       return 1
     fi
   done

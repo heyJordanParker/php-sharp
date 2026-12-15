@@ -3,8 +3,11 @@ set -euo pipefail
 
 # The gh that sharp/bin/check's publish_package_survives_a_server_error runs build-mago's publish_package with. Its first
 # release create answers HTTP 500, after making the release with no asset when PUBLISH_CASE is partial-create, and
-# every later create finds the release and refuses it as GitHub does. A release upload adds the asset only with --clobber,
-# and view lists the release's assets. Each call is appended to $PUBLISH_STATE/log.
+# every later create finds the release and refuses it as GitHub does. With PUBLISH_CASE draft-then-500 or
+# draft-then-refusal, the first create leaves a draft release of the tag, as gh does when a step after the draft fails, and
+# answers HTTP 500, or HTTP 403, which sharp/bin/network doesn't run again. A release upload adds the asset only with
+# --clobber, and view lists the release's assets. The releases the api lists are the draft, and a DELETE removes it. Each
+# call is appended to $PUBLISH_STATE/log.
 
 state=$PUBLISH_STATE
 echo "$*" >> "$state/log"
@@ -18,7 +21,12 @@ case "$1 $2" in
     fi
     if ((creates == 1)); then
       [[ $PUBLISH_CASE == partial-create ]] && : > "$state/release"
-      echo "gh: Server Error (HTTP 500)" >&2
+      [[ $PUBLISH_CASE == draft-* ]] && : > "$state/draft"
+      if [[ $PUBLISH_CASE == draft-then-refusal ]]; then
+        echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+      else
+        echo "gh: Server Error (HTTP 500)" >&2
+      fi
       exit 1
     fi
     : > "$state/release"
@@ -35,6 +43,13 @@ case "$1 $2" in
       exit 1
     fi
     basename "$4" >> "$state/assets"
+    ;;
+  "api --paginate")
+    [[ ! -e $state/draft ]] || echo "example-package 7"
+    ;;
+  "api --method")
+    [[ $3 == DELETE && $4 == repos/example/repository/releases/7 ]] || { echo "gh: unexpected call $*" >&2; exit 1; }
+    rm -f "$state/draft"
     ;;
   *)
     echo "gh: unexpected call $*" >&2
