@@ -2,6 +2,8 @@
 Locks.run takes a named lock for its body, refuses a second run of the name with LockTakenError until it is released, releases it when the body throws, and keeps trying until its wait passes
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
