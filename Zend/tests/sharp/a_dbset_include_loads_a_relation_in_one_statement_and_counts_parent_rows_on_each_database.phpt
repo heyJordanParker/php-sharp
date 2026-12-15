@@ -6,6 +6,7 @@ pdo_sqlite
 database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/query_project.inc';
 
@@ -61,11 +62,11 @@ $shape = fn (array $users): string => implode('; ', array_map(
 $reports = [];
 $connections = ['sqlite' => fn () => new LoggedSqlite(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $connections['pgsql'] = fn () => new LoggedPostgres($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $connections['mysql'] = fn () => new LoggedMySql($connection, $user, $password);
 }
 foreach ($connections as $driver => $connect) {

@@ -5,6 +5,7 @@ pdo_sqlite
 pcntl
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -96,11 +97,11 @@ echo 'after A succeeded, C is ', Sharp\Internal\drive($database->scalar('SELECT 
 // The same chain on PostgreSQL and MySQL when the environment names them as "connection|user|password".
 $connections = [];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $connections['postgres'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 $agree = ['A B C, and with B failing, A and C awaiting'];
