@@ -22,16 +22,16 @@ function heard(Closure $raise): void
 // Each emit runs twice, so the JIT variants compile the listeners before the second run.
 $register = new Shop\Register();
 for ($run = 0; $run < 2; $run++) {
-    heard(fn () => $register->pay(7, 5));
-    heard(fn () => $register->refund(8));
-    heard(fn () => $register->pay(9, -1));
-    heard(fn () => Sharp\Internal\emit(new Shop\OrderPaid(10, 3), 'Sharp\Dispatcher'));
-    heard(fn () => Sharp\Internal\emit(new Symfony\Contracts\EventDispatcher\Event(), 'Sharp\Dispatcher'));
-    heard(fn () => Sharp\Internal\emit(new Unheard(), 'Sharp\Dispatcher'));
+    heard(fn () => Sharp\Internal\drive($register->pay(7, 5)));
+    heard(fn () => Sharp\Internal\drive($register->refund(8)));
+    heard(fn () => Sharp\Internal\drive($register->pay(9, -1)));
+    heard(fn () => Sharp\Internal\drive(Sharp\Internal\emit(new Shop\OrderPaid(10, 3), 'Sharp\Dispatcher')));
+    heard(fn () => Sharp\Internal\drive(Sharp\Internal\emit(new Symfony\Contracts\EventDispatcher\Event(), 'Sharp\Dispatcher')));
+    heard(fn () => Sharp\Internal\drive(Sharp\Internal\emit(new Unheard(), 'Sharp\Dispatcher')));
 }
 
 try {
-    Sharp\Internal\emit(7, 'Sharp\Dispatcher');
+    Sharp\Internal\emit;
 } catch (TypeError $error) {
     echo $error->getMessage(), "\n";
 }

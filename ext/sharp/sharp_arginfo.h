@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: adac0b74eb3dfb150084fbc4e2accd0ed16be07b */
+ * Stub hash: 601456ae6a734a6119ab4e057a96d8b8ab07b928 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -409,14 +409,15 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_build, 0, 2, IS_M
 	ZEND_ARG_VARIADIC_TYPE_INFO(0, arguments, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_emit, 0, 2, IS_VOID, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_emit, 0, 2, Generator, 0)
 	ZEND_ARG_TYPE_INFO(0, event, IS_OBJECT, 0)
 	ZEND_ARG_TYPE_INFO(0, dispatcher, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_holdEmits arginfo_Sharp_Internal_endTest
 
-#define arginfo_Sharp_Internal_releaseEmits arginfo_Sharp_Internal_endTest
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_releaseEmits, 0, 0, Generator, 0)
+ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_dropEmits arginfo_Sharp_Internal_endTest
 
@@ -666,7 +667,7 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_class_Sharp_Internal_Listener___construct arginfo_class_Sharp_Listening___construct
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_Sharp_Internal_Listener_hear, 0, 1, IS_VOID, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_class_Sharp_Internal_Listener_hear, 0, 1, Generator, 0)
 	ZEND_ARG_TYPE_INFO(0, event, IS_OBJECT, 0)
 ZEND_END_ARG_INFO()
 

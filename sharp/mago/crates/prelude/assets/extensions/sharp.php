@@ -1221,9 +1221,11 @@ function suspend(string $request): string {}
 /**
  * What `emit` runs: hands `$event` and one function per listener of it to the app's dispatcher, the service named
  * `$dispatcher`, or holds it while a `Database.transaction` is open. The standard library's `Jobs` runs it for the event
- * it stored, which `emit` can't name statically.
+ * it stored, which `emit` can't name statically. Gives the Async `await emit` awaits, which runs the listeners.
+ *
+ * @return \Sharp\Async<void>
  */
-function emit(object $event, string $dispatcher): void {}
+function emit(object $event, string $dispatcher): \Generator {}
 
 /**
  * Opens a hold, inside any hold already open, in which each `emit` waits instead of reaching the app's dispatcher.
@@ -1233,9 +1235,12 @@ function holdEmits(): void {}
 
 /**
  * Closes the newest hold once its transaction commits: each emit it held joins the hold around it, or, when none is
- * open, reaches the app's dispatcher in emit order.
+ * open, reaches the app's dispatcher in emit order. Gives the Async `Database.transaction` awaits, which runs each
+ * dispatch in order.
+ *
+ * @return \Sharp\Async<void>
  */
-function releaseEmits(): void {}
+function releaseEmits(): \Generator {}
 
 /**
  * Closes the newest hold once its transaction rolls back, so no dispatcher hears the emits it held.

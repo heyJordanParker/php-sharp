@@ -64,7 +64,7 @@ echo implode(', ', App\Thrown\Hears::$log), '; ', implode(', ', App\Thrown\Payer
 App\Thrown\Hears::$log = [];
 App\Thrown\Hears::$failing = true;
 try {
-    Sharp\Internal\emit(new App\Thrown\Paid(3), 'Sharp\Dispatcher');
+    Sharp\Internal\drive(Sharp\Internal\emit(new App\Thrown\Paid(3), 'Sharp\Dispatcher'));
 } catch (RuntimeException $failure) {
     echo 'plain PHP caught: ', $failure->getMessage(), '; ', implode(', ', App\Thrown\Hears::$log), "\n";
 }

@@ -1933,6 +1933,10 @@ impl<'arena> Format<'arena> for Emit<'arena> {
     fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Emit, {
             Document::Group(Group::new(vec_in![f.arena;
+                match &self.r#await {
+                    Some(r#await) => Document::Array(vec_in![f.arena; r#await.format(f), Document::space()]),
+                    None => Document::empty(),
+                },
                 self.emit.format(f),
                 Document::space(),
                 self.value.format(f),

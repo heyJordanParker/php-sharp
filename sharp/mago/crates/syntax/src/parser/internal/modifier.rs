@@ -14,6 +14,14 @@ impl<'arena> Parser<'_, 'arena> {
         self.dialect.is_sharp() && token.kind == T![Identifier] && token.value == b"internal"
     }
 
+    /// Whether a member starts here with spec section 34's `async`, as an interface's member does, which has no
+    /// visibility before it: `async void dispatch(…);`. A word before `(`, `)`, `,`, `=` or `;` is a name.
+    pub(crate) fn is_at_async_member(&mut self) -> Result<bool, ParseError<'arena>> {
+        Ok(self.dialect.is_sharp()
+            && self.stream.lookahead(0)?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"async")
+            && !matches!(self.stream.peek_kind(1)?, Some(T!["(" | ")" | "," | "=" | ";"])))
+    }
+
     /// Whether the token `offset` ahead is spec section 29's `effect`: the word `effect` among a class's modifiers, so
     /// the modifiers after it end at `class`, as in `public effect abstract class Store`. Everywhere else `effect` is a
     /// name, as a parameter's, a local's or a property's.

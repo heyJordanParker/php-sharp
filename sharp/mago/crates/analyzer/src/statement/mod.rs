@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use mago_allocator::Arena;
 use mago_allocator::vec_in;
+use mago_codex::metadata::function_like::FunctionLikeKind;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -34,6 +35,7 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
+use mago_text_edit::TextEdit;
 use mago_syntax::cst::Array;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Call;
@@ -68,6 +70,7 @@ use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
 
+use crate::async_call::report_await_outside_async;
 use crate::Context;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
@@ -756,7 +759,8 @@ fn analyze_for_of<'ctx, 'arena>(
 
 /// Analyzes a PHP# `emit`, spec section 15: it raises an event, so its value's type is an event. A refused value is
 /// `never`, and a value of a type that names no type is the error type: the error where each was written already
-/// reports it.
+/// reports it. An `emit` gives an `Async<void>` that runs the event's listeners, so it is awaited, in an `async`
+/// method, as any call that gives an `Async` is.
 fn analyze_emit<'ctx, 'arena>(
     emit: &Emit<'arena>,
     context: &mut Context<'ctx, 'arena>,
@@ -764,6 +768,35 @@ fn analyze_emit<'ctx, 'arena>(
     artifacts: &mut AnalysisArtifacts,
 ) -> Result<(), AnalysisError> {
     emit.value.analyze(context, block_context, artifacts)?;
+    match &emit.r#await {
+        None => {
+            let written = String::from_utf8_lossy(
+                context
+                    .source_file
+                    .contents()
+                    .get(emit.span().start.offset as usize..emit.terminator.span().start.offset as usize)
+                    .unwrap_or_default(),
+            )
+            .trim_end()
+            .to_owned();
+            let issue = Issue::error(format!(
+                "`{written}` is an Async<void> that is never awaited, so its listeners never run. Write `await {written}`."
+            ))
+            .with_annotation(Annotation::primary(emit.span()).with_message("This `Async` never runs."));
+            let start = emit.span().start.offset;
+            context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
+                edits.push(TextEdit::insert(start, "await "));
+            });
+        }
+        Some(_) => {
+            if let Some(function) = block_context.scope.get_function_like()
+                && !function.is_async
+                && function.kind == FunctionLikeKind::Method
+            {
+                report_await_outside_async(context, emit.span(), function);
+            }
+        }
+    }
 
     let codebase = context.codebase;
     if let Some(value_type) = artifacts.get_expression_type(emit.value) {

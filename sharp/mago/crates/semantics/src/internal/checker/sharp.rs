@@ -1477,9 +1477,10 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
             None
         }
         // `Class<void>` is the type of `typeof(void)`, a class value as any other, spec section 25, though no local is
-        // `void`.
+        // `void`. `Async<void>` is the type of a call of an `async void` method, spec section 34, as of `await emit`'s
+        // listeners in section 15.
         (Node::GenericHint(generic), FieldOrProperty | ClassConstant | Method | Signature | Parameter | Body)
-            if generic.name.value == b"Class" && matches!(generic.type_arguments.arguments.as_slice(), [Hint::Void(_)]) =>
+            if (generic.name.value == b"Class" || generic.name.value == b"Async") && matches!(generic.type_arguments.arguments.as_slice(), [Hint::Void(_)]) =>
         {
             None
         }

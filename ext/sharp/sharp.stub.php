@@ -82,7 +82,7 @@ final class Listener
 {
     private function __construct() {}
 
-    private function hear(object $event): void {}
+    private function hear(object $event): \Generator {}
 }
 
 /**
@@ -282,11 +282,11 @@ function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}
 
-function emit(object $event, string $dispatcher): void {}
+function emit(object $event, string $dispatcher): \Generator {}
 
 function holdEmits(): void {}
 
-function releaseEmits(): void {}
+function releaseEmits(): \Generator {}
 
 function dropEmits(): void {}
 

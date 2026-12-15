@@ -5734,8 +5734,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let dispatcher = self.types.dispatcher();
                 let dispatcher = self.string(0, line, dispatcher.as_bytes());
                 let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[event, dispatcher]);
+                let emitted = self.node(SHARP_AST_CALL, 0, line, &[function, arguments]);
+                // `await emit` waits for the `Async` the engine's emit gives, as `await` waits for a call's.
+                let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[emitted]);
 
-                self.node(SHARP_AST_CALL, 0, line, &[function, arguments])
+                self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed])
             }
             Statement::LocalDeclaration(local) => self.local(local),
             Statement::If(r#if) => self.r#if(r#if),

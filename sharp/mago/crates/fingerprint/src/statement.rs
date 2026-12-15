@@ -102,7 +102,7 @@ impl Fingerprintable for Emit<'_> {
     ) where
         H: std::hash::Hasher,
     {
-        hasher.write(b"emit");
+        hasher.write(if self.r#await.is_some() { b"await emit" } else { b"emit" });
         self.value.fingerprint_with_hasher(hasher, resolved_names, options);
     }
 }

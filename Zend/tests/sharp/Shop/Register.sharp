@@ -2,14 +2,14 @@ namespace Shop;
 
 public class Register
 {
-    public void pay(int orderId, int amount)
+    public async void pay(int orderId, int amount)
     {
-        emit new OrderPaid(orderId, amount);
+        await emit new OrderPaid(orderId, amount);
     }
 
-    public void refund(int orderId)
+    public async void refund(int orderId)
     {
         const refunded = new OrderRefunded(orderId);
-        emit refunded;
+        await emit refunded;
     }
 }

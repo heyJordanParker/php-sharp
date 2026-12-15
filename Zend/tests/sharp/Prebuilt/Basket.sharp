@@ -10,10 +10,10 @@ public class Basket
 
     private Map<string, int> counts = [:];
 
-    public void sell(string sku, int count)
+    public async void sell(string sku, int count)
     {
         this.counts[sku] = count;
-        emit new Placed(sku, count);
+        await emit new Placed(sku, count);
     }
 
     public string counted() => Json.encode(this.counts);
