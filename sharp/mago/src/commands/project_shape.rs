@@ -1,8 +1,11 @@
 //! Spec section 35: a PHP# file of a project is under `app/` or `tests/`. A project holds that shape once it loads, so
 //! the build refuses a file outside it before any analysis, as a package manager refuses a bad layout before it builds.
 
+use std::sync::Arc;
+
 use mago_analyzer::code::IssueCode;
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::Position;
@@ -29,22 +32,32 @@ pub(crate) fn files_outside_the_shape(
     outside.sort_by(|(left, _), (right, _)| left.cmp(right));
 
     outside
-        .into_iter()
+        .iter()
         .map(|(name, file)| {
             let message = match hosts.iter().find_map(|host| {
                 let folder = host.rsplit_once('/')?.0;
                 name.strip_prefix(folder)?.starts_with('/').then_some((folder, host))
             }) {
                 Some((folder, host)) => {
-                    let moved = app_namespace
-                        .and_then(|root| declared_folder(&name[folder.len() + 1..], file.contents(), root))
-                        .unwrap_or_else(|| beside_app(folder).to_owned());
-                    format!(
-                        "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`, and set `file = \"app/{moved}/{}\"` under `[extension-hosts]` in mago.toml.",
-                        &host[folder.len() + 1..],
-                    )
+                    let host_file = &host[folder.len() + 1..];
+                    let relative = &name[folder.len() + 1..];
+                    let namespace = folder_namespace(relative, file.contents());
+                    match (app_namespace, namespace.as_deref()) {
+                        (Some(root), Some(namespace)) if !is_inside(namespace, root) => {
+                            renamed_host_code(database, &outside, name, folder, host_file, namespace, root)
+                        }
+                        _ => {
+                            let moved = app_namespace
+                                .zip(namespace.as_deref())
+                                .and_then(|(root, namespace)| inside_folder(namespace, root))
+                                .unwrap_or_else(|| beside_app(folder).to_owned());
+                            format!(
+                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml."
+                            )
+                        }
+                    }
                 }
-                None => format!("`{name}` is outside app/ and tests/. Move it to app/{}.", beside_app(&name)),
+                None => format!("`{name}` is outside app/ and tests/. Move it to app/{}.", beside_app(name)),
             };
             let start = Position::new(0);
 
@@ -61,17 +74,86 @@ fn beside_app(path: &str) -> &str {
     path.split_once('/').map_or(path, |(_, rest)| rest)
 }
 
-/// The folder under `app/` that holds the namespace of the folder `relative`, a PHP# file's path within it, declares
-/// with `contents`, when that namespace is `root` or inside it: its path past `root`, one folder for each of its parts.
-fn declared_folder(relative: &str, contents: &[u8], root: &str) -> Option<String> {
+/// The namespace of the folder that holds `relative`, a PHP# file's path within it, as the file's `contents` declare it:
+/// the file's namespace without one part for each folder between them.
+fn folder_namespace(relative: &str, contents: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(contents).ok()?;
     let declared = text.lines().find_map(|line| line.trim().strip_prefix("namespace "))?.trim_end_matches(';').trim();
     let mut parts: Vec<&str> = declared.split('.').collect();
-    let below = relative.matches('/').count();
-    parts.truncate(parts.len().checked_sub(below)?);
-    let inside = parts.join(".");
-    let rest = inside.strip_prefix(root)?;
-    (rest.is_empty() || rest.starts_with('.'))
-        .then(|| rest.trim_start_matches('.').replace('.', "/"))
-        .filter(|rest| !rest.is_empty())
+    parts.truncate(parts.len().checked_sub(relative.matches('/').count())?);
+
+    (!parts.is_empty()).then(|| parts.join("."))
+}
+
+/// Whether `namespace` is `root` or inside it.
+fn is_inside(namespace: &str, root: &str) -> bool {
+    namespace.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The folder under `app/` that holds `namespace`, inside `root`: its path past `root`, one folder for each part.
+fn inside_folder(namespace: &str, root: &str) -> Option<String> {
+    let rest = namespace.strip_prefix(root)?.strip_prefix('.')?;
+
+    Some(rest.replace('.', "/"))
+}
+
+/// The refusal of `name`, a PHP# file of the host whose `host_file` is in `folder`, when the folder's `namespace` is
+/// outside the app's `root`: no folder under `app/` holds it, so the one clean move takes the folder to `app/` under its
+/// own name in PascalCase and renames the namespace to that folder's, in the folder's PHP# files and in each plain PHP
+/// file of the project that names it.
+fn renamed_host_code(
+    database: &impl DatabaseReader,
+    outside: &[(String, Arc<File>)],
+    name: &str,
+    folder: &str,
+    host_file: &str,
+    namespace: &str,
+    root: &str,
+) -> String {
+    let moved = pascal_case(folder.rsplit('/').next().unwrap_or(folder));
+    let renamed = format!("{root}.{moved}");
+    let sharp_files = outside.iter().filter(|(other, _)| other.starts_with(&format!("{folder}/"))).count();
+    let php_names = [namespace.replace('.', "\\"), namespace.replace('.', "\\\\")];
+    let mut naming: Vec<String> = database
+        .files()
+        .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file))
+        .filter(|(other, _)| other.ends_with(".php") && !other.starts_with("vendor/") && !other.starts_with(".sharp/"))
+        .filter(|(_, file)| {
+            let text = String::from_utf8_lossy(file.contents());
+            php_names.iter().any(|php_name| {
+                text.match_indices(php_name.as_str()).any(|(at, _)| {
+                    let after = text[at + php_name.len()..].chars().next();
+                    let before = text[..at].chars().next_back();
+                    !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\\')
+                        && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                })
+            })
+        })
+        .map(|(other, _)| other)
+        .collect();
+    naming.sort();
+    let plain = if naming.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " and in the plain PHP that names it ({})",
+            naming.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", ")
+        )
+    };
+    let count = if sharp_files == 1 { "its file".to_owned() } else { format!("its {sharp_files} files") };
+
+    format!(
+        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml."
+    )
+}
+
+/// `name` in PascalCase: each of its words, split at each character that is no letter or digit, with its first letter
+/// upper case.
+fn pascal_case(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+        })
+        .collect()
 }
