@@ -351,9 +351,9 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             }
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
-            . ' file with its code, to `([^`]+)\/`, and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m',
-            $refusals, $hosts, PREG_SET_ORDER);
-        foreach ($hosts as [, $from, $to, $file]) {
+            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?),'
+            . ' and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m', $refusals, $hosts, PREG_SET_ORDER);
+        foreach ($hosts as [, $from, $to, $folders, $file]) {
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -361,6 +361,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }
             rename("{$project}/{$from}", "{$project}/{$to}");
+            rename_folders($project, $to, $folders);
             $moved++;
             foreach (['autoload', 'autoload-dev'] as $list) {
                 foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
@@ -376,10 +377,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
                 str_replace("\"{$old}\"", "\"{$file}\"", file_get_contents("{$project}/mago.toml")));
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
-            . ' to `([^`]+)\/`, rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
+            . ' to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?), rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
             . ' \(([^)]*)\))?, and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m',
             $refusals, $renames, PREG_SET_ORDER);
-        foreach ($renames as [, $namespace, $from, $to, $renamed, $naming, $file]) {
+        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $file]) {
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -387,6 +388,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }
             rename("{$project}/{$from}", "{$project}/{$to}");
+            rename_folders($project, $to, $folders);
             $moved++;
             preg_match_all('/`([^`]+)`/', $naming, $named);
             $files = array_map(static fn (string $path): string => str_starts_with($path, "{$from}/")
@@ -415,6 +417,22 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
     printf("project shape of release %s: %d files moved\n", $release, $moved);
+}
+
+/**
+ * Renames each folder under `$to` in `$project` that `$renames`, a refusal's ", rename its folders `a/` to `A/`, …"
+ * clause, names, deepest first as it lists them, through a name of its own, since a rename that only changes case is
+ * no rename on a file system that ignores case.
+ */
+function rename_folders(string $project, string $to, string $renames): void
+{
+    preg_match_all('/`([^`]+)\/` to `([^`]+)\/`/', $renames, $pairs, PREG_SET_ORDER);
+    foreach ($pairs as [, $from, $into]) {
+        $source = "{$project}/{$to}/{$from}";
+        $moving = dirname($source) . '/.moving';
+        rename($source, $moving);
+        rename($moving, dirname($source) . '/' . basename($into));
+    }
 }
 
 /**
