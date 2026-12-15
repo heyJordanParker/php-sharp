@@ -345,7 +345,10 @@ def stage(issue):
     n = issue["number"]
     own = f"origin/issue/{n}"
     refs = ["master", "origin/master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
-    sha = git("log", "-1", "--format=%H", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).strip()
+    # A loop change that only names an issue builds none of it: on 12-15 03:0xZ the board called #2699, #2724 and #2726
+    # shipped in v0.16.44 because ad9ae4e7296, the server design, named them.
+    named = git("log", "--format=%H %s", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).splitlines()
+    sha = next((line.split(" ", 1)[0] for line in named if not line.split(" ", 1)[1].startswith("chore(loop)")), "")
     if not sha:
         return "", "no commit"
     green = green_at(sha)
