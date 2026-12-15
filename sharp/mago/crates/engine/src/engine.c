@@ -15,6 +15,19 @@
 
 _Static_assert(sizeof(zval) == 16, "mago-engine's Zval holds a zval in 16 bytes");
 
+/* A build with AddressSanitizer frees the engine's module at exit, so LeakSanitizer reports only real leaks. Every other
+ * build leaves it to the process's end, which gives the memory back, as a release clang does. */
+#if defined(__SANITIZE_ADDRESS__)
+#define ENGINE_FREES_AT_EXIT 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ENGINE_FREES_AT_EXIT 1
+#endif
+#endif
+#ifdef ENGINE_FREES_AT_EXIT
+#include <pthread.h>
+#endif
+
 #ifdef __APPLE__
 #include <dlfcn.h>
 #include <stdatomic.h>
@@ -335,6 +348,87 @@ static void engine_observe_error(int type, zend_string *file, uint32_t line, zen
 	}
 }
 
+static int engine_boot(void)
+{
+	if (php_embed_init(0, NULL) == FAILURE) {
+		return -1;
+	}
+
+	engine_caller.type = ZEND_INTERNAL_FUNCTION;
+	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
+	zend_observer_error_register(engine_observe_error);
+	php_request_shutdown(NULL);
+	return 0;
+}
+
+#ifdef ENGINE_FREES_AT_EXIT
+enum engine_owner_state { ENGINE_STARTING, ENGINE_RUNNING, ENGINE_FAILED, ENGINE_STOPPING };
+
+static pthread_t engine_owner;
+static pthread_mutex_t engine_owner_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t engine_owner_changed = PTHREAD_COND_INITIALIZER;
+static enum engine_owner_state engine_owner_state = ENGINE_STARTING;
+
+static void engine_owner_set(enum engine_owner_state state)
+{
+	pthread_mutex_lock(&engine_owner_lock);
+	engine_owner_state = state;
+	pthread_cond_broadcast(&engine_owner_changed);
+	pthread_mutex_unlock(&engine_owner_lock);
+}
+
+/* The thread that starts the engine's module is the one that shuts it down, since zend_shutdown destroys the calling
+ * thread's persistent list and then every thread's but the starting one's. It starts the module, then waits for the
+ * process to end, as the end of php's own command line shuts the module and its SAPI down after the last request. */
+static void *engine_own(void *unused)
+{
+	(void) unused;
+	if (engine_boot() != 0) {
+		engine_owner_set(ENGINE_FAILED);
+		return NULL;
+	}
+
+	engine_owner_set(ENGINE_RUNNING);
+	pthread_mutex_lock(&engine_owner_lock);
+	while (engine_owner_state != ENGINE_STOPPING) {
+		pthread_cond_wait(&engine_owner_changed, &engine_owner_lock);
+	}
+	pthread_mutex_unlock(&engine_owner_lock);
+
+	php_module_shutdown();
+	sapi_shutdown();
+	tsrm_shutdown();
+	return NULL;
+}
+
+static void engine_stop(void)
+{
+	engine_owner_set(ENGINE_STOPPING);
+	pthread_join(engine_owner, NULL);
+}
+
+static int engine_boot_owned(void)
+{
+	if (pthread_create(&engine_owner, NULL, engine_own, NULL) != 0) {
+		return -1;
+	}
+
+	pthread_mutex_lock(&engine_owner_lock);
+	while (engine_owner_state == ENGINE_STARTING) {
+		pthread_cond_wait(&engine_owner_changed, &engine_owner_lock);
+	}
+	enum engine_owner_state state = engine_owner_state;
+	pthread_mutex_unlock(&engine_owner_lock);
+	if (state == ENGINE_FAILED) {
+		pthread_join(engine_owner, NULL);
+		return -1;
+	}
+
+	atexit(engine_stop);
+	return 0;
+}
+#endif
+
 int engine_start(const char *library_code)
 {
 	engine_library_code = library_code ? strdup(library_code) : NULL;
@@ -347,15 +441,11 @@ int engine_start(const char *library_code)
 	engine_observe_files();
 	engine_process_variables = php_import_environment_variables;
 	php_import_environment_variables = engine_import_variables;
-	if (php_embed_init(0, NULL) == FAILURE) {
-		return -1;
-	}
-
-	engine_caller.type = ZEND_INTERNAL_FUNCTION;
-	engine_caller.function_name = zend_string_init_interned(ZEND_STRL("Mago\\Engine\\call"), 1);
-	zend_observer_error_register(engine_observe_error);
-	php_request_shutdown(NULL);
-	return 0;
+#ifdef ENGINE_FREES_AT_EXIT
+	return engine_boot_owned();
+#else
+	return engine_boot();
+#endif
 }
 
 int engine_interpreter_start(void)
