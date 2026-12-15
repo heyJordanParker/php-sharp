@@ -3,6 +3,8 @@ A job whose event class writes UniqueFor stores nothing while a queued or runnin
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';

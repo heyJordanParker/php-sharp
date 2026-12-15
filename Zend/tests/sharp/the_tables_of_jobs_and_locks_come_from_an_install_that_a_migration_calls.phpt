@@ -3,6 +3,8 @@ Jobs.enqueue, Jobs.work and Locks.run run no DDL: before Jobs.install and Locks.
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
