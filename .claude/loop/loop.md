@@ -12,7 +12,7 @@ The language owner owns only the specimen: what a PHP# program says or means. Ev
 1. `CronList`, and recreate a missing job. Fix `TICK INPUT MISSING` or `STALE` first.
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its batch. Each builder's return is read and verified once he is answered.
-4. A lane whose `next:` holds no goal item takes one another lane's `next:` holds.
+4. The speed lane's `now` names the scenario of the worst `ROSE` target.
 5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, a merged or closed pull request's worktree included, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
 7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed, and opened as a `chore(loop)` pull request that tick.
@@ -50,7 +50,7 @@ A speed change or a defect goes out as an Agent Brief whose first criterion is t
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Each builds one whole slice of `proposals/server.md` or `concurrency-slices.md` at a time, one brief for every capability it holds: a red check or `blocking` issue goes first, then the slice, then a consumer's defect, the rest, and last plain PHP run through PHP#. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws each build one whole slice of `proposals/server.md` or `concurrency-slices.md` at a time, one brief for every capability it holds: a red check or `blocking` issue goes first, then the slice, then a consumer's defect, the rest, and last plain PHP run through PHP#. Speed makes CI and our loops faster. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, as a Kanban board's: a builder that reports an issue pushed or blocked pulls the first `next:` issue itself, and the orchestrator keeps the column full. Only an idle lane with an empty column gets `/implement #<issue>@<newest comment HH:MM>` by cmod mail. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
