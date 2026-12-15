@@ -260,6 +260,12 @@ function runFront(string $class, object $context): void {}
 
 function runScoped(\Closure $body): mixed {}
 
+function runScopedWith(object $value, \Closure $body): mixed {}
+
+function mcpTools(object $tools): array {}
+
+function callTool(object $tools, string $name, mixed $argument): mixed {}
+
 function claim(\Generator $async): \Generator {}
 
 function drive(\Generator $async): mixed {}
