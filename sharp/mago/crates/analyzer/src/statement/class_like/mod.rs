@@ -146,6 +146,7 @@ pub mod method;
 pub mod method_signature;
 pub mod migration_signature;
 pub mod override_attribute;
+pub(crate) mod routes_chain;
 pub mod property;
 pub mod shape;
 pub mod r#struct;

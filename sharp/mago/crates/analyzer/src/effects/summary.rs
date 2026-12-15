@@ -187,6 +187,7 @@ pub(crate) fn record_behaviors(
             fixed_calls: Vec::new(),
             undeclared: Vec::new(),
             uses_none: None,
+            after_routes: None,
             imports: Arc::clone(&context.imported_names),
             scope: Arc::clone(&context.scope),
         });
@@ -215,6 +216,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
+            after_routes: None,
         imports: Arc::clone(&context.imported_names),
         scope: Arc::clone(&context.scope),
     };
@@ -457,6 +459,7 @@ fn summarize<'ast, 'arena>(
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
+            after_routes: None,
         imports: Arc::clone(&imports),
         scope: Arc::clone(&scope),
     };

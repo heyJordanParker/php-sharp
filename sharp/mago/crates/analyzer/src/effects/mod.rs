@@ -376,6 +376,28 @@ fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
     })
 }
 
+/// The calls of a method that maps routes which run after its first `Routes` call.
+///
+/// It holds the method as messages name it, as `Front.main`, that first call as written and its line, and each later
+/// call outside a `Routes` call, in the order of the source, as written, with whether the body's own summary gives it
+/// an effect and the bodies it calls.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AfterRoutes {
+    pub(crate) method: String,
+    pub(crate) routes_call: String,
+    pub(crate) line: u32,
+    pub(crate) calls: Vec<AfterRoutesCall>,
+}
+
+/// A call that runs after a method's first `Routes` call.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AfterRoutesCall {
+    pub(crate) span: Span,
+    pub(crate) written: String,
+    pub(crate) has_effect: bool,
+    pub(crate) callees: Vec<Body>,
+}
+
 /// What one PHP# body does by itself: the effects of the plain PHP it calls, the PHP# bodies it calls, and the state
 /// it changes. A lambda is part of the body that calls it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -407,6 +429,9 @@ pub struct EffectSummary {
     /// The `none` a method with a body writes after `uses`, which changes nothing, spec section 29, since the method's
     /// effects come from its code.
     pub(crate) uses_none: Option<Span>,
+    /// The `Routes` calls of a method that maps routes, and each call that runs after the first of them, spec
+    /// section 29: the matched route's handler runs once `main` returns, so none of those calls may have an effect.
+    pub(crate) after_routes: Option<AfterRoutes>,
     /// The name each import of the body's file gives its class, and the file's namespace and imports, as
     /// `Context::imported_names` and `Context::scope` hold them, shared by the file's bodies. A message about the body
     /// names classes, and the imports its code needs, as its file does.
@@ -598,6 +623,7 @@ pub struct Effects {
     undeclared: Vec<(Span, (Word, Word), usize)>,
     /// Each `none` a method with a body writes after `uses`, with the position of the body.
     uses_none: Vec<(Span, usize)>,
+    after_routes: Vec<AfterRoutes>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
 }
@@ -619,6 +645,7 @@ struct StoredEffects<'effects> {
     fixed_calls: Cow<'effects, [FixedCall]>,
     undeclared: Cow<'effects, [Undeclared]>,
     uses_none: Cow<'effects, [(Span, usize)]>,
+    after_routes: Cow<'effects, [AfterRoutes]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
 }
 
@@ -662,6 +689,7 @@ impl serde::Serialize for Effects {
             fixed_calls: Cow::Borrowed(&self.fixed_calls),
             undeclared: Cow::Borrowed(&self.undeclared),
             uses_none: Cow::Borrowed(&self.uses_none),
+            after_routes: Cow::Borrowed(&self.after_routes),
             calls: Cow::Borrowed(&self.calls),
         };
 
@@ -702,6 +730,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
             fixed_calls: stored.fixed_calls.into_owned(),
             undeclared: stored.undeclared.into_owned(),
             uses_none: stored.uses_none.into_owned(),
+            after_routes: stored.after_routes.into_owned(),
             calls: stored.calls.into_owned(),
         })
     }
@@ -956,6 +985,7 @@ impl Effects {
                 .enumerate()
                 .filter_map(|(position, summary)| Some((summary.uses_none?, position)))
                 .collect(),
+            after_routes: summaries.iter().filter_map(|summary| summary.after_routes.clone()).collect(),
             calls: summaries
                 .iter()
                 .zip(targets)
@@ -1104,6 +1134,7 @@ impl Effects {
         issues.extend(check::function_values_must_fit_their_types(self, codebase));
         issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
         issues.extend(check::bodies_write_no_uses_none(self, codebase));
+        issues.extend(check::nothing_runs_after_routes(self));
         issues.extend(check::constructors_have_no_effects(self, codebase));
         issues.extend(check::accessors_have_no_effects(self, codebase));
         issues.extend(check::builds_have_pure_constructions(self, codebase));
@@ -1241,6 +1272,21 @@ impl Effects {
             reported.push(value.span);
 
             Some((value, name, &*self.imports[*giver], &*self.scopes[*giver], impurity))
+        })
+    }
+
+    /// Each method that maps routes with the first call after its first `Routes` call that has an effect.
+    pub(crate) fn effects_after_routes(&self) -> impl Iterator<Item = (&AfterRoutes, &AfterRoutesCall)> + '_ {
+        self.after_routes.iter().filter_map(|after| {
+            let call = after.calls.iter().find(|call| {
+                call.has_effect
+                    || call
+                        .callees
+                        .iter()
+                        .any(|callee| self.first_item(*callee, |item| item.effect().is_some()).is_some())
+            })?;
+
+            Some((after, call))
         })
     }
 
