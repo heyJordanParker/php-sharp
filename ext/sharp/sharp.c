@@ -18400,18 +18400,24 @@ ZEND_FUNCTION(Sharp_Internal_variants)
 }
 
 /* Spec section 29: the MCP tools of the class `tools`, each `[name, method, description, argument]` as mago compile
- * writes them into the listener table's `tools`, or NULL for a class with none, or after an exception reading the
- * table threw. */
+ * writes them into the listener table's `tools`. A compiled `routes.mcp` names a class with tools, so a table that
+ * lists none is one a compile before them wrote: it throws that, and gives NULL, as it does after an exception reading
+ * the table threw. */
 static HashTable *sharp_tool_rows(const zend_class_entry *tools)
 {
 	size_t root_length;
+	HashTable *table = NULL;
 
-	if (tools->type != ZEND_USER_CLASS || !sharp_find_root(tools->info.user.filename, &root_length)) {
-		return NULL;
+	if (tools->type == ZEND_USER_CLASS && sharp_find_root(tools->info.user.filename, &root_length)) {
+		table = sharp_listener_table(ZSTR_VAL(tools->info.user.filename), root_length);
 	}
-	HashTable *table = sharp_listener_table(ZSTR_VAL(tools->info.user.filename), root_length);
 	zval *listed = table ? zend_hash_str_find(table, "tools", sizeof("tools") - 1) : NULL;
 	zval *rows = listed && Z_TYPE_P(listed) == IS_ARRAY ? zend_hash_find(Z_ARRVAL_P(listed), tools->name) : NULL;
+	if (!rows && !EG(exception)) {
+		zend_throw_exception_ex(zend_ce_compile_error, 0,
+			SHARP_LISTENER_TABLE " is out of date: it lists no MCP tools of %s. Run vendor/bin/sharp build.",
+			ZSTR_VAL(tools->name));
+	}
 
 	return rows ? Z_ARRVAL_P(rows) : NULL;
 }
@@ -18427,10 +18433,7 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 
 	HashTable *rows = sharp_tool_rows(tools->ce);
 	if (!rows) {
-		if (EG(exception)) {
-			RETURN_THROWS();
-		}
-		RETURN_EMPTY_ARRAY();
+		RETURN_THROWS();
 	}
 	array_init_size(return_value, zend_hash_num_elements(rows));
 	zval *row;
@@ -18460,22 +18463,21 @@ ZEND_FUNCTION(Sharp_Internal_callTool)
 
 	HashTable *rows = sharp_tool_rows(tools->ce);
 	zval *row;
-	if (rows) {
-		ZEND_HASH_FOREACH_VAL(rows, row) {
-			if (!zend_string_equals(Z_STR_P(sharp_element(row, 0, IS_STRING)), name)) {
-				continue;
-			}
-			zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
-			zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
-			if (function) {
-				zend_call_known_instance_method(function, tools, return_value, 1, argument);
-				return;
-			}
-		} ZEND_HASH_FOREACH_END();
+	if (!rows) {
+		RETURN_THROWS();
 	}
-	if (!EG(exception)) {
-		zend_throw_error(NULL, "%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
-	}
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		if (!zend_string_equals(Z_STR_P(sharp_element(row, 0, IS_STRING)), name)) {
+			continue;
+		}
+		zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
+		zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
+		if (function) {
+			zend_call_known_instance_method(function, tools, return_value, 1, argument);
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+	zend_throw_error(NULL, "%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
 }
 
 /* The name the family `family` stores for its variant `variant`, from the table `withTag` reads, or NULL when `family`

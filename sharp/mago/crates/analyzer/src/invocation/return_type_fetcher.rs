@@ -47,6 +47,9 @@ pub fn fetch_invocation_return_type<'ctx, 'arena>(
     parameters: &WordMap<TUnion>,
 ) -> Result<TUnion, AnalysisError> {
     record_resolved_return_type(context, artifacts, invocation, template_result, parameters);
+    if context.dialect.is_sharp() {
+        check_mcp_tools(context, artifacts, invocation);
+    }
     if context.dialect.is_sharp()
         && let Some(return_type) = fetch_list_wrap_return_type(context, artifacts, invocation)
     {
@@ -162,6 +165,46 @@ fn gives_plain_result(context: &Context<'_, '_>, invocation: &Invocation<'_, '_,
             invocation.target.get_function_like_identifier(),
             Some(FunctionLikeIdentifier::Method(class, _)) if is_prelude_stub(*class)
         )
+}
+
+/// Spec section 29: `routes.mcp(path, tools)` serves each method of `tools`' class marked `[McpTool]`, so a class with
+/// none serves nothing, and the call is refused.
+fn check_mcp_tools(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts, invocation: &Invocation<'_, '_, '_>) {
+    if !is_method(&invocation.target, b"Sharp\\Net\\Routes", b"mcp") {
+        return;
+    }
+    let Some(tools) = invocation.arguments_source.get_argument(1).and_then(|argument| argument.value()) else {
+        return;
+    };
+    let Some(tools_type) = artifacts.get_expression_type(tools) else {
+        return;
+    };
+    let codebase = context.codebase;
+    for atomic in tools_type.types.iter() {
+        let TAtomic::Object(TObject::Named(named)) = atomic else {
+            continue;
+        };
+        let Some(class) = codebase.get_class_like(named.name) else {
+            continue;
+        };
+        let serves = class.declaring_method_ids.values().any(|id| {
+            codebase.get_method(id.get_class_name(), id.get_method_name()).is_some_and(|method| {
+                method.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool")
+            })
+        });
+        if serves {
+            continue;
+        }
+        context.collector.report_with_code(
+            IssueCode::InvalidArgument,
+            Issue::error(format!(
+                "`{}` has no method marked `[McpTool]`, so `routes.mcp` would serve no tool.",
+                class.original_name
+            ))
+            .with_annotation(Annotation::primary(tools.span()).with_message("Passed here."))
+            .with_help("Mark each method the server runs as a tool with `[McpTool(\"what it does\")]`."),
+        );
+    }
 }
 
 /// Gives PHP#'s `List.wrap(value)` its type `List<T>`, and refuses it when `T` could itself be a list, as spec section
