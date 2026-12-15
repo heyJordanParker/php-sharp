@@ -249,6 +249,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             visibility::check_dev_package_classes(&mut context, program);
             statement::function_like::write_only_local::check_write_only_locals(&mut context, program);
             statement::function_like::unowned_disposable::check_unowned_disposables(&mut context, &artifacts, program);
+            statement::class_like::routes_chain::check_routes_chains(&mut context, &mut artifacts, program);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = statements_start {

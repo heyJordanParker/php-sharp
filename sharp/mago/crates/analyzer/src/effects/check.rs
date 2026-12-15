@@ -393,6 +393,22 @@ pub(crate) fn bodies_write_no_uses_none(effects: &Effects, codebase: &CodebaseMe
         .collect()
 }
 
+/// Spec section 29: a matched route's handler runs once `main` returns, after every `Routes` call, so a call that runs
+/// after a method's first `Routes` call and has an effect would run before the handler it was written after.
+pub(crate) fn nothing_runs_after_routes(effects: &Effects) -> IssueCollection {
+    effects
+        .effects_after_routes()
+        .map(|(after, call)| {
+            Issue::error(format!(
+                "`{}` runs `{}` after `{}` on line {}. The matched route's handler runs once `main` returns: move it before the routes, or into a filter.",
+                after.method, call.written, after.routes_call, after.line
+            ))
+            .with_code(IssueCode::InvalidEffect.as_str())
+            .with_annotation(Annotation::primary(call.span).with_message("Runs after the routes."))
+        })
+        .collect()
+}
+
 /// Spec section 29: building an object never has an effect, so a PHP# constructor, a named one included, its
 /// parameters' defaults, its class's initial values and a type's own declared `parse` reach no effect: they may store
 /// an effect object they are given, but call none, call no plain PHP whose `extern` line gives the member an effect,

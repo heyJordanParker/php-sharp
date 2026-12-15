@@ -1793,6 +1793,13 @@ fn a_segment_the_route_field_can_not_read_matches_no_route_so_it_answers_404() {
 }
 
 #[test]
+fn a_route_s_defaults_reach_its_handler_and_the_query_never_replaces_them() {
+    let reply = routed().get("/about?slug=billing", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "about"));
+}
+
+#[test]
 fn a_path_no_route_matches_answers_404() {
     let reply = routed().get("/nothing", &[]);
 
