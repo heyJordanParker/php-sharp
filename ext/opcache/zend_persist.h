@@ -25,6 +25,8 @@
 BEGIN_EXTERN_C()
 
 uint32_t zend_accel_script_persist_calc(zend_persistent_script *script, int for_shm);
+void zend_accel_private_strings_begin(void);
+void zend_accel_private_strings_end(void);
 zend_persistent_script *zend_accel_script_persist(zend_persistent_script *script, int for_shm);
 ZEND_API zend_persistent_script *zend_accel_script_persist_private(zend_persistent_script *script);
 
