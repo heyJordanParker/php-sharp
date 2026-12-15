@@ -2,6 +2,8 @@
 Migrations.migrate applies each pending migration once, in list order, each in a transaction with the row of sharp_migrations that records it, stops at a migration that throws with its id unrecorded, and refuses a list that holds one id twice before it makes any table, on SQLite, and on PostgreSQL and MySQL when SHARP_TEST_POSTGRES and SHARP_TEST_MYSQL name them
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
