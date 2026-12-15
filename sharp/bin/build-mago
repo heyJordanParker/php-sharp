@@ -20,7 +20,7 @@ set -euo pipefail
 # profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/sharp, for
 # sharp/bin/check and samply. `--profiling` builds the sharp dhat measures, with line tables, in a profile of its own,
 # into profiling/sharp, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
-# new incremental folders in test-run's (#1323). `--crates` builds the third-party crates' package of the tests build, and
+# new incremental folders in test-run's (#1323). `--crates` builds the third-party crates' package of the debug folder, which the tests and bin builds share, and
 # publishes it when MAGO_DEPS_PUBLISH is set, then stops: BUILD_LINUX_PACKAGES runs it on arm64, where nothing reads the
 # mago the build after the package compiles. `--crate <package>` builds and runs the package's integration test, as
 # `--test` names it, then the package's clippy, so a builder's loop on one crate is in the build record and keeps its
@@ -1242,12 +1242,18 @@ messages_to_file() {
 # changes no name: 15 of the 21 merges of 7 days that changed a manifest left Cargo.lock as it was, and each built the
 # package again (#1800). A name that stays while a unit changes costs build time alone, since cargo's fingerprints
 # rebuild each stale unit after the package is installed.
-# Each mode's profile folder and the cargo build its package holds, which the caller's `profile` and `command` take.
-crates_command() {
+# Each mode's profile folder and the cargo builds its package holds, which the caller's `profile` and `commands` take. The
+# tests and bin modes share the debug folder, so they share its package, which holds both builds' units: two packages
+# would each hold the same unit built in a run of its own, two copies that rustc tells apart by their hash, and a crate
+# compiled against one copy can't load the other, so a mode's package installed over the other's ended
+# `--quiet`, `--bin`, `--crate mago-analyzer`, `--bin` and `--test syntax` in E0463 for a crate that existed (#1986).
+crates_commands() {
   case $1 in
-    tests) profile=debug command=(build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build) ;;
-    bin) profile=debug command=(build --workspace --test suite) ;;
-    test-run) profile=test-run command=(build --profile test-run --bin mago --bin sharp) ;;
+    tests | bin)
+      profile=debug
+      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build" "build --workspace --test suite")
+      ;;
+    test-run) profile=test-run commands=("build --profile test-run --bin mago --bin sharp") ;;
   esac
 }
 # Writes the RUSTC_WORKSPACE_WRAPPER at $1, which runs rustc for its probes of the target and refuses every workspace
@@ -1261,9 +1267,9 @@ refuse_workspace_members() {
 }
 third_party_crates() {
   local mode=$1 profile built folder name path recipe target_name built_for shared
-  local -a command=() members=() configs=() recipes=()
-  local metadata packages
-  crates_command "$mode"
+  local -a commands=() command=() members=() configs=() recipes=()
+  local metadata packages line
+  crates_commands "$mode"
   built="$target/$profile/third-party-crates.built"
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
     --manifest-path "$root/sharp/mago/Cargo.toml")"
@@ -1308,13 +1314,13 @@ third_party_crates() {
     })"
   shared=${shared%x}
   for name in tests bin test-run; do
-    crates_command "$name"
-    recipes+=("$({ printf '%s' "$shared"; printf 'cargo %s\n' "${command[*]}"; } | shasum -a 256 | cut -c1-12)")
+    crates_commands "$name"
+    recipes+=("$({ printf '%s' "$shared"; printf 'cargo %s\n' "${commands[@]}"; } | shasum -a 256 | cut -c1-12)")
     if [[ $name == "$mode" ]]; then
       recipe=${recipes[${#recipes[@]} - 1]}
     fi
   done
-  crates_command "$mode"
+  crates_commands "$mode"
   local platform
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   if [[ "$(uname -s)" == Darwin ]]; then
@@ -1376,13 +1382,16 @@ third_party_crates() {
     wrapper="$staging/refuse-workspace-members"
     refuse_workspace_members "$wrapper"
     errors="$staging/errors"
-    target=$staging RUSTC_WORKSPACE_WRAPPER=$wrapper cargo_in_target "${command[@]}" --keep-going \
-      > /dev/null 2> "$errors" || true
+    : > "$errors"
+    for line in "${commands[@]}"; do
+      read -ra command <<< "$line"
+      target=$staging RUSTC_WORKSPACE_WRAPPER=$wrapper cargo_in_target "${command[@]}" --keep-going \
+        > /dev/null 2>> "$errors" || true
+    done
     # Only workspace members, which the wrapper refused, may fail. Cargo names each failed package between backticks,
     # and any other error line, as a lock file that needs an update, is a build that failed with no package named.
     # shellcheck disable=SC2016 # The backticks are cargo's, matched as they are.
     local failure='^error: (could not compile|failed to run custom build command for) `([^` ]+)'
-    local line
     while IFS= read -r line; do
       if [[ ! $line =~ $failure ]]; then
         cat "$errors" >&2
@@ -1404,7 +1413,7 @@ third_party_crates() {
     echo "The third-party crates built and packed into their package $package"
     package_build_notice "$package" "$started_wall" "$started_cpu"
     publish_packages crates "$package" "$file" \
-      "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for."
+      "The third-party crates of cargo $(printf '%s, ' "${commands[@]}" | sed 's/, $//'), built by sharp/bin/build-mago for $built_for."
   fi
   mkdir -p "$target"
   "$record" "install the third-party crates package" -- bash -o pipefail -c 'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target"
@@ -1424,11 +1433,15 @@ case $mode in
     if $crates_only; then
       # The package's clean-copy check reads from these messages which unit the build made: every third-party unit is
       # fresh once the package is installed, and the workspace's members, which the wrapper refuses, are not its.
-      crates_command tests
+      crates_commands tests
       refuse_workspace_members "$target/refuse-workspace-members.$$"
       temporaries+=("$target/refuse-workspace-members.$$")
-      RUSTC_WORKSPACE_WRAPPER="$target/refuse-workspace-members.$$" cargo_in_target "${command[@]}" --keep-going \
-        > "$messages.part.$$" 2> /dev/null || true
+      : > "$messages.part.$$"
+      for line in "${commands[@]}"; do
+        read -ra command <<< "$line"
+        RUSTC_WORKSPACE_WRAPPER="$target/refuse-workspace-members.$$" cargo_in_target "${command[@]}" --keep-going \
+          >> "$messages.part.$$" 2> /dev/null || true
+      done
       mv "$messages.part.$$" "$messages"
       exit 0
     fi
