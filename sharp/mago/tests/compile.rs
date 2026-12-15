@@ -593,6 +593,33 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// The engine's code of a file is the code of its tree alone: a compile whose extension host's interpreter runs in the
+/// process, and interns strings there, writes `app/Word.sharp`'s compiled file as a compile with no host does, its code
+/// as long and every other byte the same, as the suite compares compiled files, since the code holds addresses of the
+/// process that compiled it.
+#[test]
+fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_none_does() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"second\";\n}\n";
+    let directory = project_with_a_host_counting_word_methods(word);
+    let root = directory.path();
+    let code = || {
+        common::compiling::without_code(
+            common::compiling::generation_file_with_code(&newest_generation(root).join("app/Word.sharpc")).unwrap(),
+        )
+    };
+
+    compile_counting_analyzed(root);
+    let hosted = code();
+    std::fs::remove_file(root.join("mago.toml")).unwrap();
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    compile_counting_analyzed(root);
+    let alone = code();
+
+    assert_eq!(hosted, alone);
+}
+
 /// `mago analyze` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
 /// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
@@ -1893,8 +1920,9 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
 }
 
 /// Spec section 35: host code whose namespace is outside the app's `App` has one clean move, the move with a rename, so
-/// its refusal names both: `tools/mago/`, whose PHP# files declare `Acme.Tools.Rules` and whose host's file names them,
-/// moves where the refusal says with the namespace renamed in the files it lists, and the moved project's second cold
+/// its refusal names both: `tools/mago/`, whose PHP# files declare `Acme.Tools.Rules`, one in a lowercase folder, and
+/// whose host's file names them, moves where the refusal says, its folder renamed and the namespace renamed in the files
+/// it lists, and the moved project's second cold
 /// `sharp build` passes with no warning, the host loading its code.
 #[test]
 fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_and_the_host_starts() {
@@ -1904,12 +1932,11 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
         .replace("App\\Rules\\Naming::message()", "Acme\\Tools\\Rules\\Naming::message()")
         .replace("'App\\\\' => '/app/'", "'Acme\\\\Tools\\\\Rules\\\\' => '/'")
         .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
-    let naming = "namespace Acme.Tools.Rules;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
-    let words =
-        "namespace Acme.Tools.Rules;\n\ninternal class Words\n{\n    internal static string first() => \"first\";\n}\n";
+    let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
+    let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
     let directory = library_project(&[
         ("tools/mago/Naming.sharp", naming),
-        ("tools/mago/Words.sharp", words),
+        ("tools/mago/words/Words.sharp", words),
         ("tools/mago/worker.php", &host),
     ]);
     let root = directory.path();
@@ -1935,11 +1962,13 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     };
 
     let refused = printed(&build(tempfile::tempdir().unwrap().path()));
-    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml.";
+    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename its folder `words/` to `Words/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml.";
     assert!(refused.contains(expected), "{refused}");
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::rename(root.join("tools/mago"), root.join("app/Mago")).unwrap();
-    for file in ["app/Mago/Naming.sharp", "app/Mago/Words.sharp"] {
+    std::fs::rename(root.join("app/Mago/words"), root.join("app/Mago/moving")).unwrap();
+    std::fs::rename(root.join("app/Mago/moving"), root.join("app/Mago/Words")).unwrap();
+    for file in ["app/Mago/Naming.sharp", "app/Mago/Words/Words.sharp"] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         write(root, file, &text.replace("Acme.Tools.Rules", "App.Mago"));
     }

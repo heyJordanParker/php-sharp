@@ -40,6 +40,9 @@ REQUIRED =("issue", "verified", "root cause", "outcome", "design", "precedent", 
 # on #516, so the third update since an issue's last Agent Brief is refused and a whole new brief replaces them: on
 # 12-04 about 14 updates answered a fact the brief never read, #1744 taking 4 after its 19:05 brief (retro 22:2xZ).
 RESEARCH = 1
+REPRODUCES = re.compile(r"^(?:\w+=\S+\s+|timeout\s+\d+\s+|taskpolicy\s+-c\s+\w+\s+)*(?:\S*/)?"
+                        r"(?:mago|sharp|php|docker|ssh|tar|curl|run|runtime\.sh)(?=\s|$)"
+                        r"|^gh\s+run\s+view\b|^gh\s+api\s+\S*/actions/(?:jobs|runs)/")
 # monitor.sh writes it when `ssh "$SHARP_HOST"` first fails and deletes it once ssh answers.
 HOST_DOWN = INTAKE.parent / "host.down"
 # The Stop hook excuses a lane waiting on the test host for the same briefs this gate holds, from one pattern.
@@ -335,6 +338,8 @@ def main(event: dict) -> None:
     # The log and state.md are written by shell as often as by Edit, so a command that names either is read too.
     if re.search(r"\b(?:log|state)\.md\b", command):
         require_true_merges(command)
+    if re.search(r">>\s*\S*\blog\.md\b", command):
+        require_clock_stamps(command)
     # A builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and reads the ruling from the
     # issue (the language owner, 11-28: "just submit your requests with implement"). A lane closes as a worker hands over
     # its card: 12-07 the language owner cut four lanes to three, "be graceful, get them to hand off".
@@ -941,7 +946,11 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing) + ". Every box is checked with what it asks for before the brief (loop.md section 2)."
              + (" `- [x] built on:` names each PHP extension, library or engine mechanism the design uses or keeps, against "
                 "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
-                if "built on" in missing else ""))
+                if "built on" in missing else "")
+             + (" A defect's `- [x] verified:` quotes the command that reproduced it: PHP# run on the reporter's "
+                "settings, or CI's run log. A source read or a relayed count is no reproduction: ask the reporter for "
+                "a command that reproduces it, and brief nothing until it does."
+                if "verified" in missing and re.match(r"(?:Consumer defect|Consumer speed|Bug): ", entry) else ""))
     each(lambda: require_ruling_after_last_post(issue),
          lambda: require_tested_paths(issue, text), lambda: require_named_overlap(issue, text),
          lambda: require_code_change(issue, text),
@@ -965,6 +974,9 @@ def missing_boxes(entry: str) -> list:
     # A `verified:` box quotes a command this session ran: another agent's comment or report is a claim to verify.
     verified = next((line for line in lines if line.startswith("- [x] verified")), "")
     if verified and "`" not in verified:
+        checked.discard("verified")
+    if re.match(r"(?:Consumer defect|Consumer speed|Bug): ", entry) and not any(
+            REPRODUCES.search(span) for span in re.findall(r"`([^`]+)`", verified)):
         checked.discard("verified")
     if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
         checked.add("design")
@@ -1047,6 +1059,15 @@ def require_no_wait_on_merge(issue: str, text: str) -> None:
         if state == "OPEN":
             deny(f"#{issue}'s brief starts once open PR #{number} merges, which holds the lane idle while it waits. Build "
                  f"on PR #{number}'s branch, named under **Overlap:**, with the pull request against master.")
+
+
+def require_clock_stamps(text: str) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    allowed = {f"{at:%m-%d %H}:{at.minute // 10}x" for at in (now, now - datetime.timedelta(minutes=10))}
+    wrong = sorted(set(re.findall(r"(?:^|[\n\"'])- (\d\d-\d\d \d\d:\dx) ", text)) - allowed)
+    if wrong:
+        deny(f"A log line is stamped when it is written, and it is {now:%m-%d %H:%M}Z now, so {', '.join(wrong)} is "
+             f"wrong: stamp it `{now:%m-%d %H}:{now.minute // 10}x`.")
 
 
 def require_true_merges(text: str) -> None:

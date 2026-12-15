@@ -745,6 +745,42 @@ next_version() {
     return 1
   fi
 }
+# build-mago publishes a package with gh release create through sharp/bin/network, so one HTTP 500 from GitHub, as run
+# 49641575027's BUILD_MAGO_ENGINE got, doesn't end the job (#2884). A create the 500 cut after it made the release but
+# before its asset finds the release on its retry and is refused as GitHub refuses it, and the package's asset then
+# uploads with --clobber. The function runs with a gh that answers the first create with a 500, and one that made the
+# release first. The waits between tries are 0 here, as network_retries explains.
+publish_package_survives_a_server_error() {
+  local fixtures="$root/sharp/bin/fixtures/publish-package" folder="$TMPDIR/publish-package" scenario
+  mkdir -p "$folder"
+  awk '/^publish_package\(\) [{]$/ { found = 1 } found { print } found && /^[}]$/ { exit }' "$root/sharp/bin/build-mago" \
+    > "$folder/function.sh"
+  if [[ ! -s $folder/function.sh ]]; then
+    echo "sharp/bin/build-mago has no publish_package function." >&2
+    return 1
+  fi
+  for scenario in first-create-500 partial-create; do
+    mkdir -p "$folder/$scenario"
+    : > "$folder/$scenario/log"
+    if ! PATH="$fixtures/bin:$PATH" PUBLISH_STATE="$folder/$scenario" PUBLISH_CASE=$scenario root="$root" \
+      repository=example/repository __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+      bash -euo pipefail -c 'source "$1"; publish_package example-package /tmp/example-package.tar.zst "notes"' _ "$folder/function.sh" \
+      > "$folder/$scenario/out" 2>&1; then
+      echo "publish_package failed after a create answered HTTP 500 ($scenario), and printed:" >&2
+      tail -n 12 "$folder/$scenario/out" >&2
+      return 1
+    fi
+    if ! grep -qx 'example-package.tar.zst' "$folder/$scenario/assets"; then
+      echo "publish_package returned 0 after a create answered HTTP 500 ($scenario), and the release has no asset." >&2
+      return 1
+    fi
+  done
+  if ! grep -q '^release upload example-package /tmp/example-package.tar.zst .*--clobber' "$folder/partial-create/log"; then
+    echo "After a create made the release and not its asset, publish_package didn't upload the asset with --clobber:" >&2
+    cat "$folder/partial-create/log" >&2
+    return 1
+  fi
+}
 # sharp/bin/network runs a command again when its output shows the network failed it, and keeps its standard output
 # apart, so a caller reads the counted try's: PUBLISH's read of the release's tree got gh's "Server Error (HTTP 502)"
 # on run 46074219253, wrote the error into its output and left v0.8.55 a draft (#1111). The command here counts its
@@ -1348,6 +1384,7 @@ gate_workflows() {
   step land_master
   step next_version
   step network_retries
+  step publish_package_survives_a_server_error
   step network_reads
   step release_notes
   step declared_test_parts
