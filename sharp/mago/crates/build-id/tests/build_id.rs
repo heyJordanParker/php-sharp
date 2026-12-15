@@ -35,9 +35,9 @@ fn the_embedded_id_is_a_digest() {
 #[test]
 fn the_digest_changes_with_every_source_manifest_and_toolchain_input() {
     let root = workspace();
-    let base = digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0");
-    assert_eq!(base, digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0"));
-    assert_ne!(base, digest::digest(root.path(), &root.path().join("engine"), "rustc 1.98.0"));
+    let base = digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0");
+    assert_eq!(base, digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0"));
+    assert_ne!(base, digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.98.0"));
 
     for (name, contents) in [
         ("crates/a/src/lib.rs", "pub fn a() { }\n"),
@@ -53,7 +53,7 @@ fn the_digest_changes_with_every_source_manifest_and_toolchain_input() {
     ] {
         let root = workspace();
         write(root.path(), name, contents);
-        assert_ne!(base, digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0"), "{name}");
+        assert_ne!(base, digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0"), "{name}");
     }
 }
 
@@ -62,18 +62,18 @@ fn the_digest_changes_with_every_source_manifest_and_toolchain_input() {
 #[test]
 fn the_digest_changes_with_the_engine_it_links() {
     let root = workspace();
-    write(root.path(), "engine/lib/libphp.a", "one engine build\n");
-    let base = digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0");
-    assert_eq!(base, digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0"));
+    write(root.path(), "libphp.a", "one engine build\n");
+    let base = digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0");
+    assert_eq!(base, digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0"));
 
-    write(root.path(), "engine/lib/libphp.a", "the engine built again\n");
-    assert_ne!(base, digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0"));
+    write(root.path(), "libphp.a", "the engine built again\n");
+    assert_ne!(base, digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0"));
 }
 
 #[test]
 fn the_digest_ignores_files_that_do_not_build_the_binary() {
     let root = workspace();
-    let base = digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0");
+    let base = digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0");
 
     write(root.path(), "crates/a/README.md", "notes\n");
     write(root.path(), "crates/a/target/debug/build.rs", "fn main() {}\n");
@@ -81,7 +81,7 @@ fn the_digest_ignores_files_that_do_not_build_the_binary() {
     write(root.path(), "crates/a/tests/cases/fixture.php", "<?php\n");
     write(root.path(), "crates/sharp-lean/lean/.lake/build/lib/lean/Sharp/Lean/Int.olean", "built\n");
 
-    assert_eq!(base, digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0"));
+    assert_eq!(base, digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0"));
 }
 
 #[test]
@@ -91,5 +91,5 @@ fn the_digest_names_a_source_it_cannot_read() {
     let root = workspace();
     std::os::unix::fs::symlink(root.path().join("missing.rs"), root.path().join("crates/a/src/broken.rs")).unwrap();
 
-    let _ = digest::digest(root.path(), &root.path().join("engine"), "rustc 1.97.0");
+    let _ = digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0");
 }

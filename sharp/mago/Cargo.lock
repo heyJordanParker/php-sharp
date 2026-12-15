@@ -1726,6 +1726,7 @@ dependencies = [
 name = "mago-build-id"
 version = "0.0.0"
 dependencies = [
+ "mago-engine",
  "tempfile",
  "workspace-hack",
  "xxhash-rust",

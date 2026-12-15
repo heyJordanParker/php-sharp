@@ -1,10 +1,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-/// The archive of the engine's code in an installed engine's folder, which mago links.
-pub const ENGINE_ARCHIVE: &str = "lib/libphp.a";
-
-/// Hashes the workspace at `root`, the installed engine at `engine` it links, and `toolchain`.
+/// Hashes the workspace at `root`, the engine archive `engine` it links, and `toolchain`.
 ///
 /// The engine's code is in each file a compile writes, so a binary that links another engine build compiles every
 /// file again.
@@ -36,7 +33,7 @@ pub fn digest(root: &Path, engine: &Path, toolchain: &str) -> u128 {
         hasher.update(&contents);
     }
 
-    if let Ok(archive) = std::fs::read(engine.join(ENGINE_ARCHIVE)) {
+    if let Ok(archive) = std::fs::read(engine) {
         hasher.update(&archive);
     }
     hasher.update(toolchain.as_bytes());
