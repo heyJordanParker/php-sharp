@@ -2053,6 +2053,7 @@ fn a_hosts_file_with_an_error_prints_its_error_before_the_host_starts() {
             process::output(
                 Command::new(env!("CARGO_BIN_EXE_sharp"))
                     .args(["--no-version-check", "--colors", "never", "build"])
+                    .env("MAGO_REPORTING_FORMAT", "medium")
                     .env("XDG_CACHE_HOME", cache.path())
                     .current_dir(root),
             )
