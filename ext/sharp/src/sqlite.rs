@@ -100,6 +100,8 @@ impl From<rusqlite::Error> for Failure {
 fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let path = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let connection = Connection::open(path)?;
+    // PDO's sqlite driver waits 60 seconds for another connection's lock before it fails with SQLITE_BUSY.
+    connection.busy_timeout(std::time::Duration::from_secs(60))?;
     connection.execute_batch("PRAGMA foreign_keys = 1")?;
 
     Ok(CONNECTIONS
@@ -120,7 +122,10 @@ fn parameters(mut rest: &[u8]) -> Result<Vec<Value>, String> {
             b'b' => Value::Integer(i64::from(value == b"1")),
             b'i' => Value::Integer(text.parse().map_err(|_| format!("{text} is no int"))?),
             b'd' => Value::Real(text.parse().map_err(|_| format!("{text} is no float"))?),
-            _ => Value::Text(text.into_owned()),
+            _ => match std::str::from_utf8(value) {
+                Ok(text) => Value::Text(text.to_owned()),
+                Err(_) => Value::Blob(value.to_vec()),
+            },
         });
     }
 
