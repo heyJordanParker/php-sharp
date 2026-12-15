@@ -9,8 +9,6 @@ use std::ffi::c_int;
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -23,42 +21,50 @@ use super::native::sharp_native_str;
 
 struct Runtime {
     handle: Handle,
-    client: http::HttpClient,
+    /// Made by the first `http` call, since its native roots load the system's frameworks, which a child that
+    /// `pcntl_fork` made of a process with threads can't load on macOS.
+    client: std::sync::OnceLock<Result<http::HttpClient, String>>,
 }
 
-static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+/// The runtime of this process, by the process that started it: a child `pcntl_fork` makes holds no I/O thread, so it
+/// starts its own, and the parent's stays as it is.
+static RUNTIME: Mutex<Option<(u32, &'static Result<Runtime, String>)>> = Mutex::new(None);
 
 fn runtime() -> Result<&'static Runtime, &'static str> {
-    RUNTIME.get_or_init(start).as_ref().map_err(String::as_str)
+    let process = std::process::id();
+    let mut held = RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let started = match *held {
+        Some((owner, started)) if owner == process => started,
+        _ => {
+            let started: &'static Result<Runtime, String> = Box::leak(Box::new(start()));
+            *held = Some((process, started));
+            started
+        }
+    };
+
+    started.as_ref().map_err(String::as_str)
 }
 
+/// Builds the runtime on the calling thread, then hands it to its own I/O thread, so no thread waits for another to
+/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread.
 fn start() -> Result<Runtime, String> {
-    let (sender, receiver) = mpsc::channel();
+    let runtime = Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let handle = runtime.handle().clone();
     thread::Builder::new()
         .name("sharp-io".to_owned())
-        .spawn(move || {
-            let built = Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .map_err(|error| error.to_string())
-                .and_then(|runtime| Ok((runtime, http::client()?)));
-            match built {
-                Ok((runtime, client)) => {
-                    let _ = sender.send(Ok((runtime.handle().clone(), client)));
-                    runtime.block_on(pending::<()>());
-                }
-                Err(error) => {
-                    let _ = sender.send(Err(error));
-                }
-            }
-        })
+        .spawn(move || runtime.block_on(pending::<()>()))
         .map_err(|error| error.to_string())?;
 
-    receiver
-        .recv()
-        .map_err(|error| error.to_string())?
-        .map(|(handle, client)| Runtime { handle, client })
+    Ok(Runtime {
+        handle,
+        client: std::sync::OnceLock::new(),
+    })
 }
 
 /// What an exchange holds: its answer once the I/O thread has it, the pipe that thread writes a byte to, and the handle
@@ -105,14 +111,27 @@ impl Exchange {
 }
 
 /// Runs the call `payload` holds in the driver it names.
-async fn run(client: &http::HttpClient, payload: Vec<u8>) -> Result<Vec<u8>, String> {
+async fn run(
+    client: &std::sync::OnceLock<Result<http::HttpClient, String>>,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
     let Some(end) = payload.iter().position(|byte| *byte == b'\n') else {
         return Err("the call names no driver".to_owned());
     };
     let (driver, rest) = (&payload[..end], &payload[end + 1..]);
     match driver {
-        b"http" => http::run(client, rest).await,
+        b"http" => {
+            http::run(
+                client
+                    .get_or_init(http::client)
+                    .as_ref()
+                    .map_err(String::clone)?,
+                rest,
+            )
+            .await
+        }
         b"sleep" => sleep(rest).await,
+        b"postgres" => super::postgres::run(rest).await,
         _ => Err(format!(
             "no driver is named {}",
             String::from_utf8_lossy(driver)

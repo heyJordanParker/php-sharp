@@ -2,6 +2,7 @@ mod generation;
 mod http;
 mod io;
 mod native;
+mod postgres;
 
 pub use generation::OBJECTS;
 pub use generation::generation_file;
