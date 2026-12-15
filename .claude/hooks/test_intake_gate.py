@@ -665,10 +665,43 @@ class ReadyBoxes(unittest.TestCase):
         # 12-15: #2805's brief was refused three times and #2813's once for boxes a CI change has nothing to put in;
         # 95 of the 116 Speed and CI entries held `api: none` (retro 06:47Z, finding 5).
         gate = loaded_gate()
-        boxes = "".join(f"- [x] {key}: x\n" for key in gate["REQUIRED"] if key != "api")
+        boxes = "".join(f"- [x] {key}: `x`\n" for key in gate["REQUIRED"] if key != "api")
         for heading, missing in (("CI: a queue run fails", []), ("Speed: CI CPU rose", []),
                                  ("Server: a tenant per host", ["api"])):
             self.assertEqual(gate["missing_boxes"](f"{heading}\n{boxes}"), missing)
+
+    def test_a_defect_is_verified_only_by_a_run_that_reproduces_it(self):
+        gate = loaded_gate()
+        others = "".join(f"- [x] {key}: x\n" for key in gate["REQUIRED"] if key != "verified")
+        for verified, missing in (
+                ("the consumer's own count, relayed", ["verified"]),
+                ("`sed -n 2675,2705p sharp/mago/src/commands/compile.rs` printed the replay path", ["verified"]),
+                ("`grep -n 'yet' ext/sharp/sharp.c` printed line 1879", ["verified"]),
+                ("`vendor/bin/sharp build` on v0.16.80 printed 0 host errors on the second build", []),
+                ("`timeout 200 ssh \"$SHARP_HOST\" 'cd frozen && php artisan test'` printed 437.8 s", []),
+                ("`gh run view 49533090772 --log-failed` printed the panic", []),
+                ("`gh api repos/o/r/actions/jobs/152729529088/logs | grep panicked` printed it", [])):
+            for heading in ("Bug: a replay prints no errors", "Consumer speed: a suite is slow"):
+                self.assertEqual(gate["missing_boxes"](f"{heading}\n- [x] verified: {verified}\n{others}"), missing,
+                                 (heading, verified))
+        self.assertEqual(gate["missing_boxes"](f"CI: a queue run fails\n- [x] verified: `sed -n 1,2p x`\n{others}"), [])
+
+
+class LogStamps(unittest.TestCase):
+    def refused(self, command: str) -> bool:
+        gate = loaded_gate()
+        try:
+            gate["require_clock_stamps"](command)
+        except gate["Refused"]:
+            return True
+        return False
+
+    def test_a_log_line_stamped_away_from_the_clock_is_refused(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for minutes, refused in ((0, False), (10, False), (30, True), (-70, True)):
+            at = now - datetime.timedelta(minutes=minutes)
+            line = f'echo "- {at:%m-%d %H}:{at.minute // 10}x v0.16.89 published" >> "$SHARP_LOOP/log.md"'
+            self.assertEqual(self.refused(line), refused, minutes)
 
 
 if __name__ == "__main__":
