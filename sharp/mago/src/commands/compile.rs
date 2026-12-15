@@ -42,6 +42,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use mago_allocator::LocalArena;
+use mago_analyzer::code::IssueCode;
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -1416,6 +1417,9 @@ struct HostsReach {
     files: HashSet<FileId>,
     folders: BTreeMap<String, String>,
     written: Vec<FileId>,
+    /// Whether a file of the reach names a class, function or constant that doesn't exist, which its worker would load
+    /// as a file no compile wrote, so the hosts don't start and the compile reports the file's error.
+    unresolved: bool,
 }
 
 impl HostsReach {
@@ -1677,7 +1681,7 @@ fn hosts_reach(
             .collect(),
     ));
 
-    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new() }
+    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new(), unresolved: false }
 }
 
 /// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] parses
@@ -1782,7 +1786,17 @@ fn write_hosts_reach(
     if let Some(restored) = restored {
         server.start_from(restored.server)?;
     }
-    server.analyze_changed()?;
+    let analysis = server.analyze_changed()?;
+    // A host's file that names what doesn't exist fails as its worker starts, on a file no compile wrote, so the hosts
+    // don't start, the folder stays as it was, and the compile of the whole project reports the file's error.
+    reach.unresolved = analysis.issues.iter().any(|issue| {
+        issue.level == Level::Error
+            && issue.code.as_deref().is_some_and(names_nothing)
+            && reported_file(issue).is_some_and(|file| reach.files.contains(&file))
+    });
+    if reach.unresolved {
+        return Ok(reach);
+    }
     let held = server.database().read_only();
     #[cfg(test)]
     HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).push((
@@ -1857,6 +1871,19 @@ fn write_hosts_reach(
     generation_of_hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
 
     Ok(reach)
+}
+
+/// Whether an issue of `code` says its file names a class, function or constant that doesn't exist.
+fn names_nothing(code: &str) -> bool {
+    [
+        IssueCode::NonExistentClass,
+        IssueCode::NonExistentClassLike,
+        IssueCode::NonExistentFunction,
+        IssueCode::NonExistentConstant,
+        IssueCode::NonExistentClassConstant,
+    ]
+    .iter()
+    .any(|named| named.as_str() == code)
 }
 
 /// The checker's report of `refused`, the issues of each file a compile refused, with the files of `database` they
@@ -3427,7 +3454,9 @@ fn compiled(
             )
         })?);
         phase.end();
-        started = start();
+        if !reach.as_ref().is_some_and(|reach| reach.unresolved) {
+            started = start();
+        }
     }
     // Each file the hosts' reach wrote this run is lowered again for the hosts' folder, as the record holds it no more.
     if let (Some(last), Some(reach)) = (hosts_last.as_mut(), &reach) {
@@ -3744,6 +3773,9 @@ fn compiled(
     refused.extend(unreadable);
     let outcome = Outcome::new(refused, database, errors, summary, failed)
         .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
+    // A host's file that names what doesn't exist refuses the run as a file outside the project's shape does, so no run
+    // starts the hosts while the record holds, and the run reports the file's error.
+    let outcome = Outcome { refused: reach.as_ref().is_some_and(|reach| reach.unresolved), ..outcome };
     let record = record.filter(|_| outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
@@ -3876,8 +3908,8 @@ pub(crate) struct Outcome {
     /// Whether the compile failed, which its exit status says.
     failed: bool,
     /// Whether the compile refused the project before any analysis, for its standard library, the summary, or for a
-    /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
-    /// reports the refusal alone.
+    /// file outside its shape, or refused a host's file that names what doesn't exist, so the run starts no extension
+    /// host, whose code compiles against the library, and reports the refusal alone.
     refused: bool,
 }
 

@@ -2006,24 +2006,23 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
 }
 
-/// A host's PHP# file that fails to compile, here `Naming`, which names `Words` with no import of its namespace, stops
-/// `sharp build` with that file's own error, as `mago compile` prints it for any file, and not with "isn't compiled for
-/// the extension hosts yet", which sends the user to move a file that is already in the host's code.
+/// A host's PHP# file that names a class that doesn't exist, here `Naming`, which names `Words.Words` with no import of
+/// `App.Words`, stops `sharp build` with that file's own error before any host starts, on a cold build and on the warm
+/// one after it, where the host failed on the `require` of a file no compile wrote.
 #[test]
-fn a_hosts_file_that_fails_to_compile_prints_its_own_error() {
+fn a_hosts_file_that_names_a_missing_class_prints_its_error_before_the_host_starts() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let host = HOST_ASKING_A_RULE_AS_IT_LOADS
         .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
-        .replace("'App\\\\' => '/app/'", "'App\\\\Mago\\\\' => '/'")
-        .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
-    let naming =
-        "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.Words.first();\n}\n";
-    let words = "namespace App.Mago;\n\ninternal class Words\n{\n    internal static string first() => \"first\";\n}\n";
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.Words.first();\n}\n";
+    let words =
+        "namespace App.Words;\n\npublic static class Words\n{\n    public static string first() => \"first\";\n}\n";
     let directory = library_project(&[
         ("app/Mago/Naming.sharp", naming),
         ("app/Mago/worker.php", &host),
-        ("app/Mago/Words.sharp", words),
+        ("app/Words/Words.sharp", words),
     ]);
     let root = directory.path();
     write(
@@ -2037,18 +2036,23 @@ fn a_hosts_file_that_fails_to_compile_prints_its_own_error() {
         "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
     );
     let cache = tempfile::tempdir().unwrap();
+    let build = || {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
 
-    let built = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build"])
-            .env("XDG_CACHE_HOME", cache.path())
-            .current_dir(root),
-    )
-    .unwrap();
-
-    assert!(!built.status.success(), "{}", printed(&built));
-    assert!(!printed(&built).contains("isn't compiled for the extension hosts yet"), "{}", printed(&built));
-    assert!(printed(&built).contains("app/Mago/Naming.sharp"), "{}", printed(&built));
+    for built in [build(), build()] {
+        assert!(!built.status.success(), "{}", printed(&built));
+        assert!(printed(&built).contains("non-existent-class"), "{}", printed(&built));
+        assert!(printed(&built).contains("app/Mago/Naming.sharp"), "{}", printed(&built));
+        assert!(!printed(&built).contains("could not load"), "{}", printed(&built));
+    }
+    assert!(!root.join("host.log").exists());
 }
 
 /// An editor's `mago analyze` and a terminal's start together after an edit, and each compiles the project into the one
