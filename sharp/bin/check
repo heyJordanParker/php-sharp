@@ -612,6 +612,35 @@ queue_batch_runs_master_scripts() {
     return 1
   fi
 }
+# closed-pull-request.yml's step cancels the runs a pull request had when it closed, and leaves the run its reopen starts: a
+# run created after the close's closed_at runs to its end (#2831). The step runs with a gh that lists one run before the close
+# and one after it, and the cancels it posts are the ones the pull request's close owes.
+closing_cancels_only_runs_created_before_the_close() {
+  local folder="$TMPDIR/closed-pull-request" fixtures="$root/sharp/bin/fixtures/closed-pull-request" cancelled
+  mkdir -p "$folder/runner"
+  awk '
+    /^      - name: Cancel every run of the pull request that hasn.t ended$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      - / { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/closed-pull-request.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "closed-pull-request.yml has no step that cancels the pull request's runs." >&2
+    return 1
+  fi
+  : > "$folder/cancelled"
+  if ! (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository RUNNER_TEMP="$folder/runner" GH_TOKEN=check \
+    BRANCH=issue/1 CLOSED_AT=2026-12-15T09:10:00Z CANCELLED_LOG="$folder/cancelled" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+    echo "closed-pull-request.yml's cancelling step failed, and printed:" >&2
+    tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  cancelled="$(sed 's|.*/runs/\([0-9]*\)/cancel|\1|' "$folder/cancelled" | paste -sd ' ' -)"
+  if [[ $cancelled != 11 ]]; then
+    echo "A pull request closed at 09:10 with run 11 created at 09:00 and run 12 created at 09:30 by its reopen had runs '$cancelled' cancelled, not run 11 alone." >&2
+    return 1
+  fi
+}
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
 # whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
@@ -1272,6 +1301,7 @@ gate_workflows() {
   step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
   step release_takes_its_staging_run_as_input
+  step closing_cancels_only_runs_created_before_the_close
   step land_master
   step next_version
   step network_retries
