@@ -132,7 +132,9 @@ extern void http_connection_finish(int status, const char *headers, size_t heade
                                    size_t body_len);
 /* main.rs's count of a request against a rate-limit key, in the process every worker thread shares: 0 when the request
  * is counted, else the milliseconds until the key's window ends. */
-extern uint64_t http_rate_limit(const unsigned char *key, size_t key_length, uint64_t permits, uint64_t window_ms);
+extern uint64_t http_rate_limit(const unsigned char *key, size_t key_length, uint64_t permits, uint64_t permit_count,
+                                uint64_t window_ms);
+extern void http_rate_limit_reset(const unsigned char *key, size_t key_length);
 /* Whether the request flushed, so its response started before it ended. */
 static __thread bool response_flushed;
 /* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
@@ -235,25 +237,43 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_writeResponse, 0, 1, IS_VOID, 0)
 ZEND_ARG_TYPE_INFO(0, text, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
-/* Sharp\Internal\rateLimit, which SystemRateLimits.take calls: counts one request against `key`'s `permits` in a window of
- * `windowMilliseconds`, in main.rs's process-wide map, and gives 0 when it counts the request, else the milliseconds until
- * the key's window ends. */
+/* Sharp\Internal\rateLimit, which SystemRateLimits.take calls: spends `permitCount` of `key`'s `permits` in a window of
+ * `windowMilliseconds`, in main.rs's process-wide map, and gives 0 when the window has them, else the milliseconds until
+ * the key's window ends. A `permitCount` of 0 spends nothing. */
 static ZEND_FUNCTION(rateLimit) {
   zend_string *key;
-  zend_long permits, window_milliseconds;
-  ZEND_PARSE_PARAMETERS_START(3, 3)
+  zend_long permits, permit_count, window_milliseconds;
+  ZEND_PARSE_PARAMETERS_START(4, 4)
   Z_PARAM_STR(key)
   Z_PARAM_LONG(permits)
+  Z_PARAM_LONG(permit_count)
   Z_PARAM_LONG(window_milliseconds)
   ZEND_PARSE_PARAMETERS_END();
   RETURN_LONG((zend_long)http_rate_limit((const unsigned char *)ZSTR_VAL(key), ZSTR_LEN(key),
                                          (uint64_t)(permits < 0 ? 0 : permits),
+                                         (uint64_t)(permit_count < 0 ? 0 : permit_count),
                                          (uint64_t)(window_milliseconds < 0 ? 0 : window_milliseconds)));
 }
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_rateLimit, 0, 3, IS_LONG, 0)
+/* Sharp\Internal\rateLimitReset, which SystemRateLimits.reset calls: forgets `key`'s window in main.rs's process-wide
+ * map, so its next request starts a new one with every permit. */
+static ZEND_FUNCTION(rateLimitReset) {
+  zend_string *key;
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+  Z_PARAM_STR(key)
+  ZEND_PARSE_PARAMETERS_END();
+  http_rate_limit_reset((const unsigned char *)ZSTR_VAL(key), ZSTR_LEN(key));
+  RETURN_NULL();
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_rateLimitReset, 0, 1, IS_VOID, 0)
+ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_rateLimit, 0, 4, IS_LONG, 0)
 ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
 ZEND_ARG_TYPE_INFO(0, permits, IS_LONG, 0)
+ZEND_ARG_TYPE_INFO(0, permitCount, IS_LONG, 0)
 ZEND_ARG_TYPE_INFO(0, windowMilliseconds, IS_LONG, 0)
 ZEND_END_ARG_INFO()
 
@@ -261,7 +281,8 @@ ZEND_END_ARG_INFO()
 static const zend_function_entry http_functions[] = {
     ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
         ZEND_NS_FE("Sharp\\Internal", writeResponse, arginfo_writeResponse)
-            ZEND_NS_FE("Sharp\\Internal", rateLimit, arginfo_rateLimit) ZEND_FE_END};
+            ZEND_NS_FE("Sharp\\Internal", rateLimit, arginfo_rateLimit)
+                ZEND_NS_FE("Sharp\\Internal", rateLimitReset, arginfo_rateLimitReset) ZEND_FE_END};
 
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
