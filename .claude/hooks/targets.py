@@ -570,6 +570,12 @@ for name, key, target, unit in (("edit to feedback", "wall_s", 0.3, " s"), ("edi
         print(f"  {name}: NOT MEASURED / {target}{unit}, {unanchored or source}")
     else:
         print(line(name, speed.get(key), target, unit) + f", measured on {source}{stale}")
+# A STALE reading is a red check, not a note: from v0.13.456 to v0.16.68 every release measurement stopped at a 404,
+# since the release archive was renamed, and the report showed STALE for three weeks while no tick acted (12-15, the
+# language owner: "our speed targets are not nice to have"). So two or more unmeasured releases put an ACT FIRST line.
+if len(unmeasured) >= 2:
+    print(f"  MEASUREMENT STALE, ACT FIRST: {len(unmeasured)} releases since {source} are unmeasured: read the test host's "
+          f"~/measure-{unmeasured[-1]}.log and fix its first error this tick")
 # Edit to feedback trends by its own seconds, the time a user waits: the language owner, 12-08, "I care about SPEED.
 # That's measured in TIME. Not instructions." Instructions retired stay the count SPEED gates a pull request on, which
 # load can't move, and never appear in a report.
