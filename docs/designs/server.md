@@ -1,6 +1,6 @@
 # The server's missing capabilities, designed together
 
-Ten capabilities a migrating app still gets from Laravel have no design: #2694, #2695, #2697, #2699, #2720, #2721, #2724, #2726, #2727 and #2728. They are designed here as one system, ASP.NET Core's, and built as three slices, one brief each. Each slice is one module's capabilities, so one builder builds it at once, not one issue at a time. None changes what a PHP# program says. Each is library and host work, which the orchestrator decides.
+Ten capabilities a migrating app still gets from Laravel have no design: #2694, #2695, #2697, #2699, #2720, #2721, #2724, #2726, #2727 and #2728. They are designed here as one system, ASP.NET Core's, and built as three features, one brief and one pull request each. Each slice is one module's capabilities, so one builder builds it at once, not one issue at a time. None changes what a PHP# program says. Each is library and host work, which the orchestrator decides.
 
 Facts read on origin/master on 12-15:
 - php-http opens the request's scope (`sharp_scope_open`, sapi/http/http_sapi.c:1354), then `sharp_run_program` builds the front controller through the container (`sharp_container_build`, ext/sharp/sharp.c:16263) and calls `main(context)`. So the front controller and every `scoped` service are built inside each request's scope.
@@ -11,7 +11,7 @@ Facts read on origin/master on 12-15:
 - `Json.schema<T>()` writes the JSON Schema of a type (Encoding/Json.sharp:46).
 - No Redis client exists. `ext/sockets` is built in.
 
-## Slice 1, identity: #2726, #2727, #2728, #2695
+## Identity: #2726, #2727, #2728, #2695
 
 The precedent is ASP.NET Core Identity on cookie authentication.
 
@@ -32,7 +32,7 @@ Departure: ASP.NET Core names a scheme with a string, `AddCookie("Admin", …)`.
 
 **#2695, bearer tokens.** `BearerTokens`, as ASP.NET Core's `AddBearerToken`: `issue(user, stamp): AccessTokenResponse` returns `tokenType` "Bearer", `accessToken`, `expiresIn` and `refreshToken`, each a protected ticket, one hour and 14 days by default. `user(context)` reads `Authorization: Bearer <token>`, and checks the stamp as #2727 does. `refresh(refreshToken)` issues a new pair. A filter `required(context, next)` answers 401 with `WWW-Authenticate: Bearer`. Departure from Sanctum: no token row. Rotating the stamp ends every token of a user, as Identity does.
 
-## Slice 2, the request: #2724, #2694, #2697
+## The request pipeline: #2724, #2694, #2697
 
 The precedent is ASP.NET Core's host: one dependency-injection scope per request.
 
@@ -48,7 +48,7 @@ A console command or job runs a tenant's work with `Tenants.run(tenant, body)`, 
 
 **#2697, an MCP server.** As the official C# SDK, `ModelContextProtocol.AspNetCore`: methods marked `[McpTool("what it does")]` on a class the module binds are the tools, each taking one struct whose `Json.schema<T>()` is the tool's `inputSchema`. `routes.mcp(path, tools)` answers MCP's JSON-RPC 2.0 over Streamable HTTP, stateless: `initialize`, `tools/list` and `tools/call`. A tool's struct that doesn't parse answers the JSON-RPC error -32602 with `Json.parse`'s problems.
 
-## Slice 3, the shared store: #2699, #2720, #2721
+## The shared store: #2699, #2720, #2721
 
 The precedent is ASP.NET Core's `AddStackExchangeRedisCache` and `System.Threading.RateLimiting`.
 
@@ -58,8 +58,9 @@ The precedent is ASP.NET Core's `AddStackExchangeRedisCache` and `System.Threadi
 
 **#2721.** `take(key, 0, window)` returns the wait without spending a permit, as `AttemptAcquire(0)` does.
 
-## The lanes
+## The features and their lanes
 
-- Engine: models slice 2, then #2698, then slice 2 here.
-- Laws: concurrency S2 and S3, then #2723, then slice 1 here.
-- Slice 3 builds on concurrency slice 2, so it goes to the first lane that is free once #2703 lands.
+Each feature is one Agent Brief and one pull request, built whole by one builder.
+- Engine: the rest of models, `include` and `sharp migrations add` (#2572), then the request pipeline (#2724), which also builds #2723's matcher and #2698's unhandled-exception logging.
+- Laws: concurrency S2 and S3 (#2703, #2705), then identity (#2726), then the shared store (#2699), which needs S2's async I/O.
+- Speed: the release path: one CI run per merged pull request (#2427), staging booting the shipped archive (#2783), and the Mac runner switch (#2736).
