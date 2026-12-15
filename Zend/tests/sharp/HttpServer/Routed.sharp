@@ -44,6 +44,7 @@ public class Routed
             ))
             .get(Paths.go, this.go)
             .get(Paths.link, this.link)
+            .get(Paths.about, this.slug, defaults: ["slug": "about"])
             .get(Paths.health, (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
 
@@ -82,6 +83,8 @@ public class Routed
 
     public HttpResponse link(HttpContext context, HealthRoute route) =>
         HttpResponse.text(Paths.user.path(new CreateUser("a b@c", 7)));
+
+    public HttpResponse slug(HttpContext context, SlugRoute route) => HttpResponse.text(route.slug);
 
     public HttpResponse account(HttpContext context, OrderRoute route) =>
         HttpResponse.text(this.authentication.user(context) ?? "");

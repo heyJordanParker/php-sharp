@@ -51,6 +51,7 @@ pub fn fetch_invocation_return_type<'ctx, 'arena>(
     if context.dialect.is_sharp() {
         check_mcp_tools(context, artifacts, invocation);
         route_handlers::check_route_handlers(context, block_context, invocation);
+        route_handlers::check_route_defaults(context, artifacts, invocation);
     }
     if context.dialect.is_sharp()
         && let Some(return_type) = fetch_list_wrap_return_type(context, artifacts, invocation)

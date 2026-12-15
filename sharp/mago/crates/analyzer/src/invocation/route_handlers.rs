@@ -3,19 +3,27 @@
 //! or a lambda, and holds nothing that is gone once the method that maps it returns.
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::comparator::ComparisonResult;
+use mago_codex::ttype::comparator::union_comparator;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
 
+use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
+use crate::context::block::BreakContext;
 use crate::invocation::Invocation;
 use crate::utils::expression::get_direct_variable_id;
+use crate::utils::names::display_sharp_type;
 
 /// What a call maps, for the errors that name it.
 enum Mapped {
@@ -139,10 +147,28 @@ pub(crate) fn check_route_handlers(
                 .resolved_names
                 .captures(&handler.span())
                 .iter()
-                .map(|(local, _)| String::from_utf8_lossy(local).trim_start_matches('$').to_owned())
-                .find(|local| local != "this");
-            if let Some(local) = captured {
-                report_capture(context, &subject, &mapper, &local, handler.span());
+                .map(|(local, declared)| {
+                    (String::from_utf8_lossy(local).trim_start_matches('$').to_owned(), declared.declaration)
+                })
+                .find(|(local, _)| local != "this");
+            if let Some((local, declaration)) = captured {
+                let in_loop = matches!(subject, Mapped::Route(_))
+                    && block_context.break_types.iter().any(
+                        |kind| matches!(kind, BreakContext::Loop(span, _) if span.has_offset(declaration.start.offset)),
+                    );
+                if in_loop {
+                    context.collector.report_with_code(
+                        IssueCode::InvalidArgument,
+                        Issue::error(format!(
+                            "{} captures the loop's local `{local}`, which is gone once `{}` returns. Pass it in the route's `defaults`, which the handler reads from its route.",
+                            subject.subject(),
+                            mapper.name,
+                        ))
+                        .with_annotation(Annotation::primary(handler.span()).with_message("Captured here.")),
+                    );
+                } else {
+                    report_capture(context, &subject, &mapper, &local, handler.span());
+                }
             }
         }
         Expression::Access(access) if is_method_reference(context, access) => {}
@@ -233,4 +259,124 @@ fn written(context: &Context<'_, '_>, value: &Expression<'_>) -> String {
 
     String::from_utf8_lossy(contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
         .into_owned()
+}
+
+/// Refuses a route's `defaults` that its struct can't take: each key is a literal that names a field of the struct its
+/// path reads, and each value has that field's type.
+pub(crate) fn check_route_defaults(
+    context: &mut Context<'_, '_>,
+    artifacts: &AnalysisArtifacts,
+    invocation: &Invocation<'_, '_, '_>,
+) {
+    let Some(FunctionLikeIdentifier::Method(class, method)) = invocation.target.get_function_like_identifier() else {
+        return;
+    };
+    if !class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes") {
+        return;
+    }
+    let (path_at, defaults_at) = match method.as_bytes().to_ascii_lowercase().as_slice() {
+        b"get" | b"post" | b"put" | b"patch" | b"delete" => (0, 2),
+        b"map" => (1, 3),
+        _ => return,
+    };
+    let arguments = invocation.arguments_source.get_arguments();
+    let defaults = arguments
+        .iter()
+        .find(|argument| argument.get_named_argument().is_some_and(|named| named.name.value == b"defaults"))
+        .or_else(|| arguments.get(defaults_at).filter(|argument| argument.is_positional()))
+        .and_then(|argument| argument.value());
+    let Some(Expression::Array(defaults)) = defaults else {
+        return;
+    };
+    let Some(path) = arguments.get(path_at).and_then(|argument| argument.value()) else {
+        return;
+    };
+    let route = artifacts.get_expression_type(path).and_then(|path| {
+        path.types.iter().find_map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) => {
+                named.type_parameters.as_ref()?.first()?.types.iter().find_map(|argument| match argument {
+                    TAtomic::Object(TObject::Named(route)) => Some(route.name),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+    });
+    let Some(route) = route else {
+        return;
+    };
+    let codebase = context.codebase;
+    let route_name = codebase.get_class_like(route).map_or_else(
+        || String::from_utf8_lossy(route.as_bytes()).into_owned(),
+        |metadata| {
+            let name = metadata.original_name.to_string();
+            name.rsplit('\\').next().unwrap_or(&name).to_owned()
+        },
+    );
+    let fields = codebase.struct_parse_fields(route);
+    for element in defaults.elements.iter() {
+        let ArrayElement::KeyValue(element) = element else {
+            continue;
+        };
+        let key = match element.key {
+            Expression::Literal(Literal::String(key)) => {
+                String::from_utf8_lossy(key.value.unwrap_or_default()).into_owned()
+            }
+            key => {
+                let kind = if get_direct_variable_id(key, context.resolved_names).is_some() {
+                    "a variable"
+                } else {
+                    "no literal"
+                };
+                context.collector.report_with_code(
+                    IssueCode::InvalidArgument,
+                    Issue::error(format!(
+                        "A `defaults` key is a literal field name, and `{}` is {kind}.",
+                        written(context, key)
+                    ))
+                    .with_annotation(Annotation::primary(key.span()).with_message("Written here.")),
+                );
+                continue;
+            }
+        };
+        let Some(field) = fields.iter().find(|field| field.key == key.as_bytes()) else {
+            let names: Vec<String> =
+                fields.iter().map(|field| format!("`{}`", String::from_utf8_lossy(field.key))).collect();
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!(
+                    "`defaults` names `{key}`, and `{route_name}` has no such field: its fields are {}.",
+                    names.join(", ")
+                ))
+                .with_annotation(Annotation::primary(element.key.span()).with_message("Named here.")),
+            );
+            continue;
+        };
+        let Some(value) = artifacts.get_expression_type(element.value) else {
+            continue;
+        };
+        let mut comparison = ComparisonResult::for_dialect(context.dialect);
+        if !union_comparator::is_contained_by(codebase, value, field.r#type, false, false, false, &mut comparison) {
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!(
+                    "`defaults` gives `{key}` {}, and `{route_name}.{key}` is {}.",
+                    with_article(&display_sharp_type(context, &{
+                        let mut widened = value.clone();
+                        widened.widen_literals();
+                        widened
+                    })),
+                    with_article(&display_sharp_type(context, field.r#type))
+                ))
+                .with_annotation(Annotation::primary(element.value.span()).with_message("Given here.")),
+            );
+        }
+    }
+}
+
+/// A type as a message names one: "an `int`", "a `string`".
+fn with_article(written: &str) -> String {
+    let article = if written.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
+
+    format!("{article} `{written}`")
 }
