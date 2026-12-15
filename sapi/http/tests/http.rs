@@ -88,7 +88,10 @@ impl Server {
                 }
             }
         });
-        let line = receiver.recv_timeout(Duration::from_secs(30)).expect("php-http printed its address within 30 s");
+        let line = receiver.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|error| {
+            let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+            panic!("php-http printed its address within 30 s: {error}\n{stderr}")
+        });
         let url = line.trim_end().strip_prefix("Now listening on: ");
         let address = url.and_then(|url| url.split_once("://")).map(|(_, address)| address);
         server.address =
@@ -150,7 +153,10 @@ fn request(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Reply {
-    let mut text = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
+    let mut text = format!("{method} {target} HTTP/1.1\r\n");
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("host")) {
+        text.push_str("Host: localhost\r\n");
+    }
     for (name, value) in headers {
         text.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -502,17 +508,37 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
-/// Each worker builds its app's services as the app starts, so a service whose binding throws is reported on stderr
-/// before any request reaches the worker.
+/// Each worker builds its app's singletons as the app starts, so a singleton whose binding throws stops php-http with
+/// the error before it listens.
 #[test]
-fn a_worker_builds_its_apps_services_before_its_first_request() {
-    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Starting.sharp"));
-    let server = Server::serving(front, &[]);
+fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
+    let failing = "namespace App;\n\npublic class Failing\n{\n    \
+                   public static Failing make()\n    {\n        throw new RuntimeException(\"the service failed to build\");\n    }\n}\n";
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private Failing failing) { }\n\n    \
+               public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
+    let project = Project::new(
+        "failing-singleton",
+        &[
+            ("app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Failing = Failing.make();\n}\n"),
+            ("app/Failing.sharp", failing),
+            ("app/Web.sharp", web),
+        ],
+    );
+    let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
+    let ended = Command::new(binary)
+        .arg(project.root.join("app/Web.sharp"))
+        .args(["--listen", "127.0.0.1:0"])
+        .output()
+        .expect("php-http runs");
+    let stdout = String::from_utf8_lossy(&ended.stdout);
+    let stderr = String::from_utf8_lossy(&ended.stderr);
 
+    assert!(!ended.status.success(), "{stdout}");
+    assert!(!stdout.contains("Now listening on:"), "{stdout}");
     assert!(
-        server.writes_to_stderr("the service failed to build"),
-        "{}",
-        server.stderr.lock().expect("the stderr buffer")
+        stderr.contains("The singleton App\\Failing can't be built, so the app can't start: RuntimeException: the service failed to build"),
+        "{stderr}"
     );
 }
 
@@ -1950,6 +1976,459 @@ fn an_exit_ends_its_request_with_what_it_sent() {
 #[test]
 fn an_uncaught_throw_ends_only_its_request_and_answers_problem_details() {
     ends_only_its_request("throw", 500, PROBLEM_500);
+}
+
+/// A project whose front controller's `main` throws `Error("boom")` when the request asks `?throw`, and answers "fine"
+/// otherwise, beside the app's `extra` files.
+fn throwing_project(name: &str, extra: &[(&str, &str)]) -> Project {
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                 public void main(HttpContext context)\n    {\n        \
+                 if (context.request.url.endsWith(\"/throw\")) {\n            throw new ValueError(\"boom\");\n        }\n        \
+                 context.response.write(\"fine\");\n    }\n}\n";
+    let mut files = vec![("app/Web.sharp", index)];
+    files.extend_from_slice(extra);
+    let project = Project::new(name, &files);
+    project.compile();
+    project
+}
+
+#[test]
+fn an_uncaught_throw_is_logged_through_the_apps_logger() {
+    let project = throwing_project("logged-throw", &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let reply = server.get("/throw", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (500, PROBLEM_500));
+    assert!(server.writes_to_stderr(r#""level":"Error""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let stderr = server.stderr.lock().expect("the stderr buffer");
+    let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    for part in [
+        r#""message":"An unhandled exception has occurred while executing the request.""#,
+        r#""fields":{"method":"GET","path":"/throw"}"#,
+        r#""class":"ValueError""#,
+        r#""message":"boom""#,
+    ] {
+        assert!(lines[0].contains(part), "{part} is not in {}", lines[0]);
+    }
+    assert!(!stderr.contains("Uncaught"), "{stderr}");
+}
+
+/// A module that binds a `Logger` which writes `reported: <message>` to the file `REPORTS` names.
+const REPORTING_MODULE: &str = r#"namespace App;
+
+import Sharp.Logging.Logger;
+
+module
+{
+    singleton Logger = Reporter;
+}
+"#;
+
+const REPORTER: &str = r#"namespace App;
+
+import Sharp.IO.Files;
+import Sharp.Logging.Logger;
+import Sharp.System.Environment;
+
+public effect class Reporter : Logger
+{
+    public Reporter(private Files files, private Environment environment) {}
+
+    public override void trace(string message, Map<string, Any> fields = [:]) {}
+
+    public override void debug(string message, Map<string, Any> fields = [:]) {}
+
+    public override void information(string message, Map<string, Any> fields = [:]) {}
+
+    public override void warning(string message, Map<string, Any> fields = [:]) {}
+
+    public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
+    {
+        this.files.append(this.environment.variable("REPORTS") ?? "reports", `reported: ${message}\n`);
+    }
+
+    public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
+}
+"#;
+
+#[test]
+fn an_app_binding_of_the_logger_gets_the_throw_and_none_for_a_request_that_succeeds() {
+    let project =
+        throwing_project("bound-logger", &[("app/Module.sharp", REPORTING_MODULE), ("app/Reporter.sharp", REPORTER)]);
+    let reports = project.root.join("reports");
+    let server =
+        Server::serving(&project.root.join("app/Web.sharp"), &[("REPORTS", reports.to_str().expect("a path"))]);
+
+    let fine = server.get("/", &[]);
+    let thrown = server.get("/throw", &[]);
+
+    assert_eq!((fine.status, fine.body.as_str()), (200, "fine"));
+    assert_eq!(thrown.status, 500);
+    let reports = std::fs::read_to_string(reports).unwrap_or_default();
+    assert_eq!(reports, "reported: An unhandled exception has occurred while executing the request.\n");
+}
+
+/// A module whose `Logger` throws from `error`.
+const BROKEN_REPORTER: &str = r#"namespace App;
+
+import Sharp.Logging.Logger;
+
+public effect class Reporter : Logger
+{
+    public override void trace(string message, Map<string, Any> fields = [:]) {}
+
+    public override void debug(string message, Map<string, Any> fields = [:]) {}
+
+    public override void information(string message, Map<string, Any> fields = [:]) {}
+
+    public override void warning(string message, Map<string, Any> fields = [:]) {}
+
+    public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
+    {
+        throw new RuntimeException("the logger is down");
+    }
+
+    public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
+}
+"#;
+
+#[test]
+fn a_logger_that_throws_still_leaves_the_request_answered_and_the_worker_serving() {
+    let project = throwing_project(
+        "throwing-logger",
+        &[("app/Module.sharp", REPORTING_MODULE), ("app/Reporter.sharp", BROKEN_REPORTER)],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let replies = server.get_each(&["/throw", "/"]);
+
+    assert_eq!((replies[0].status, replies[0].body.as_str()), (500, PROBLEM_500));
+    assert_eq!((replies[1].status, replies[1].body.as_str()), (200, "fine"));
+    assert!(server.writes_to_stderr("the logger is down"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
+#[test]
+fn a_scoped_service_takes_the_requests_http_context() {
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private CurrentUser user) {}\n\n    \
+               public void main(HttpContext context)\n    {\n        \
+               context.response.write(`user: ${this.user.name()}`);\n    }\n}\n";
+    let user = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\ninternal class CurrentUser\n{\n    \
+                public CurrentUser(private HttpContext context) {}\n\n    \
+                internal string name() => this.context.request.headers[\"x-user\"] ?? \"nobody\";\n}\n";
+    let module = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nmodule\n{\n    \
+                  scoped CurrentUser(HttpContext context) = new CurrentUser(context);\n}\n";
+    let project = Project::new(
+        "scoped-context",
+        &[("app/Web.sharp", web), ("app/CurrentUser.sharp", user), ("app/Module.sharp", module)],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let ada = server.get("/", &[("X-User", "ada")]);
+    let nobody = server.get("/", &[]);
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!((ada.status, ada.body.as_str()), (200, "user: ada"), "{stderr}");
+    assert_eq!((nobody.status, nobody.body.as_str()), (200, "user: nobody"));
+
+    project.write("app/Module.sharp", &module.replace("scoped CurrentUser", "singleton CurrentUser"));
+    let refused = project.mago_compile();
+    let printed = String::from_utf8_lossy(&refused.stdout);
+    assert_eq!(refused.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.contains(
+            "The singleton `CurrentUser` holds the scoped `HttpContext`, which would outlive the scope it belongs to."
+        ),
+        "{printed}"
+    );
+}
+
+/// A front controller that counts hits in a tenant's database the way a job does, outside the request's tenant: it
+/// emits `Hit` inside `Tenants.run`, which gives the scope the listener is built in the tenant `job.test`, and answers
+/// with the count the listener wrote.
+const TENANT_JOB_WEB: &str = r#"namespace App;
+
+import Sharp.IO.Files;
+import Sharp.Net.HttpContext;
+import Sharp.Net.Tenants;
+import Sharp.System.Environment;
+
+public class Web
+{
+    public Web(private Files files, private Environment environment) {}
+
+    public void main(HttpContext context)
+    {
+        const folder = this.environment.variable("TENANTS") ?? ".";
+        Tenants.run(new Tenant(`${folder}/job.test.sqlite`), () => {
+            emit new Hit(1);
+
+            return 0;
+        });
+        context.response.write(`job hits: ${this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    }
+}
+"#;
+
+const HIT: &str = "namespace App;\n\ninternal event Hit(int count);\n";
+
+const HIT_COUNTER: &str = r#"namespace App;
+
+import Sharp.Data.Database;
+import Sharp.IO.Files;
+import Sharp.System.Environment;
+
+internal class HitCounter
+{
+    public HitCounter(private Database database, private Files files, private Environment environment) {}
+
+    internal void count(Hit hit) on Hit
+    {
+        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        const hits = this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
+        this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
+    }
+}
+"#;
+
+#[test]
+fn tenants_run_gives_a_jobs_scope_the_tenants_database() {
+    let project = Project::new(
+        "tenant-job",
+        &[
+            ("app/Web.sharp", TENANT_JOB_WEB),
+            ("app/Hit.sharp", HIT),
+            ("app/HitCounter.sharp", HIT_COUNTER),
+            ("app/Tenant.sharp", TENANT),
+            ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/Module.sharp", TENANT_MODULE),
+        ],
+    );
+    let folder = project.root.to_str().expect("a path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("TENANTS", folder)]);
+
+    let first = server.get("/", &[("Host", "c.test")]);
+    let second = server.get("/", &[("Host", "c.test")]);
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!((first.status, first.body.as_str()), (200, "job hits: 1"), "{stderr}");
+    assert_eq!((second.status, second.body.as_str()), (200, "job hits: 2"), "{stderr}");
+    assert!(project.root.join("job.test.sqlite").exists());
+}
+
+/// A front controller that serves its `Tools` as an MCP server at `/mcp`.
+const MCP_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private Tools tools) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context).mcp(new RoutePath<McpRoute>("/mcp"), this.tools);
+    }
+}
+"#;
+
+const MCP_ROUTE: &str = "namespace App;\n\ninternal struct McpRoute\n{\n}\n";
+
+const MCP_TOOLS: &str = r#"namespace App;
+
+import Sharp.Net.McpTool;
+
+public class Tools
+{
+    [McpTool("Adds two numbers.")]
+    public int add(Sum sum) => sum.a + sum.b;
+}
+"#;
+
+const MCP_SUM: &str = "namespace App;\n\ninternal struct Sum\n{\n    public Sum(internal int a { get; }, internal int b { get; }) {}\n}\n";
+
+const MCP_MODULE: &str = "namespace App;\n\nmodule\n{\n    transient Tools = Tools;\n}\n";
+
+#[test]
+fn an_mcp_server_lists_and_calls_its_tools_and_refuses_bad_arguments() {
+    let project = Project::new(
+        "mcp",
+        &[
+            ("app/Web.sharp", MCP_WEB),
+            ("app/McpRoute.sharp", MCP_ROUTE),
+            ("app/Tools.sharp", MCP_TOOLS),
+            ("app/Sum.sharp", MCP_SUM),
+            ("app/Module.sharp", MCP_MODULE),
+        ],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let send = |body: &str| server.post("/mcp", "application/json", body.as_bytes());
+
+    let listed = send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let called = send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3}}}"#);
+    let refused = send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"add","arguments":{"a":"two"}}}"#);
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!(listed.status, 200, "{stderr}");
+    assert_eq!(
+        listed.body,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"add","description":"Adds two numbers.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}}]}}"#
+    );
+    assert_eq!(
+        called.body,
+        r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"5"}],"isError":false}}"#
+    );
+    assert!(refused.body.contains(r#""error":{"code":-32602,"message":"Invalid params""#), "{}", refused.body);
+}
+
+/// A front controller whose `/orders` group's filter writes the endpoint it reads after `next` returns as a header, and
+/// whose route's handler writes the endpoint it reads.
+const ENDPOINT_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        new Routes(context).group("/orders", this.filter, (Routes orders) => orders.get(
+            new RoutePath<OrderRoute>("/orders/{id}"),
+            (HttpContext c, OrderRoute route) => HttpResponse.text(`handler: ${c.endpoint?.pattern ?? "none"}`),
+        ));
+    }
+
+    private HttpResponse filter(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    {
+        const response = next(context);
+        context.response.header("x-endpoint", context.endpoint?.pattern ?? "none");
+
+        return response;
+    }
+}
+"#;
+
+const ORDER_ROUTE: &str =
+    "namespace App;\n\ninternal struct OrderRoute\n{\n    public OrderRoute(public int id { get; }) {}\n}\n";
+
+#[test]
+fn a_matched_routes_endpoint_reaches_its_handler_and_its_groups_filter() {
+    let project =
+        Project::new("endpoint", &[("app/Web.sharp", ENDPOINT_WEB), ("app/OrderRoute.sharp", ORDER_ROUTE)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let matched = server.get("/orders/5", &[]);
+    let unmatched = server.get("/orders", &[]);
+
+    let endpoint = |reply: &Reply| {
+        reply.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("x-endpoint")).map(|(_, value)| value.clone())
+    };
+    assert_eq!((matched.status, matched.body.as_str()), (200, "handler: /orders/{id}"));
+    assert_eq!(endpoint(&matched).as_deref(), Some("/orders/{id}"));
+    assert_eq!(unmatched.status, 404);
+    assert_eq!(endpoint(&unmatched).as_deref(), Some("none"));
+}
+
+/// Two hosts, each a tenant with its own SQLite file, which the app's scoped `Database` opens for the tenant
+/// `Tenants.require` finds.
+const TENANT_MODULE: &str = r#"namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.Net.HttpContext;
+import Sharp.Net.TenantStore;
+import Sharp.Net.Tenants;
+
+module
+{
+    singleton TenantStore<Tenant> = AppTenants;
+    scoped Tenant(HttpContext context, TenantStore<Tenant> tenants) = Tenants.require(tenants, context);
+    scoped Database(Tenant tenant) = new SystemSqliteDatabase(tenant.file);
+}
+"#;
+
+const TENANT: &str = "namespace App;\n\ninternal class Tenant\n{\n    public Tenant(public string file { get; }) {}\n}\n";
+
+const APP_TENANTS: &str = r#"namespace App;
+
+import Sharp.Net.TenantStore;
+import Sharp.System.Environment;
+
+internal effect class AppTenants : TenantStore<Tenant>
+{
+    public AppTenants(private Environment environment) {}
+
+    public override Tenant? find(string host)
+    {
+        const folder = this.environment.variable("TENANTS") ?? ".";
+
+        return host.endsWith(".test") && !host.startsWith("c.") ? new Tenant(`${folder}/${host}.sqlite`) : null;
+    }
+}
+"#;
+
+const TENANT_WEB: &str = r#"namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public void main(HttpContext context)
+    {
+        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        context.response.write(`hits: ${this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
+    }
+}
+"#;
+
+#[test]
+fn each_host_reads_its_own_tenants_database_and_an_unknown_host_answers_404() {
+    let project = Project::new(
+        "tenants",
+        &[
+            ("app/Web.sharp", TENANT_WEB),
+            ("app/Tenant.sharp", TENANT),
+            ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/Module.sharp", TENANT_MODULE),
+        ],
+    );
+    let folder = project.root.to_str().expect("a path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("TENANTS", folder)]);
+
+    let replies: Vec<(u16, String)> = ["a.test", "a.test", "b.test", "c.test"]
+        .iter()
+        .map(|host| {
+            let reply = server.get("/", &[("Host", host)]);
+            (reply.status, reply.body)
+        })
+        .collect();
+
+    assert_eq!(
+        replies,
+        [
+            (200, "hits: 1".to_owned()),
+            (200, "hits: 2".to_owned()),
+            (200, "hits: 1".to_owned()),
+            (
+                404,
+                r#"{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"No tenant serves the host c.test.","status":404}"#
+                    .to_owned()
+            ),
+        ]
+    );
+    assert!(project.root.join("a.test.sqlite").exists() && project.root.join("b.test.sqlite").exists());
+    assert!(!server.writes_to_stderr("No tenant"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
 #[test]
