@@ -25,6 +25,11 @@ name: Release
 # names for it, so a release depends on GitHub and these runners alone.
 on:
   workflow_dispatch:
+    inputs:
+      staging:
+        description: The id of the staging run whose LAND moved master to this tip, which built the engines and images this release ships
+        required: true
+        type: string
 
 concurrency:
   group: release
@@ -268,23 +273,6 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: sharp/bin/build-mago --engine
 
-      # As BOOT finds it: LAND moved master to the commit of the staging run that passed.
-      - name: Find the staging run that built this commit's engine
-        if: runner.os == 'Linux'
-        id: staging
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          staging=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$GITHUB_SHA" \
-            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [[ -z $staging ]]; then
-            echo "::error::No green staging run built commit $GITHUB_SHA's engine."
-            exit 1
-          fi
-          echo "staging=$staging" >> "$GITHUB_OUTPUT"
       - name: Download the staging run's engine for this platform
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -292,7 +280,7 @@ jobs:
         with:
           name: mago-engine-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
           path: ${{ runner.temp }}/engine
-          run-id: ${{ steps.staging.outputs.staging }}
+          run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
       # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where build-mago makes it.
       - name: Unpack the engine mago links
@@ -886,24 +874,13 @@ jobs:
         with:
           php-version: "8.3"
           tools: "composer:v2"
-      # As PUBLISH finds it: LAND moved master to the commit of the staging run that passed.
-      - name: Find the staging run that built the release's images
-        id: run
-        run: |
-          staging=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$GITHUB_SHA" \
-            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [[ -z $staging ]]; then
-            echo "::error::No green staging run built commit $GITHUB_SHA's images."
-            exit 1
-          fi
-          echo "staging=$staging" >> "$GITHUB_OUTPUT"
       - name: Download the platform's digest
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: digest-runtime-${{ matrix.index }}
           path: ${{ runner.temp }}/digest
-          run-id: ${{ steps.run.outputs.staging }}
+          run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
       - name: Download the platform's archive from the release's draft
         id: archive
@@ -932,7 +909,7 @@ jobs:
           end: true
   # Makes the release public once RELEASE filled its draft: one call publishes the draft and creates tag v<version> on
   # this run's commit, which it targets, so the tag and the release go public together. It then tags the runtime image
-  # the newest green staging run of this run's commit built and checked at the release's version,
+  # the staging run the input names built and checked at the release's version,
   # as ghcr.io/heyjordanparker/php-sharp:<version> and <major>.<minor>, never as latest, with its -dev image as
   # <version>-dev and <major>.<minor>-dev. It checks both platforms' digests before it publishes, so
   # a release never goes public without its images: run 45455237056 made its release public before its images, which
@@ -965,23 +942,11 @@ jobs:
             sharp/bin
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      # As RELEASE's explains. LAND moved master to the commit of the staging run that passed, so that run's head is
-      # this run's commit.
-      - name: Find the release's tree, and the staging run that built its images
+      - name: Find the release's tree
         id: run
         run: |
           tree=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
-          if [[ $MISSING == *images* ]]; then
-            staging=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$GITHUB_SHA" \
-              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-            if [[ -z $staging ]]; then
-              echo "::error::No green staging run built commit $GITHUB_SHA's images, so release v$VERSION stays a draft."
-              exit 1
-            fi
-            echo "staging=$staging" >> "$GITHUB_OUTPUT"
-            echo "Staging run $staging built the images release v$VERSION tags."
-          fi
       - name: Download the platforms' digests
         id: digests
         if: contains(env.MISSING, 'images')
@@ -992,7 +957,7 @@ jobs:
           pattern: digest-runtime-*
           path: ${{ runner.temp }}/digests/runtime
           merge-multiple: true
-          run-id: ${{ steps.run.outputs.staging }}
+          run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
       - name: Download the platforms' digests, the second try
         if: steps.digests.outcome == 'failure'
@@ -1002,7 +967,7 @@ jobs:
           pattern: digest-runtime-*
           path: ${{ runner.temp }}/digests/runtime
           merge-multiple: true
-          run-id: ${{ steps.run.outputs.staging }}
+          run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
       - name: Download the platforms' -dev digests
         id: dev-digests
@@ -1014,7 +979,7 @@ jobs:
           pattern: digest-dev-*
           path: ${{ runner.temp }}/digests/dev
           merge-multiple: true
-          run-id: ${{ steps.run.outputs.staging }}
+          run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
       - name: Download the platforms' -dev digests, the second try
         if: steps.dev-digests.outcome == 'failure'
@@ -1024,7 +989,7 @@ jobs:
           pattern: digest-dev-*
           path: ${{ runner.temp }}/digests/dev
           merge-multiple: true
-          run-id: ${{ steps.run.outputs.staging }}
+          run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
       # Each digest's file holds the commit the staging run's IMAGE built it from: the runtime image's in runtime/, and
       # the -dev image's in dev/. A download that found no digest leaves its folder out, and an image built from another
@@ -1034,7 +999,7 @@ jobs:
         if: contains(env.MISSING, 'images')
         env:
           TREE: ${{ steps.run.outputs.tree }}
-          STAGING: ${{ steps.run.outputs.staging }}
+          STAGING: ${{ inputs.staging }}
         run: |
           image=ghcr.io/heyjordanparker/php-sharp
           for kind in runtime dev; do
