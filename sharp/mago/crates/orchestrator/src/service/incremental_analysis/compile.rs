@@ -850,6 +850,30 @@ pub struct ExternEffects {
     pub effects: Option<Vec<String>>,
 }
 
+/// A class whose methods marked `[McpTool]` an MCP server serves, spec section 29, which `routes.mcp` lists and calls
+/// by each tool's name.
+#[derive(Debug, PartialEq, Eq)]
+pub struct McpServer {
+    /// The file that declares it.
+    pub file_id: FileId,
+    /// The fully qualified name of the class.
+    pub class: Word,
+    /// Each tool, in the order the class declares its method.
+    pub tools: Vec<McpToolRow>,
+}
+
+/// One MCP tool of an [`McpServer`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct McpToolRow {
+    /// The tool's name, as its method is written.
+    pub name: Word,
+    pub method: Word,
+    /// What its `[McpTool]` says it does.
+    pub description: Vec<u8>,
+    /// The fully qualified name of the struct it takes.
+    pub argument: Word,
+}
+
 /// A family, spec section 10: a sealed interface, abstract class or enum marked `[Tag]`, whose `parse` and `withTag`
 /// the engine answers by finding the variant its input names.
 ///
@@ -1093,6 +1117,66 @@ impl IncrementalAnalysisService {
         families.sort_by(|a, b| a.class.as_bytes().cmp(b.class.as_bytes()));
 
         families
+    }
+
+    /// Every PHP# class with a method marked `[McpTool]`, spec section 29, by its full name. A tool is named as its
+    /// method is written.
+    #[must_use]
+    pub fn mcp_servers(&self) -> Vec<McpServer> {
+        let mut servers: Vec<McpServer> = self
+            .codebase
+            .class_like_rows()
+            .values()
+            .filter(|class| class.flags.is_sharp())
+            .filter_map(|class| {
+                let metadata = self.codebase.get_class_like(class.name)?;
+                let mut tools: Vec<(u32, McpToolRow)> = metadata
+                    .declaring_method_ids
+                    .values()
+                    .filter(|id| id.get_class_name() == class.name)
+                    .filter_map(|id| {
+                        let method = self.codebase.get_method(id.get_class_name(), id.get_method_name())?;
+                        let attribute =
+                            method.attributes.iter().find(|found| found.name.as_bytes() == b"Sharp\\Net\\McpTool")?;
+                        let description =
+                            self.codebase.attribute_text(attribute, 0, b"description").unwrap_or_default();
+                        let argument = method
+                            .parameters
+                            .first()?
+                            .type_metadata
+                            .as_ref()?
+                            .type_union
+                            .get_single_named_object()?
+                            .name;
+                        let argument =
+                            self.codebase.get_class_like(argument).map_or(argument, |argument| argument.original_name);
+
+                        Some((
+                            method.span.start.offset,
+                            McpToolRow {
+                                name: method.original_name,
+                                method: method.original_name,
+                                description: description.to_vec(),
+                                argument,
+                            },
+                        ))
+                    })
+                    .collect();
+                if tools.is_empty() {
+                    return None;
+                }
+                tools.sort_by_key(|(offset, _)| *offset);
+
+                Some(McpServer {
+                    file_id: class.file_id,
+                    class: class.original_name,
+                    tools: tools.into_iter().map(|(_, tool)| tool).collect(),
+                })
+            })
+            .collect();
+        servers.sort_by(|a, b| a.class.as_bytes().cmp(b.class.as_bytes()));
+
+        servers
     }
 
     /// The namespace, in lowercase, of the app's modules whose binding of the dispatcher serves the whole app, spec

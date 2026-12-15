@@ -388,6 +388,7 @@ fn analyze_method<'ctx, 'ast, 'arena>(
     }
 
     if context.dialect.is_sharp() {
+        check_mcp_tool(context, method_metadata, method.name_span);
         check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, IMPORT, "Import");
         check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, EXPORT, "Export");
     }
@@ -950,5 +951,32 @@ fn check_interop_name(
         ))
         .with_annotation(Annotation::primary(attribute.span).with_message("This one is here."))
         .with_help(format!("Keep one `[{label}(\"{name}\")]` in the project.")),
+    );
+}
+
+/// Spec section 29: an MCP tool takes its arguments as one struct, whose JSON Schema `tools/list` gives and whose
+/// `parse` reads a `tools/call`'s arguments, so a method marked `[McpTool]` that takes anything else is refused.
+fn check_mcp_tool(context: &mut Context<'_, '_>, method: &FunctionLikeMetadata, name_span: Span) {
+    if !method.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool") {
+        return;
+    }
+    let codebase = context.codebase;
+    let takes_one_struct = matches!(method.parameters.as_slice(), [parameter] if parameter
+        .type_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.type_union.get_single_named_object())
+        .and_then(|named| codebase.get_class_like(named.name))
+        .is_some_and(|class| class.flags.is_struct()));
+    if takes_one_struct {
+        return;
+    }
+    context.collector.report_with_code(
+        IssueCode::InvalidAttributeTarget,
+        Issue::error(format!(
+            "`{}` is marked `[McpTool]`, and a tool takes one struct, which a `tools/call`'s arguments fill.",
+            mago_bytes::BytesDisplay(method.original_name.as_bytes())
+        ))
+        .with_annotation(Annotation::primary(name_span).with_message("Declared here."))
+        .with_help("Take the tool's arguments as the fields of one struct parameter."),
     );
 }

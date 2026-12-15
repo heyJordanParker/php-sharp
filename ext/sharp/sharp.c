@@ -15821,6 +15821,39 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 	sharp_scope_close(opened);
 }
 
+static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value);
+
+/* Spec section 32: Tenants.run runs body as Scope.run does, in a new scope that holds value as the service of the scoped
+ * binding of value's class, read from the modules of that class's namespace, as a request's scope holds its
+ * HttpContext. */
+ZEND_FUNCTION(Sharp_Internal_runScopedWith)
+{
+	zval *value;
+	zend_fcall_info fci;
+	zend_fcall_info_cache fcc;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_OBJECT(value)
+		Z_PARAM_FUNC(fci, fcc)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_opened_scope opened = sharp_scope_open();
+	zend_class_entry *ce = Z_OBJCE_P(value);
+	if (!sharp_scope_holds(ZSTR_VAL(ce->name), ZSTR_LEN(ce->name), ce, value)) {
+		sharp_scope_close(opened);
+		return;
+	}
+	fci.retval = return_value;
+	zend_try {
+		zend_call_function(&fci, &fcc);
+	} zend_catch {
+		sharp_running_fiber_scopes()->current = opened.outer;
+		zend_bailout();
+	} zend_end_try();
+
+	sharp_scope_close(opened);
+}
+
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
  * reads it, its class Sharp\Module, at its first module lookup, before any other module, so autoload.php loads before
  * anything is compiled and touches no file. The path names the file the container reports when no autoloader finds the
@@ -16255,6 +16288,30 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 	return built;
 }
 
+/* Spec section 32: the scope the running fiber runs in holds `value` as the service of the scoped binding of `type`, a
+ * class name `length` bytes long, that serves requester, so the container gives it to each service the scope builds and
+ * never runs the binding's own value. False after a throw. */
+static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value)
+{
+	zend_string *written = zend_string_init(type, length, 0);
+	zend_string *namespace = sharp_container_namespace(requester->name);
+	zend_string *id = sharp_container_id(written);
+	if (requester->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(requester->info.user.filename, namespace);
+	}
+	zval *row = EG(exception) ? NULL : sharp_container_bound_row(id, written, namespace, NULL);
+	zend_string_release(id);
+	zend_string_release(namespace);
+	zend_string_release(written);
+	if (row == NULL) {
+		return false;
+	}
+	Z_TRY_ADDREF_P(value);
+	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(Z_ARRVAL_P(row)), value);
+
+	return true;
+}
+
 /* Spec section 27: program_class, which declares main, built through the container, as a listener's is, and its
  * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
  * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
@@ -16276,27 +16333,39 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 		return;
 	}
 	zval program, returned;
-	if (!sharp_start_singletons(program_class) || !sharp_container_build(program_class, &program)) {
+	if (context != NULL && !sharp_scope_holds(ZEND_STRL("Sharp\\Net\\HttpContext"), program_class, context)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
-	zend_try {
-		if (takes_context) {
-			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
-		} else {
-			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
-		}
-		/* An async main gives the generator that runs its body, which the driver runs to the end. */
-		if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
-			zval driven;
-			sharp_async_drive(&returned, &driven);
-			zval_ptr_dtor(&returned);
-			ZVAL_COPY_VALUE(&returned, &driven);
-		}
-	} zend_catch {
-		EG(exit_status) = 101;
-		zend_bailout();
-	} zend_end_try();
+	ZVAL_UNDEF(&program);
+	if (!sharp_start_singletons(program_class)) {
+		return;
+	}
+	/* A service that throws as it is built, as Tenants.require for a host no tenant serves, ends the program as a throw
+	 * that escapes main does. */
+	bool built = sharp_container_build(program_class, &program);
+	if (!built && !EG(exception)) {
+		return;
+	}
+	if (built) {
+		zend_try {
+			if (takes_context) {
+				zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
+			} else {
+				zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+			}
+			/* An async main gives the generator that runs its body, which the driver runs to the end. */
+			if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+				zval driven;
+				sharp_async_drive(&returned, &driven);
+				zval_ptr_dtor(&returned);
+				ZVAL_COPY_VALUE(&returned, &driven);
+			}
+		} zend_catch {
+			EG(exit_status) = 101;
+			zend_bailout();
+		} zend_end_try();
+	}
 	zval_ptr_dtor(&program);
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);
@@ -16329,9 +16398,9 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	}
 }
 
-/* Spec section 27: builds the class name names through the container in a scope of its own, as sharp_run_program
- * builds it, then drops it and closes the scope, so each singleton it reaches is built and kept, and each scoped service
- * disposed. A throw is reported as sharp_run_program reports one that escapes main, and cleared.
+/* Spec section 27: builds each singleton the class name names reaches, in a scope of its own, and keeps them. It builds
+ * no scoped or transient service, since those belong to a request's scope. A throw is reported as sharp_run_program
+ * reports one that escapes main, and cleared.
  *
  * The build runs on a bottom frame of its own, as zend_fiber_execute gives each fiber one, since a server builds with
  * no PHP frame running: a throw from a binding, a constructor or a disposal stays in EG(exception) and returns to the
@@ -16348,9 +16417,24 @@ ZEND_API bool sharp_included_global(void)
 	return SHARP_G(included_global);
 }
 
+ZEND_API bool sharp_service_for(const char *type, size_t length, const zend_class_entry *requester, zval *service)
+{
+	zend_string *written = zend_string_init(type, length, 0);
+	zend_string *namespace = sharp_container_namespace(requester->name);
+	zend_string *id = sharp_container_id(written);
+	if (requester->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(requester->info.user.filename, namespace);
+	}
+	bool found = !EG(exception) && sharp_container_service(id, written, namespace, requester, service);
+	zend_string_release(id);
+	zend_string_release(namespace);
+	zend_string_release(written);
+
+	return found;
+}
+
 ZEND_API bool sharp_build_program(zend_string *name)
 {
-	zval program;
 	bool built = false;
 	SHARP_G(singleton_failed) = false;
 	zend_execute_data frame;
@@ -16361,10 +16445,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 	zend_try {
 		EG(current_execute_data) = &frame;
 		zend_class_entry *program_class = sharp_container_class_named(name);
-		built = program_class && sharp_start_singletons(program_class) && sharp_container_build(program_class, &program);
-		if (built) {
-			zval_ptr_dtor(&program);
-		}
+		built = program_class && sharp_start_singletons(program_class);
 		sharp_scope_close(opened);
 		EG(current_execute_data) = frame.prev_execute_data;
 		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {
@@ -16548,7 +16629,9 @@ static bool sharp_listener_lists_fit(const zval *lists, bool nullable)
  * dotted full name of each effect it declares, ...], or null for `uses any`, ...], 'tags' => [a family's full name =>
  * [the key its `[Tag]` names, or '' for a machine that stores as its value, [a variant's name => its class's full
  * name, ...]], ...], 'modules' => [a lowercase namespace, or one, a space and an environment's name => [the
- * workspace-relative path of each of its base or environment modules, ...], ...]]. A name of digits, as an
+ * workspace-relative path of each of its base or environment modules, ...], ...], 'tools' => [the full name of a class
+ * with MCP tools => [[a tool's name, its method, its description, the full name of the struct it takes], ...], ...]],
+ * whose 'tools' a table an older mago wrote leaves out. A name of digits, as an
  * int-backed machine's case's, is PHP's integer key. */
 static bool sharp_listener_table_fits(const zval *table)
 {
@@ -16568,6 +16651,24 @@ static bool sharp_listener_table_fits(const zval *table)
 			|| !sharp_listener_lists_fit(attributes, false) || !sharp_listener_lists_fit(effects, true) || !tags
 			|| Z_TYPE_P(tags) != IS_ARRAY || !sharp_listener_lists_fit(modules, false)) {
 		return false;
+	}
+	const zval *tools = zend_hash_str_find(Z_ARRVAL_P(table), "tools", sizeof("tools") - 1);
+	if (tools) {
+		if (Z_TYPE_P(tools) != IS_ARRAY) {
+			return false;
+		}
+		ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(tools), class, element) {
+			if (!class || Z_TYPE_P(element) != IS_ARRAY) {
+				return false;
+			}
+			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(element), file) {
+				for (zend_long column = 0; column < 4; column++) {
+					if (!sharp_element(file, column, IS_STRING)) {
+						return false;
+					}
+				}
+			} ZEND_HASH_FOREACH_END();
+		} ZEND_HASH_FOREACH_END();
 	}
 	ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(tags), class, element) {
 		const zval *variants = sharp_element(element, 1, IS_ARRAY);
@@ -18300,6 +18401,105 @@ ZEND_FUNCTION(Sharp_Internal_variants)
 	ZEND_HASH_FOREACH_VAL(variants, variant) {
 		add_next_index_str(return_value, zend_string_copy(Z_STR_P(variant)));
 	} ZEND_HASH_FOREACH_END();
+}
+
+/* Spec section 29: the MCP tools of the class `tools`, each `[name, method, description, argument]` as mago compile
+ * writes them into the listener table's `tools`. A compiled `routes.mcp` names a class with tools, so a table that
+ * lists none is one a compile before them wrote: it throws that, and gives NULL, as it does after an exception reading
+ * the table threw. */
+static HashTable *sharp_tool_rows(const zend_class_entry *tools)
+{
+	size_t root_length;
+	HashTable *table = NULL;
+
+	if (tools->type == ZEND_USER_CLASS && sharp_find_root(tools->info.user.filename, &root_length)) {
+		table = sharp_listener_table(ZSTR_VAL(tools->info.user.filename), root_length);
+	}
+	zval *listed = table ? zend_hash_str_find(table, "tools", sizeof("tools") - 1) : NULL;
+	zval *rows = listed && Z_TYPE_P(listed) == IS_ARRAY ? zend_hash_find(Z_ARRVAL_P(listed), tools->name) : NULL;
+	if (!rows && !EG(exception)) {
+		zend_throw_exception_ex(zend_ce_compile_error, 0,
+			SHARP_LISTENER_TABLE " is out of date: it lists no MCP tools of %s. Run vendor/bin/sharp build.",
+			ZSTR_VAL(tools->name));
+	}
+
+	return rows ? Z_ARRVAL_P(rows) : NULL;
+}
+
+/* Spec section 29: Mcp's list of the tools of `tools`' class, each a `Sharp\Net\McpToolRow` of its name, its
+ * description and the class of the struct it takes. A table that names a class that doesn't load is one a compile
+ * before the class's last change wrote, so the list throws that it is out of date. */
+ZEND_FUNCTION(Sharp_Internal_mcpTools)
+{
+	zend_object *tools;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJ(tools)
+	ZEND_PARSE_PARAMETERS_END();
+
+	HashTable *rows = sharp_tool_rows(tools->ce);
+	zend_class_entry *row_class = rows ? sharp_library_class(ZEND_STRL("Sharp\\Net\\McpToolRow")) : NULL;
+	if (!row_class) {
+		if (rows && !EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Net\\McpToolRow does not load, so an MCP server lists no tool");
+		}
+		RETURN_THROWS();
+	}
+	array_init_size(return_value, zend_hash_num_elements(rows));
+	zval *row;
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		zend_string *argument = Z_STR_P(sharp_element(row, 3, IS_STRING));
+		zend_class_entry *argument_class = zend_lookup_class(argument);
+		if (!argument_class) {
+			if (!EG(exception)) {
+				zend_throw_exception_ex(zend_ce_compile_error, 0,
+					SHARP_LISTENER_TABLE " is out of date: the MCP tool %s of %s takes %s, which doesn't load. Run vendor/bin/sharp build.",
+					Z_STRVAL_P(sharp_element(row, 0, IS_STRING)), ZSTR_VAL(tools->ce->name), ZSTR_VAL(argument));
+			}
+			RETURN_THROWS();
+		}
+		zval slots[3], tool;
+		ZVAL_STR_COPY(&slots[0], Z_STR_P(sharp_element(row, 0, IS_STRING)));
+		ZVAL_STR_COPY(&slots[1], Z_STR_P(sharp_element(row, 2, IS_STRING)));
+		ZVAL_STR_COPY(&slots[2], argument_class->name);
+		if (!sharp_reflection_value(&tool, row_class, slots, 3)) {
+			RETURN_THROWS();
+		}
+		add_next_index_zval(return_value, &tool);
+	} ZEND_HASH_FOREACH_END();
+}
+
+/* Spec section 29: Mcp's call of the tool `name` of `tools`, a direct call of the method the listener table names for
+ * it, with `argument`. */
+ZEND_FUNCTION(Sharp_Internal_callTool)
+{
+	zend_object *tools;
+	zend_string *name;
+	zval *argument;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_OBJ(tools)
+		Z_PARAM_STR(name)
+		Z_PARAM_ZVAL(argument)
+	ZEND_PARSE_PARAMETERS_END();
+
+	HashTable *rows = sharp_tool_rows(tools->ce);
+	zval *row;
+	if (!rows) {
+		RETURN_THROWS();
+	}
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		if (!zend_string_equals(Z_STR_P(sharp_element(row, 0, IS_STRING)), name)) {
+			continue;
+		}
+		zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
+		zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
+		if (function) {
+			zend_call_known_instance_method(function, tools, return_value, 1, argument);
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+	zend_throw_error(NULL, "%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
 }
 
 /* The name the family `family` stores for its variant `variant`, from the table `withTag` reads, or NULL when `family`

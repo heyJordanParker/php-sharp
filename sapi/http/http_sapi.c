@@ -4,10 +4,12 @@
  * http_handle as its connection's buffer holds them, and writes the response the request flushes and leaves. */
 #include <php.h>
 #include <SAPI.h>
+#include <Zend/zend_closures.h>
 #include <Zend/zend_enum.h>
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_ini.h>
 #include <Zend/zend_smart_str.h>
+#include <ext/json/php_json.h>
 #include <ext/standard/basic_functions.h>
 #include <ext/standard/head.h>
 #include <php_main.h>
@@ -74,13 +76,12 @@ static __thread int server_context;
 static __thread zend_string *front_class;
 
 /* The classes each request's front controller runs on, which open_request resolves once its build has run, so no
- * request looks a class up: the front class and its main, and the Sharp.Net types of the request's HttpContext. Each is
+ * request looks a class up: the front class, and the Sharp.Net types of the request's HttpContext. Each is
  * NULL in a worker whose start failed. */
 static __thread struct {
-  zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file;
-  zend_function *main;
+  zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file, *bad_request;
   /* The type arguments of the Maps request_of builds, which the process keeps, so no request parses their text. */
-  const sharp_type *headers_type, *form_type;
+  const sharp_type *headers_type, *form_type, *fields_type;
 } kept;
 
 /* The front controller and the project's autoloader, which every worker loads once. */
@@ -842,6 +843,20 @@ static bool is_form_content_type(http_bytes type) {
 /* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
  * header fields by name, the fields of one name joined by ", " and the Cookie fields by "; " (RFC 9113 section 8.2.3),
  * and its body as Bytes, or null when it has none. False when its build throws. */
+/* The host the client named, `Host` or HTTP/2's `:authority`, without its port: an IPv6 literal keeps its brackets. */
+static void host_of(const http_request *r, zval *host) {
+  size_t length = r->host.len;
+  if (length > 0 && r->host.ptr[0] == '[') {
+    const char *end = memchr(r->host.ptr, ']', r->host.len);
+    length = end ? (size_t)(end - r->host.ptr) + 1 : length;
+  } else {
+    const char *colon = memchr(r->host.ptr, ':', r->host.len);
+    length = colon ? (size_t)(colon - r->host.ptr) : length;
+  }
+  ZVAL_STRINGL(host, r->host.ptr, length);
+  mark_valid(host);
+}
+
 static bool request_of(const http_request *r, zval *request) {
   zend_string *method_name = zend_string_init(r->method, strlen(r->method), false);
   zend_object *method = NULL;
@@ -910,9 +925,12 @@ static bool request_of(const http_request *r, zval *request) {
     array_init(&files);
     ZVAL_STRING(&remote_address, r->remote_addr);
     mark_valid(&remote_address);
-    HashTable *named = zend_new_array(2);
+    zval host;
+    host_of(r, &host);
+    HashTable *named = zend_new_array(3);
     zend_hash_str_add_new(named, ZEND_STRL("files"), &files);
     zend_hash_str_add_new(named, ZEND_STRL("remoteAddress"), &remote_address);
+    zend_hash_str_add_new(named, ZEND_STRL("host"), &host);
     bool made = built_proven(request, kept.request, 5, arguments, named);
     zend_array_destroy(named);
     for (size_t i = 0; i < 4; i++) {
@@ -935,7 +953,12 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_STRING(&arguments[7], r->remote_addr);
   mark_valid(&arguments[7]);
 
-  bool made = built_proven(request, kept.request, 8, arguments, NULL);
+  zval host;
+  host_of(r, &host);
+  HashTable *named = zend_new_array(1);
+  zend_hash_str_add_new(named, ZEND_STRL("host"), &host);
+  bool made = built_proven(request, kept.request, 8, arguments, named);
+  zend_array_destroy(named);
   for (size_t i = 0; i < 8; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
@@ -966,18 +989,116 @@ static bool context_of(const http_request *r, zval *context) {
   return made;
 }
 
+/* The status and the problem details of a request a BadHttpRequestException refused, which http_handle answers in
+ * place of the 500 of any other throw. refused_status is 0 for a request no such throw ended. */
+static __thread int refused_status;
+static __thread smart_str refused_body;
+
+/* Answers the request `thrown`, a BadHttpRequestException, refused: its status, and problem details, RFC 9457, whose
+ * title is its message, as ASP.NET Core answers a BadHttpRequestException's status code. */
+static void refuse_request(zend_object *thrown) {
+  zval holder, *status, *message;
+  status = zend_read_property(thrown->ce, thrown, ZEND_STRL("status"), true, &holder);
+  message = zend_read_property(zend_ce_exception, thrown, ZEND_STRL("message"), true, &holder);
+  refused_status = Z_TYPE_P(status) == IS_LONG && Z_LVAL_P(status) >= 400 && Z_LVAL_P(status) <= 499
+                       ? (int)Z_LVAL_P(status)
+                       : 400;
+  zval details;
+  array_init(&details);
+  add_assoc_str(&details, "type",
+                zend_strpprintf(0, "https://tools.ietf.org/html/rfc9110#section-15.5.%d", refused_status - 399));
+  if (Z_TYPE_P(message) == IS_STRING) {
+    add_assoc_str(&details, "title", zend_string_copy(Z_STR_P(message)));
+  }
+  add_assoc_long(&details, "status", refused_status);
+  smart_str encoded = {0};
+  php_json_encode(&encoded, &details, PHP_JSON_UNESCAPED_SLASHES | PHP_JSON_UNESCAPED_UNICODE);
+  zval_ptr_dtor(&details);
+  smart_str_free_ex(&refused_body, true);
+  if (encoded.s) {
+    smart_str_appendl_ex(&refused_body, ZSTR_VAL(encoded.s), ZSTR_LEN(encoded.s), true);
+  }
+  smart_str_0(&refused_body);
+  smart_str_free(&encoded);
+}
+
+/* PHP's exception handler of each request's program, which sharp_run_program calls with an exception that escaped main,
+ * inside the request's scope: the Logger the front controller's modules bind gets one error record, as ASP.NET Core's
+ * exception handler middleware logs it, with the request's method and path as fields. A Logger that throws is written
+ * to standard error, as any other failure of the server is. The handler leaves the request ending as an uncaught throw
+ * ends it. */
+static ZEND_FUNCTION(http_report_exception) {
+  zend_object *thrown;
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+  Z_PARAM_OBJ_OF_CLASS(thrown, zend_ce_throwable)
+  ZEND_PARSE_PARAMETERS_END();
+  (void)return_value;
+  if (kept.bad_request != NULL && instanceof_function(thrown->ce, kept.bad_request)) {
+    refuse_request(thrown);
+    return;
+  }
+  zval logger;
+  if (current_request == NULL || kept.front == NULL
+      || !sharp_service_for(ZEND_STRL("Sharp\\Logging\\Logger"), kept.front, &logger)) {
+    if (EG(exception)) {
+      zend_exception_error(EG(exception), E_WARNING);
+      zend_clear_exception();
+    }
+    zend_exception_error(thrown, E_WARNING);
+    return;
+  }
+  size_t path_length = 0;
+  while (path_length < current_request->request_uri.len && current_request->request_uri.ptr[path_length] != '?') {
+    path_length++;
+  }
+  HashTable fields;
+  zend_hash_init(&fields, 2, NULL, ZVAL_PTR_DTOR, false);
+  zval value;
+  ZVAL_STRING(&value, current_request->method);
+  mark_valid(&value);
+  zend_hash_str_add_new(&fields, ZEND_STRL("method"), &value);
+  ZVAL_STRINGL(&value, current_request->request_uri.ptr, path_length);
+  mark_valid(&value);
+  zend_hash_str_add_new(&fields, ZEND_STRL("path"), &value);
+  zval arguments[3];
+  ZVAL_STRING(&arguments[0], "An unhandled exception has occurred while executing the request.");
+  mark_valid(&arguments[0]);
+  zend_object *map = sharp_map_of_type(&fields, kept.fields_type);
+  zend_hash_destroy(&fields);
+  if (map != NULL) {
+    ZVAL_OBJ(&arguments[1], map);
+    ZVAL_OBJ_COPY(&arguments[2], thrown);
+    zend_function *error = zend_hash_str_find_ptr(&Z_OBJCE(logger)->function_table, ZEND_STRL("error"));
+    zend_call_known_instance_method(error, Z_OBJ(logger), NULL, 3, arguments);
+    zval_ptr_dtor(&arguments[1]);
+    zval_ptr_dtor(&arguments[2]);
+  }
+  zval_ptr_dtor(&arguments[0]);
+  zval_ptr_dtor(&logger);
+  if (EG(exception)) {
+    zend_exception_error(EG(exception), E_WARNING);
+    zend_clear_exception();
+  }
+}
+
+static zend_internal_function exception_reporter = {
+    .type = ZEND_INTERNAL_FUNCTION,
+    .fn_flags = ZEND_ACC_PUBLIC,
+    .handler = ZEND_FN(http_report_exception),
+};
+
 /* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
- * program that ends with a status marks. A main that takes the request's HttpContext is called with it. A build of the
- * context that throws ends the request as a throw that escapes main ends it. */
+ * program that ends with a status marks. The request's HttpContext is in the request's scope, for the main that takes
+ * it and each scoped service that does. A build of the context that throws ends the request as a throw that escapes
+ * main ends it. */
 static ZEND_FUNCTION(http_front_controller) {
   ZEND_PARSE_PARAMETERS_NONE();
   (void)return_value;
+  if (Z_TYPE(EG(user_exception_handler)) == IS_UNDEF) {
+    zend_create_fake_closure(&EG(user_exception_handler), (zend_function *)&exception_reporter, NULL, NULL, NULL);
+  }
   if (kept.front == NULL) {
     zend_throw_error(NULL, "Class \"%s\" not found", front_class ? ZSTR_VAL(front_class) : script_filename);
-    return;
-  }
-  if (kept.main == NULL || kept.main->common.num_args == 0) {
-    sharp_run_program(kept.front, NULL);
     return;
   }
   zval context;
@@ -1081,6 +1202,7 @@ void http_engine_init(size_t heap_hard_limit) {
     zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
   }
   front_controller.function_name = persistent_string("main", 4);
+  exception_reporter.function_name = persistent_string("report_exception", 16);
 }
 
 /* text as a PHP single-quoted string literal, into `out`. */
@@ -1178,15 +1300,16 @@ static zend_class_entry *class_named(const char *name, size_t length) {
 /* Resolves the classes kept for the worker's requests, once the build of the front class has run. */
 static void keep_classes(void) {
   kept.front = zend_lookup_class(front_class);
-  kept.main = kept.front ? zend_hash_str_find_ptr(&kept.front->function_table, ZEND_STRL("main")) : NULL;
   kept.method = class_named(ZEND_STRL("Sharp\\Net\\HttpMethod"));
   kept.request = class_named(ZEND_STRL("Sharp\\Net\\HttpRequest"));
   kept.server_response = class_named(ZEND_STRL("Sharp\\Net\\SystemHttpResponseFeature"));
   kept.writer = class_named(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"));
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
   kept.form_file = class_named(ZEND_STRL("Sharp\\Net\\FormFile"));
+  kept.bad_request = class_named(ZEND_STRL("Sharp\\Net\\BadHttpRequestException"));
   kept.headers_type = sharp_type_list(ZEND_STRL("string, string"));
   kept.form_type = sharp_type_list(ZEND_STRL("int|string, Any?"));
+  kept.fields_type = sharp_type_list(ZEND_STRL("string, Any"));
 }
 
 /* Drops the headers a PHP request's shutdown sent through http_send_headers, which no HTTP response carries. */
@@ -1364,6 +1487,7 @@ bool http_handle(const http_request *request, http_response *response) {
   response_status = 200;
   response_flushed = false;
   response_finished = false;
+  refused_status = 0;
   EG(exit_status) = 0;
   if (worker_request_startup() == FAILURE) {
     current_request = NULL;
@@ -1407,7 +1531,13 @@ bool http_handle(const http_request *request, http_response *response) {
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
   bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);
-  if (ended && !sent) {
+  if (ended && refused_status != 0 && refused_body.s != NULL && !response_flushed) {
+    response->status = refused_status;
+    response->headers = PROBLEM_HEADERS;
+    response->headers_len = sizeof(PROBLEM_HEADERS) - 1;
+    response->body = ZSTR_VAL(refused_body.s);
+    response->body_len = ZSTR_LEN(refused_body.s);
+  } else if (ended && !sent) {
     respond_problem(response, atomic_load(&timer.fired) ? 504 : 500);
   } else {
     response->status = response_status;
@@ -1425,6 +1555,7 @@ bool http_handle(const http_request *request, http_response *response) {
 void http_response_free(void) {
   smart_str_free_ex(&response_headers, true);
   smart_str_free_ex(&response_body, true);
+  smart_str_free_ex(&refused_body, true);
 }
 
 /* On each worker thread as it stops: the PHP request it holds ends through end_request,

@@ -4,6 +4,7 @@ A migration records typed operations in up and down through MigrationBuilder, Mi
 pdo_sqlite
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -137,11 +138,11 @@ function migrations(Sharp\Data\Database $database, Sharp\Testing\FakeConsole $co
 
 $connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $connections['pgsql'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 $reports = [];

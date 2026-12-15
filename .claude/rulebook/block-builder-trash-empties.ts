@@ -8,6 +8,8 @@ export default defineRule({
   description: "Don't empty the Trash as a PHP# builder.",
   message: 'Leave the Trash to the maintainer, as /implement step 2 says.',
   files: ['@command'],
+  // Only the commands this rule guards read state.md, so a broken setting refuses those and no others.
+  matchConditions: [{ name: 'names-trash', expression: (context) => /trash|Trash/.test(context.sourceCode.text) }],
   create(context) {
     if (!fromBuilder(context.call)) return {}
     return {

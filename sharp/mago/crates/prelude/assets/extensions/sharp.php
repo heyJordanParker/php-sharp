@@ -1146,6 +1146,33 @@ function runFront(string $class, object $context): void {}
 function runScoped(\Closure $body): mixed {}
 
 /**
+ * Runs `$body` as `runScoped` does, in a new scope that already holds `$value` as the scoped service its class's
+ * binding serves, so each scoped service `$body` builds takes `$value`. The standard library's `Tenants.run` runs it.
+ *
+ * @template T
+ *
+ * @param \Closure(): T $body
+ *
+ * @return T
+ */
+function runScopedWith(object $value, \Closure $body): mixed {}
+
+/**
+ * The MCP tools of `$tools`'s class, as `mago compile` writes them into the registry: for each method marked
+ * `[McpTool]`, its tool's name, its description and the class of the struct it takes. The standard library's
+ * `Mcp` reads it.
+ *
+ * @return list<\Sharp\Net\McpToolRow>
+ */
+function mcpTools(object $tools): array {}
+
+/**
+ * Calls the method of `$tools` whose tool is named `$name` with `$argument`, directly, and returns what it returns.
+ * The standard library's `Mcp` runs it for `tools/call`.
+ */
+function callTool(object $tools, string $name, mixed $argument): mixed {}
+
+/**
  * Runs the Async a call of an `async` method gave to its end and gives what the method returns, as a program's driver
  * does for its `main`. A test method that has no `async` of its own calls it.
  *

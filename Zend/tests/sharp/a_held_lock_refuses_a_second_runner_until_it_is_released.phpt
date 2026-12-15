@@ -4,6 +4,7 @@ Locks.run takes a named lock for its body, refuses a second run of the name with
 pdo_sqlite
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/vendor/autoload.php';
 require __DIR__ . '/install_tables.inc';
 
@@ -19,11 +20,11 @@ function done(mixed $value): Generator
 // "connection|user|password", as `SystemPostgresDatabase` and `SystemMySqlDatabase` take them.
 $providers = ['sqlite' => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $providers['postgres'] = new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $providers['mysql'] = new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 

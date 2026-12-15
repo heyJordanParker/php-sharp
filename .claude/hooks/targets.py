@@ -494,16 +494,16 @@ def goal_board():
         issue, pull = issues.get(n, {}), pulls.get(n)
         if issue.get("state") == "CLOSED":
             continue
-        moved = max((p(x["updatedAt"]) for x in (issue, pull) if x and x.get("updatedAt")), default=None)
         why = []
         if item["due"] and now > item["due"]:
             why.append(f"past due {item['due']:%m-%d %H:%M}Z")
         if not item["design"]:
             why.append("no design")
+        # A held item's progress is its builder's, whose idle minutes the tick reports, as a Kanban board ages no card a
+        # worker holds: on 12-15 "nothing new since" named the six items PRs #2811 and #2815 built in every tick report
+        # (retro 06:47Z, finding 2).
         if n not in lanes:
             why.append("in no lane's column")
-        elif moved and (now - moved).total_seconds() > 2 * 3600:
-            why.append(f"nothing new since {moved:%H:%M}Z")
         # An item with no design, no lane and no pull request is one of many waiting on a design, so it is counted on one
         # line: on 12-14 19 such rows pushed the report past the 9,000 characters a hook shows (TICK INPUT MISSING).
         if why == ["no design", "in no lane's column"] and not pull and not item["due"]:
@@ -525,7 +525,7 @@ def goal_board():
         alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
-    print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
+    print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed and held")
     print("  board:\n" + "\n".join(rows))
 
 

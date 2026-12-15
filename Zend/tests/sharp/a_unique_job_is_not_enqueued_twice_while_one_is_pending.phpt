@@ -5,6 +5,7 @@ pdo_sqlite
 pcntl
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -48,11 +49,11 @@ echo 'the same payload after 61 s: ', $rows('App.Billing.InvoiceDue'), " rows\n"
 $path = sys_get_temp_dir() . '/sharp-jobs-unique-' . getmypid() . '.sqlite';
 $connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase($path)];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $connections['postgres'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 $agree = [];

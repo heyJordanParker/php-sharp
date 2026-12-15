@@ -5,6 +5,7 @@ pdo_sqlite
 pcntl
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -96,22 +97,22 @@ $runs['sqlite'] = exercise($sqlite, $sqlite, fn () => null);
 // On PostgreSQL, when the environment names it as "connection|user|password": the app runs as a role that has no
 // CREATE on the schema `public`, and the tables belong to the role of the migration.
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $owner = new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
-    if (Sharp\Internal\drive($owner->scalar("SELECT COUNT(*) FROM pg_roles WHERE rolname = 'sharp_runtime'")) > 0) {
-        Sharp\Internal\drive($owner->execute('DROP OWNED BY sharp_runtime'));
-        Sharp\Internal\drive($owner->execute('DROP ROLE sharp_runtime'));
-    }
-    foreach (['sharp_jobs', 'sharp_scheduled', 'sharp_locks'] as $table) {
-        Sharp\Internal\drive($owner->execute("DROP TABLE IF EXISTS $table"));
-    }
-    Sharp\Internal\drive($owner->execute("CREATE ROLE sharp_runtime LOGIN PASSWORD 'runtime'"));
-    Sharp\Internal\drive($owner->execute('GRANT USAGE ON SCHEMA public TO sharp_runtime'));
-    Sharp\Internal\drive($owner->execute('REVOKE CREATE ON SCHEMA public FROM sharp_runtime'));
-    $runtime = new Sharp\Data\SystemPostgresDatabase($connection, 'sharp_runtime', 'runtime');
-    $runs['postgres'] = exercise($owner, $runtime, function () use ($owner) {
-        Sharp\Internal\drive($owner->execute('GRANT SELECT, INSERT, UPDATE, DELETE ON sharp_jobs, sharp_scheduled, sharp_locks TO sharp_runtime'));
-        Sharp\Internal\drive($owner->execute('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO sharp_runtime'));
+    // A role is the server's, not the database's, so each run makes its own and drops it after its database.
+    $role = 'sharp_runtime_' . getmypid();
+    register_shutdown_function(function () use ($connection, $user, $password, $role): void {
+        $server = new Sharp\Data\SystemPostgresDatabase(preg_replace('/dbname=[^;]*/', 'dbname=postgres', $connection), $user, $password);
+        Sharp\Internal\drive($server->execute("DROP ROLE IF EXISTS $role"));
+    });
+    Sharp\Internal\drive($owner->execute("DROP ROLE IF EXISTS $role"));
+    Sharp\Internal\drive($owner->execute("CREATE ROLE $role LOGIN PASSWORD 'runtime'"));
+    Sharp\Internal\drive($owner->execute("GRANT USAGE ON SCHEMA public TO $role"));
+    Sharp\Internal\drive($owner->execute("REVOKE CREATE ON SCHEMA public FROM $role"));
+    $runtime = new Sharp\Data\SystemPostgresDatabase($connection, $role, 'runtime');
+    $runs['postgres'] = exercise($owner, $runtime, function () use ($owner, $role) {
+        Sharp\Internal\drive($owner->execute("GRANT SELECT, INSERT, UPDATE, DELETE ON sharp_jobs, sharp_scheduled, sharp_locks TO $role"));
+        Sharp\Internal\drive($owner->execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO $role"));
     });
 }
 foreach (array_unique(array_map('json_encode', $runs)) as $lines) {
