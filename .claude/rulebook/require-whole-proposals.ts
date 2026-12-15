@@ -51,7 +51,7 @@ function firstLine(body: string): string {
 function waiting(): string[] {
   try {
     const state = readFileSync(`${LOOP}/state.md`, 'utf8')
-    return [...state.matchAll(/^- waiting: .*?\((proposals\/[\w.-]+\.md)\)/gm)].map((match) => match[1])
+    return [...state.matchAll(/^- waiting: .*?(proposals\/[\w.-]+\.md)/gm)].map((match) => match[1])
   } catch {
     return []
   }
@@ -61,7 +61,10 @@ function waiting(): string[] {
 // quoted. On 12-08 he asked for the whole proposal three times while replies linked it (retro 22:30Z, finding 3). On
 // 12-13 18:45Z he asked "how the FUCK are you waiting on me if you haven't showed me the fucking design": replies from
 // 18:42Z opened "Waiting on you" on a design jarvis had changed since he saw it, and none of this checked it, since it
-// read sections no RFC has and the design had no `- waiting:` line (retro 14:52Z, finding 3).
+// read sections no RFC has and the design had no `- waiting:` line (retro 14:52Z, finding 3). On 12-15 at 10:17Z and
+// 10:19Z two replies showed a revised design as its one-line question, since the line read
+// `(proposals/awaited-routes.md, accepted by jarvis 12-15 10:10Z)`, the stamp require-reviewed-proposals asks for, and
+// this read only a file closed by its parenthesis (retro 10:51Z, finding 2).
 export default defineRule({
   description: 'Show a waiting proposal whole when the language owner asks about it, and again each time its file changes.',
   message:
