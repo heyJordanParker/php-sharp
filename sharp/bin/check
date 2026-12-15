@@ -545,6 +545,28 @@ sparse_checkouts_suit_their_mode() {
   done <<< "$listed"
   return "$status"
 }
+# A release run finds no staging run: release 49487859348 searched the staging runs for its commit's, and the search missed
+# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). queue.yml names the staging run
+# whose LAND moved master as release.yml's input, and every download of that run's artifacts reads it.
+release_takes_its_staging_run_as_input() {
+  local workflow="$root/.github/workflows/release.yml" queue="$root/.github/workflows/queue.yml"
+  if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      staging:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
+    echo "release.yml's workflow_dispatch has no staging input." >&2
+    return 1
+  fi
+  if grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" > /dev/null; then
+    echo "release.yml searches for its staging run: $(grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" | head -1)" >&2
+    return 1
+  fi
+  if grep -nE 'run-id: \$\{\{ steps\.' "$workflow" > /dev/null; then
+    echo "release.yml downloads from a run a step found, not from its staging input." >&2
+    return 1
+  fi
+  if ! grep -qE 'gh workflow run release\.yml .*-f "?staging=' "$queue"; then
+    echo "queue.yml starts release.yml without the staging run it landed." >&2
+    return 1
+  fi
+}
 # BATCH's merge step, run from master's workspace as GitHub runs queue.yml from master, on a queue of one ready pull request that
 # changes sharp/bin/network into a script whose usage queue.yml's master doesn't follow: every script the step calls is
 # master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
@@ -1249,6 +1271,7 @@ gate_workflows() {
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
+  step release_takes_its_staging_run_as_input
   step land_master
   step next_version
   step network_retries
