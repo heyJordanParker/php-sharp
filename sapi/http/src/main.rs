@@ -481,6 +481,15 @@ extern "C" fn http_rate_limit(key: *const u8, key_length: usize, permits: u64, w
     take_permit(&mut lock(&RATE_LIMITS), Instant::now(), key, permits, Duration::from_millis(window_ms))
 }
 
+/// http_sapi.c's `Sharp\Internal\rateLimitReset`, which forgets `key`'s window, so its next request starts a new one.
+#[unsafe(no_mangle)]
+extern "C" fn http_rate_limit_reset(key: *const u8, key_length: usize) {
+    // SAFETY: http_sapi.c passes the key's bytes with their length, for the call alone.
+    let key = unsafe { std::slice::from_raw_parts(key, key_length) };
+
+    lock(&RATE_LIMITS).remove(key);
+}
+
 /// The generation that takes every new connection.
 fn current() -> Option<Arc<Generation>> {
     lock(&GENERATIONS).last().cloned()
