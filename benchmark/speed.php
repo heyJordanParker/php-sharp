@@ -302,7 +302,8 @@ function measure_project(string $mago, string $folder, string $root, array $scen
  * local build is counted as CI counts a release. Either way Composer takes the old compiler out, each `.sharp` file
  * the project shape refuses moves to the path its own refusal names, under `app/`, with its namespace kept, each
  * extension host's folder of code the shape refuses moves whole where its refusal names, with the host's `file` in
- * `mago.toml` and a PSR-4 entry of its namespace, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files and
+ * `mago.toml` and a PSR-4 entry of its namespace, a host's code whose namespace is outside the app's moves the same way
+ * with the namespace renamed where its refusal says, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files and
  * folders moved.
  */
 function bring_to_release(string $mago, string $project, array $environment): void
@@ -374,7 +375,38 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             file_put_contents("{$project}/mago.toml",
                 str_replace("\"{$old}\"", "\"{$file}\"", file_get_contents("{$project}/mago.toml")));
         }
-    } while ($matches !== [] || $hosts !== []);
+        preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
+            . ' to `([^`]+)\/`, rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
+            . ' \(([^)]*)\))?, and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m',
+            $refusals, $renames, PREG_SET_ORDER);
+        foreach ($renames as [, $namespace, $from, $to, $renamed, $naming, $file]) {
+            if (!is_dir("{$project}/{$from}")) {
+                continue;
+            }
+            if (!is_dir(dirname("{$project}/{$to}"))) {
+                mkdir(dirname("{$project}/{$to}"), recursive: true);
+            }
+            rename("{$project}/{$from}", "{$project}/{$to}");
+            $moved++;
+            preg_match_all('/`([^`]+)`/', $naming, $named);
+            $files = array_map(static fn (string $path): string => str_starts_with($path, "{$from}/")
+                ? $to . substr($path, strlen($from)) : $path, $named[1]);
+            foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("{$project}/{$to}",
+                FilesystemIterator::SKIP_DOTS)) as $entry) {
+                if ($entry->getExtension() === 'sharp') {
+                    $files[] = substr($entry->getPathname(), strlen($project) + 1);
+                }
+            }
+            $forms = [$namespace => $renamed, str_replace('.', '\\', $namespace) => str_replace('.', '\\', $renamed),
+                str_replace('.', '\\\\', $namespace) => str_replace('.', '\\\\', $renamed)];
+            foreach (array_unique($files) as $path) {
+                file_put_contents("{$project}/{$path}", strtr(file_get_contents("{$project}/{$path}"), $forms));
+            }
+            $old = $from . substr($file, strlen($to));
+            file_put_contents("{$project}/mago.toml",
+                str_replace("\"{$old}\"", "\"{$file}\"", file_get_contents("{$project}/mago.toml")));
+        }
+    } while ($matches !== [] || $hosts !== [] || $renames !== []);
     foreach (['autoload', 'autoload-dev'] as $list) {
         foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
             $required[$list]['psr-4'][$namespace] = $paths[rtrim($path, '/') . '/'] ?? $path;
