@@ -12,6 +12,8 @@ export default defineRule({
   description: "Don't move or delete a mago target's deps or .fingerprint files as a PHP# builder.",
   message: "Report the build's failure with `ls -l` of the target's deps/lib<crate>-* and .fingerprint/<crate>-*, as test-host.md says, and wait for the Brief update.",
   files: ['@command'],
+  // Only the commands this rule guards read state.md, so a broken setting refuses those and no others.
+  matchConditions: [{ name: 'names-target', expression: (context) => /\b(trash|mv|rm|ssh)\b/.test(context.sourceCode.text) }],
   create(context) {
     if (!fromBuilder(context.call)) return {}
     return {

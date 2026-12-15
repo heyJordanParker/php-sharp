@@ -398,6 +398,7 @@ pub(crate) const STANDARD_EFFECTS: [&str; 16] = [
     "Sharp\\Net\\HttpResponseFeature",
     "Sharp\\Net\\Mail",
     "Sharp\\Net\\RateLimits",
+    "Sharp\\Net\\TenantStore",
     "Sharp\\Random",
     "Sharp\\System\\Environment",
     "Sharp\\System\\Process",
