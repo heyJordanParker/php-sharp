@@ -21681,7 +21681,7 @@ fn uses_none_warns_on_a_method_and_is_refused_beside_another_effect() {
                 format!("7:22 invalid-effect {beside}"),
                 format!("9:45 invalid-effect {beside}"),
                 format!("11:38 invalid-effect {beside}"),
-                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Logger, Mail, PhpGlobals, Process, Random, RateLimits, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
+                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Logger, Mail, PhpGlobals, PostgresDatabase, Process, Random, RateLimits, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
             ],
             Vec::<String>::new(),
         )
@@ -24087,6 +24087,47 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
 /// Spec section 29: an effect object is created in a module binding and nowhere else, so a `.sharp` file's `new` of an
 /// effect class, or of a class that extends one, is refused outside a binding's expression. Plain PHP creates one
 /// freely.
+const STORE_EFFECT: (&str, &str) = (
+    "app/Cache/Store.sharp",
+    "namespace App.Cache;\n\npublic effect abstract class Store\n{\n    public abstract int size();\n}\n",
+);
+
+const CACHE_EFFECT: (&str, &str) = (
+    "app/Cache/Cache.sharp",
+    "namespace App.Cache;\n\npublic effect abstract class Cache : Store\n{\n    public abstract void listen(string channel) uses Cache;\n}\n",
+);
+
+const MEMORY_CACHE: (&str, &str) = (
+    "app/Cache/MemoryCache.sharp",
+    "namespace App.Cache;\n\npublic class MemoryCache : Cache\n{\n    public override int size() => 0;\n\n    public override void listen(string channel) { }\n}\n",
+);
+
+const STORE_RUNNER: (&str, &str) =
+    ("app/Cache/Runner.sharp", "namespace App.Cache;\n\npublic interface Runner\n{\n    void go() uses Store;\n}\n");
+
+/// A fake of an effect that extends another overrides a member of each: each override has the effect of the class
+/// that first declares its member, spec section 29, so `size` is `Store`'s and `listen` is `Cache`'s.
+#[test]
+fn a_fake_of_an_effect_that_extends_another_overrides_the_members_of_both() {
+    assert_eq!(effect_issues(&[STORE_EFFECT, CACHE_EFFECT, MEMORY_CACHE]), Vec::<String>::new());
+}
+
+/// A method whose declaration says `uses Store` can't call the member `Cache` declares through the fake.
+#[test]
+fn a_method_that_uses_the_outer_effect_cannot_call_the_inner_effect_s_member() {
+    let job = (
+        "app/Cache/Job.sharp",
+        "namespace App.Cache;\n\npublic class Job : Runner\n{\n    public Job(private MemoryCache cache) { }\n\n    public void go()\n    {\n        this.cache.size();\n        this.cache.listen(\"orders\");\n    }\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[STORE_EFFECT, CACHE_EFFECT, MEMORY_CACHE, STORE_RUNNER, job]),
+        [
+            "app/Cache/Job.sharp:10:9 incompatible-effects: `Job.go` calls `MemoryCache.listen`, which has the effect `App.Cache.Cache`, so `uses Store` on `Runner.go` cannot accept it."
+        ]
+    );
+}
+
 #[test]
 fn an_effect_object_is_created_only_in_a_module_binding() {
     let store = ("app/Cache/RedisStore.sharp", "namespace App.Cache;\n\npublic effect class RedisStore\n{\n}\n");

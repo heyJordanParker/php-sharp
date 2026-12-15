@@ -125,14 +125,23 @@ pub(crate) fn record<'ast, 'arena>(
     summary.fixed_calls = fixed_calls;
     // Code that reaches an object of an abstract effect class, the real one or a fake, has that effect, whatever its
     // members do (spec section 29), so each member has it too, except a constructor or a `parse`, which builds the
-    // object and has no effect. A pure declaration then refuses such an implementation, and a call through an
-    // interface or a base class has the effect of the override it reaches.
+    // object and has no effect. A member's effect is the effect class that first declares it, so an override of a
+    // `Database` member in a fake of `PostgresDatabase` has `Database`'s effect. A pure declaration then refuses such
+    // an implementation, and a call through an interface or a base class has the effect of the override it reaches.
     let constructs = matches!(body, Body::Method(class, method) if builds(context.codebase, class, method));
-    if !constructs && let Some(effect) = effect_class(context.codebase, class) {
+    if !constructs && let Some(effect) = effect_class(context.codebase, class, method_of(body)) {
         summary.effects.insert(0, (Effect::Class(effect), code.span(), member_of_effect_class()));
     }
     artifacts.effect_summaries.push(summary);
     artifacts.effect_summaries.append(&mut lambdas);
+}
+
+/// The method `body` is the code of, when it is a method or an accessor's.
+fn method_of(body: Body) -> Option<Word> {
+    match body {
+        Body::Method(_, method) => Some(method),
+        _ => None,
+    }
 }
 
 /// Records the `none` that the method with a body `body`, whose summary [`record`] recorded, writes after `uses` at
@@ -222,7 +231,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
     // constructor or a `parse`, generated or declared, builds its object and has no member effect, so it is a call.
     let reach = |summary: &mut EffectSummary, object: Word, callee: Body, member: &[u8]| {
         let constructs = matches!(member, b"parse" | b"__construct");
-        if !constructs && let Some(effect) = effect_class(codebase, object) {
+        if !constructs && let Some(effect) = effect_class(codebase, object, Some(word(member))) {
             let class_name = codebase.get_class_like(object).map_or(object, |metadata| metadata.original_name);
             summary.effects.push((Effect::Class(effect), span, (class_name, word(member))));
         } else {
@@ -406,7 +415,7 @@ fn method_value_runs(codebase: &CodebaseMetadata, class: Word, method: Word) -> 
     let class_name = codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
     let callee = (class_name, metadata.original_name);
 
-    Some(if let Some(effect) = effect_class(codebase, class) {
+    Some(if let Some(effect) = effect_class(codebase, class, Some(method)) {
         Runs::Declared { callee, effects: vec![Effect::Class(effect)] }
     } else if declaring.flags.is_sharp() && metadata.method_metadata.as_ref().is_some_and(|m| m.is_abstract) {
         Runs::Declared { callee, effects: metadata.uses.iter().map(|effect| Effect::Class(*effect)).collect() }
@@ -853,7 +862,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         let member = word(name.value);
         let codebase = self.codebase();
         for class in self.object_classes(object) {
-            if let Some(effect) = effect_class(codebase, class) {
+            if let Some(effect) = effect_class(codebase, class, None) {
                 let class = codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
                 self.summary.effects.push((Effect::Class(effect), span, (class, member)));
             }
@@ -1415,7 +1424,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         } else {
             (receiver_roots, roots)
         };
-        if let Some(effect) = effect_class(codebase, class) {
+        if let Some(effect) = effect_class(codebase, class, Some(method_name)) {
             self.summary.effects.push((Effect::Class(effect), span, cause));
 
             return;
@@ -2129,16 +2138,28 @@ fn class_line(codebase: &CodebaseMetadata, class: Word) -> (Word, Word) {
     (codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name), empty_word())
 }
 
-/// The effect an object of `class` has, spec section 29: the abstract effect class it is or extends, nearest first, by
-/// its original name. Code that reaches such an object has that effect, whatever its members do and whichever class,
-/// the real one or a fake, is behind it.
-fn effect_class(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
+/// The effect `member` of an object of `class` has, spec section 29, by its original name: the outermost abstract effect
+/// class it is or extends that declares the member, or the outermost one for a member none declares. Code that reaches
+/// such an object has that effect, whatever its members do and whichever class, the real one or a fake, is behind it.
+fn effect_class(codebase: &CodebaseMetadata, class: Word, member: Option<Word>) -> Option<Word> {
     let metadata = codebase.get_class_like(class)?;
-
-    std::iter::once(metadata)
+    let effects: Vec<&ClassLikeMetadata> = std::iter::once(metadata)
         .chain(metadata.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
-        .find(|metadata| metadata.flags.is_abstract_effect())
-        .map(|metadata| metadata.original_name)
+        .filter(|metadata| metadata.flags.is_abstract_effect())
+        .collect();
+    let outermost = |candidates: Vec<&ClassLikeMetadata>| {
+        candidates
+            .iter()
+            .find(|effect| !candidates.iter().any(|other| effect.all_parent_classes.contains(&other.name)))
+            .map(|effect| effect.original_name)
+    };
+    let declaring: Vec<&ClassLikeMetadata> = effects
+        .iter()
+        .copied()
+        .filter(|effect| member.is_some_and(|member| effect.methods.contains(&effect.method_key(member))))
+        .collect();
+
+    outermost(declaring).or_else(|| outermost(effects))
 }
 
 /// The index of the parameter of `parameters` that `argument`, at `position` in its call, is given to: the one it
