@@ -1,8 +1,0 @@
-extends = "../defaults.toml"
-
-php-version = "8.4"
-
-[source]
-paths = ["src"]
-includes = ["vendor"]
-excludes = []
