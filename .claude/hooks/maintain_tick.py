@@ -382,7 +382,8 @@ def unowned():
             lane = re.match(r"- (engine|laws|CI|speed):", line)
             if lane:
                 by_lane[lane.group(1)] = set(re.findall(r"#(\d+)", "\n".join(
-                    field for field in line.split("|") if re.match(r"\s*(now|open|next):", field))))
+                    re.sub(r"\([^()]*\)", "", re.sub(r"\([^()]*\)", "", field))
+                    for field in line.split("|") if re.match(r"\s*(now|open|next):", field))))
     shared = sorted({number for a in by_lane for b in by_lane if a < b for number in by_lane[a] & by_lane[b]}, key=int)
     split = (f"SPLIT, ACT FIRST: #{', #'.join(shared)} sits on two lane lines' now, open or next fields; give each one "
              "lane\n\n") if shared else ""
@@ -1085,7 +1086,8 @@ def state(session):
         entries = "" if held else speed_entries(measured)
         # The report's table already shows every TARGETS and TREND line, so only the status and critical path above them
         # follow it: with both copies the context passed 9,000 characters on 12-13 and showed as a preview only.
-        status = measured.split("\nTARGETS", 1)[0]
+        status, _, measures = measured.partition("\nTARGETS")
+        alarms = "".join(f"{line.strip()}\n" for line in measures.split("\n") if "ACT FIRST" in line)
         # The goal board ranks above every other line (process review 12-14, P2).
         goal = re.search(r"^GOAL.*?(?=^CRITICAL PATH)", status, re.S | re.M)
         status = status.replace(goal.group(0), "") if goal else status
@@ -1093,7 +1095,7 @@ def state(session):
         # tick to 9,632 characters.
         status = "\n".join(line for line in status.split("\n")
                             if not re.match(r"\s+(box: |(ALL|\S+) \[[█░]+\])", line))
-        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{alarms}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 

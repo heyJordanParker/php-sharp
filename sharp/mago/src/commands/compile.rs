@@ -3810,7 +3810,16 @@ fn outside_the_shape<'a>(
             file.strip_prefix(workspace).unwrap_or(&file).to_string_lossy().replace('\\', "/")
         })
         .collect();
-    let issues = project_shape::files_outside_the_shape(database, &hosts);
+    let app_namespace = std::fs::read(workspace.join("composer.json"))
+        .ok()
+        .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+        .and_then(|manifest| {
+            manifest.get("autoload")?.get("psr-4")?.as_object()?.iter().find_map(|(namespace, folder)| {
+                (folder.as_str()?.trim_end_matches('/') == "app")
+                    .then(|| namespace.trim_end_matches('\\').replace('\\', "."))
+            })
+        });
+    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref());
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),
