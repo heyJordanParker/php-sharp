@@ -3,9 +3,9 @@
 #
 # Usage: benchmark/runtime.sh <image>, as `benchmark/runtime.sh ghcr.io/heyjordanparker/php-sharp:0.13.21`.
 #
-# The plaintext test: php-http, in <image>, serves benchmark/runtime/Plaintext.sharp, which answers `Hello, World!`.
-# The project requires the image's own release of heyjordanparker/php-sharp-composer and heyjordanparker/mago-sharp,
-# installed and compiled with that release's `mago compile` inside <image>-dev, which carries the same engine. One oha
+# The plaintext test: php-http, in <image>, serves benchmark/runtime/app/Web.sharp, which answers `Hello, World!`.
+# The project requires the image's own release of heyjordanparker/php-sharp-composer, installed and built with that
+# release's `sharp build` inside <image>-dev, which carries the same engine. One oha
 # container on the server's network namespace warms it with 1,000 requests on one connection, then sends 100,000 on 64,
 # in each of 3 rounds. A round's CPU a request is the server container's cgroup `usage_usec` after the 100,000 minus
 # before, over the requests it served. The server takes the docker host's first half of CPUs and oha the second, so the
@@ -23,7 +23,9 @@
 # spread, as rustc-perf's significance threshold does (#2451). It prints that count and spread, then the medians of the
 # 3 rounds:
 #
-#   runtime <image> instructions_per_request=<n> spread=<percent>% cpu_us_per_request=<median> requests_per_second=<median>
+#   runtime <image> instructions_per_request=<n> spread=<percent>% cpu_us_per_request=<median> requests_per_second=<median> peak_rss_bytes=<n>
+#
+# peak_rss_bytes is the server's memory: each php-http process's VmHWM, from /proc/<pid>/status after the 3 rounds' load, summed.
 #
 # With --built, the same count comes from the engine a run just built, in place of a release's image, so a commit's
 # change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <mago> <oha>
@@ -46,7 +48,7 @@
 # instructions a request retires differ between CPU models. Eleven counts of one engine on one machine ranged from
 # 834,864 to 840,897, 0.72% of their mean, and the bar is twice that move, as benchmark/speed.php's are.
 #
-# With --routes <n>, it serves benchmark/runtime/routes.php's front controller of <n> routes in place of Plaintext.sharp,
+# With --routes <n>, it serves benchmark/runtime/routes.php's front controller of <n> routes in place of Web.sharp,
 # and each request reaches the last route, so `--routes 1040` against `--routes 1` counts what a large route table
 # costs a request (#2723).
 set -euo pipefail
@@ -83,15 +85,16 @@ if [ "${1:-}" = --built ]; then
     platform=${platform:-$(uname -m)}
     commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
 
-    cp "$here/runtime/composer.json" "$work"
-    front=Plaintext.sharp
+    mkdir "$work/app"
+    cp "$here/runtime/composer.json" "$here/runtime/mago.toml" "$work"
+    cp "$here/runtime/app/Module.sharp" "$work/app"
+    front=app/Web.sharp
     url=http://127.0.0.1:8080/
     if [ -n "$routes" ]; then
-        php "$here/runtime/routes.php" "$work" "$routes"
-        front=Routes.sharp
+        php "$here/runtime/routes.php" "$work/app" "$routes"
         url=http://127.0.0.1:8080/r$((routes - 1))/7
     else
-        cp "$here/runtime/Plaintext.sharp" "$work"
+        cp "$here/runtime/app/Web.sharp" "$work/app"
     fi
     (
         cd "$work"
@@ -211,14 +214,14 @@ printf 'FROM debian:stable-slim\nCOPY oha /oha\n' | docker build -q -t "$server-
 # The project is copied into each container and never mounted, since a docker host in a VM may not share the folder.
 docker create --name "$server-compile" -w /app "$image-dev" sh -c "
     php -r 'copy(\"https://getcomposer.org/download/latest-stable/composer.phar\", \"/tmp/composer.phar\");' &&
-    php /tmp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version heyjordanparker/mago-sharp:$version &&
-    vendor/bin/mago compile" >/dev/null
+    php /tmp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version &&
+    sharp build" >/dev/null
 docker cp -q "$here/runtime/." "$server-compile:/app"
 docker start -a "$server-compile" >&2
 docker cp -q "$server-compile:/app/." "$work/project"
 docker rm "$server-compile" >/dev/null
 
-docker create --name "$server" --cpuset-cpus "$server_cpus" -w /app "$image" /usr/local/libexec/sharp/php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
+docker create --name "$server" --cpuset-cpus "$server_cpus" -w /app "$image" /usr/local/libexec/sharp/php-http /app/app/Web.sharp --listen 0.0.0.0:8080 >/dev/null
 docker cp -q "$work/project/." "$server:/app"
 docker start "$server" >/dev/null
 
@@ -244,7 +247,7 @@ instructions() {
     local try
     docker create --name "$server-valgrind" --cpuset-cpus "${server_cpus%%-*}" -w /app "$server-valgrind" \
         valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file=/tmp/cachegrind.out \
-        /usr/local/libexec/sharp/php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
+        /usr/local/libexec/sharp/php-http /app/app/Web.sharp --listen 0.0.0.0:8080 >/dev/null
     docker cp -q "$work/project/." "$server-valgrind:/app"
     docker start "$server-valgrind" >/dev/null
     for try in $(seq 1 300); do
@@ -266,6 +269,13 @@ instructions() {
 }
 cpu() {
     docker exec "$server" cat /sys/fs/cgroup/cpu.stat | awk '/usage_usec/ { print $2 }'
+}
+# The peak resident memory of the server's processes, in bytes: each php-http process's VmHWM, the high-water mark of its resident
+# set since it started, summed.
+peak_rss() {
+    # shellcheck disable=SC2016 # The container's shell expands them.
+    docker exec "$server" sh -c 'for process in /proc/[0-9]*; do if [ "$(cat "$process/comm")" = php-http ]; then cat "$process/status"; fi; done' |
+        awk '/^VmHWM:/ { total += $2 * 1024 } END { printf "%d\n", total }'
 }
 
 for try in $(seq 1 100); do
@@ -292,6 +302,7 @@ for _ in 1 2 3; do
         printf("%.1f %.0f\n", ($argv[3] - $argv[2]) / array_sum($run["statusCodeDistribution"]), $run["summary"]["requestsPerSec"]);
     ' "$work/round.json" "$before" "$after")")
 done
+peak_rss_bytes=$(peak_rss)
 docker rm -f "$server" >/dev/null
 
 printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends valgrind >/dev/null\n' "$image" |
@@ -308,5 +319,5 @@ read -r count spread <<< "$(median_and_spread "${counts[@]}")"
 printf '%s\n' "${rounds[@]}" | php -r '
     $rounds = array_map(fn ($line) => explode(" ", trim($line)), file("php://stdin", FILE_SKIP_EMPTY_LINES));
     $median = function (array $values) { sort($values); return $values[1]; };
-    printf("runtime %s instructions_per_request=%d spread=%s%% cpu_us_per_request=%s requests_per_second=%s\n", $argv[1], $argv[2], $argv[3], $median(array_column($rounds, 0)), $median(array_column($rounds, 1)));
-' "$image" "$count" "$spread"
+    printf("runtime %s instructions_per_request=%d spread=%s%% cpu_us_per_request=%s requests_per_second=%s peak_rss_bytes=%d\n", $argv[1], $argv[2], $argv[3], $median(array_column($rounds, 0)), $median(array_column($rounds, 1)), $argv[4]);
+' "$image" "$count" "$spread" "$peak_rss_bytes"

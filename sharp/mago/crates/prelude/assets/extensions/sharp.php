@@ -426,11 +426,19 @@ function processorCount(): int {}
 function writeResponse(string $text): void {}
 
 /**
- * Counts one request against `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
- * request, in the process of the server whose worker threads all call it: 0 when the request is counted, else the
- * milliseconds until the window ends. php-http defines it, and the standard library's `SystemRateLimits.take` calls it.
+ * Spends `$permitCount` of `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
+ * request, in the process of the server whose worker threads all call it: 0 when the window has them, which it counts,
+ * else the milliseconds until the window ends. A `$permitCount` of 0 spends nothing. php-http defines it, and the
+ * standard library's `SystemRateLimits.take` calls it.
  */
-function rateLimit(string $key, int $permits, int $windowMilliseconds): int {}
+function rateLimit(string $key, int $permits, int $permitCount, int $windowMilliseconds): int {}
+
+/**
+ * Forgets `$key`'s window in the process of the server whose worker threads all count in it, so its next request
+ * starts a new window with every permit. php-http defines it, and the standard library's `SystemRateLimits.reset` calls
+ * it.
+ */
+function rateLimitReset(string $key): void {}
 
 /**
  * The entries of the folder `$directory`, in the name order `scandir` gives, without `.` and `..`, each name mapped to
@@ -1175,6 +1183,13 @@ function callTool(object $tools, string $name, mixed $argument): mixed {}
  * @return T
  */
 function drive(\Generator $async): mixed {}
+
+/**
+ * Makes `$request` on the engine's I/O thread and gives its answer, while the calling thread sleeps, as a synchronous
+ * library member does: the Redis stores send each command through it. A failed request throws a RuntimeException of
+ * its message.
+ */
+function request(string $request): string {}
 
 /**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
