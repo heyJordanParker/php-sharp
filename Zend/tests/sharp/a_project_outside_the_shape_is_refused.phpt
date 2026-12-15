@@ -7,8 +7,8 @@ require __DIR__ . '/program.inc';
 $fixtures = [
     'src/Shop/Cart.sharp' => "namespace Src.Shop;\n\npublic class Cart\n{\n}\n",
     'app/Admin/Web.sharp' => "namespace App.Admin;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    public void main(HttpContext context) { }\n}\n",
-    'app/Database/M1_Users.sharp' => "namespace App.Database;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class M1_Users : Migration\n{\n    public override string id => \"1\";\n\n    public override void up(Database database) { }\n}\n",
-    'app/Migrations/Users.sharp' => "namespace App.Migrations;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class Users : Migration\n{\n    public override string id => \"users\";\n\n    public override void up(Database database) { }\n}\n",
+    'app/Database/M1_Users.sharp' => "namespace App.Database;\n\nimport Sharp.Data.MigrationBuilder;\nimport Sharp.Data.Migration;\n\npublic class M1_Users : Migration\n{\n    public override string id => \"1\";\n\n    public override void up(MigrationBuilder schema) { }\n\n    public override void down(MigrationBuilder schema) { }\n}\n",
+    'app/Migrations/Users.sharp' => "namespace App.Migrations;\n\nimport Sharp.Data.MigrationBuilder;\nimport Sharp.Data.Migration;\n\npublic class Users : Migration\n{\n    public override string id => \"users\";\n\n    public override void up(MigrationBuilder schema) { }\n\n    public override void down(MigrationBuilder schema) { }\n}\n",
 ];
 foreach ($fixtures as $file => $source) {
     try {

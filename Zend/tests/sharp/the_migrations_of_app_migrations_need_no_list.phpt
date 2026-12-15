@@ -43,32 +43,40 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
     'app/Migrations/M20261213000002_AddTotal.sharp' => <<<'SHARP'
         namespace App.Migrations;
 
-        import Sharp.Data.Database;
+        import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
         public class M20261213000002_AddTotal : Migration
         {
             public override string id => "M20261213000002_AddTotal";
 
-            public override void up(Database database)
+            public override void down(MigrationBuilder schema)
             {
-                database.execute("ALTER TABLE orders ADD COLUMN total INTEGER");
+            }
+
+            public override void up(MigrationBuilder schema)
+            {
+                schema.sql("ALTER TABLE orders ADD COLUMN total INTEGER");
             }
         }
         SHARP,
     'app/Migrations/M20261213000001_CreateOrders.sharp' => <<<'SHARP'
         namespace App.Migrations;
 
-        import Sharp.Data.Database;
+        import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
         public class M20261213000001_CreateOrders : Migration
         {
             public override string id => "M20261213000001_CreateOrders";
 
-            public override void up(Database database)
+            public override void down(MigrationBuilder schema)
             {
-                database.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
+            }
+
+            public override void up(MigrationBuilder schema)
+            {
+                schema.sql("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
             }
         }
         SHARP,

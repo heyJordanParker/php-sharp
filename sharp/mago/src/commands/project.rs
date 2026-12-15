@@ -194,7 +194,7 @@ fn is_migration_name(name: &str) -> bool {
 /// A migration class of the id `id` that changes nothing.
 fn migration(id: &str) -> String {
     format!(
-        "namespace App.Migrations;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migration;\n\npublic class {id} : Migration\n{{\n    public override string id => \"{id}\";\n\n    public override void up(Database database)\n    {{\n    }}\n}}\n"
+        "namespace App.Migrations;\n\nimport Sharp.Data.Migration;\nimport Sharp.Data.MigrationBuilder;\n\npublic class {id} : Migration\n{{\n    public override string id => \"{id}\";\n\n    public override void up(MigrationBuilder schema)\n    {{\n    }}\n\n    public override void down(MigrationBuilder schema)\n    {{\n    }}\n}}\n"
     )
 }
 
