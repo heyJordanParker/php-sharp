@@ -526,6 +526,7 @@ jobs:
       contents: write
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_RUN_CODEGEN_UNITS: "4"
     steps:
       # As MAGO_CHECKS' checkout explains, without the checks' own inputs.
       - name: git checkout
@@ -614,9 +615,12 @@ jobs:
       actions: write
       contents: write
     # The job builds from an empty folder, so an incremental session the test-run build writes is never read by a later
-    # run, as Cargo's guidance for CI builds says. [profile.test-run] keeps incremental = true for a worktree's rebuild.
+    # run, as Cargo's guidance for CI builds says. [profile.test-run] keeps incremental = true and its 256 codegen units
+    # for a worktree's rebuild, and a build from an empty folder, which keeps no unit to reuse, compiles 4: on the build
+    # host's Linux container the same test-run build used 902, 774, 664 and 655 CPU-seconds at 256, 16, 4 and 1 units.
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_RUN_CODEGEN_UNITS: "4"
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.

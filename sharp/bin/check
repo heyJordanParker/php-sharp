@@ -1130,6 +1130,26 @@ build_mago_keeps_one_crates_package() {
     return 1
   fi
 }
+# The third-party crates are compiled under the profile's settings, so a CARGO_PROFILE_* variable that changes a setting, as
+# sharp.yml's jobs set the test-run profile's codegen units, names another package: the package a build without it
+# installed would leave each unit stale for cargo to compile again. A copy of the build scripts, run with and without
+# CARGO_PROFILE_TEST_RUN_CODEGEN_UNITS, packs two packages of two names.
+build_mago_names_a_package_for_the_profile_it_built() {
+  local fake="$TMPDIR/build-mago-profile-name" packages platform plain units
+  fake_build_mago "$fake"
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  packages="$fake/sharp/build/$platform/mago/packages"
+  local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state")
+  "${run[@]}" "$fake/sharp/bin/build-mago" --test-run > "$fake/plain.log" 2>&1 || true
+  plain="$(cd "$packages" 2> /dev/null && echo deps-crates-*.tar.zst)"
+  "${run[@]}" CARGO_PROFILE_TEST_RUN_CODEGEN_UNITS=4 "$fake/sharp/bin/build-mago" --test-run > "$fake/units.log" 2>&1 || true
+  units="$(cd "$packages" 2> /dev/null && echo deps-crates-*.tar.zst)"
+  if [[ $plain == "$units" || $units == *'*'* || $plain == *'*'* ]]; then
+    echo "build_mago_names_a_package_for_the_profile_it_built: sharp/bin/build-mago --test-run packed '$plain' and, with CARGO_PROFILE_TEST_RUN_CODEGEN_UNITS=4, '$units', where two names belong." >&2
+    return 1
+  fi
+}
 # The packages of two modes that share a folder hold one copy of each unit they both hold, since a crate compiled against
 # one copy can't load another, and a unit's files hold the folder it was built in, as a crate's that includes what its
 # build script wrote does (#1986). With a cargo that writes the folder it builds in into the unit, the tests mode's
@@ -1175,6 +1195,7 @@ gate_workflows() {
   step relocation
   step build_mago_keeps_one_crates_package
   step build_mago_holds_one_copy_of_a_unit
+  step build_mago_names_a_package_for_the_profile_it_built
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices

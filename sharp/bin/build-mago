@@ -1231,7 +1231,7 @@ messages_to_file() {
 # holds a hash of what their build reads beside their sources, that command, the workspace's Cargo.toml, which holds the
 # profiles, each third-party package with its version, its source and the features the workspace enables on it, as
 # cargo tree prints them, Cargo.lock, rust-toolchain.toml, each cargo configuration file cargo reads from the folder it
-# runs in and from CARGO_HOME, and RUSTFLAGS, and the platform, with the macOS it targets on a Mac and the system it was built on on Linux. A run that
+# runs in and from CARGO_HOME, and RUSTFLAGS and each CARGO_PROFILE_* variable, and the platform, with the macOS it targets on a Mac and the system it was built on on Linux. A run that
 # finds no install of it installs it from the prerelease of the same name, and builds the crates alone when no such
 # release exists: a RUSTC_WORKSPACE_WRAPPER refuses each workspace member's compile, and --keep-going builds every unit
 # that needs none of them. The mode's own RUSTC_WORKSPACE_WRAPPER, clippy-driver in tests, applies only to workspace
@@ -1268,7 +1268,7 @@ refuse_workspace_members() {
 third_party_crates() {
   local mode=$1 profile built folder name path recipe target_name built_for shared
   local -a commands=() command=() members=() configs=() recipes=()
-  local metadata packages line
+  local metadata packages line variable
   crates_commands "$mode"
   built="$target/$profile/third-party-crates.built"
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
@@ -1310,6 +1310,9 @@ third_party_crates() {
       done
       printf '%s\n' "$packages"
       printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
+      for variable in $(compgen -v CARGO_PROFILE_ | sort); do
+        printf '%s=%s\n' "$variable" "${!variable}"
+      done
       printf x
     })"
   shared=${shared%x}
