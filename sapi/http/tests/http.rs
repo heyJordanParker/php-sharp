@@ -2354,6 +2354,7 @@ fn an_mcp_server_lists_and_calls_its_tools_and_refuses_bad_arguments() {
 /// whose route's handler writes the endpoint it reads.
 const ENDPOINT_WEB: &str = r#"namespace App;
 
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
@@ -2369,9 +2370,9 @@ public class Web
         ));
     }
 
-    private HttpResponse filter(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    private async HttpResponse filter(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
     {
-        const response = next(context);
+        const response = await next(context);
         context.response.header("x-endpoint", context.endpoint?.pattern ?? "none");
 
         return response;

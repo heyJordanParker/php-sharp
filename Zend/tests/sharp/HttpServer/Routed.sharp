@@ -1,5 +1,6 @@
 namespace Served;
 
+import Sharp.Async;
 import Sharp.Net.Authentication;
 import Sharp.Net.Authorization;
 import Sharp.Net.Cors;
@@ -48,14 +49,14 @@ public class Routed
             .get(Paths.health, (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
     }
 
-    public HttpResponse signedIn(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
-        this.authorization.requires(context, next, this.authorize.anyone);
+    public async HttpResponse signedIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await this.authorization.requires(context, next, this.authorize.anyone);
 
-    public HttpResponse adminsOnly(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
-        this.authorization.requires(context, next, this.authorize.admins);
+    public async HttpResponse adminsOnly(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await this.authorization.requires(context, next, this.authorize.admins);
 
-    public HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
-        this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+    public async HttpResponse limit(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 
     public HttpResponse signIn(HttpContext context, HealthRoute route)
     {
@@ -94,8 +95,8 @@ public class Routed
             ? HttpResponse.text("invoice")
             : HttpResponse.statusCode(403);
 
-    public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
-        Cors.allow(
+    public async HttpResponse cors(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await Cors.allow(
             context,
             next,
             ["https://app.example"],
