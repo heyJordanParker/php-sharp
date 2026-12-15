@@ -12,6 +12,8 @@ export default defineRule({
   description: "Don't change a lane's tree with git outside its builder.",
   message: "A lane's tree is its builder's: brief the change, or read it with git show and git log.",
   files: ['@command'],
+  // Only the commands this rule guards read state.md, so a broken setting refuses those and no others.
+  matchConditions: [{ name: 'names-git-or-ssh', expression: (context) => /\b(git|ssh)\b/.test(context.sourceCode.text) }],
   create(context) {
     if (fromBuilder(context.call)) return {}
     return {
