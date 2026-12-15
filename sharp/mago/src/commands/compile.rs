@@ -1799,7 +1799,7 @@ fn write_hosts_reach(
     let objects = Objects::at(folder.join(sharp::OBJECTS));
     let generation_of_hosts = Generation::start(&objects, folder)?;
     generation_of_hosts.keep_all();
-    let every_file = generation_of_hosts.keep_inputs()?;
+    generation_of_hosts.keep_inputs()?;
     let generation = stamps.generation();
     let (compiled, mut intact, write) = (
         host_compiled(&generation_of_hosts, &generation, root, sources),
@@ -1852,9 +1852,9 @@ fn write_hosts_reach(
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
-    // compile of the whole project publishes the folder's other files.
-    let inputs = every_file.map(|every_file| every_file.inputs).unwrap_or_default();
-    generation_of_hosts.publish(inputs, folder, BUILD_ID, library)?;
+    // compile of the whole project publishes the folder's other files. The generation lists the inputs every compiled
+    // file reads, `composer.lock` among them, as this compile read them, so the engine finds each file it kept current.
+    generation_of_hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
 
     Ok(reach)
 }

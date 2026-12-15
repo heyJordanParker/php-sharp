@@ -1618,6 +1618,30 @@ fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_aft
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
 }
 
+/// A host's file that asks a rule of the project as it loads starts on the first analyze after `composer.lock` changes,
+/// as an upgrade changes it: the rule compiles again before the hosts start, so no host loads a file compiled from the
+/// older lock, and a second analyze with nothing changed writes no record again.
+#[test]
+fn a_host_starts_on_the_first_analyze_after_composer_lock_changes() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_asking_a_rule();
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let first = analyze_with_cache(root, cache.path());
+    assert!(first.status.success(), "{}", printed(&first));
+
+    write(root, "composer.lock", "{\"packages\": [], \"packages-dev\": []}\n");
+    let upgraded = analyze_with_cache(root, cache.path());
+    let recorded = || std::fs::metadata(root.join(".sharp/inputs.json")).unwrap().modified().unwrap();
+    let written = recorded();
+    let unchanged = analyze_with_cache(root, cache.path());
+
+    assert!(upgraded.status.success(), "{}", printed(&upgraded));
+    assert!(unchanged.status.success(), "{}", printed(&unchanged));
+    assert_eq!(recorded(), written, "the analyze with nothing changed compiled nothing");
+}
+
 /// A host's file that asks a rule as it loads starts after an edit that makes the rule ask a class nothing named before,
 /// and edits that class: the edited rule names the class, so the class compiles before the hosts start.
 #[test]
