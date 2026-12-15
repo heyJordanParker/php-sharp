@@ -54,6 +54,7 @@ use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
+use crate::expression::call::query_lambda;
 use crate::expression::is_refused_type;
 use crate::invocation::InvocationTarget;
 use crate::invocation::InvocationTargetParameter;
@@ -259,6 +260,15 @@ pub fn analyze_and_store_argument_type<'ctx, 'arena>(
         return Ok(());
     }
 
+    // A parameter typed `Expression<F>` takes a lambda that compiles to SQL, which is checked as an `F`.
+    let takes_expression = context.dialect.is_sharp()
+        && argument_offset != usize::MAX
+        && invocation_target
+            .get_parameter(argument_offset)
+            .and_then(|parameter| parameter.get_type())
+            .is_some_and(|declared| query_lambda::expression_target(declared).is_some());
+    let query = expected_type.and_then(query_lambda::expression_target);
+    let expected_type = if takes_expression { query.as_ref() } else { expected_type };
     let expected_type = expected_type.map(|expected| (argument_expression.unparenthesized().span(), expected.clone()));
     let expected_type = std::mem::replace(&mut artifacts.expected_type, expected_type);
 
@@ -277,7 +287,15 @@ pub fn analyze_and_store_argument_type<'ctx, 'arena>(
     block_context.flags.set_inside_variable_reference(was_inside_variable_reference);
     artifacts.expected_type = expected_type;
 
-    let argument_type = artifacts.get_expression_type(argument_expression).cloned().unwrap_or_else(get_mixed);
+    let mut argument_type = artifacts.get_expression_type(argument_expression).cloned().unwrap_or_else(get_mixed);
+    if takes_expression {
+        let method = invocation_target
+            .get_function_like_metadata()
+            .and_then(|metadata| metadata.original_name.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        argument_type = query_lambda::argument_type(context, artifacts, &method, argument_expression, argument_type);
+    }
 
     if requires_referenceable_argument(invocation_target, referenced_parameter)
         && !is_argument_referenceable(argument_expression, &argument_type, context.resolved_names)
