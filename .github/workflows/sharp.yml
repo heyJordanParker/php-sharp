@@ -1342,7 +1342,7 @@ jobs:
         working-directory: sapi/http
         run: |
           engine="$GITHUB_WORKSPACE/sharp/build/linux-${{ matrix.architecture }}-engine"
-          MAGO_ENGINE="$engine/install" sharp/bin/record "build php-http against the engine" -- cargo build --release --locked \
+          MAGO_ENGINE="$engine/install" "$GITHUB_WORKSPACE/sharp/bin/record" "build php-http against the engine" -- cargo build --release --locked \
             --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
