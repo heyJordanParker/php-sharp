@@ -568,11 +568,14 @@ impl Configuration {
 
         configuration.normalize()?;
 
+        configuration.environment = environment;
+        // A run with no extension host reads the same sources, the hosts' files and their SDK, as a run with them, so
+        // the two analyze and compile one project.
+        configuration.read_hosts_code()?;
         if cli_overrides.no_extensions {
             configuration.extension_hosts.clear();
         }
         configuration.cli_overrides = cli_overrides;
-        configuration.environment = environment;
 
         Ok(configuration)
     }
@@ -902,6 +905,54 @@ impl Configuration {
             host.normalize(name, &extension_host_base).map_err(Error::InvalidExtensionHostConfiguration)?;
         }
         self.server.normalize(&self.source.workspace).map_err(Error::InvalidServerConfiguration)?;
+
+        Ok(())
+    }
+}
+
+impl Configuration {
+    /// Reads the code of each enabled extension host, spec section 5. The project runs a host's file, so it is a source
+    /// of the analysis whatever `excludes` or `[source] paths` say: its calls are uses, and its issues report as any
+    /// source's do. The linter, the formatter and the guard leave it out. The analysis scans the SDK the hosts run on,
+    /// the one mago writes to its cache, as vendored files, so a host's file finds `Mago\Sdk` with no Composer package.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of finding mago's cache or writing the SDK to it.
+    fn read_hosts_code(&mut self) -> Result<(), Error> {
+        if !self.extension_hosts.values().any(|host| host.enabled) {
+            return Ok(());
+        }
+        let cache = mago_sharp_lean::cache_root(&self.environment).map_err(Error::Sdk)?.join("sdk");
+        let sdk = mago_extension::sdk_folder(&cache).map_err(Error::Sdk)?;
+        self.source.includes.push(sdk.to_string_lossy().into_owned());
+
+        let workspace = self.source.workspace.clone();
+        let files: Vec<String> = self
+            .extension_hosts
+            .values()
+            .filter(|host| host.enabled)
+            .filter_map(|host| {
+                let file = host.directory().join(&host.file);
+                let relative = file.strip_prefix(&workspace).ok()?.to_string_lossy().replace('\\', "/");
+                file.is_file().then_some(relative)
+            })
+            .collect();
+        for file in files {
+            self.source.excludes.retain(|excluded| excluded.trim_start_matches("./") != file);
+            let covered = self.source.paths.iter().any(|path| {
+                let path = path.trim_start_matches("./").trim_end_matches('/');
+                path.is_empty() || path == "." || file == path || file.starts_with(&format!("{path}/"))
+            });
+            if !covered {
+                self.source.paths.push(file.clone());
+            }
+            for excludes in [&mut self.linter.excludes, &mut self.formatter.excludes, &mut self.guard.excludes] {
+                if !excludes.contains(&file) {
+                    excludes.push(file.clone());
+                }
+            }
+        }
 
         Ok(())
     }
@@ -1269,9 +1320,15 @@ ini = { memory_limit = "2G" }
         fs::write(path, content).unwrap();
     }
 
+    /// The configuration in `file`, loaded with no environment but a cache folder, where a project with an extension
+    /// host has mago write the SDK its analysis reads.
     fn load_isolated(file: &Path) -> Configuration {
-        Configuration::load(CliOverrides { config: Some(file.to_path_buf()), ..Default::default() }, Environment::new())
-            .unwrap()
+        let cache = std::env::temp_dir().join("mago-config-tests-cache");
+        Configuration::load(
+            CliOverrides { config: Some(file.to_path_buf()), ..Default::default() },
+            environment(&[("XDG_CACHE_HOME", &cache)]),
+        )
+        .unwrap()
     }
 
     #[test]

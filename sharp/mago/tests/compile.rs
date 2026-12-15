@@ -620,11 +620,12 @@ fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     (issue_lines(&output), analyzed)
 }
 
-/// The extension hosts run only on the files under `paths`: `mago analyze` counts the two files under `app` and no
-/// `.sharp` file under `includes`, in a Composer package or beside the project in `lib`, and the host's hook sees only
-/// those two, though the compile checks and compiles every one.
+/// The extension hosts run only on the sources: `mago analyze` counts the two files under `app` and the host's own
+/// file, which is a source of the project that runs it, and no `.sharp` file under `includes`, in a Composer package or
+/// beside the project in `lib`, and the host's hook sees only those three, though the compile checks and compiles every
+/// one.
 #[test]
-fn the_extension_hosts_skip_a_sharp_file_under_includes() {
+fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_under_includes() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
@@ -653,9 +654,9 @@ fn the_extension_hosts_skip_a_sharp_file_under_includes() {
     let log = std::fs::read_to_string(root.join("host.log")).unwrap();
     let seen: Vec<&str> = log.lines().collect();
 
-    assert_eq!(analyzed, vec![(2, 2)]);
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    assert!(seen.iter().all(|line| line.contains("app/")), "{seen:?}");
+    assert_eq!(analyzed, vec![(3, 3)]);
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen.iter().all(|line| line.contains("app/") || line.contains("tools/host.php")), "{seen:?}");
 }
 
 /// A compile without the extension hosts keeps the hosts' analysis of each file it didn't change: after a body edit of
@@ -1240,7 +1241,11 @@ fn a_host_listing_reaches_the_other_file_after_its_reader(lose: fn(&Path, &str))
     compile_counting_analyzed(root);
     let readers: Vec<String> =
         host_log(root).iter().filter_map(|line| line.strip_prefix("read ").map(str::to_owned)).collect();
-    assert_eq!(readers, ["app/CartReport.sharp", "app/InvoiceReport.sharp"], "each report reads the owners");
+    assert_eq!(
+        readers,
+        ["app/CartReport.sharp", "app/InvoiceReport.sharp", "tools/host.php"],
+        "each report and the host's own file, a source, read the owners"
+    );
 
     lose(root, "app/InvoiceReport.sharp");
     compile_counting_analyzed(root);
@@ -1255,7 +1260,7 @@ fn a_host_listing_reaches_the_other_file_after_its_reader(lose: fn(&Path, &str))
 }
 
 #[test]
-fn a_host_listing_reaches_the_other_file_after_its_reader_stops_reading_it() {
+fn a_host_listing_among_the_sources_with_the_hosts_file_reaches_the_other_file_after_its_reader_stops_reading_it() {
     a_host_listing_reaches_the_other_file_after_its_reader(|root, reader| {
         let class = reader.trim_start_matches("app/").trim_end_matches(".sharp");
         write(root, reader, &report(class, "none"));
@@ -1263,7 +1268,7 @@ fn a_host_listing_reaches_the_other_file_after_its_reader_stops_reading_it() {
 }
 
 #[test]
-fn a_host_listing_reaches_the_other_file_after_its_reader_is_deleted() {
+fn a_host_listing_among_the_sources_with_the_hosts_file_reaches_the_other_file_after_its_reader_is_deleted() {
     a_host_listing_reaches_the_other_file_after_its_reader(|root, reader| {
         std::fs::remove_file(root.join(reader)).unwrap();
     });
@@ -1410,7 +1415,7 @@ final class RequestsAUrl implements Plugin, BeforeAnalysisHook
         $request = curl_init(trim((string) file_get_contents('tools/url.txt')));
         curl_setopt($request, CURLOPT_RETURNTRANSFER, true);
         $body = curl_exec($request);
-        file_put_contents('host.log', ($body === false ? 'failed: ' . curl_error($request) : $body) . "\n", FILE_APPEND);
+        file_put_contents('host.log', (is_string($body) ? $body : 'failed: ' . curl_error($request)) . "\n", FILE_APPEND);
     }
 }
 
@@ -1682,8 +1687,10 @@ fn host_scanning(rules: &str, root: &str) -> String {
             "new LogsTheRule(implode(',', array_map(static function (string $file): string {{
     $class = 'App\\\\Rules\\\\' . basename($file, '.sharp');
 
-    return $class::message();
-}}, glob({rules} . '/*.sharp'))))"
+    $message = $class::message();
+
+    return is_string($message) ? $message : '';
+}}, glob({rules} . '/*.sharp') ?: [])))"
         ),
     )
 }
@@ -1768,6 +1775,63 @@ fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_ma
         assert_eq!(output.status.code(), Some(1), "{}", printed(output));
         assert!(printed(output).contains(&refusal), "{}", printed(output));
         assert!(!printed(output).contains("isn't compiled for the extension hosts yet"), "{}", printed(output));
+    }
+}
+
+/// Spec section 35: a PHP# file of an application beside an extension host's file is that host's code, which the host loads from its own
+/// folder, so its `project-shape` refusal names the move of the folder whole and of the host's `file` in mago.toml, and a
+/// project moved so builds cold with `sharp build`, the host loading its code. The host's plain PHP file is the rule's
+/// one use, and a use from plain PHP counts, spec section 5, so it counts too when `excludes` lists the host's file.
+#[test]
+fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_project_builds_cold() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("'App\\\\' => '/app/'", "'App\\\\Mago\\\\' => '/Mago/'");
+    let rule = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
+    for excluded in [false, true] {
+        let hosts = |file: &str| {
+            let excludes = if excluded { format!("excludes = [\"{file}\"]\n") } else { String::new() };
+            format!(
+                "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n{excludes}\n[extension-hosts.rules]\nfile = \"{file}\"\n"
+            )
+        };
+        let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
+        let root = directory.path();
+        write(root, "mago.toml", &hosts("tools/Mago/worker.php"));
+        write(
+            root,
+            "composer.json",
+            "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+        );
+        let build = |cache: &Path| {
+            process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--colors", "never", "build"])
+                    .env("XDG_CACHE_HOME", cache)
+                    .current_dir(root),
+            )
+            .unwrap()
+        };
+        let cache = tempfile::tempdir().unwrap();
+
+        let refused = build(cache.path());
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::rename(root.join("tools/Mago"), root.join("app/Mago")).unwrap();
+        write(root, "mago.toml", &hosts("app/Mago/worker.php"));
+        let moved_cache = tempfile::tempdir().unwrap();
+        let moved = build(moved_cache.path());
+
+        assert!(
+        printed(&refused).contains(
+            "`tools/Mago/Naming.sharp` is host code outside app/ and tests/. Move `tools/Mago/`, the host's file with its code, to `app/Mago/`, and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml."
+        ),
+        "excluded: {excluded}: {}",
+        printed(&refused)
+    );
+        assert!(moved.status.success(), "excluded: {excluded}: {}", printed(&moved));
+        assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "excluded: {excluded}");
     }
 }
 
@@ -2507,7 +2571,7 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
         } catch (\Throwable) {
             $word = 'nothing';
         }
-        file_put_contents('host.log', MAGO_TEST_WORKER . ' ' . posix_getppid() . " {$word}\n", FILE_APPEND);
+        file_put_contents('host.log', (string) MAGO_TEST_WORKER . ' ' . posix_getppid() . " {$word}\n", FILE_APPEND);
     }
 }
 

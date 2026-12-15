@@ -3330,7 +3330,11 @@ fn compiled(
     let mut errors = Vec::new();
     // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library
     // the compile can't read does.
-    let refusal = match outside_the_shape(&database) {
+    let host_entries = configuration
+        .extension_hosts
+        .values()
+        .chain(hosts.iter().flat_map(|(hosts, ..)| hosts.extension_hosts.values()));
+    let refusal = match outside_the_shape(&database, &configuration.source.workspace, host_entries) {
         Some(outcome) => Err(outcome),
         None => standard_library(&root, &database)
             .and_then(|library| Ok((library, library_codex(&root, &database)?)))
@@ -3794,8 +3798,19 @@ fn compiled(
 
 /// The refusal of a project that has a PHP# file outside `app/` and `tests/`, spec section 35, with one `project-shape`
 /// error for each, or none when every PHP# file of the project holds the shape.
-fn outside_the_shape(database: &Database<'_>) -> Option<Outcome> {
-    let issues = project_shape::files_outside_the_shape(database);
+/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves.
+fn outside_the_shape<'a>(
+    database: &Database<'_>,
+    workspace: &Path,
+    hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
+) -> Option<Outcome> {
+    let hosts: Vec<String> = hosts
+        .map(|host| {
+            let file = workspace.join(&host.file);
+            file.strip_prefix(workspace).unwrap_or(&file).to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    let issues = project_shape::files_outside_the_shape(database, &hosts);
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),

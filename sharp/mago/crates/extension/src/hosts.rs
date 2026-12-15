@@ -539,6 +539,18 @@ fn shared(hosts: &[HostFile], kind: Shared) -> Result<Vec<(CString, CString)>, W
         .collect()
 }
 
+/// The folder of `cache` that holds mago's SDK, the one each host's interpreter loads, written there unless it is, so
+/// the analysis reads the SDK the hosts run on.
+///
+/// # Errors
+///
+/// Returns the error of writing the SDK.
+pub fn sdk_folder(cache: &Path) -> std::io::Result<PathBuf> {
+    let preload = write_sdk(cache, NEXT_HOSTS.fetch_add(1, Ordering::Relaxed))?;
+
+    Ok(preload.parent().map_or_else(|| cache.to_path_buf(), Path::to_path_buf))
+}
+
 /// Writes mago's SDK into the folder of `cache` the SDK's hash names, unless it is there, and returns its preload
 /// script. A folder is written beside it, named by the process and by `hosts`, the id of the [`Hosts`] that writes
 /// it, and renamed into place, so a run that starts meanwhile never reads half of one, and two that start together
