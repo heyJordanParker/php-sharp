@@ -2,19 +2,11 @@
 //! thread. A connection opens once per `SystemPostgresDatabase` and stays open. Parameters cross in text, as PDO's
 //! pgsql driver sends them, so the server reads each as its column's type. Rows come back in PHP's `serialize` format,
 //! each cell as PDO's pgsql driver gives it.
-//!
-//! A call is one operation line, the connection's number line, and the operation's input. Its answer starts with `+`
-//! and the result, or with `!`, the SQLSTATE, a line break and the server's message.
 
-use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::io::Write as _;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -31,32 +23,23 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::types::Type;
 use tokio_postgres::types::to_sql_checked;
 
+use crate::driver::Connections;
+use crate::driver::Failure;
+use crate::driver::field;
+use crate::driver::line;
+use crate::driver::serialized_float;
+use crate::driver::serialized_string;
+use crate::driver::settings;
+
 struct Connection {
     client: Client,
     notifications: AsyncMutex<mpsc::UnboundedReceiver<(String, String, i32)>>,
 }
 
-/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own.
-static CONNECTIONS: Mutex<Option<(u32, HashMap<u64, Arc<Connection>>)>> = Mutex::new(None);
+static CONNECTIONS: Connections<Connection> = Connections::new();
 
-fn connections<T>(change: impl FnOnce(&mut HashMap<u64, Arc<Connection>>) -> T) -> T {
-    let process = std::process::id();
-    let mut held = CONNECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if held.as_ref().is_none_or(|(owner, _)| *owner != process) {
-        // The parent's clients wake the parent's I/O thread when they drop, which a child doesn't have, so a child
-        // forgets them.
-        std::mem::forget(held.replace((process, HashMap::new())));
-    }
-
-    change(&mut held.get_or_insert_with(|| (process, HashMap::new())).1)
-}
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
-fn connection(id: u64) -> Result<Arc<Connection>, String> {
-    connections(|open| open.get(&id).cloned())
-        .ok_or_else(|| "the connection is not open".to_owned())
+fn connection(id: u64) -> Result<std::sync::Arc<Connection>, String> {
+    CONNECTIONS.get(id)
 }
 
 /// Runs the call `payload` holds.
@@ -83,15 +66,7 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
         }
     };
 
-    Ok(match answer {
-        Ok(result) => [b"+".as_slice(), &result].concat(),
-        Err(failure) => format!("!{}\n{}", failure.state, failure.message).into_bytes(),
-    })
-}
-
-struct Failure {
-    state: String,
-    message: String,
+    Ok(super::driver::answer(answer))
 }
 
 impl From<tokio_postgres::Error> for Failure {
@@ -112,54 +87,14 @@ impl From<tokio_postgres::Error> for Failure {
     }
 }
 
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
-        Failure {
-            state: "HY000".to_owned(),
-            message,
-        }
-    }
-}
-
-fn line<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
-    let end = rest
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .ok_or("the call is cut short")?;
-    let (head, tail) = rest.split_at(end);
-    *rest = &tail[1..];
-
-    Ok(head)
-}
-
-/// Reads one `<length>:<bytes>` field.
-fn field<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
-    let colon = rest
-        .iter()
-        .position(|byte| *byte == b':')
-        .ok_or("a field has no length")?;
-    let length: usize = String::from_utf8_lossy(&rest[..colon])
-        .parse()
-        .map_err(|_| "a field's length is no number")?;
-    let end = colon + 1 + length;
-    if end > rest.len() {
-        return Err("a field is cut short".to_owned());
-    }
-    let value = &rest[colon + 1..end];
-    *rest = &rest[end..];
-
-    Ok(value)
-}
-
 /// `open`: PDO's settings, as "host=db;dbname=shop", the user and the password, each a field.
 async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
-    let settings = String::from_utf8_lossy(field(&mut rest)?).into_owned();
+    let dsn = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let mut config = String::new();
-    for pair in settings.split(';').filter(|pair| !pair.trim().is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let _ = write!(config, "{}={} ", key.trim(), quoted(value.trim()));
+    for (key, value) in settings(&dsn) {
+        let _ = write!(config, "{key}={} ", quoted(&value));
     }
     for (key, value) in [("user", &user), ("password", &password)] {
         if !value.is_empty() {
@@ -183,15 +118,9 @@ async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
             }
         }
     });
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    connections(|open| {
-        open.insert(
-            id,
-            Arc::new(Connection {
-                client,
-                notifications: AsyncMutex::new(receiver),
-            }),
-        )
+    let id = CONNECTIONS.open(Connection {
+        client,
+        notifications: AsyncMutex::new(receiver),
     });
 
     Ok(id.to_string().into_bytes())
@@ -202,7 +131,7 @@ fn quoted(value: &str) -> String {
 }
 
 fn close(id: u64) {
-    connections(|open| open.remove(&id));
+    CONNECTIONS.close(id);
 }
 
 /// `batch`: statements with no parameters, run as one, as `LISTEN` and `BEGIN`.
@@ -357,12 +286,6 @@ fn serialized_row(out: &mut Vec<u8>, row: &Row) -> Result<(), Failure> {
     Ok(())
 }
 
-fn serialized_string(out: &mut Vec<u8>, bytes: &[u8]) {
-    let _ = write!(out, "s:{}:\"", bytes.len());
-    out.extend_from_slice(bytes);
-    out.extend_from_slice(b"\";");
-}
-
 /// A cell as it crossed, its type and its bytes in PostgreSQL's binary format.
 struct Cell<'a>(Type, Option<&'a [u8]>);
 
@@ -412,18 +335,7 @@ fn serialized_cell(out: &mut Vec<u8>, row: &Row, index: usize) -> Result<(), Fai
             } else {
                 f64::from_be_bytes(raw.try_into().unwrap_or_default())
             };
-            let text = if value.is_nan() {
-                "NAN".to_owned()
-            } else if value.is_infinite() {
-                if value > 0.0 {
-                    "INF".to_owned()
-                } else {
-                    "-INF".to_owned()
-                }
-            } else {
-                format!("{value:?}")
-            };
-            let _ = write!(out, "d:{text};");
+            serialized_float(out, value);
         }
         Type::NUMERIC => serialized_string(out, numeric(raw).as_bytes()),
         Type::TIMESTAMPTZ => serialized_string(out, timestamp(integer(raw), true).as_bytes()),

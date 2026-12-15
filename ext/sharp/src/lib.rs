@@ -1,6 +1,8 @@
+mod driver;
 mod generation;
 mod http;
 mod io;
+mod mysql;
 mod native;
 mod postgres;
 
