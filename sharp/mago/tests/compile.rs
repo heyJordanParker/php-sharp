@@ -593,6 +593,33 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// The engine's code of a file is the code of its tree alone: a compile whose extension host's interpreter runs in the
+/// process, and interns strings there, writes `app/Word.sharp`'s compiled file as a compile with no host does, its code
+/// as long and every other byte the same, as the suite compares compiled files, since the code holds addresses of the
+/// process that compiled it.
+#[test]
+fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_none_does() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"second\";\n}\n";
+    let directory = project_with_a_host_counting_word_methods(word);
+    let root = directory.path();
+    let code = || {
+        common::compiling::without_code(
+            common::compiling::generation_file_with_code(&newest_generation(root).join("app/Word.sharpc")).unwrap(),
+        )
+    };
+
+    compile_counting_analyzed(root);
+    let hosted = code();
+    std::fs::remove_file(root.join("mago.toml")).unwrap();
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    compile_counting_analyzed(root);
+    let alone = code();
+
+    assert_eq!(hosted, alone);
+}
+
 /// `mago analyze` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
 /// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
