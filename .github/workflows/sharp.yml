@@ -575,6 +575,11 @@ jobs:
         with:
           php-version: "8.3"
           tools: "composer:v2"
+      # The sharp this job builds reports the version of the commit's Version trailer, as BUILD_MAGO_ENGINE's engine does,
+      # since the runtime images hold it and a project pinned to the release refuses one that reports another. A commit
+      # with none, as a pull request's own head, reports the tree's 0.0.0 (#2813).
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       - name: Download the engine mago links
         env:
           GH_TOKEN: ${{ github.token }}
@@ -684,6 +689,11 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
+      # The sharp this job builds reports the version of the commit's Version trailer, as BUILD_MAGO_ENGINE's engine does,
+      # since the runtime images hold it and a project pinned to the release refuses one that reports another. A commit
+      # with none, as a pull request's own head, reports the tree's 0.0.0 (#2813).
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       # BUILD_MAGO_ENGINE's, which sharp links as it is. sharp/bin/download-artifact's curl drops a transfer that moves
       # under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a stalled download, and the step sets no
       # limit that cuts a slow one still moving (#1816).
@@ -777,6 +787,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/test-run"
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       # sharp/bin/check plain-php runs sharp from Composer on plain PHP, then stops sharp/phpunit's tests on plain PHP
       # before a .sharp test file's source prints, as it does on a machine.
       - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
