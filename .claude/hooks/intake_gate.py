@@ -413,7 +413,7 @@ def require_shippable(head: str) -> None:
     if not out.isdigit():
         return
     pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
-                                    "title,body,commits,files"], capture_output=True, text=True, timeout=30).stdout or "{}")
+                                    "title,body,commits,files,headRefName"], capture_output=True, text=True, timeout=30).stdout or "{}")
     # A dropped experiment's line rides in its lane's next change (loop.md section 7), since a pull request of its own
     # costs a whole CI run for one Markdown line: #1463 ran alone three minutes after that rule (retro 12-02 06:3xZ).
     # A stacked pull request lands after its base: on 12-09 PR #2236 was REVIEWed while PR #2231, whose head it holds,
@@ -432,8 +432,11 @@ def require_shippable(head: str) -> None:
     # The spec is the language owner's: on 12-07 PR #2088 merged a section 27 sentence with no record of whose words it
     # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box.
     if any(p in ("docs/spec.md", "sharp/bin/spec") for p in paths):
-        # The entry is the one whose heading names the pull request or an issue it refers to.
-        named = {out} | set(re.findall(r"#(\d+)", (pr.get("body") or "") + " ".join(
+        # The entry is the one whose heading names the issue the branch builds, `issue/<n>`, or else the pull request or an
+        # issue it refers to. On 12-15 PR #2811 on issue/2724 named #2723, the matcher it left out, and the gate read
+        # #2723's entry, which comes first in intake, instead of #2724's.
+        branch = re.fullmatch(r"issue/(\d+)", pr.get("headRefName") or "")
+        named = {branch.group(1)} if branch else {out} | set(re.findall(r"#(\d+)", (pr.get("body") or "") + " ".join(
             f"{c.get('messageHeadline', '')} {c.get('messageBody', '')}" for c in pr.get("commits", []))))
         section = next((part for part in entries().split("\n## ")
                         if set(re.findall(r"#(\d+)", part.split("\n", 1)[0])) & named), "")
