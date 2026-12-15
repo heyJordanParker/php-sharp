@@ -3933,7 +3933,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
         r#type.types.iter().filter(|atomic| !matches!(atomic, TAtomic::Null)).all(|atomic| match atomic {
             TAtomic::Object(TObject::Named(TNamedObject { name, .. }))
-            | TAtomic::Reference(TReference::Symbol { name, .. }) => name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async"),
+            | TAtomic::Reference(TReference::Symbol { name, .. }) => {
+                name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async")
+            }
             _ => false,
         }) && r#type.types.iter().any(|atomic| !matches!(atomic, TAtomic::Null))
     }
