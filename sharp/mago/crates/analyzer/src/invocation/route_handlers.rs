@@ -13,8 +13,11 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ArrayElement;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
+
+use mago_word::word;
 
 use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
@@ -314,6 +317,7 @@ pub(crate) fn check_route_defaults(
         },
     );
     let fields = codebase.struct_parse_fields(route);
+    let pattern = route_pattern(context, path);
     for element in defaults.elements.iter() {
         let ArrayElement::KeyValue(element) = element else {
             continue;
@@ -339,6 +343,18 @@ pub(crate) fn check_route_defaults(
                 continue;
             }
         };
+        if let Some(pattern) = &pattern
+            && template_names(pattern).iter().any(|name| *name == key)
+        {
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!(
+                    "`defaults` names `{key}`, which the pattern `{pattern}` also gives: give it from one of them."
+                ))
+                .with_annotation(Annotation::primary(element.key.span()).with_message("Named here.")),
+            );
+            continue;
+        }
         let Some(field) = fields.iter().find(|field| field.key == key.as_bytes()) else {
             let names: Vec<String> =
                 fields.iter().map(|field| format!("`{}`", String::from_utf8_lossy(field.key))).collect();
@@ -379,4 +395,37 @@ fn with_article(written: &str) -> String {
     let article = if written.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
 
     format!("{article} `{written}`")
+}
+
+/// The pattern of the `RoutePath` a static of a class gives, as `Paths.about`, from its `new RoutePath<T>("<pattern>")`.
+fn route_pattern(context: &Context<'_, '_>, path: &Expression<'_>) -> Option<String> {
+    let Expression::Access(Access::Property(access)) = path else {
+        return None;
+    };
+    let (Expression::ConstantAccess(class), ClassLikeMemberSelector::Identifier(name)) =
+        (access.object, &access.property)
+    else {
+        return None;
+    };
+    let class = word(context.resolved_names.get(&class.name));
+    let mut property = b"$".to_vec();
+    property.extend_from_slice(name.value);
+    let pattern = context.codebase.get_property(class, word(&property))?.route_pattern?;
+
+    Some(String::from_utf8_lossy(pattern.as_bytes()).into_owned())
+}
+
+/// The name of each `{name}` segment of a route's pattern, as `RoutePath` reads `{page?}`, `{**path}` and
+/// `{slug:regex(...)}`.
+fn template_names(pattern: &str) -> Vec<&str> {
+    pattern
+        .split('/')
+        .filter_map(|segment| segment.strip_prefix('{')?.split_once('}').map(|(head, _)| head))
+        .map(|head| {
+            let head = head.split(':').next().unwrap_or(head);
+            let head = head.strip_prefix("**").unwrap_or(head);
+
+            head.strip_suffix('?').unwrap_or(head)
+        })
+        .collect()
 }

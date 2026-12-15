@@ -62,6 +62,10 @@ $cases = [
         new Routes(context).get(Paths.order, this.show);
         this.clock.now();
 SHARP,
+    'an-effect-in-a-lambda-after-the-routes' => <<<'SHARP'
+        new Routes(context).get(Paths.order, this.show);
+        const stamps = [1, 2].map((int i) => this.clock.now());
+SHARP,
     'a-pure-step-after-the-routes' => <<<'SHARP'
         const routes = new Routes(context).get(Paths.order, this.show);
         const beta = 1 + 2 > 2;
@@ -107,6 +111,8 @@ foreach ($cases as $name => $main) {
 --EXPECT--
 an-effect-after-the-routes
 error - invalid-effect: `Web.main` runs `this.clock.now(…)` after `new Routes(context).get(Paths.order, …)` on line 15. The matched route's handler runs once `main` returns: move it before the routes, or into a filter.
+an-effect-in-a-lambda-after-the-routes
+error - invalid-effect: `Web.main` runs `[1, 2].map(…)` after `new Routes(context).get(Paths.order, …)` on line 15. The matched route's handler runs once `main` returns: move it before the routes, or into a filter.
 a-pure-step-after-the-routes
 compiled
 routes-inside-a-try

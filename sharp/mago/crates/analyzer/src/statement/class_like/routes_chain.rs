@@ -4,6 +4,7 @@
 //! since the handler runs outside it. The calls after the first `Routes` call go to the method's effect summary, which
 //! the effect rules refuse once the solve knows each callee's effects.
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
@@ -22,9 +23,11 @@ use mago_syntax::cst::For;
 use mago_syntax::cst::ForOf;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::Program;
+use mago_syntax::cst::Property;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::While;
 use mago_syntax::walker::Walker;
@@ -53,7 +56,7 @@ pub(crate) fn check_routes_chains<'arena>(
     if context.source_file.is_standard_library {
         return;
     }
-    let mut chains = Chains { context, artifacts, class: None, method: None };
+    let mut chains = Chains { context, artifacts, class: None, method: None, member: None };
     ChainWalker.walk_program(program, &mut chains);
 }
 
@@ -80,6 +83,8 @@ struct MethodChains {
     loops_with_routes: Vec<Span>,
     routes_calls: Vec<Span>,
     calls: Vec<(Span, String)>,
+    /// Each lambda the method writes, whose body is an effect body of its own that a call given it runs.
+    written_lambdas: Vec<Span>,
 }
 
 struct Chains<'walk, 'ctx, 'arena> {
@@ -87,16 +92,48 @@ struct Chains<'walk, 'ctx, 'arena> {
     artifacts: &'walk mut AnalysisArtifacts,
     class: Option<ClassName>,
     method: Option<MethodChains>,
+    /// The member of the class the walk is in, as messages name it: `Paths.beta` or `Web.main`.
+    member: Option<String>,
 }
 
 impl Chains<'_, '_, '_> {
     fn is_routes(&self, node: &impl HasSpan) -> bool {
+        self.is_named(node, b"Sharp\\Net\\Routes")
+    }
+
+    fn is_named(&self, node: &impl HasSpan, class: &[u8]) -> bool {
         self.artifacts.get_expression_type(node).is_some_and(|value| {
             value.types.iter().any(|atomic| {
-                matches!(atomic, TAtomic::Object(TObject::Named(named))
-                    if named.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes"))
+                matches!(atomic, TAtomic::Object(TObject::Named(named)) if named.name.as_bytes().eq_ignore_ascii_case(class))
             })
         })
+    }
+
+    /// Refuses a `RoutePath` built from anything but one string literal, since each route check reads its pattern.
+    fn route_path(&mut self, instantiation: &Instantiation<'_>) {
+        if !self.is_named(instantiation, b"Sharp\\Net\\RoutePath") {
+            return;
+        }
+        let Some(pattern) = instantiation
+            .argument_list
+            .as_ref()
+            .and_then(|arguments| arguments.arguments.first())
+            .map(|argument| argument.value())
+        else {
+            return;
+        };
+        if matches!(pattern, Expression::Literal(Literal::String(_))) {
+            return;
+        }
+        let member = self.member.clone().unwrap_or_default();
+        let message = format!(
+            "`{member}` builds its `RoutePath` from `{}`. Write the pattern as one string literal, so the compiler can check every route against it.",
+            quoted_source(self.context, pattern.span())
+        );
+        self.context.collector.report_with_code(
+            IssueCode::InvalidArgument,
+            Issue::error(message).with_annotation(Annotation::primary(pattern.span()).with_message("Built here.")),
+        );
     }
 
     /// The call as written up to its arguments, as `this.audit.log`.
@@ -157,6 +194,14 @@ impl Chains<'_, '_, '_> {
                 && !method.routes_calls.iter().any(|routes| routes.has_offset(span.start.offset))
         };
         let line = self.context.source_file.line_number(first.start.offset) + 1;
+        let lambdas: Vec<(Span, Body)> = method
+            .written_lambdas
+            .iter()
+            .filter_map(|span| match FunctionLikeIdentifier::for_closure(self.context.source_file, *span) {
+                FunctionLikeIdentifier::Closure(name) => Some((*span, Body::Lambda(name))),
+                _ => None,
+            })
+            .collect();
         let Some(summary) =
             self.artifacts.effect_summaries.iter_mut().rev().find(|summary| summary.body == method.body)
         else {
@@ -171,7 +216,13 @@ impl Chains<'_, '_, '_> {
                 span,
                 written,
                 has_effect: summary.effects.iter().any(|(_, effect, _)| inside(*effect, span)),
-                callees: summary.calls.iter().filter(|call| inside(call.span, span)).map(|call| call.callee).collect(),
+                callees: summary
+                    .calls
+                    .iter()
+                    .filter(|call| inside(call.span, span))
+                    .map(|call| call.callee)
+                    .chain(lambdas.iter().filter(|(lambda, _)| inside(*lambda, span)).map(|(_, body)| *body))
+                    .collect(),
             })
             .collect();
         if calls.is_empty() {
@@ -208,9 +259,11 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
         let Some(body) = method_body(chains.context.codebase, class.name, method.name.value) else {
             return;
         };
+        let qualified = format!("{}.{}", class.short, String::from_utf8_lossy(method.name.value));
+        chains.member = Some(qualified.clone());
         chains.method = Some(MethodChains {
             body,
-            qualified: format!("{}.{}", class.short, String::from_utf8_lossy(method.name.value)),
+            qualified,
             first: None,
             reported: false,
             tries: 0,
@@ -221,10 +274,23 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
             loops_with_routes: Vec::new(),
             routes_calls: Vec::new(),
             calls: Vec::new(),
+            written_lambdas: Vec::new(),
         });
     }
 
+    fn walk_in_property(&self, property: &'ast Property<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        if let Some(class) = chains.class.as_ref() {
+            let name = String::from_utf8_lossy(property.first_variable().name);
+            chains.member = Some(format!("{}.{}", class.short, name.trim_start_matches('$')));
+        }
+    }
+
+    fn walk_out_property(&self, _property: &'ast Property<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        chains.member = None;
+    }
+
     fn walk_out_method(&self, _method: &'ast Method<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        chains.member = None;
         if let Some(method) = chains.method.take() {
             chains.finish(method);
         }
@@ -324,6 +390,7 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Chains<'_, '_, 'arena>> for ChainWalker 
     }
 
     fn walk_in_instantiation(&self, instantiation: &'ast Instantiation<'arena>, chains: &mut Chains<'_, '_, 'arena>) {
+        chains.route_path(instantiation);
         if chains.method.is_none() {
             return;
         }
@@ -395,6 +462,7 @@ fn enter_lambda(chains: &mut Chains<'_, '_, '_>, span: Span) {
             .find(|(start, _)| *start == span.start.offset)
             .and_then(|(_, callee)| callee.clone());
         method.lambdas.push(callee);
+        method.written_lambdas.push(span);
     }
 }
 

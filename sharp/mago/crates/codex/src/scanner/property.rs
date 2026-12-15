@@ -249,6 +249,9 @@ pub fn scan_properties<'arena>(
                     metadata.attributes.clone_from(&attributes);
                     metadata.set_name_span(Some(name_span));
                     metadata.set_default_type_metadata(default_type);
+                    if let PropertyItem::Concrete(item) = item {
+                        metadata.route_pattern = route_pattern(context, item.value);
+                    }
                     metadata.set_visibility(read_visibility, write_visibility);
                     metadata.set_type_declaration_metadata(plain_property.hint.as_ref().map(|hint| {
                         get_type_metadata_from_hint(hint, Some(class_like_metadata.name), type_context, context)
@@ -334,6 +337,8 @@ pub fn scan_properties<'arena>(
             metadata.attributes = attributes;
             metadata.set_name_span(Some(name_span));
             metadata.set_default_type_metadata(default_type);
+            metadata.route_pattern =
+                hooked_property.initial_value.as_ref().and_then(|initial| route_pattern(context, initial.value));
             metadata.set_span(Some(hooked_property.span()));
             metadata.set_visibility(read_visibility, write_visibility);
             metadata.set_type_declaration_metadata(
@@ -397,6 +402,7 @@ pub fn scan_properties<'arena>(
             );
             metadata.set_name_span(Some(computed_property.variable.span));
             metadata.set_span(Some(computed_property.span()));
+            metadata.route_pattern = route_pattern(context, computed_property.body.expression);
             metadata.set_visibility(read_visibility, read_visibility);
             metadata.set_type_declaration_metadata(
                 computed_property.hint.as_ref().map(|hint| {
@@ -885,4 +891,19 @@ fn hooks_reference_backing_store<'arena>(
     }
 
     false
+}
+
+/// The pattern `value` builds a `Sharp\Net\RoutePath` from when it is `new RoutePath<T>("<pattern>")`, spec section 29.
+fn route_pattern(context: &Context<'_, '_>, value: &Expression<'_>) -> Option<Word> {
+    let Expression::Instantiation(instantiation) = value else {
+        return None;
+    };
+    if !context.resolved_names.get(instantiation.class).eq_ignore_ascii_case(b"Sharp\\Net\\RoutePath") {
+        return None;
+    }
+    let argument = instantiation.argument_list.as_ref()?.arguments.first()?;
+    match argument.value() {
+        Expression::Literal(Literal::String(pattern)) => pattern.value.map(word),
+        _ => None,
+    }
 }

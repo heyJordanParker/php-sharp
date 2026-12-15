@@ -31,6 +31,8 @@ import Sharp.Net.RoutePath;
 public static class Paths
 {
     public static RoutePath<PageRoute> about { get; } = new RoutePath<PageRoute>("/about");
+
+    public static RoutePath<PageRoute> page => new RoutePath<PageRoute>("/pages/{slug}");
 }
 
 SHARP;
@@ -48,13 +50,19 @@ SHARP,
     'a-lambda-that-captures-the-loop-s-item' => <<<'SHARP'
         const routes = new Routes(context);
         for (const page of ["about", "billing"]) {
-            routes.get(new RoutePath<PageRoute>(`/${page}`), (HttpContext c, PageRoute r) => HttpResponse.text(page));
+            routes.get(Paths.about, (HttpContext c, PageRoute r) => HttpResponse.text(page));
         }
+SHARP,
+    'a-field-the-template-gives-too' => <<<'SHARP'
+        new Routes(context).get(Paths.page, this.show, defaults: ["slug": "about"]);
+SHARP,
+    'a-route-path-built-from-no-literal' => <<<'SHARP'
+        new Routes(context).get(new RoutePath<PageRoute>("/" + "beta"), this.show);
 SHARP,
     'one-route-per-page-in-a-loop' => <<<'SHARP'
         const routes = new Routes(context);
         for (const page of ["about", "billing"]) {
-            routes.get(new RoutePath<PageRoute>(`/${page}`), this.show, defaults: ["slug": page]);
+            routes.get(Paths.about, this.show, defaults: ["slug": page]);
         }
 SHARP,
 ];
@@ -84,6 +92,10 @@ error - invalid-argument: `defaults` gives `slug` an `int`, and `PageRoute.slug`
 a-key-that-is-a-variable
 error - invalid-argument: A `defaults` key is a literal field name, and `key` is a variable.
 a-lambda-that-captures-the-loop-s-item
-error - invalid-argument: The handler of `new RoutePath<PageRoute>(`/${page}`)` captures the loop's local `page`, which is gone once `main` returns. Pass it in the route's `defaults`, which the handler reads from its route.
+error - invalid-argument: The handler of `Paths.about` captures the loop's local `page`, which is gone once `main` returns. Pass it in the route's `defaults`, which the handler reads from its route.
+a-field-the-template-gives-too
+error - invalid-argument: `defaults` names `slug`, which the pattern `/pages/{slug}` also gives: give it from one of them.
+a-route-path-built-from-no-literal
+error - invalid-argument: `Web.main` builds its `RoutePath` from `"/" + "beta"`. Write the pattern as one string literal, so the compiler can check every route against it.
 one-route-per-page-in-a-loop
 compiled
