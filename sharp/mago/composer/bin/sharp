@@ -86,7 +86,10 @@ if [ "$actual" != "$expected" ]; then
   exit 1
 fi
 mkdir "$work/tree"
-tar -xzf "$work/$name.tar.gz" -C "$work/tree" --strip-components 1
+# -P writes bin/library-code's symlink, whose target holds `..`, in place: without it, GNU tar first creates the link's
+# path as an empty file of mode 000 opened for writing, which a macOS folder mounted into a Linux container refuses with
+# EACCES (#2872). The SHA-256 above pins the archive, so the paths it holds need no other check.
+tar -P -xzf "$work/$name.tar.gz" -C "$work/tree" --strip-components 1
 echo "$version" > "$work/tree/.version"
 rm -rf "$tree"
 mv "$work/tree" "$tree"

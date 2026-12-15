@@ -868,7 +868,7 @@ static bool request_of(const http_request *r, zval *request) {
     return false;
   }
 
-  zval arguments[8];
+  zval arguments[9];
   ZVAL_OBJ_COPY(&arguments[0], method);
   smart_str url = {0};
   smart_str_appends(&url, r->scheme);
@@ -919,27 +919,14 @@ static bool request_of(const http_request *r, zval *request) {
     ZVAL_NULL(&arguments[3]);
   }
   ZVAL_NULL(&arguments[4]);
-  if (!is_form_content_type(r->content_type)) {
-    upload_refusal = 0;
-    zval files, remote_address;
-    array_init(&files);
-    ZVAL_STRING(&remote_address, r->remote_addr);
-    mark_valid(&remote_address);
-    zval host;
-    host_of(r, &host);
-    HashTable *named = zend_new_array(3);
-    zend_hash_str_add_new(named, ZEND_STRL("files"), &files);
-    zend_hash_str_add_new(named, ZEND_STRL("remoteAddress"), &remote_address);
-    zend_hash_str_add_new(named, ZEND_STRL("host"), &host);
-    bool made = built_proven(request, kept.request, 5, arguments, named);
-    zend_array_destroy(named);
-    for (size_t i = 0; i < 4; i++) {
-      zval_ptr_dtor(&arguments[i]);
-    }
-    return made;
-  }
   zval form_fields;
-  upload_refusal = form_of(&form_fields, &arguments[6]);
+  if (is_form_content_type(r->content_type)) {
+    upload_refusal = form_of(&form_fields, &arguments[6]);
+  } else {
+    upload_refusal = 0;
+    array_init(&form_fields);
+    array_init(&arguments[6]);
+  }
   zend_object *form = sharp_map_of_type(Z_ARRVAL(form_fields), kept.form_type);
   zval_ptr_dtor(&form_fields);
   if (form == NULL) {
@@ -952,14 +939,9 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_OBJ(&arguments[5], form);
   ZVAL_STRING(&arguments[7], r->remote_addr);
   mark_valid(&arguments[7]);
-
-  zval host;
-  host_of(r, &host);
-  HashTable *named = zend_new_array(1);
-  zend_hash_str_add_new(named, ZEND_STRL("host"), &host);
-  bool made = built_proven(request, kept.request, 8, arguments, named);
-  zend_array_destroy(named);
-  for (size_t i = 0; i < 8; i++) {
+  host_of(r, &arguments[8]);
+  bool made = built_proven(request, kept.request, 9, arguments, NULL);
+  for (size_t i = 0; i < 9; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
   return made;

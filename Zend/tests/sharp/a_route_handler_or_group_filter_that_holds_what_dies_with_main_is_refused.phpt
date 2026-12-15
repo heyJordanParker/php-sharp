@@ -7,6 +7,7 @@ require __DIR__ . '/project.inc';
 $web = static fn (string $main): string => <<<SHARP
 namespace App;
 
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
@@ -20,13 +21,14 @@ public class Web
 
     public HttpResponse show(HttpContext context, AdminRoute route) => HttpResponse.text("admin");
 
-    public HttpResponse signedIn(HttpContext context, Function<HttpResponse(HttpContext)> next) => next(context);
+    public async HttpResponse signedIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await next(context);
 
     public Function<HttpResponse(HttpContext, OrderRoute)> pick() =>
         (HttpContext c, OrderRoute route) => HttpResponse.text("picked");
 
-    public Function<HttpResponse(HttpContext, Function<HttpResponse(HttpContext)>)> pickFilter() =>
-        (HttpContext c, Function<HttpResponse(HttpContext)> next) => next(c);
+    public Function<Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)> pickFilter() =>
+        (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => next(c);
 }
 
 SHARP;
@@ -68,7 +70,7 @@ SHARP,
     'route-handler-a-parameter' => '        new Crud().map(new Routes(context), (HttpContext c, OrderRoute route) => HttpResponse.text("crud"));',
     'filter-captures-a-local' => <<<'SHARP'
         const role = "admin";
-        new Routes(context).group("/admin", (HttpContext c, Function<HttpResponse(HttpContext)> next) => role.length() > 0 ? next(c) : HttpResponse.statusCode(403), (Routes admin) => admin.get(Paths.admin, this.show));
+        new Routes(context).group("/admin", (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => role.length() > 0 ? next(c) : HttpResponse.statusCode(403), (Routes admin) => admin.get(Paths.admin, this.show));
 SHARP,
     'filter-a-method-returns' => <<<'SHARP'
         new Routes(context).group("/admin", this.pickFilter(), (Routes admin) => admin.get(Paths.admin, this.show));
