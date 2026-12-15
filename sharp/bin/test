@@ -1422,7 +1422,7 @@ if ((${#named[@]} == 0)); then
     echo "$build_dir holds no php-http or its tests. Run sharp/bin/build-mago --engine --debug first." >&2
     exit 1
   fi
-  add_unit 45 "php-http serving the suite's front controller, sapi/http/tests" "php-http's tests" "$root" \
+  add_unit 1 "php-http serving the suite's front controller, sapi/http/tests" "php-http's tests" "$root" \
     env PHP_HTTP="$build_dir/install/bin/php-http" "$build_dir/sapi/http/php-http-tests"
   ready_unit "$unit"
   add_unit 1 "php-http's own units, sapi/http/src" "php-http's unit tests" "$root" \
@@ -1520,12 +1520,12 @@ check_new_project() {
 }
 
 if $phpunit; then
-  add_unit 17 "a PHP# test class under PHPUnit, in sharp/phpunit" '' "$root" check_phpunit
+  add_unit 1 "a PHP# test class under PHPUnit, in sharp/phpunit" '' "$root" check_phpunit
   ready_unit "$unit"
 fi
 
 if $phpunit; then
-  add_unit 10 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
+  add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
   ready_unit "$unit"
 fi
 
