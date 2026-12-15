@@ -1358,6 +1358,9 @@ jobs:
             --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
             ghcr.io/heyjordanparker/debian:trixie \
             /repository/.github/actions/archive/check /install /repository /library /project
+      # The Composer package's launcher downloads the archive, so it runs where curl is, which the clean Debian lacks.
+      - name: Install the archive through the Composer package's vendor/bin/sharp
+        run: .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1667,6 +1670,10 @@ jobs:
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+      - name: Install the archive through the Composer package's vendor/bin/sharp
+        run: |
+          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
+            .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
