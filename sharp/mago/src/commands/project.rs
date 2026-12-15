@@ -16,6 +16,7 @@ use clap::Subcommand;
 use mago_database::process;
 
 use crate::commands::build::BuildCommand;
+use crate::commands::run::run_generated;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -146,7 +147,38 @@ pub struct AddMigrationCommand {
     pub name: String,
 }
 
+/// The class `sharp migrations add` compiles into the app for the one run when the app declares a `DbContext`, in the
+/// compiled folder, which every project's `.gitignore` lists.
+const MIGRATIONS_ADD_FILE: &str = ".sharp/migrations-add/SharpMigrationsAdd.sharp";
+
 impl AddMigrationCommand {
+    /// Whether the project at `workspace` declares a `DbContext`, whose entities the migration is scaffolded from.
+    #[must_use]
+    pub fn scaffolds_from_a_model(&self, workspace: &Path) -> bool {
+        is_migration_name(&self.name) && !declared_contexts(workspace).is_empty()
+    }
+
+    /// Builds the project, then scaffolds the migration from the entities its contexts declare: a migration whose `up`
+    /// makes what changed since `app/Migrations/ModelSnapshot.sharp`, and the snapshot of the model it leaves, as
+    /// `dotnet ef migrations add` does. It prints a line and writes nothing when the model has not changed.
+    pub fn execute_from_the_model(
+        &self,
+        configuration: Configuration,
+        color_choice: ColorChoice,
+        now: SystemTime,
+    ) -> Result<ExitCode, Error> {
+        let root = configuration.source.workspace.clone();
+        let seconds = now.duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        let source = scaffold_source(
+            &self.name,
+            &stamp_after_newest(&root.join("app/Migrations"), seconds),
+            &declared_contexts(&root),
+            root.join("app/Migrations/ModelSnapshot.sharp").is_file(),
+        );
+
+        run_generated(configuration, color_choice, MIGRATIONS_ADD_FILE, &source)
+    }
+
     /// Writes the migration into the project at `workspace`, stamped with `now`.
     pub fn execute(&self, workspace: &Path, now: SystemTime) -> ExitCode {
         if !is_migration_name(&self.name) {
@@ -159,8 +191,8 @@ impl AddMigrationCommand {
         }
 
         let seconds = now.duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-        let id = format!("M{}_{}", utc_stamp(seconds), self.name);
         let folder = workspace.join("app/Migrations");
+        let id = format!("M{}_{}", stamp_after_newest(&folder, seconds), self.name);
         let file = folder.join(format!("{id}.sharp"));
         if file.exists() {
             eprintln!("error: app/Migrations/{id}.sharp already exists.");
@@ -184,6 +216,91 @@ impl AddMigrationCommand {
     }
 }
 
+/// The program that scaffolds the migration `name` stamped `stamp` from the `contexts`, each a class name with its
+/// namespace, with the snapshot's `build` when the app has one.
+fn scaffold_source(name: &str, stamp: &str, contexts: &[String], has_snapshot: bool) -> String {
+    let mut imports: Vec<String> = contexts.to_vec();
+    imports.extend(
+        [
+            "Sharp.Data.MigrationBuilder",
+            "Sharp.Data.MigrationsScaffolder",
+            "Sharp.IO.Console",
+            "Sharp.IO.Files",
+            "Sharp.System.ExitCode",
+        ]
+        .map(str::to_owned),
+    );
+    if has_snapshot {
+        imports.push("App.Migrations.ModelSnapshot".to_owned());
+    }
+    imports.sort();
+    imports.dedup();
+    let imports: String = imports.iter().map(|import| format!("import {import};\n")).collect();
+    let types: Vec<String> =
+        contexts.iter().map(|context| format!("typeof({})", context.rsplit('.').next().unwrap_or(context))).collect();
+    let snapshot =
+        if has_snapshot { ", snapshot: (MigrationBuilder schema) => new ModelSnapshot().build(schema)" } else { "" };
+
+    format!(
+        "namespace App;\n\n{imports}\npublic class SharpMigrationsAdd\n{{\n    public SharpMigrationsAdd(private Files files, private Console console) {{}}\n\n    public ExitCode main() => new MigrationsScaffolder(this.files, this.console).add(\"{name}\", \"{stamp}\", [{}]{snapshot});\n}}\n",
+        types.join(", ")
+    )
+}
+
+/// The classes of the project's `app/` folder that extend `DbContext`, each as its namespace and name, as
+/// `App.Data.AppData`, in the order of their files.
+fn declared_contexts(workspace: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    collect_sharp_files(&workspace.join("app"), &mut files);
+    files.sort();
+
+    files.iter().filter_map(|file| std::fs::read_to_string(file).ok()).flat_map(|text| contexts_of(&text)).collect()
+}
+
+fn collect_sharp_files(folder: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_sharp_files(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "sharp") {
+            files.push(path);
+        }
+    }
+}
+
+/// The classes of one file's text whose header names `DbContext` as their parent.
+fn contexts_of(text: &str) -> Vec<String> {
+    let namespace = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("namespace "))
+        .map_or("", |rest| rest.trim_end_matches(';').trim());
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(|character: char| character.is_whitespace() || character == '{').collect();
+        let Some(position) = words.iter().position(|word| *word == "class") else {
+            continue;
+        };
+        let Some(name) = words.get(position + 1).filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let rest = &words[position + 2..];
+        let parent = rest
+            .iter()
+            .position(|word| *word == ":" || *word == "extends")
+            .and_then(|colon| rest.get(colon + 1))
+            .or_else(|| rest.iter().find(|word| word.starts_with(':')));
+        let named = parent.map(|parent| parent.trim_start_matches(':').rsplit(['.', '\\']).next().unwrap_or_default());
+        if named == Some("DbContext") {
+            found.push(if namespace.is_empty() { (*name).to_owned() } else { format!("{namespace}.{name}") });
+        }
+    }
+
+    found
+}
+
 fn is_migration_name(name: &str) -> bool {
     let mut characters = name.chars();
 
@@ -196,6 +313,29 @@ fn migration(id: &str) -> String {
     format!(
         "namespace App.Migrations;\n\nimport Sharp.Data.Migration;\nimport Sharp.Data.MigrationBuilder;\n\npublic class {id} : Migration\n{{\n    public override string id => \"{id}\";\n\n    public override void up(MigrationBuilder schema)\n    {{\n    }}\n\n    public override void down(MigrationBuilder schema)\n    {{\n    }}\n}}\n"
     )
+}
+
+/// The UTC time of `seconds` as `yyyyMMddHHmmss`, or the first second after it that no migration of `folder` has, so a
+/// migration added in the second of the newest one still sorts after it.
+fn stamp_after_newest(folder: &Path, seconds: u64) -> String {
+    let newest = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stamp = name.strip_prefix('M')?.get(..14)?.to_owned();
+
+            (stamp.bytes().all(|byte| byte.is_ascii_digit()) && name.as_bytes().get(15) == Some(&b'_')).then_some(stamp)
+        })
+        .max()
+        .unwrap_or_default();
+    let mut seconds = seconds;
+    while utc_stamp(seconds) <= newest && seconds < u64::MAX / 2 {
+        seconds += 1;
+    }
+
+    utc_stamp(seconds)
 }
 
 /// `seconds` since the Unix epoch as the UTC time `yyyyMMddHHmmss`.
