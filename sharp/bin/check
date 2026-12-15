@@ -1037,14 +1037,10 @@ GIT
     return 1
   fi
 }
-# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
-# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
-# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
-# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
-# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
-# recipe's package that came back, leaves the current packages alone.
-build_mago_keeps_one_crates_package() {
-  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
+# A copy of the build scripts in $1, with a cargo that stages one unit, serde, and writes the staging folder it built it in
+# into the unit's files, as the folder of a build script's output is in the files of a crate that includes what it wrote.
+fake_build_mago() {
+  local fake=$1
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
   cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
   if [[ -d $root/sharp/.cargo ]]; then
@@ -1076,8 +1072,8 @@ case $1 in
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
     mkdir -p "$2/test-run/deps" "$2/debug/deps"
-    echo unit > "$2/test-run/deps/serde.rlib"
-    echo unit > "$2/debug/deps/serde.rlib"
+    echo "$2" > "$2/test-run/deps/serde.rlib"
+    echo "$2" > "$2/debug/deps/serde.rlib"
     ;;
 esac
 CARGO
@@ -1086,6 +1082,16 @@ CARGO
 printf 404
 CURL
   chmod +x "$fake/sharp/bin/"* "$fake/tools/"*
+}
+# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
+# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# modes pack their packages, then two earlier recipes' packages and the staging folder of a run that was killed join them, and
+# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
+# recipe's package that came back, leaves the current packages alone.
+build_mago_keeps_one_crates_package() {
+  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier mago
+  fake_build_mago "$fake"
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   mago="$fake/sharp/build/$platform/mago"
   packages="$mago/packages"
@@ -1108,14 +1114,11 @@ CURL
   for earlier in 000000000000 111111111111; do
     cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
   done
-  (exit 0) &
-  dead=$!
-  wait "$dead"
-  mkdir -p "$mago/third-party-crates.$dead"
+  mkdir -p "$mago/third-party-crates"
   rm -f "$mago/test-run/third-party-crates.built"
   "${run[@]}" --test-run > "$fake/second.log" 2>&1 || true
-  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates.$dead ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only '$kept' belongs, and printed:" >&2
+  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates*)' beside it, where only '$kept' belongs, and printed:" >&2
     cat "$fake/second.log" >&2
     return 1
   fi
@@ -1126,6 +1129,30 @@ CURL
     cat "$fake/third.log" >&2
     return 1
   fi
+}
+# The packages of two modes that share a folder hold one copy of each unit they both hold, since a crate compiled against
+# one copy can't load another, and a unit's files hold the folder it was built in, as a crate's that includes what its
+# build script wrote does (#1986). With a cargo that writes the folder it builds in into the unit, the tests mode's
+# unit stays as it is after the bin mode and the tests mode again install their packages.
+build_mago_holds_one_copy_of_a_unit() {
+  local fake="$TMPDIR/build-mago-one-copy" platform mago unit
+  fake_build_mago "$fake"
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  mago="$fake/sharp/build/$platform/mago"
+  unit="$mago/debug/deps/serde.rlib"
+  local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago")
+  "${run[@]}" > "$fake/tests.log" 2>&1 || true
+  cp "$unit" "$fake/tests-copy"
+  local mode
+  for mode in --bin ""; do
+    "${run[@]}" ${mode:+"$mode"} > "$fake/mode.log" 2>&1 || true
+    if ! cmp -s "$unit" "$fake/tests-copy"; then
+      echo "build_mago_holds_one_copy_of_a_unit: sharp/bin/build-mago ${mode:-for its tests}, which ran after the tests mode built the unit, left '$(cat "$unit")' in $unit, where the tests mode's '$(cat "$fake/tests-copy")' belongs, and printed:" >&2
+      cat "$fake/mode.log" >&2
+      return 1
+    fi
+  done
 }
 gate_workflows() {
   step unpinned
@@ -1147,6 +1174,7 @@ gate_workflows() {
   step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
+  step build_mago_holds_one_copy_of_a_unit
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices

@@ -1328,13 +1328,8 @@ third_party_crates() {
     built_for="$platform, $system"
   fi
   local package="deps-crates-$recipe-$target_name"
-  # The staging folder of a run that was killed runs no EXIT trap, so each one whose process is gone goes.
-  local staged
-  for staged in "$target"/third-party-crates.*; do
-    if [[ -d $staged && ${staged##*.} =~ ^[0-9]+$ && ${staged##*.} != "$$" ]] && ! kill -0 "${staged##*.}" 2> /dev/null; then
-      rm -rf -- "$staged"
-    fi
-  done
+  # The staging folder of a run that was killed runs no EXIT trap, so it goes on every run.
+  rm -rf -- "$target/third-party-crates"
   # The packages of the recipes before the current ones, which no build reads again, go on every run, whether it installs
   # a package or reuses the installed one, as Homebrew's cleanup removes a formula's older bottles and keeps the current
   # version of each formula: here each mode's current recipe stays.
@@ -1369,8 +1364,12 @@ third_party_crates() {
   else
     package_clock
     local started_wall=$clock_wall started_cpu=$clock_cpu
-    # A folder of its own, so the package holds the third-party units alone, whatever the target folder holds.
-    local staging="$target/third-party-crates.$$" errors wrapper
+    # A folder of its own, so the package holds the third-party units alone, whatever the target folder holds. Its name
+    # is the same in every run, since a crate that includes what its build script wrote holds the path of that output,
+    # so a unit built in another run's folder is another copy, and a crate compiled against one copy can't load the
+    # other: `--quiet`, `--bin`, `--crate mago-analyzer`, `--bin` and `--test syntax` in one folder ended in E0463 for a
+    # crate that existed, since the packages of the tests and bin modes held `thiserror` built in two folders (#1986).
+    local staging="$target/third-party-crates" errors wrapper
     temporaries+=("$staging")
     rm -rf "$staging"
     mkdir -p "$staging" "$target/packages"
