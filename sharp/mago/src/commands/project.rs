@@ -16,6 +16,7 @@ use clap::Subcommand;
 use mago_database::process;
 
 use crate::commands::build::BuildCommand;
+use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -367,6 +368,14 @@ pub struct TestCommand {
 impl TestCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let root: PathBuf = configuration.source.workspace.clone();
+        let install = match Install::find() {
+            Ok(install) => install,
+            Err(message) => {
+                eprintln!("{message}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         let outcome = BuildCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
@@ -379,8 +388,10 @@ impl TestCommand {
             return Ok(ExitCode::FAILURE);
         }
 
-        let mut command = Command::new(&phpunit);
-        command.current_dir(&root).args(["-c", "tests/phpunit.xml"]);
+        // PHPUnit's script starts with a shebang that runs it on the `php` the user's PATH names, so the install's engine
+        // runs it as the script of its own command line.
+        let mut command = Command::new(&install.php);
+        command.current_dir(&root).arg(&phpunit).args(["-c", "tests/phpunit.xml"]);
         if let Some(filter) = &self.filter {
             command.args(["--filter", filter]);
         }

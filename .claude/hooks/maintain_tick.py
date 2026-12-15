@@ -191,19 +191,23 @@ def shipped_open():
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"SHIPPED, ACT FIRST: the merged pull requests couldn't be read: {error}.\n\n"
     lanes_text = "\n".join(line for line in open(STATE, encoding="utf-8") if line.startswith("- ")) if os.path.exists(STATE) else ""
-    ready = []
+    landed, shipped = [], []
     for pr in merged:
         found = re.fullmatch(r"(?:issue|blocking)/(\d+)", pr["headRefName"])
         if not found or found[1] not in still or re.search(rf"#{found[1]}\b", lanes_text):
             continue
         if re.match(r"(build|test|ci|docs)\b", pr["title"]):
-            ready.append(f"#{found[1]} (PR #{pr['number']}, {pr['title'].split(':')[0]}, merged {pr['mergedAt'][5:16]}Z)")
+            landed.append(f"#{found[1]}")
         elif published and subprocess.run(["git", "-C", PROJECT, "merge-base", "--is-ancestor", pr["mergeCommit"]["oid"],
                                            published[1]], capture_output=True, timeout=20).returncode == 0:
-            ready.append(f"#{found[1]} (PR #{pr['number']}, shipped in {published[1]})")
+            shipped.append(f"#{found[1]}")
+    # The report must stay under 9000 characters, so each issue is its number alone: on 12-15 a list of 15 with each
+    # pull request, title and time took the report to 9584 and Claude Code showed only its preview.
+    groups = ([f"shipped in {published[1]}: {', '.join(dict.fromkeys(shipped))}"] if shipped else []) + (
+        [f"merged CI, test or docs changes: {', '.join(dict.fromkeys(landed))}"] if landed else [])
     return (f"SHIPPED, ACT FIRST: rerun each one's repro or count and close it naming the version, or put its next cut "
-            f"on a lane line: {', '.join(ready)}\n\n"
-            if ready else "")
+            f"on a lane line: {'; '.join(groups)}\n\n"
+            if groups else "")
 
 
 def finished_worktrees():
@@ -244,7 +248,16 @@ def finished_worktrees():
                 held.append(name)
             else:
                 finished.append(name)
-    return (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
+    # One worktree per lane beside the main checkout, as each hosted runner keeps one workspace (the language owner,
+    # 12-15: "we should generally have up to 4 worktrees - 1 for each agent + 1 for you"): on 12-15 eleven trees stood.
+    trees = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    lanes_held = {}
+    for name in trees:
+        lanes_held.setdefault(name.split("-")[0], []).append(name)
+    extra = [f"{lane} {', '.join(held_trees)}" for lane, held_trees in lanes_held.items() if len(held_trees) > 1]
+    over = (f"WORKTREES OVER 4, ACT FIRST: each lane keeps one tree and switches its branch there (/implement step 4), so "
+            f"each lane's other trees go once their work is pushed: {'; '.join(extra)}\n\n" if extra else "")
+    return over + (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
             f"empty, nothing is unpushed and no process works in it, and delete each other entry: {', '.join(finished)}\n\n"
             if finished else "") + (f"WORKTREES HELD: finished, but a running session works in each, so each goes once it "
                                     f"moves: {', '.join(held)}\n\n" if held else "")
@@ -1033,6 +1046,10 @@ def state(session):
         # The goal board ranks above every other line (process review 12-14, P2).
         goal = re.search(r"^GOAL.*?(?=^CRITICAL PATH)", status, re.S | re.M)
         status = status.replace(goal.group(0), "") if goal else status
+        # The report draws each bar and the box above, so their raw lines leave the status: on 12-15 both copies took the
+        # tick to 9,632 characters.
+        status = "\n".join(line for line in status.split("\n")
+                            if not re.match(r"\s+(box: |(ALL|\S+) \[[█░]+\])", line))
         context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
