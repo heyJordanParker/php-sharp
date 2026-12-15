@@ -518,6 +518,7 @@ enum KeyCrossing<'class> {
 /// Lowers one checked file. Every node is pushed after its children, and each node's children are contiguous.
 /// The full name of `Routes`, spec section 29, whose handler and filter lambdas lift to methods.
 const ROUTES: &str = "Sharp\\Net\\Routes";
+const COMMANDS: &str = "Sharp\\System\\Commands";
 
 struct Lowering<'lowering, 'arena> {
     lines: &'lowering Lines,
@@ -9479,9 +9480,10 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             && self.types.runs_method_returning_its_failure(expression);
 
         if self.types.call_target(expression).is_some_and(|target| {
-            target.class.as_bytes() == ROUTES.as_bytes()
+            (target.class.as_bytes() == ROUTES.as_bytes()
                 && [&b"get"[..], b"post", b"put", b"patch", b"delete", b"map", b"group", b"fallback"]
-                    .contains(&target.name.as_bytes())
+                    .contains(&target.name.as_bytes()))
+                || (target.class.as_bytes() == COMMANDS.as_bytes() && target.name.as_bytes() == b"add")
         }) {
             self.routes_call = Some(call.span());
         }
