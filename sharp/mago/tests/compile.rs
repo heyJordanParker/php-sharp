@@ -1835,6 +1835,130 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
     }
 }
 
+/// Spec section 35: following the refusal of a host's code word for word leaves a project whose host starts, whatever the
+/// case of the host's folder: a lowercase `tools/mago/` with the host's file and two PHP# files, one naming the other,
+/// moves where the refusal says, and the moved project's second cold `sharp build` passes with no warning, the host
+/// loading both files.
+#[test]
+fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_project_whose_host_starts() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("'App\\\\' => '/app/'", "'App\\\\Mago\\\\' => '/'")
+        .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
+    let naming =
+        "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
+    let words = "namespace App.Mago;\n\ninternal class Words\n{\n    internal static string first() => \"first\";\n}\n";
+    let directory = library_project(&[
+        ("tools/mago/Naming.sharp", naming),
+        ("tools/mago/Words.sharp", words),
+        ("tools/mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    let configuration = |file: &str| {
+        format!(
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
+        )
+    };
+    write(root, "mago.toml", &configuration("tools/mago/worker.php"));
+    write(
+        root,
+        "composer.json",
+        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+    );
+    let build = |cache: &Path| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("XDG_CACHE_HOME", cache)
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let refused = printed(&build(tempfile::tempdir().unwrap().path()));
+    let (_, refusal) = refused.split_once("is host code outside app/ and tests/. Move `").expect(&refused);
+    let (from, refusal) = refusal.split_once("`, the host's file with its code, to `").unwrap();
+    let (to, refusal) = refusal.split_once("`, and set `file = \"").unwrap();
+    let (file, _) = refusal.split_once('"').unwrap();
+    std::fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
+    std::fs::rename(root.join(from), root.join(to)).unwrap();
+    write(root, "mago.toml", &configuration(file));
+    let moved = build(tempfile::tempdir().unwrap().path());
+
+    assert!(moved.status.success(), "{}", printed(&moved));
+    assert!(!printed(&moved).contains("warning[") && !printed(&moved).contains(" WARN "), "{}", printed(&moved));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+}
+
+/// Spec section 35: host code whose namespace is outside the app's `App` has one clean move, the move with a rename, so
+/// its refusal names both: `tools/mago/`, whose PHP# files declare `Acme.Tools.Rules`, one in a lowercase folder, and
+/// whose host's file names them, moves where the refusal says, its folder renamed and the namespace renamed in the files
+/// it lists, and the moved project's second cold
+/// `sharp build` passes with no warning, the host loading its code.
+#[test]
+fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_and_the_host_starts() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "Acme\\Tools\\Rules\\Naming::message()")
+        .replace("'App\\\\' => '/app/'", "'Acme\\\\Tools\\\\Rules\\\\' => '/'")
+        .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
+    let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
+    let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
+    let directory = library_project(&[
+        ("tools/mago/Naming.sharp", naming),
+        ("tools/mago/words/Words.sharp", words),
+        ("tools/mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    let configuration = |file: &str| {
+        format!(
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
+        )
+    };
+    write(root, "mago.toml", &configuration("tools/mago/worker.php"));
+    write(
+        root,
+        "composer.json",
+        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+    );
+    let build = |cache: &Path| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("XDG_CACHE_HOME", cache)
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let refused = printed(&build(tempfile::tempdir().unwrap().path()));
+    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename its folder `words/` to `Words/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml.";
+    assert!(refused.contains(expected), "{refused}");
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::rename(root.join("tools/mago"), root.join("app/Mago")).unwrap();
+    std::fs::rename(root.join("app/Mago/words"), root.join("app/Mago/moving")).unwrap();
+    std::fs::rename(root.join("app/Mago/moving"), root.join("app/Mago/Words")).unwrap();
+    for file in ["app/Mago/Naming.sharp", "app/Mago/Words/Words.sharp"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        write(root, file, &text.replace("Acme.Tools.Rules", "App.Mago"));
+    }
+    let text = std::fs::read_to_string(root.join("app/Mago/worker.php")).unwrap();
+    write(
+        root,
+        "app/Mago/worker.php",
+        &text.replace("Acme\\Tools\\Rules", "App\\Mago").replace("Acme\\\\Tools\\\\Rules", "App\\\\Mago"),
+    );
+    write(root, "mago.toml", &configuration("app/Mago/worker.php"));
+    let moved = build(tempfile::tempdir().unwrap().path());
+
+    assert!(moved.status.success(), "{}", printed(&moved));
+    assert!(!printed(&moved).contains("warning[") && !printed(&moved).contains(" WARN "), "{}", printed(&moved));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+}
+
 /// The `extern` lines of a file nothing names apply to every file, as an analysis of the whole project applies them, so
 /// a rule a host asks as it loads that calls a Composer `files` helper an `extern` line declares compiles before the
 /// hosts start, and the first compile with the host passes.

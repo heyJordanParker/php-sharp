@@ -710,6 +710,22 @@ next_version() {
     -m "Merge pull request #2" -m "feat: two" -m "Version: 0.2.0"
   git -C "$origin" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "chore: a process commit"
   git clone -q --depth 1 "file://$origin" "$shallow"
+  # A depth-1 clone of a master whose tip is the newest public release's commit, so no history is newer than the
+  # release: GitHub hung up on the fetch of that history, and the queue's batch failed from 15:18Z on 12-15 (#2861).
+  local released="$TMPDIR/next-version-released" released_clone="$TMPDIR/next-version-released-clone"
+  git init -q "$released"
+  git -C "$released" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "base"
+  git -C "$released" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m "Merge pull request #3" -m "fix: three" -m "Version: 0.1.1"
+  git -C "$released" tag v0.1.0
+  git -C "$released" tag v0.1.1
+  git clone -q --depth 1 "file://$released" "$released_clone"
+  printf '#!/bin/sh\nprintf "v0.1.1\\n"\n' > "$tagged/gh"
+  if ! printed="$(cd "$released_clone" && PATH="$tagged:$PATH" "$root/sharp/bin/next-version" "fix: y" 2>&1)" || [[ $printed != 0.1.2 ]]; then
+    echo "sharp/bin/next-version in a depth-1 clone whose tip is the newest public release printed '$printed', not 0.1.2." >&2
+    return 1
+  fi
+  printf '#!/bin/sh\nprintf "v0.1.0\\n"\n' > "$tagged/gh"
   for expected in "$shallow|fix: x|0.2.1" "$shallow|feat!: x|0.3.0"; do
     IFS='|' read -r folder title version <<< "$expected"
     if ! printed="$(cd "$folder" && PATH="$tagged:$PATH" "$root/sharp/bin/next-version" "$title" 2>&1)" || [[ $printed != "$version" ]]; then

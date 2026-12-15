@@ -89,7 +89,7 @@ trap 'exit 143' TERM
 # #2063). Any other status is the caller's to refuse.
 package_status() {
   # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
-  "$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+  "$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --head --location --output /dev/null --write-out "%{http_code}" "$1") || exit
     if [[ $status == 403 || $status == 429 || $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
     echo "$status"' _ "$1"
 }

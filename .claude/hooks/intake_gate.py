@@ -954,8 +954,18 @@ def missing_boxes(entry: str) -> list:
     """Each box `REQUIRED` names that the entry leaves out or unchecked. A speed or CI change adds no API a PHP# program
     calls: 95 of the 116 Speed and CI entries on 12-15 held `api: none` (retro 06:47Z, finding 5)."""
     lines = [line.strip() for line in entry.splitlines()]
-    required = tuple(key for key in REQUIRED if key != "api" or not re.match(r"(?:Speed|CI): ", entry))
+    # A defect's or a speed target's design is its brief's first criterion, the root cause or the profile, which the
+    # builder finds: on 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates
+    # (retro 14:51Z, finding 4).
+    found_by_builder = re.match(r"(?:Speed|CI|Consumer defect|Consumer speed|Bug): ", entry)
+    required = tuple(key for key in REQUIRED
+                     if not (key == "api" and re.match(r"(?:Speed|CI): ", entry))
+                     and not (key == "design" and found_by_builder))
     checked = {key for key in required if any(line.startswith(f"- [x] {key}") for line in lines)}
+    # A `verified:` box quotes a command this session ran: another agent's comment or report is a claim to verify.
+    verified = next((line for line in lines if line.startswith("- [x] verified")), "")
+    if verified and "`" not in verified:
+        checked.discard("verified")
     if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
         checked.add("design")
     unchecked = [line for line in lines if line.startswith("- [ ]") and line[6:].startswith(required)]
