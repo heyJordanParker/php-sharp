@@ -39,7 +39,7 @@ runs:
         "$GITHUB_WORKSPACE/sharp/bin/network" curl --fail --silent --show-error --location \
           "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar" --output "$FOLDER/libexec/sharp/composer.phar"
         echo "$COMPOSER_SHA256  $FOLDER/libexec/sharp/composer.phar" | shasum -a 256 --check --strict
-        install -m 755 "$SHARP" "$FOLDER/bin/sharp"
+        install -m 755 "$SHARP" "$FOLDER/sharp"
         install -m 755 "$PHP" "$FOLDER/libexec/sharp/php"
         install -m 755 "$PHP_HTTP" "$FOLDER/libexec/sharp/php-http"
         cp -R "$(dirname "$SHARP")/library-code" "$FOLDER/libexec/sharp/library-code"
