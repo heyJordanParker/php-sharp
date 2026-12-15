@@ -426,11 +426,12 @@ function processorCount(): int {}
 function writeResponse(string $text): void {}
 
 /**
- * Counts one request against `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
- * request, in the process of the server whose worker threads all call it: 0 when the request is counted, else the
- * milliseconds until the window ends. php-http defines it, and the standard library's `SystemRateLimits.take` calls it.
+ * Spends `$permitCount` of `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
+ * request, in the process of the server whose worker threads all call it: 0 when the window has them, which it counts,
+ * else the milliseconds until the window ends. A `$permitCount` of 0 spends nothing. php-http defines it, and the
+ * standard library's `SystemRateLimits.take` calls it.
  */
-function rateLimit(string $key, int $permits, int $windowMilliseconds): int {}
+function rateLimit(string $key, int $permits, int $permitCount, int $windowMilliseconds): int {}
 
 /**
  * Forgets `$key`'s window in the process of the server whose worker threads all count in it, so its next request

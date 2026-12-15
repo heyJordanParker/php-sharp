@@ -446,13 +446,15 @@ const RATE_LIMIT_KEYS: usize = 4096;
 /// The rate limits of every worker thread: each key of `Sharp\Internal\rateLimit` and its window.
 static RATE_LIMITS: LazyLock<Mutex<HashMap<Vec<u8>, RateWindow>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Counts a request against `key` at `now`: 0 when `windows` holds fewer than `permits` requests of the key's window,
-/// else the milliseconds, at least 1, until that window ends.
+/// Spends `permit_count` of `key`'s `permits` in its window at `now`: 0 when the window has that many left, which it
+/// counts, else the milliseconds, at least 1, until that window ends. A `permit_count` of 0 spends nothing: 0 while the
+/// window has a permit left.
 fn take_permit(
     windows: &mut HashMap<Vec<u8>, RateWindow>,
     now: Instant,
     key: &[u8],
     permits: u64,
+    permit_count: u64,
     window: Duration,
 ) -> u64 {
     if windows.len() > RATE_LIMIT_KEYS {
@@ -462,8 +464,8 @@ fn take_permit(
     if held.ends <= now {
         *held = RateWindow { ends: now + window, count: 0 };
     }
-    if held.count < permits {
-        held.count += 1;
+    if held.count + permit_count.max(1) <= permits {
+        held.count += permit_count;
 
         return 0;
     }
@@ -474,11 +476,17 @@ fn take_permit(
 /// http_sapi.c's `Sharp\Internal\rateLimit`, which counts a request against `key` in the process every worker thread
 /// shares.
 #[unsafe(no_mangle)]
-extern "C" fn http_rate_limit(key: *const u8, key_length: usize, permits: u64, window_ms: u64) -> u64 {
+extern "C" fn http_rate_limit(
+    key: *const u8,
+    key_length: usize,
+    permits: u64,
+    permit_count: u64,
+    window_ms: u64,
+) -> u64 {
     // SAFETY: http_sapi.c passes the key's bytes with their length, for the call alone.
     let key = unsafe { std::slice::from_raw_parts(key, key_length) };
 
-    take_permit(&mut lock(&RATE_LIMITS), Instant::now(), key, permits, Duration::from_millis(window_ms))
+    take_permit(&mut lock(&RATE_LIMITS), Instant::now(), key, permits, permit_count, Duration::from_millis(window_ms))
 }
 
 /// http_sapi.c's `Sharp\Internal\rateLimitReset`, which forgets `key`'s window, so its next request starts a new one.
@@ -2572,12 +2580,29 @@ mod tests {
         let start = Instant::now();
         let window = Duration::from_secs(60);
 
-        let takes: Vec<u64> = (0..3).map(|_| take_permit(&mut windows, start, b"a", 2, window)).collect();
+        let takes: Vec<u64> = (0..3).map(|_| take_permit(&mut windows, start, b"a", 2, 1, window)).collect();
 
         assert_eq!(takes, [0, 0, 60_000]);
-        assert_eq!(take_permit(&mut windows, start + Duration::from_millis(59_999), b"a", 2, window), 1);
-        assert_eq!(take_permit(&mut windows, start + window, b"a", 2, window), 0);
-        assert_eq!(take_permit(&mut windows, start, b"b", 0, window), 60_000);
+        assert_eq!(take_permit(&mut windows, start + Duration::from_millis(59_999), b"a", 2, 1, window), 1);
+        assert_eq!(take_permit(&mut windows, start + window, b"a", 2, 1, window), 0);
+        assert_eq!(take_permit(&mut windows, start, b"b", 0, 1, window), 60_000);
+    }
+
+    #[test]
+    fn a_take_of_no_permit_spends_none_and_waits_once_none_is_left() {
+        let mut windows = HashMap::new();
+        let start = Instant::now();
+        let window = Duration::from_secs(60);
+
+        let looks = [
+            take_permit(&mut windows, start, b"a", 2, 0, window),
+            take_permit(&mut windows, start, b"a", 2, 1, window),
+            take_permit(&mut windows, start, b"a", 2, 0, window),
+            take_permit(&mut windows, start, b"a", 2, 1, window),
+            take_permit(&mut windows, start, b"a", 2, 0, window),
+        ];
+
+        assert_eq!(looks, [0, 0, 0, 0, 60_000]);
     }
 
     #[test]
@@ -2585,11 +2610,11 @@ mod tests {
         let mut windows = HashMap::new();
         let start = Instant::now();
         for key in 0..=RATE_LIMIT_KEYS {
-            take_permit(&mut windows, start, key.to_string().as_bytes(), 1, Duration::from_secs(1));
+            take_permit(&mut windows, start, key.to_string().as_bytes(), 1, 1, Duration::from_secs(1));
         }
         assert_eq!(windows.len(), RATE_LIMIT_KEYS + 1);
 
-        take_permit(&mut windows, start + Duration::from_secs(2), b"new", 1, Duration::from_secs(1));
+        take_permit(&mut windows, start + Duration::from_secs(2), b"new", 1, 1, Duration::from_secs(1));
 
         assert_eq!(windows.len(), 1);
     }

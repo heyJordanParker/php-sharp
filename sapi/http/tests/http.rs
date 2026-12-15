@@ -1857,8 +1857,8 @@ fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
     }
 }
 
-/// A front controller whose `/take` takes one of the key `signin`'s 2 permits a minute, answering 200 or 429, and whose
-/// `/reset` clears the key, as an app does once a sign-in succeeds.
+/// A front controller whose `/take` takes one of the key `signin`'s 2 permits a minute, answering 200 or 429, whose
+/// `/look` answers the same and spends none, and whose `/reset` clears the key, as an app does once a sign-in succeeds.
 const RESETTING_WEB: &str = r#"namespace App;
 
 import Sharp.Net.HttpContext;
@@ -1877,7 +1877,8 @@ public class Web
 
             return;
         }
-        if (this.limits.take("signin", 2, Duration.ofMinutes(1)) != null) {
+        const permitCount = context.request.url.endsWith("/look") ? 0 : 1;
+        if (this.limits.take("signin", 2, Duration.ofMinutes(1), permitCount) != null) {
             context.response.status(429);
         }
     }
@@ -1899,6 +1900,18 @@ fn a_reset_key_has_a_full_windows_permits_again() {
 
     assert_eq!(before, vec![200, 200, 429]);
     assert_eq!(after, vec![200, 200, 429]);
+}
+
+#[test]
+fn a_take_of_no_permit_spends_none_and_answers_the_wait_once_none_is_left() {
+    let project =
+        Project::new("rate-look", &[("app/Web.sharp", RESETTING_WEB), ("app/Module.sharp", RESETTING_MODULE)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let status = |path: &str| server.get(path, &[]).status;
+
+    let seen: Vec<u16> = ["/look", "/take", "/look", "/take", "/look", "/take"].into_iter().map(status).collect();
+
+    assert_eq!(seen, vec![200, 200, 200, 200, 429, 429]);
 }
 
 /// php-http on the front controller that logs a warning and a debug record on each request, with `level` as `LOG_LEVEL`.
