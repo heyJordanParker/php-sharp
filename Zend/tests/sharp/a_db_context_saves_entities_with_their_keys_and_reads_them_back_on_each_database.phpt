@@ -2,6 +2,8 @@
 A DbContext saves a user and its post in one transaction, fills each key and foreign key, reads them back with each column converted, and refuses a second user with the same email, on each database
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';

@@ -10171,7 +10171,10 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
                     self.verified(line, value, text, target.as_bytes())
                 }
-                (Argument::Positional(positional), _) => self.positional_argument(positional),
+                (Argument::Positional(positional), _) => match self.query_argument(callee, position, positional) {
+                    Some(expression) => expression,
+                    None => self.positional_argument(positional),
+                },
                 (Argument::Named(named), _) => self.named_argument(named),
             })
             .collect();
@@ -10180,6 +10183,54 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         }
 
         arguments
+    }
+
+    /// The lambda `positional` as the value a parameter typed `Expression<F>` takes: `new \Sharp\Data\Expression(` its
+    /// SQL for SQLite, MySQL and PostgreSQL, the values it captures as a list, and the `Decimal` columns it compares
+    /// or orders`)`. The captured values are computed at the call, and no tree of the lambda stays. None for an
+    /// argument of any other parameter, which lowers as it is.
+    fn query_argument(
+        &mut self,
+        callee: &FunctionLikeMetadata,
+        position: usize,
+        positional: &PositionalArgument,
+    ) -> Option<u32> {
+        let expected = &callee.parameters.get(position)?.type_metadata.as_ref()?.type_union;
+        mago_analyzer::query_lambda::expression_target(expected)?;
+        let Expression::ArrowFunction(arrow) = positional.value.unparenthesized() else {
+            return None;
+        };
+        let translation = self.types.query_lambda(arrow, callee.original_name.as_str()?)?;
+        let line = self.line(positional.value);
+        let mut arguments = vec![
+            self.string(0, line, translation.sqlite.as_bytes()),
+            self.string(0, line, translation.mysql.as_bytes()),
+            self.string(0, line, translation.postgres.as_bytes()),
+        ];
+        let captures: Vec<u32> = translation
+            .captures
+            .iter()
+            .map(|capture| {
+                let value = self.expression(capture);
+
+                self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[value, NULL])
+            })
+            .collect();
+        arguments.push(self.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &captures));
+        let decimals: Vec<u32> = translation
+            .decimals
+            .iter()
+            .map(|name| {
+                let name = self.string(0, line, name.as_bytes());
+
+                self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[name, NULL])
+            })
+            .collect();
+        arguments.push(self.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &decimals));
+        let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\Data\\Expression");
+        let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &arguments);
+
+        Some(self.node(SHARP_AST_NEW, 0, line, &[class, arguments]))
     }
 
     /// Spec section 27: each parameter of `callee` whose default is `Position.current()` that the call starting at
