@@ -1,42 +1,21 @@
 //! The `redis` driver: Redis through redis-rs on the I/O thread, so a command never blocks a request thread. A
 //! connection opens once per `RedisConnection` and stays open, multiplexed, so the commands of every fiber share it.
 //! Replies come back in PHP's `serialize` format: a bulk or simple string as a string, an integer as an int, nil as
-//! null, and an array, a set or a map as a list.
-//!
-//! A call is one operation line, the connection's number line, and the operation's input. Its answer starts with `+`
-//! and the result, or with `!`, Redis' error code, a line break and its message.
+//! null, and an array, a set or a map as a list. A failure's state is Redis' error code, as `WRONGTYPE`.
 
-use std::collections::HashMap;
 use std::io::Write as _;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use ::redis::Value;
 use ::redis::aio::MultiplexedConnection;
 
-/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own.
-static CONNECTIONS: Mutex<Option<(u32, HashMap<u64, MultiplexedConnection>)>> = Mutex::new(None);
-static NEXT: AtomicU64 = AtomicU64::new(1);
+use crate::driver::Connections;
+use crate::driver::Failure;
+use crate::driver::field;
+use crate::driver::line;
+use crate::driver::serialized_float;
+use crate::driver::serialized_string;
 
-fn connections<T>(change: impl FnOnce(&mut HashMap<u64, MultiplexedConnection>) -> T) -> T {
-    let process = std::process::id();
-    let mut held = CONNECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if held.as_ref().is_none_or(|(owner, _)| *owner != process) {
-        // The parent's connections wake the parent's I/O thread when they drop, which a child doesn't have, so a child
-        // forgets them.
-        std::mem::forget(held.replace((process, HashMap::new())));
-    }
-
-    change(&mut held.get_or_insert_with(|| (process, HashMap::new())).1)
-}
-
-fn connection(id: u64) -> Result<MultiplexedConnection, Failure> {
-    connections(|open| open.get(&id).cloned())
-        .ok_or_else(|| Failure::from("the connection is not open".to_owned()))
-}
+static CONNECTIONS: Connections<MultiplexedConnection> = Connections::new();
 
 /// Runs the call `payload` holds.
 pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -48,7 +27,7 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
     let answer = match operation {
         b"open" => open(rest).await,
         b"close" => {
-            connections(|open| open.remove(&id));
+            CONNECTIONS.close(id);
             Ok(Vec::new())
         }
         b"command" => command(id, rest).await,
@@ -61,74 +40,26 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
         }
     };
 
-    Ok(match answer {
-        Ok(result) => [b"+".as_slice(), &result].concat(),
-        Err(failure) => format!("!{}\n{}", failure.code, failure.message).into_bytes(),
-    })
-}
-
-struct Failure {
-    code: String,
-    message: String,
+    Ok(crate::driver::answer(answer))
 }
 
 impl From<::redis::RedisError> for Failure {
     fn from(error: ::redis::RedisError) -> Self {
         Failure {
-            code: error.code().unwrap_or("IO").to_owned(),
+            state: error.code().unwrap_or("IO").to_owned(),
             message: error.to_string(),
         }
     }
 }
 
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
-        Failure {
-            code: "ERR".to_owned(),
-            message,
-        }
-    }
-}
-
-fn line<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
-    let end = rest
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .ok_or("the call is cut short")?;
-    let (head, tail) = rest.split_at(end);
-    *rest = &tail[1..];
-
-    Ok(head)
-}
-
-/// Reads one `<length>:<bytes>` field.
-fn field<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
-    let colon = rest
-        .iter()
-        .position(|byte| *byte == b':')
-        .ok_or("a field has no length")?;
-    let length: usize = String::from_utf8_lossy(&rest[..colon])
-        .parse()
-        .map_err(|_| "a field's length is no number")?;
-    let end = colon + 1 + length;
-    if end > rest.len() {
-        return Err("a field is cut short".to_owned());
-    }
-    let value = &rest[colon + 1..end];
-    *rest = &rest[end..];
-
-    Ok(value)
-}
-
 /// `open`: the URL, `redis://` or `rediss://`, with its password and database number.
 async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let url = String::from_utf8_lossy(field(&mut rest)?).into_owned();
-    let client = ::redis::Client::open(url)?;
-    let opened = client.get_multiplexed_async_connection().await?;
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    connections(|open| open.insert(id, opened));
+    let opened = ::redis::Client::open(url)?
+        .get_multiplexed_async_connection()
+        .await?;
 
-    Ok(id.to_string().into_bytes())
+    Ok(CONNECTIONS.open(opened).to_string().into_bytes())
 }
 
 /// A command's name and arguments, each a field.
@@ -144,7 +75,8 @@ fn command_of(mut rest: &[u8]) -> Result<::redis::Cmd, String> {
 /// `command`: one command, whose reply is the result.
 async fn command(id: u64, rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let command = command_of(rest)?;
-    let reply: Value = command.query_async(&mut connection(id)?).await?;
+    let mut connection = (*CONNECTIONS.get(id)?).clone();
+    let reply: Value = command.query_async(&mut connection).await?;
     let mut out = Vec::new();
     serialized(&mut out, &reply)?;
 
@@ -158,7 +90,8 @@ async fn transaction(id: u64, mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     while !rest.is_empty() {
         pipeline.add_command(command_of(field(&mut rest)?)?);
     }
-    let replies: Vec<Value> = pipeline.query_async(&mut connection(id)?).await?;
+    let mut connection = (*CONNECTIONS.get(id)?).clone();
+    let replies: Vec<Value> = pipeline.query_async(&mut connection).await?;
     let mut out = Vec::new();
     serialized(&mut out, &Value::Array(replies))?;
 
@@ -172,16 +105,15 @@ fn serialized(out: &mut Vec<u8>, reply: &Value) -> Result<(), Failure> {
         Value::Int(number) => {
             let _ = write!(out, "i:{number};");
         }
-        Value::BulkString(bytes) => string(out, bytes),
-        Value::SimpleString(text) => string(out, text.as_bytes()),
-        Value::VerbatimString { text, .. } => string(out, text.as_bytes()),
-        Value::Okay => string(out, b"OK"),
+        Value::BulkString(bytes) => serialized_string(out, bytes),
+        Value::SimpleString(text) | Value::VerbatimString { text, .. } => {
+            serialized_string(out, text.as_bytes());
+        }
+        Value::Okay => serialized_string(out, b"OK"),
         Value::Boolean(flag) => {
             let _ = write!(out, "b:{};", u8::from(*flag));
         }
-        Value::Double(real) => {
-            let _ = write!(out, "d:{real};");
-        }
+        Value::Double(real) => serialized_float(out, *real),
         Value::Array(items) | Value::Set(items) => {
             let _ = write!(out, "a:{}:{{", items.len());
             for (index, item) in items.iter().enumerate() {
@@ -203,7 +135,7 @@ fn serialized(out: &mut Vec<u8>, reply: &Value) -> Result<(), Failure> {
         Value::Attribute { data, .. } => serialized(out, data)?,
         Value::ServerError(error) => {
             return Err(Failure {
-                code: error.code().to_owned(),
+                state: error.code().to_owned(),
                 message: format!("{} {}", error.code(), error.details().unwrap_or_default()),
             });
         }
@@ -215,10 +147,4 @@ fn serialized(out: &mut Vec<u8>, reply: &Value) -> Result<(), Failure> {
     }
 
     Ok(())
-}
-
-fn string(out: &mut Vec<u8>, bytes: &[u8]) {
-    let _ = write!(out, "s:{}:\"", bytes.len());
-    out.extend_from_slice(bytes);
-    out.extend_from_slice(b"\";");
 }
