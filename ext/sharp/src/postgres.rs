@@ -74,10 +74,12 @@ impl From<tokio_postgres::Error> for Failure {
         match error.as_db_error() {
             Some(refused) => Failure {
                 state: refused.code().code().to_owned(),
+                code: 7,
                 message: format!("SQLSTATE[{}]: {}", refused.code().code(), refused.message()),
             },
             None => Failure {
                 state: "08006".to_owned(),
+                code: 7,
                 message: match error.source() {
                     Some(cause) => format!("{error}: {cause}"),
                     None => error.to_string(),

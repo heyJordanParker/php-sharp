@@ -2,7 +2,7 @@
 //! PHP's `serialize` format.
 //!
 //! A call is one operation line, the connection's number line, and the operation's input. Its answer starts with `+`
-//! and the result, or with `!`, the SQLSTATE, a line break and the server's message.
+//! and the result, or with `!` and the failure.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 
 pub struct Failure {
     pub state: String,
+    pub code: i64,
     pub message: String,
 }
 
@@ -20,21 +21,28 @@ impl From<String> for Failure {
     fn from(message: String) -> Self {
         Failure {
             state: "HY000".to_owned(),
+            code: 0,
             message,
         }
     }
 }
 
-/// The answer to a call: `+` and the result, or `!`, the SQLSTATE, a line break and the message.
+/// The answer to a call: `+` and the result, or `!`, the SQLSTATE, the driver's own error code and the message, each
+/// after a line break.
 pub fn answer(result: Result<Vec<u8>, Failure>) -> Vec<u8> {
     match result {
         Ok(result) => [b"+".as_slice(), &result].concat(),
-        Err(failure) => format!("!{}\n{}", failure.state, failure.message).into_bytes(),
+        Err(failure) => {
+            format!("!{}\n{}\n{}", failure.state, failure.code, failure.message).into_bytes()
+        }
     }
 }
 
 /// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own.
-pub struct Connections<T>(Mutex<Option<(u32, HashMap<u64, Arc<T>>)>>);
+pub struct Connections<T>(Mutex<Option<Opened<T>>>);
+
+/// The process that opened the connections, and each one by its number.
+type Opened<T> = (u32, HashMap<u64, Arc<T>>);
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 

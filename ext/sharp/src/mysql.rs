@@ -60,9 +60,11 @@ impl From<mysql_async::Error> for Failure {
                     refused.state, refused.code, refused.message
                 ),
                 state: refused.state,
+                code: i64::from(refused.code),
             },
             other => Failure {
                 state: "HY000".to_owned(),
+                code: 2002,
                 message: other.to_string(),
             },
         }
