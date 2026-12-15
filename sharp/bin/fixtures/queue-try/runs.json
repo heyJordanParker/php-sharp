@@ -1,4 +1,0 @@
-[
-  {"databaseId": 1001, "headBranch": "issue/running", "headSha": "1111111111111111111111111111111111111111", "status": "in_progress"},
-  {"databaseId": 1002, "headBranch": "issue/queued", "headSha": "2222222222222222222222222222222222222222", "status": "queued"}
-]
