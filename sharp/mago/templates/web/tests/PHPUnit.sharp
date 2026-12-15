@@ -1,5 +1,0 @@
-namespace Tests;
-
-import PHPUnit.Framework.Assert;
-
-extern Assert uses none;
