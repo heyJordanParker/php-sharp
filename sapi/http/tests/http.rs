@@ -2383,11 +2383,11 @@ public class Web
 {
     public Web(private Database database) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
-        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
-        this.database.execute("INSERT INTO hits (n) VALUES (1)");
-        context.response.write(`hits: ${this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
+        await this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        await this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        context.response.write(`hits: ${await this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
     }
 }
 "#;
