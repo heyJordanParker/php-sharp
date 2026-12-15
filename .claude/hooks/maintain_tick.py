@@ -435,31 +435,6 @@ def stray():
             "tool's session:\n" + "\n".join(lines) + "\n\n")
 
 
-def unworked(measured):
-    """The worst ROSE target, the one furthest off its goal, when the speed lane's `now` issue names neither it nor a
-    `blocking` fix: on 12-14 speed's target, build folders on the test host, rose from 37.8 to 40.5 GiB while its `now` was
-    #2679, which doesn't move it, and log lines naming an issue per target passed the old check (process review 12-14,
-    P6 and R8)."""
-    rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
-    off = {m.group(1): float(m.group(2)) for m in re.finditer(r"^\s+(.+?): .* x([\d.]+)$", measured, re.MULTILINE)}
-    if not rose:
-        return ""
-    worst = max(rose, key=lambda name: off.get(name, 0))
-    with open(STATE, encoding="utf-8") as fh:
-        line = next((text for text in fh.read().splitlines() if text.startswith("- speed:")), "")
-    now = re.search(r"\|\s*now:\s*#(\d+)", line)
-    if not now:
-        return f"UNWORKED, ACT FIRST: the speed lane holds no `now` issue, and {worst} is the worst ROSE target.\n\n"
-    issue = json.loads(subprocess.run(["gh", "issue", "view", now.group(1), "--repo", "heyJordanParker/php-sharp", "--json",
-                                       "labels,comments"], capture_output=True, text=True, timeout=30).stdout or "{}")
-    if any(label["name"] == "blocking" for label in issue.get("labels", [])):
-        return ""
-    if worst in "\n".join(comment["body"] for comment in issue.get("comments", [])):
-        return ""
-    return (f"UNWORKED, ACT FIRST: {worst} is the worst ROSE target, and the speed lane's `now` #{now.group(1)} names "
-            "neither it nor a `blocking` fix: brief its scenario and bar, first in the speed column.\n\n")
-
-
 def lanes():
     """Each lane state.md names, with its builder's type and minutes since its transcript last changed."""
     try:
@@ -1038,7 +1013,6 @@ def state(session):
         # While an issue sits unowned, the tick says nothing that asks for speed work, so no speed line outranks it
         # (retro 10:3xZ, finding 3: two lanes spent 6.7 lane-hours on speed while ready bugs sat).
         held = unowned_f.result()
-        speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
         # The report's table already shows every TARGETS and TREND line, so only the status and critical path above them
         # follow it: with both copies the context passed 9,000 characters on 12-13 and showed as a preview only.
@@ -1050,7 +1024,7 @@ def state(session):
         # tick to 9,632 characters.
         status = "\n".join(line for line in status.split("\n")
                             if not re.match(r"\s+(box: |(ALL|\S+) \[[█░]+\])", line))
-        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
@@ -1167,20 +1141,6 @@ def main():
             held = ("NEXT NOT BRIEFED: post each brief, then write its issue and stamp as the lane's next: "
                     + "; ".join(unposted) + "\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
-        # Nor while a goal item waits on a design and a tick passed with none written: printed as a GOAL line only, the
-        # count of undesigned server capabilities sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every line
-        # this hook holds was done (retro 18:47Z, finding 1). targets.py records when the count last fell.
-        designs = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "php-sharp",
-                               "designs.json")
-        if os.path.exists(designs):
-            with open(designs, encoding="utf-8") as fh:
-                record = json.load(fh)
-            waited = (now - datetime.datetime.fromisoformat(record["since"])).total_seconds() / 60
-            if record["undesigned"] and waited > 40:
-                held = (f"DESIGN DUE: no goal item got a design in {waited:.0f} min, and {len(record['undesigned'])} wait "
-                        f"for one ({' '.join(record['undesigned'][:4])} first). Write the next one's design, "
-                        "proposals/<slug>.md or its Agent Brief, and name it on its laravel-parity.md line this turn.\n"
-                        + held)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
             if not stamp or not re.search(r"(?m)^\s*- \[ \]", entry):
