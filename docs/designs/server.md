@@ -95,7 +95,11 @@ public struct AccessTokenResponse(string tokenType, string accessToken, int expi
 public final class HttpContext(HttpRequest request, HttpResponseWriter response)
     HttpRequest request { get; }
     HttpResponseWriter response { get; }
-    RoutePath<Object>? endpoint { get; }
+    Endpoint? endpoint { get; }
+public interface Endpoint
+    string pattern { get; }                      // RoutePath<TRoute> implements it
+public final class HttpRequest
+    string host { get; }                         // added: the Host header, or :authority over HTTP/2, without a port
 public final class Routes(HttpContext context)
     Routes get/post/put/patch/delete<TRoute>(RoutePath<TRoute> path, Function<HttpResponse(HttpContext, TRoute)> handler)
     Routes map<TRoute>(List<HttpMethod> methods, RoutePath<TRoute> path, Function<HttpResponse(HttpContext, TRoute)> handler)
@@ -105,7 +109,9 @@ public final class Routes(HttpContext context)
 public effect abstract class TenantStore<TTenant : Object>
     abstract TTenant? find(string host)
 public static class Tenants
+    static TTenant require<TTenant : Object>(TenantStore<TTenant> store, HttpContext context)
     static T run<TTenant : Object, T>(TTenant tenant, Function<T()> body)
+public final class BadHttpRequestException(string message, int status) : Exception
 public final class McpTool(string description) : Attribute
 ```
 
