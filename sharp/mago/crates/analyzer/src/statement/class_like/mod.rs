@@ -99,6 +99,7 @@ use crate::effects::check::check_effect_statics;
 use crate::effects::summary::record_parse;
 use crate::error::AnalysisError;
 use crate::expression::binary::comparison::missing_equality;
+use crate::expression::call::query_lambda;
 use crate::plugin::context::HookContext;
 use crate::resolver::class_name::report_missing_class;
 use crate::resolver::method::untyped_implementations;
@@ -146,6 +147,7 @@ pub mod method_signature;
 pub mod migration_signature;
 pub mod override_attribute;
 pub mod property;
+pub(crate) mod routes_chain;
 pub mod shape;
 pub mod r#struct;
 pub mod unused_members;
@@ -532,6 +534,7 @@ fn check_unused_template_parameters<'ctx>(
 
     if class_like_metadata.template_types.is_empty()
         || (context.dialect.is_sharp() && class_like_metadata.kind.is_interface())
+        || query_lambda::is_expression(class_like_metadata.name.as_bytes())
     {
         return;
     }

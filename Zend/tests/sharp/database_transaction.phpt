@@ -50,7 +50,7 @@ $root = container_project('database-transaction', [
             private async int hold(string sku, bool fails)
             {
                 const changed = await this.database.execute("UPDATE stock SET count = count - 1 WHERE sku = ?", [sku]);
-                emit new Reserved(sku);
+                await emit new Reserved(sku);
                 Hears.log.add(`body ${sku}`);
                 if (fails) {
                     throw new RuntimeException(`no courier for ${sku}`);
@@ -71,7 +71,7 @@ $root = container_project('database-transaction', [
 
         public class Recorder : Dispatcher
         {
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 Hears.hear(emitted is Reserved reserved ? `dispatched ${reserved.sku}` : "dispatched another event");
             }
@@ -110,10 +110,10 @@ heard('a transaction inside a body', fn () => Sharp\Internal\drive($stock->reser
 echo 'count: ', $count(), "\n";
 
 $tries = 0;
-heard('a body a conflict refused once', fn () => Sharp\Internal\drive($database->transaction(function () use (&$tries, $database): Generator {
+heard('a body a conflict refused once', fn () => Sharp\Internal\drive($database->transaction(function () use (&$tries, $database): int {
     $tries++;
-    yield from $database->execute("UPDATE stock SET count = count - 1 WHERE sku = 'tea'");
-    Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher');
+    $database->execute("UPDATE stock SET count = count - 1 WHERE sku = 'tea'");
+    Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher'));
     if ($tries === 1) {
         throw new Conflict('could not serialize access due to read/write dependencies among transactions');
     }
@@ -124,22 +124,21 @@ echo 'count: ', $count(), "\n";
 
 $tries = 0;
 heard('a body every run conflicts', function () use (&$tries, $database): int {
-    return Sharp\Internal\drive($database->transaction(function () use (&$tries): Generator {
+    return Sharp\Internal\drive($database->transaction(function () use (&$tries): never {
         $tries++;
-        yield from [];
-        Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher');
+        Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher'));
         throw new Conflict('could not serialize access due to concurrent update');
     }));
 });
 echo 'runs: ', $tries, ', previous: ', get_class((function () use ($database) {
     try {
-        Sharp\Internal\drive($database->transaction(function () { throw new Conflict('again'); yield from []; }));
+        Sharp\Internal\drive($database->transaction(function (): never { throw new Conflict('again'); }));
     } catch (RuntimeException $e) {
         return $e->getPrevious();
     }
 })()), "\n";
 
-heard('an emit outside a transaction', fn () => Sharp\Internal\emit(new App\Shop\Reserved('now'), 'Sharp\Dispatcher'));
+heard('an emit outside a transaction', fn () => Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved('now'), 'Sharp\Dispatcher')));
 
 Sharp\Internal\testModule('Tests\RecorderTest', [['app', 'Sharp\Dispatcher', null, 'singleton', 'App\Testing\Recorder']]);
 Sharp\Internal\startTest('Tests\RecorderTest');

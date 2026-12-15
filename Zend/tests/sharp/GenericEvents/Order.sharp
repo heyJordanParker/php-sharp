@@ -4,8 +4,8 @@ public class Order : Entity
 {
     public Order(int id) : super(id) {}
 
-    public void save()
+    public async void save()
     {
-        emit new Saved<Order>(this);
+        await emit new Saved<Order>(this);
     }
 }

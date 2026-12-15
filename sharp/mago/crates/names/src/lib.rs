@@ -155,6 +155,9 @@ pub const DECIMAL_CLASS: &str = "Sharp\\Decimal";
 /// The library class a lambda is compiled to SQL for: a parameter typed `Expression<F>` takes a lambda of type `F`.
 pub const EXPRESSION: &str = "Sharp\\Data\\Expression";
 
+/// The library class whose `include` calls chain: a query includes one list.
+pub const DB_SET: &str = "Sharp\\Data\\DbSet";
+
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
 /// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an
@@ -246,9 +249,14 @@ pub(crate) fn standard_effect(name: &[u8]) -> Option<&'static [u8]> {
 /// Whether a plain PHP class-like whose short name is `name` wins over a default class-like or a standard effect in its
 /// namespace, compared ignoring case as PHP compares class names.
 pub(crate) fn shadows_a_default_class(name: &[u8]) -> bool {
-    default_classes()
-        .chain(sharp_classes::STANDARD_EFFECTS)
-        .any(|class| default_short_name(class).eq_ignore_ascii_case(name))
+    static SHORT_NAMES: LazyLock<HashSet<Box<[u8]>>> = LazyLock::new(|| {
+        default_classes()
+            .chain(sharp_classes::STANDARD_EFFECTS)
+            .map(|class| default_short_name(class).to_ascii_lowercase().into_boxed_slice())
+            .collect()
+    });
+
+    SHORT_NAMES.contains(name.to_ascii_lowercase().as_slice())
 }
 
 /// The name a `.sharp` file writes the default class-like `class` by: `Math` for `Sharp\Math`.

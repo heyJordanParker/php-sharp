@@ -21,17 +21,17 @@ function sell(string $path, $peer): int
 {
     $database = new Sharp\Data\SystemSqliteDatabase($path);
     $runs = 0;
-    Sharp\Internal\drive($database->transaction(function () use ($database, $peer, &$runs): Generator {
+    Sharp\Internal\drive($database->transaction(function () use ($database, $peer, &$runs): void {
         $runs++;
         if ($runs === 2) {
             fread($peer, 1);
         }
-        $count = yield from $database->scalar("SELECT count FROM stock WHERE sku = 'tea'");
+        $count = $database->scalar("SELECT count FROM stock WHERE sku = 'tea'");
         if ($runs === 1) {
             fwrite($peer, 'r');
             fread($peer, 1);
         }
-        yield from $database->execute("UPDATE stock SET count = ? WHERE sku = 'tea'", [$count - 1]);
+        $database->execute("UPDATE stock SET count = ? WHERE sku = 'tea'", [$count - 1]);
     }));
     if ($runs === 1) {
         fwrite($peer, 'c');

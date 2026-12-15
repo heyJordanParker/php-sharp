@@ -345,7 +345,10 @@ def stage(issue):
     n = issue["number"]
     own = f"origin/issue/{n}"
     refs = ["master", "origin/master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
-    sha = git("log", "-1", "--format=%H", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).strip()
+    # A loop change that only names an issue builds none of it: on 12-15 03:0xZ the board called #2699, #2724 and #2726
+    # shipped in v0.16.44 because ad9ae4e7296, the server design, named them.
+    named = git("log", "--format=%H %s", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).splitlines()
+    sha = next((line.split(" ", 1)[0] for line in named if not line.split(" ", 1)[1].startswith("chore(loop)")), "")
     if not sha:
         return "", "no commit"
     green = green_at(sha)
@@ -486,21 +489,36 @@ def goal_board():
     # 12.9 s of a 24.5 s report at load 200 on 12-14 21:0xZ, each process start slow under that load (TICK INPUT MISSING).
     staged = dict(zip((n for n in issues if issues[n].get("state") != "CLOSED"),
                       pool.map(stage, (i for i in issues.values() if i.get("state") != "CLOSED"))))
+    # A server item builds on master, since no server issue waits on concurrency (loop.md section 6): on 12-15 #2699's
+    # store was built on S2's issue/2703 from 06:09Z, took five Brief updates on S2's async rules, and waited on S2 until
+    # the language owner asked at 10:36Z why the async work blocked the server (retro 10:51Z, finding 1).
+    slice_refs = [f"origin/issue/{item['number']}" for item in items if item["due"]]
+
+    def stacked_on(n):
+        for ref in slice_refs:
+            base = git("merge-base", f"origin/issue/{n}", ref).strip()
+            if base and subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", base, "origin/master"]).returncode:
+                return ref.removeprefix("origin/")
+        return None
+    server = [item["number"] for item in items if not item["due"] and issues.get(item["number"], {}).get("state") == "OPEN"]
+    stacked = dict(zip(server, pool.map(stacked_on, server)))
     for item in items:
         n = item["number"]
         issue, pull = issues.get(n, {}), pulls.get(n)
         if issue.get("state") == "CLOSED":
             continue
-        moved = max((p(x["updatedAt"]) for x in (issue, pull) if x and x.get("updatedAt")), default=None)
         why = []
         if item["due"] and now > item["due"]:
             why.append(f"past due {item['due']:%m-%d %H:%M}Z")
         if not item["design"]:
             why.append("no design")
+        # A held item's progress is its builder's, whose idle minutes the tick reports, as a Kanban board ages no card a
+        # worker holds: on 12-15 "nothing new since" named the six items PRs #2811 and #2815 built in every tick report
+        # (retro 06:47Z, finding 2).
         if n not in lanes:
             why.append("in no lane's column")
-        elif moved and (now - moved).total_seconds() > 2 * 3600:
-            why.append(f"nothing new since {moved:%H:%M}Z")
+        if stacked.get(n):
+            why.append(f"built on concurrency's {stacked[n]}: rebuild it on master")
         # An item with no design, no lane and no pull request is one of many waiting on a design, so it is counted on one
         # line: on 12-14 19 such rows pushed the report past the 9,000 characters a hook shows (TICK INPUT MISSING).
         if why == ["no design", "in no lane's column"] and not pull and not item["due"]:
@@ -518,19 +536,11 @@ def goal_board():
                      f" | {f'PR #{pull['number']}' if pull else 'no PR'} | {where}")
     alarms[:0] = [f"laravel-parity.md has a numbered line with no issue number, so the board can't read it: {text}"
                   for text in unread]
-    # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
         alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
-    # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
-    # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
-    designs = RECORDS / "designs.json"
-    before = json.loads(designs.read_text()) if designs.is_file() else {}
-    fell = len(undesigned) < len(before.get("undesigned", undesigned)) or "since" not in before
-    designs.write_text(json.dumps({"undesigned": undesigned,
-                                   "since": now.isoformat() if fell else before["since"]}))
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
-    print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
+    print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed and held")
     print("  board:\n" + "\n".join(rows))
 
 
@@ -560,6 +570,12 @@ for name, key, target, unit in (("edit to feedback", "wall_s", 0.3, " s"), ("edi
         print(f"  {name}: NOT MEASURED / {target}{unit}, {unanchored or source}")
     else:
         print(line(name, speed.get(key), target, unit) + f", measured on {source}{stale}")
+# A STALE reading is a red check, not a note: from v0.13.456 to v0.16.68 every release measurement stopped at a 404,
+# since the release archive was renamed, and the report showed STALE for three weeks while no tick acted (12-15, the
+# language owner: "our speed targets are not nice to have"). So two or more unmeasured releases put an ACT FIRST line.
+if len(unmeasured) >= 2:
+    print(f"  MEASUREMENT STALE, ACT FIRST: {len(unmeasured)} releases since {source} are unmeasured: read the test host's "
+          f"~/measure-{unmeasured[-1]}.log and fix its first error this tick")
 # Edit to feedback trends by its own seconds, the time a user waits: the language owner, 12-08, "I care about SPEED.
 # That's measured in TIME. Not instructions." Instructions retired stay the count SPEED gates a pull request on, which
 # load can't move, and never appear in a report.

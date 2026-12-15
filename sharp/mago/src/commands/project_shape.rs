@@ -1,8 +1,11 @@
 //! Spec section 35: a PHP# file of a project is under `app/` or `tests/`. A project holds that shape once it loads, so
 //! the build refuses a file outside it before any analysis, as a package manager refuses a bad layout before it builds.
 
+use std::sync::Arc;
+
 use mago_analyzer::code::IssueCode;
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::Position;
@@ -10,8 +13,16 @@ use mago_span::Span;
 
 /// The `project-shape` error of each PHP# file of the project in `database` that is outside `app/` and `tests/`, in the
 /// order of their paths. A file under `vendor/` is a package's, never the project's, and one under `.sharp/` is the compiled
-/// folder's, which holds the program `sharp database update` generates for its run.
-pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader) -> Vec<Issue> {
+/// folder's, which holds the program `sharp database update` generates for its run. `hosts` holds the file of each
+/// `[extension-hosts]` entry, relative to the project's root: a refused file in the folder of one is that host's code,
+/// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
+/// `app_namespace` is the namespace whose folder is `app/`, as the project's PSR-4 entry for it says: under it, a
+/// folder's namespace is its path, so the host's folder moves to the folder of the namespace its code declares.
+pub(crate) fn files_outside_the_shape(
+    database: &impl DatabaseReader,
+    hosts: &[String],
+    app_namespace: Option<&str>,
+) -> Vec<Issue> {
     let mut outside: Vec<_> = database
         .files()
         .filter(|file| file.is_project)
@@ -21,16 +32,166 @@ pub(crate) fn files_outside_the_shape(database: &impl DatabaseReader) -> Vec<Iss
     outside.sort_by(|(left, _), (right, _)| left.cmp(right));
 
     outside
-        .into_iter()
+        .iter()
         .map(|(name, file)| {
-            let tail = name.split_once('/').map_or(name.as_str(), |(_, rest)| rest);
-            let message = format!("`{name}` is outside app/ and tests/. Move it to app/{tail}.");
+            let message = match hosts.iter().find_map(|host| {
+                let folder = host.rsplit_once('/')?.0;
+                name.strip_prefix(folder)?.starts_with('/').then_some((folder, host))
+            }) {
+                Some((folder, host)) => {
+                    let host_file = &host[folder.len() + 1..];
+                    let relative = &name[folder.len() + 1..];
+                    let namespace = folder_namespace(relative, file.contents());
+                    match (app_namespace, namespace.as_deref()) {
+                        (Some(root), Some(namespace)) if !is_inside(namespace, root) => {
+                            renamed_host_code(database, &outside, name, folder, host_file, namespace, root)
+                        }
+                        _ => {
+                            let moved = app_namespace
+                                .zip(namespace.as_deref())
+                                .and_then(|(root, namespace)| inside_folder(namespace, root))
+                                .unwrap_or_else(|| beside_app(folder).to_owned());
+                            format!(
+                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml.",
+                                folder_renames(&outside, folder),
+                            )
+                        }
+                    }
+                }
+                None => format!("`{name}` is outside app/ and tests/. Move it to app/{}.", beside_app(name)),
+            };
             let start = Position::new(0);
 
             Issue::error(message).with_code(IssueCode::ProjectShape.as_str()).with_annotation(
                 Annotation::primary(Span::new(file.id, start, start))
                     .with_message("This file is outside the project's shape."),
             )
+        })
+        .collect()
+}
+
+/// The path under `app/` that `path` moves to: the path past its first folder.
+fn beside_app(path: &str) -> &str {
+    path.split_once('/').map_or(path, |(_, rest)| rest)
+}
+
+/// The namespace of the folder that holds `relative`, a PHP# file's path within it, as the file's `contents` declare it:
+/// the file's namespace without one part for each folder between them.
+fn folder_namespace(relative: &str, contents: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(contents).ok()?;
+    let declared = text.lines().find_map(|line| line.trim().strip_prefix("namespace "))?.trim_end_matches(';').trim();
+    let mut parts: Vec<&str> = declared.split('.').collect();
+    parts.truncate(parts.len().checked_sub(relative.matches('/').count())?);
+
+    (!parts.is_empty()).then(|| parts.join("."))
+}
+
+/// Whether `namespace` is `root` or inside it.
+fn is_inside(namespace: &str, root: &str) -> bool {
+    namespace.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The folder under `app/` that holds `namespace`, inside `root`: its path past `root`, one folder for each part.
+fn inside_folder(namespace: &str, root: &str) -> Option<String> {
+    let rest = namespace.strip_prefix(root)?.strip_prefix('.')?;
+
+    Some(rest.replace('.', "/"))
+}
+
+/// The refusal of `name`, a PHP# file of the host whose `host_file` is in `folder`, when the folder's `namespace` is
+/// outside the app's `root`: no folder under `app/` holds it, so the one clean move takes the folder to `app/` under its
+/// own name in PascalCase and renames the namespace to that folder's, in the folder's PHP# files and in each plain PHP
+/// file of the project that names it.
+fn renamed_host_code(
+    database: &impl DatabaseReader,
+    outside: &[(String, Arc<File>)],
+    name: &str,
+    folder: &str,
+    host_file: &str,
+    namespace: &str,
+    root: &str,
+) -> String {
+    let moved = pascal_case(folder.rsplit('/').next().unwrap_or(folder));
+    let renamed = format!("{root}.{moved}");
+    let sharp_files = outside.iter().filter(|(other, _)| other.starts_with(&format!("{folder}/"))).count();
+    let php_names = [namespace.replace('.', "\\"), namespace.replace('.', "\\\\")];
+    let mut naming: Vec<String> = database
+        .files()
+        .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file))
+        .filter(|(other, _)| other.ends_with(".php") && !other.starts_with("vendor/") && !other.starts_with(".sharp/"))
+        .filter(|(_, file)| {
+            let text = String::from_utf8_lossy(file.contents());
+            php_names.iter().any(|php_name| {
+                text.match_indices(php_name.as_str()).any(|(at, _)| {
+                    let after = text[at + php_name.len()..].chars().next();
+                    let before = text[..at].chars().next_back();
+                    !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\\')
+                        && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                })
+            })
+        })
+        .map(|(other, _)| other)
+        .collect();
+    naming.sort();
+    let plain = if naming.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " and in the plain PHP that names it ({})",
+            naming.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", ")
+        )
+    };
+    let count = if sharp_files == 1 { "its file".to_owned() } else { format!("its {sharp_files} files") };
+
+    format!(
+        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml.",
+        folder_renames(outside, folder),
+    )
+}
+
+/// The renames the folders under the host's `folder` need, among the PHP# files `outside` the shape, so that under
+/// `app/` each folder holds the part of the namespace its files declare: each folder whose name differs from that part,
+/// by its path within `folder`, to the path of the parts, deepest first, or nothing when every folder holds its part.
+fn folder_renames(outside: &[(String, Arc<File>)], folder: &str) -> String {
+    let mut renames = std::collections::BTreeSet::new();
+    for (name, file) in outside {
+        let Some(relative) = name.strip_prefix(folder).and_then(|rest| rest.strip_prefix('/')) else {
+            continue;
+        };
+        let folders: Vec<&str> = relative.split('/').collect();
+        let folders = &folders[..folders.len() - 1];
+        let Some(declared) = std::str::from_utf8(file.contents())
+            .ok()
+            .and_then(|text| text.lines().find_map(|line| line.trim().strip_prefix("namespace ")))
+            .map(|declared| declared.trim_end_matches(';').trim().to_owned())
+        else {
+            continue;
+        };
+        let parts: Vec<&str> = declared.split('.').collect();
+        let Some(parts) = parts.len().checked_sub(folders.len()).map(|start| &parts[start..]) else {
+            continue;
+        };
+        for depth in 0..folders.len() {
+            if folders[depth] != parts[depth] {
+                renames.insert((std::cmp::Reverse(depth), folders[..=depth].join("/"), parts[..=depth].join("/")));
+            }
+        }
+    }
+    let renames: Vec<String> = renames.into_iter().map(|(_, from, to)| format!("`{from}/` to `{to}/`")).collect();
+    match renames.len() {
+        0 => String::new(),
+        1 => format!(", rename its folder {}", renames[0]),
+        _ => format!(", rename its folders {}", renames.join(", ")),
+    }
+}
+
+/// `name` in PascalCase: each of its words, split at each character that is no letter or digit, with its first letter
+/// upper case.
+fn pascal_case(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
         })
         .collect()
 }

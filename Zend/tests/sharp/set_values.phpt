@@ -31,7 +31,7 @@ function rows(): array
             Report::labels(new Labels(['a']), new Labels(['a', 'b'])),
             Report::distinctLabels([new Labels(['a', 'b']), new Labels(['b', 'a'])]),
         ],
-        'an event with a Set parameter, emitted and heard' => fn () => Report::emitted(),
+        'an event with a Set parameter, emitted and heard' => fn () => Sharp\Internal\drive(Report::emitted()),
         'an event built in plain PHP' => function () {
             $tagged = new Tagged(['vip', 'new'], 8);
             return [Report::described($tagged, 'vip'), Report::taggedHolds($tagged), $tagged->tags];

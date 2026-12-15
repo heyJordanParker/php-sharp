@@ -47,6 +47,26 @@ jobs:
   # what building and testing PHP# costs (#721). No run of this workflow builds a release: release.yml's run builds and
   # publishes master's tip, once staging runs landed it. A red staging run opens an issue, as CI_PASSED does, for a pull
   # request that fixes it forward, and master stays where it was.
+  # A try dispatch requested while a staging run goes waits for it, as a try request waits in homu's queue while a build runs:
+  # the run records itself as held and cancels itself before any Mac job queues, and queue.yml dispatches the branch again
+  # once staging's run ended (#2772).
+  HOLD:
+    if: github.event_name == 'workflow_dispatch' && inputs.try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: sharp/bin
+      - name: Hold this try dispatch while a staging run goes
+        run: sharp/bin/queue-try hold
   CHANGES:
     if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.try) }}
     runs-on: ubuntu-24.04
@@ -555,6 +575,11 @@ jobs:
         with:
           php-version: "8.3"
           tools: "composer:v2"
+      # The sharp this job builds reports the version of the commit's Version trailer, as BUILD_MAGO_ENGINE's engine does,
+      # since the runtime images hold it and a project pinned to the release refuses one that reports another. A commit
+      # with none, as a pull request's own head, reports the tree's 0.0.0 (#2813).
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       - name: Download the engine mago links
         env:
           GH_TOKEN: ${{ github.token }}
@@ -664,6 +689,11 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
+      # The sharp this job builds reports the version of the commit's Version trailer, as BUILD_MAGO_ENGINE's engine does,
+      # since the runtime images hold it and a project pinned to the release refuses one that reports another. A commit
+      # with none, as a pull request's own head, reports the tree's 0.0.0 (#2813).
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       # BUILD_MAGO_ENGINE's, which sharp links as it is. sharp/bin/download-artifact's curl drops a transfer that moves
       # under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a stalled download, and the step sets no
       # limit that cuts a slow one still moving (#1816).
@@ -757,6 +787,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/test-run"
+      - name: Name the release the sharp reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
       # sharp/bin/check plain-php runs sharp from Composer on plain PHP, then stops sharp/phpunit's tests on plain PHP
       # before a .sharp test file's source prints, as it does on a machine.
       - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
@@ -908,9 +940,10 @@ jobs:
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
-    # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES: a service container runs beside the job on the runner and publishes its
-    # port there, which a sharp/docker/run container on Docker's default bridge reaches at the bridge's gateway,
-    # 172.17.0.1, where `localhost` is the container's own.
+    # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES, and the Redis the Redis stores' tests read from SHARP_TEST_REDIS: a
+    # service container runs beside the job on the runner and publishes its port there, which a sharp/docker/run
+    # container on Docker's default bridge reaches at the bridge's gateway, 172.17.0.1, where `localhost` is the
+    # container's own.
     services:
       mysql:
         image: mysql:8.4
@@ -933,6 +966,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 1s
           --health-timeout 5s
           --health-retries 20
@@ -960,6 +1002,7 @@ jobs:
         env:
           SHARP_TEST_MYSQL: host=172.17.0.1;port=3306;dbname=sharp|root|sharp
           SHARP_TEST_POSTGRES: host=172.17.0.1;port=5432;dbname=sharp|postgres|sharp
+          SHARP_TEST_REDIS: redis://172.17.0.1:6379
           TEST_PARTS: |
             composer install in Zend/tests/sharp
             mago compile, built from sharp/mago
@@ -1358,6 +1401,9 @@ jobs:
             --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
             ghcr.io/heyjordanparker/debian:trixie \
             /repository/.github/actions/archive/check /install /repository /library /project
+      # The Composer package's launcher downloads the archive, so it runs where curl is, which the clean Debian lacks.
+      - name: Install the archive through the Composer package's vendor/bin/sharp
+        run: .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1667,6 +1713,10 @@ jobs:
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+      - name: Install the archive through the Composer package's vendor/bin/sharp
+        run: |
+          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
+            .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()

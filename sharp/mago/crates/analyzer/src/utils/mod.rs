@@ -6,6 +6,7 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::DroppedReadonly;
 use mago_codex::ttype::atomic::callable::TCallable;
+use mago_codex::ttype::atomic::callable::TCallableSignature;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::union::TUnion;
 use mago_names::binding::Binding;
@@ -187,6 +188,18 @@ pub fn with_function_fit_message(
                 format!("Takes {taken}."),
             )
         }
+        [TAtomic::Callable(TCallable::Signature(given_signature))]
+            if gives_async(context, given_signature) && !gives_async(context, declared_signature) =>
+        {
+            let async_type = names::display_type(context, given);
+
+            (
+                format!(
+                    "`{written}` is a `{async_type}`, since a call of an `async` method gives an `Async`, so it is no `{function_type}`. Declare the type `{async_type}` where it goes, and await its call."
+                ),
+                "An `async` method.".to_owned(),
+            )
+        }
         [TAtomic::Callable(TCallable::Signature(given_signature))] if !given_signature.is_closure() => (
             format!(
                 "`{written}` gives a plain PHP `callable`, which may be a function's name or an array, so it is no `{function_type}`."
@@ -222,6 +235,14 @@ pub fn with_function_fit_message(
     }
 
     issue
+}
+
+/// Whether a call of a function of `signature` gives an `Async`, as an `async` method's value does, spec section 34.
+fn gives_async(context: &Context<'_, '_>, signature: &TCallableSignature) -> bool {
+    signature
+        .return_type
+        .as_deref()
+        .is_some_and(|returned| crate::async_call::async_value(context.codebase, returned).is_some())
 }
 
 /// Reports `value`, a PHP# value of the type `given` that would lose a readonly where the type `declared` goes, spec

@@ -9,7 +9,13 @@ const ACCEPTED = /accepted by jarvis (\d\d)-(\d\d) (\d\d):(\d)([\dx])Z/i
 // opens with each `- waiting:` line of state.md. On 12-14 at 17:44Z and 17:49Z two replies showed him model options
 // from a `- waiting:` line naming no design file and no acceptance, first EF Core beside Ecto, then three options,
 // and he rejected both before asking for jarvis's critique himself.
+// On 12-15 at 10:1xZ a waiting line asked him about async route and command handlers, a design that changed no
+// keyword, syntax or type rule, only the standard library and the compiler's checks, which are the orchestrator's.
+// So each line names the specimen part or the capability it decides, and a design with neither is built once jarvis accepts it.
 function unreviewed(line: string): string | undefined {
+  if (!/\b(specimen|capability): \S/.test(line)) {
+    return `\`- waiting: ${line.slice(0, 60)}\` names no \`specimen: <the keyword, syntax or type rule it changes>\` or \`capability: <what PHP# gains or loses>\`: a design that changes neither is yours, built once jarvis accepts it.`
+  }
   const file = line.match(/proposals\/[\w.-]+\.md/)?.[0]
   const accepted = line.match(ACCEPTED)
   if (!file || !accepted) {

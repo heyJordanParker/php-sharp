@@ -461,19 +461,183 @@ queue_lost_runner() {
     fi
   done
 }
-# The queue's cancel of try dispatches, on two runs whose Mac job a fake gh answers: run 1001's MAC_TESTS is running on the Mac, where
-# cancelling it throws its minutes away, and run 1002's is queued. Only run 1002 is cancelled (#2772).
-queue_try_cancels_only_a_queued_mac_job() {
-  local cancelled="$TMPDIR/queue-try-cancelled" fixtures="$root/sharp/bin/fixtures/queue-try"
-  : > "$cancelled"
-  (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_CANCELLED="$cancelled" \
-    sharp/bin/queue-try cancel > "$TMPDIR/queue-try.log" 2>&1) || {
-    echo "sharp/bin/queue-try cancel failed on the saved runs:" >&2
+# The try dispatches the queue's next batch waits for, on runs a fake gh answers: runs 1001 and 1002 have not ended, so the
+# queue waits for both, and once every run ended it waits for none (#2772).
+queue_waits_for_a_running_try_dispatch() {
+  local fixtures="$root/sharp/bin/fixtures/queue-try" printed
+  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log" \
+    | tr '\n' ' ')" || {
+    echo "sharp/bin/queue-try failed on the saved runs:" >&2
     cat "$TMPDIR/queue-try.log" >&2
     return 1
   }
-  if [[ "$(cat "$cancelled")" != 1002 ]]; then
-    echo "sharp/bin/queue-try cancel cancelled runs '$(tr '\n' ' ' < "$cancelled")', where only run 1002, whose MAC_TESTS is queued, belongs: run 1001's MAC_TESTS is running on the Mac." >&2
+  if [[ $printed != "1001 1002 " ]]; then
+    echo "sharp/bin/queue-try printed '$printed' for the saved runs, where runs 1001 and 1002 have not ended." >&2
+    return 1
+  fi
+  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_RUNS="$fixtures/ended.json" \
+    sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log")" || {
+    echo "sharp/bin/queue-try failed on the ended runs:" >&2
+    cat "$TMPDIR/queue-try.log" >&2
+    return 1
+  }
+  if [[ -n $printed ]]; then
+    echo "sharp/bin/queue-try printed '$printed' for runs that all ended." >&2
+    return 1
+  fi
+}
+# A try dispatch held while a staging run is going, on a fake gh: held run 1003 is dispatched again once staging's run ended, and
+# not while it goes, so no try's MAC_TESTS queues ahead of staging's (#2772).
+queue_dispatches_a_held_try_only_after_staging_ends() {
+  local fixtures="$root/sharp/bin/fixtures/queue-try" dispatched="$TMPDIR/queue-try-dispatched" staging
+  for staging in going ended; do
+    : > "$dispatched"
+    (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_DISPATCHED="$dispatched" \
+      QUEUE_TRY_STAGING="$fixtures/staging-$staging.json" sharp/bin/queue-try again > "$TMPDIR/queue-try.log" 2>&1) || {
+      echo "sharp/bin/queue-try again failed with staging's run $staging:" >&2
+      cat "$TMPDIR/queue-try.log" >&2
+      return 1
+    }
+    if [[ $staging == going && -s $dispatched ]]; then
+      echo "sharp/bin/queue-try again dispatched '$(tr '\n' ' ' < "$dispatched")' while a staging run goes." >&2
+      return 1
+    fi
+    if [[ $staging == ended && $(cat "$dispatched") != *"--ref issue/held"* ]]; then
+      echo "sharp/bin/queue-try again dispatched '$(tr '\n' ' ' < "$dispatched")' once staging's run ended, where held run 1003's branch issue/held belongs." >&2
+      return 1
+    fi
+  done
+}
+# Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
+# turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
+# `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
+# ever held (#2772).
+sparse_checkouts_suit_their_mode() {
+  local repository="$TMPDIR/sparse-checkouts" listed line values printed status=0
+  mkdir -p "$repository"
+  git -C "$repository" init -q
+  listed="$(cd "$root" && awk '
+    function flush() {
+      if (values != "" && !cone_off) print file ":" start "\t" values
+      values = ""; cone_off = 0; in_map = 0; in_block = 0
+    }
+    FNR == 1 { flush(); file = FILENAME }
+    {
+      indent = match($0, /[^ ]/) - 1
+      if (in_map && $0 ~ /[^ ]/ && indent <= with_indent) flush()
+      if ($0 ~ /^ *with: *$/) { flush(); in_map = 1; with_indent = indent; next }
+      if (!in_map) next
+      if ($0 ~ /^ *sparse-checkout-cone-mode: *false/) { cone_off = 1; in_block = 0; next }
+      if ($0 ~ /^ *sparse-checkout: *[|]/) { in_block = 1; start = FNR; block_indent = indent; next }
+      if ($0 ~ /^ *sparse-checkout: /) { start = FNR; sub(/^ *sparse-checkout: */, ""); values = $0; in_block = 0; next }
+      if (in_block && indent > block_indent) { gsub(/^ +/, ""); values = values (values == "" ? "" : " ") $0; next }
+      in_block = 0
+    }
+    END { flush() }
+  ' .github/workflows/*.yml .github/actions/*/action.yml)"
+  while IFS=$'\t' read -r line values; do
+    [[ -z $line ]] && continue
+    # shellcheck disable=SC2086 # values is a list of folders.
+    if ! printed="$(git -C "$repository" sparse-checkout set --cone -- $values 2>&1)"; then
+      echo "$line: git sparse-checkout set --cone $values printed: $printed" >&2
+      status=1
+    fi
+  done <<< "$listed"
+  return "$status"
+}
+# A release run finds no staging run: release 49487859348 searched the staging runs for its commit's, and the search missed
+# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). queue.yml names the staging run
+# whose LAND moved master as release.yml's input, and every download of that run's artifacts reads it.
+release_takes_its_staging_run_as_input() {
+  local workflow="$root/.github/workflows/release.yml" queue="$root/.github/workflows/queue.yml"
+  if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      staging:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
+    echo "release.yml's workflow_dispatch has no staging input." >&2
+    return 1
+  fi
+  if grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" > /dev/null; then
+    echo "release.yml searches for its staging run: $(grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" | head -1)" >&2
+    return 1
+  fi
+  if grep -nE 'run-id: \$\{\{ steps\.' "$workflow" > /dev/null; then
+    echo "release.yml downloads from a run a step found, not from its staging input." >&2
+    return 1
+  fi
+  if ! grep -qE 'gh workflow run release\.yml .*-f "?staging=' "$queue"; then
+    echo "queue.yml starts release.yml without the staging run it landed." >&2
+    return 1
+  fi
+}
+# BATCH's merge step, run from master's workspace as GitHub runs queue.yml from master, on a queue of one ready pull request that
+# changes sharp/bin/network into a script whose usage queue.yml's master doesn't follow: every script the step calls is
+# master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
+# script's usage line (#2805).
+queue_batch_runs_master_scripts() {
+  local fixtures="$root/sharp/bin/fixtures/queue-batch" folder="$TMPDIR/queue-batch" base head step
+  mkdir -p "$folder/runner" "$folder/seed/sharp/bin"
+  cp "$root/sharp/bin/network" "$root/sharp/bin/next-version" "$root/sharp/bin/queue-try" "$folder/seed/sharp/bin/"
+  git init -q "$folder/seed"
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m release
+  git -C "$folder/seed" tag v0.0.1
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com add .
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q -m base
+  base="$(git -C "$folder/seed" rev-parse HEAD)"
+  git -C "$folder/seed" switch -q -c pull
+  printf '#!/usr/bin/env bash\necho "usage: sharp/bin/network <the verbs the pull request changed to>" >&2\nexit 2\n' > "$folder/seed/sharp/bin/network"
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q -a -m "change network"
+  head="$(git -C "$folder/seed" rev-parse HEAD)"
+  git init -q --bare "$folder/origin.git"
+  git -C "$folder/seed" push -q "$folder/origin.git" "$base:refs/heads/master" "$head:refs/pull/1/head" --tags
+  git clone -q "file://$folder/origin.git" "$folder/workspace"
+  awk '
+    /^      - name: Merge the ready pull requests onto master and push them to staging$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      - / { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/queue.yml" > "$folder/step.sh"
+  step="$folder/step.sh"
+  if [[ ! -s $step ]]; then
+    echo "queue_batch_runs_master_scripts: .github/workflows/queue.yml has no step that merges the ready pull requests." >&2
+    return 1
+  fi
+  if ! (cd "$folder/workspace" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository GITHUB_WORKSPACE="$folder/workspace" \
+    GITHUB_STEP_SUMMARY="$folder/summary" RUNNER_TEMP="$folder/runner" GH_TOKEN=check QUEUE_BATCH_HEAD="$head" QUEUE_BATCH_BASE="$base" \
+    bash -eo pipefail "$step" > "$folder/step.log" 2>&1); then
+    echo "queue_batch_runs_master_scripts: queue.yml's merge step failed with master's sharp/bin and a pull request that changes sharp/bin/network, and printed:" >&2
+    tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  if ! git -C "$folder/origin.git" rev-parse -q --verify refs/heads/staging > /dev/null; then
+    echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed no staging, and printed:" >&2
+    tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+}
+# closed-pull-request.yml's step cancels the runs a pull request had when it closed, and leaves the run its reopen starts: a
+# run created after the close's closed_at runs to its end (#2831). The step runs with a gh that lists one run before the close
+# and one after it, and the cancels it posts are the ones the pull request's close owes.
+closing_cancels_only_runs_created_before_the_close() {
+  local folder="$TMPDIR/closed-pull-request" fixtures="$root/sharp/bin/fixtures/closed-pull-request" cancelled
+  mkdir -p "$folder/runner"
+  awk '
+    /^      - name: Cancel every run of the pull request that hasn.t ended$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      - / { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/closed-pull-request.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "closed-pull-request.yml has no step that cancels the pull request's runs." >&2
+    return 1
+  fi
+  : > "$folder/cancelled"
+  if ! (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository RUNNER_TEMP="$folder/runner" GH_TOKEN=check \
+    BRANCH=issue/1 CLOSED_AT=2026-12-15T09:10:00Z CANCELLED_LOG="$folder/cancelled" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+    echo "closed-pull-request.yml's cancelling step failed, and printed:" >&2
+    tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  cancelled="$(sed 's|.*/runs/\([0-9]*\)/cancel|\1|' "$folder/cancelled" | paste -sd ' ' -)"
+  if [[ $cancelled != 11 ]]; then
+    echo "A pull request closed at 09:10 with run 11 created at 09:00 and run 12 created at 09:30 by its reopen had runs '$cancelled' cancelled, not run 11 alone." >&2
     return 1
   fi
 }
@@ -546,6 +710,22 @@ next_version() {
     -m "Merge pull request #2" -m "feat: two" -m "Version: 0.2.0"
   git -C "$origin" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "chore: a process commit"
   git clone -q --depth 1 "file://$origin" "$shallow"
+  # A depth-1 clone of a master whose tip is the newest public release's commit, so no history is newer than the
+  # release: GitHub hung up on the fetch of that history, and the queue's batch failed from 15:18Z on 12-15 (#2861).
+  local released="$TMPDIR/next-version-released" released_clone="$TMPDIR/next-version-released-clone"
+  git init -q "$released"
+  git -C "$released" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "base"
+  git -C "$released" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m "Merge pull request #3" -m "fix: three" -m "Version: 0.1.1"
+  git -C "$released" tag v0.1.0
+  git -C "$released" tag v0.1.1
+  git clone -q --depth 1 "file://$released" "$released_clone"
+  printf '#!/bin/sh\nprintf "v0.1.1\\n"\n' > "$tagged/gh"
+  if ! printed="$(cd "$released_clone" && PATH="$tagged:$PATH" "$root/sharp/bin/next-version" "fix: y" 2>&1)" || [[ $printed != 0.1.2 ]]; then
+    echo "sharp/bin/next-version in a depth-1 clone whose tip is the newest public release printed '$printed', not 0.1.2." >&2
+    return 1
+  fi
+  printf '#!/bin/sh\nprintf "v0.1.0\\n"\n' > "$tagged/gh"
   for expected in "$shallow|fix: x|0.2.1" "$shallow|feat!: x|0.3.0"; do
     IFS='|' read -r folder title version <<< "$expected"
     if ! printed="$(cd "$folder" && PATH="$tagged:$PATH" "$root/sharp/bin/next-version" "$title" 2>&1)" || [[ $printed != "$version" ]]; then
@@ -562,6 +742,42 @@ next_version() {
   done
   if git -C "$root" grep -n "trailers:key=Version" -- .github/workflows/queue.yml; then
     echo ".github/workflows/queue.yml reads the Version trailer, which only sharp/bin/next-version reads." >&2
+    return 1
+  fi
+}
+# build-mago publishes a package with gh release create through sharp/bin/network, so one HTTP 500 from GitHub, as run
+# 49641575027's BUILD_MAGO_ENGINE got, doesn't end the job (#2884). A create the 500 cut after it made the release but
+# before its asset finds the release on its retry and is refused as GitHub refuses it, and the package's asset then
+# uploads with --clobber. The function runs with a gh that answers the first create with a 500, and one that made the
+# release first. The waits between tries are 0 here, as network_retries explains.
+publish_package_survives_a_server_error() {
+  local fixtures="$root/sharp/bin/fixtures/publish-package" folder="$TMPDIR/publish-package" scenario
+  mkdir -p "$folder"
+  awk '/^publish_package\(\) [{]$/ { found = 1 } found { print } found && /^[}]$/ { exit }' "$root/sharp/bin/build-mago" \
+    > "$folder/function.sh"
+  if [[ ! -s $folder/function.sh ]]; then
+    echo "sharp/bin/build-mago has no publish_package function." >&2
+    return 1
+  fi
+  for scenario in first-create-500 partial-create; do
+    mkdir -p "$folder/$scenario"
+    : > "$folder/$scenario/log"
+    if ! PATH="$fixtures/bin:$PATH" PUBLISH_STATE="$folder/$scenario" PUBLISH_CASE=$scenario root="$root" \
+      repository=example/repository __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+      bash -euo pipefail -c 'source "$1"; publish_package example-package /tmp/example-package.tar.zst "notes"' _ "$folder/function.sh" \
+      > "$folder/$scenario/out" 2>&1; then
+      echo "publish_package failed after a create answered HTTP 500 ($scenario), and printed:" >&2
+      tail -n 12 "$folder/$scenario/out" >&2
+      return 1
+    fi
+    if ! grep -qx 'example-package.tar.zst' "$folder/$scenario/assets"; then
+      echo "publish_package returned 0 after a create answered HTTP 500 ($scenario), and the release has no asset." >&2
+      return 1
+    fi
+  done
+  if ! grep -q '^release upload example-package /tmp/example-package.tar.zst .*--clobber' "$folder/partial-create/log"; then
+    echo "After a create made the release and not its asset, publish_package didn't upload the asset with --clobber:" >&2
+    cat "$folder/partial-create/log" >&2
     return 1
   fi
 }
@@ -1037,14 +1253,10 @@ GIT
     return 1
   fi
 }
-# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
-# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
-# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
-# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
-# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
-# recipe's package that came back, leaves the current packages alone.
-build_mago_keeps_one_crates_package() {
-  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
+# A copy of the build scripts in $1, with a cargo that stages one unit, serde, and writes the staging folder it built it in
+# into the unit's files, as the folder of a build script's output is in the files of a crate that includes what it wrote.
+fake_build_mago() {
+  local fake=$1
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
   cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
   if [[ -d $root/sharp/.cargo ]]; then
@@ -1076,8 +1288,8 @@ case $1 in
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
     mkdir -p "$2/test-run/deps" "$2/debug/deps"
-    echo unit > "$2/test-run/deps/serde.rlib"
-    echo unit > "$2/debug/deps/serde.rlib"
+    echo "$2" > "$2/test-run/deps/serde.rlib"
+    echo "$2" > "$2/debug/deps/serde.rlib"
     ;;
 esac
 CARGO
@@ -1086,6 +1298,16 @@ CARGO
 printf 404
 CURL
   chmod +x "$fake/sharp/bin/"* "$fake/tools/"*
+}
+# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
+# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# modes pack their packages, then two earlier recipes' packages and the staging folder of a run that was killed join them, and
+# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
+# recipe's package that came back, leaves the current packages alone.
+build_mago_keeps_one_crates_package() {
+  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier mago
+  fake_build_mago "$fake"
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   mago="$fake/sharp/build/$platform/mago"
   packages="$mago/packages"
@@ -1108,14 +1330,11 @@ CURL
   for earlier in 000000000000 111111111111; do
     cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
   done
-  (exit 0) &
-  dead=$!
-  wait "$dead"
-  mkdir -p "$mago/third-party-crates.$dead"
+  mkdir -p "$mago/third-party-crates"
   rm -f "$mago/test-run/third-party-crates.built"
   "${run[@]}" --test-run > "$fake/second.log" 2>&1 || true
-  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates.$dead ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only '$kept' belongs, and printed:" >&2
+  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates*)' beside it, where only '$kept' belongs, and printed:" >&2
     cat "$fake/second.log" >&2
     return 1
   fi
@@ -1127,15 +1346,45 @@ CURL
     return 1
   fi
 }
+# The packages of two modes that share a folder hold one copy of each unit they both hold, since a crate compiled against
+# one copy can't load another, and a unit's files hold the folder it was built in, as a crate's that includes what its
+# build script wrote does (#1986). With a cargo that writes the folder it builds in into the unit, the tests mode's
+# unit stays as it is after the bin mode and the tests mode again install their packages.
+build_mago_holds_one_copy_of_a_unit() {
+  local fake="$TMPDIR/build-mago-one-copy" platform mago unit
+  fake_build_mago "$fake"
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  mago="$fake/sharp/build/$platform/mago"
+  unit="$mago/debug/deps/serde.rlib"
+  local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago")
+  "${run[@]}" > "$fake/tests.log" 2>&1 || true
+  cp "$unit" "$fake/tests-copy"
+  local mode
+  for mode in --bin ""; do
+    "${run[@]}" ${mode:+"$mode"} > "$fake/mode.log" 2>&1 || true
+    if ! cmp -s "$unit" "$fake/tests-copy"; then
+      echo "build_mago_holds_one_copy_of_a_unit: sharp/bin/build-mago ${mode:-for its tests}, which ran after the tests mode built the unit, left '$(cat "$unit")' in $unit, where the tests mode's '$(cat "$fake/tests-copy")' belongs, and printed:" >&2
+      cat "$fake/mode.log" >&2
+      return 1
+    fi
+  done
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
-  step queue_try_cancels_only_a_queued_mac_job
+  step queue_waits_for_a_running_try_dispatch
+  step queue_dispatches_a_held_try_only_after_staging_ends
+  step queue_batch_runs_master_scripts
+  step sparse_checkouts_suit_their_mode
+  step release_takes_its_staging_run_as_input
+  step closing_cancels_only_runs_created_before_the_close
   step land_master
   step next_version
   step network_retries
+  step publish_package_survives_a_server_error
   step network_reads
   step release_notes
   step declared_test_parts
@@ -1147,6 +1396,7 @@ gate_workflows() {
   step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
+  step build_mago_holds_one_copy_of_a_unit
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices

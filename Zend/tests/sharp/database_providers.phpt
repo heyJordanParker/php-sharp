@@ -22,7 +22,7 @@ function watching(string $name, string $uses): void
 
             public class Watching
             {
-                public Function<string?() $uses> next(OrderWatcher watcher) => watcher.next;
+                public Function<Async<string?>() $uses> next(OrderWatcher watcher) => watcher.next;
             }
             SHARP,
     ];
@@ -52,7 +52,7 @@ var_dump(Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM orders')))
 ?>
 --EXPECTF--
 uses Database: compiled
-uses none: %s `OrderWatcher.next` calls `PostgresDatabase.listen`, which has the effect `Database`, so a pure `Function<string?()>` cannot hold it.
+uses none: %s `OrderWatcher.next` calls `PostgresDatabase.listen`, which has the effect `Database`, so a pure `Function<Async<string?>()>` cannot hold it.
 string(2) "42"
 array(1) {
   [0]=>

@@ -2920,6 +2920,9 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 f(Node::Terminator(&node.terminator));
             }
             Node::Emit(node) => {
+                if let Some(r#await) = &node.r#await {
+                    f(Node::Keyword(r#await));
+                }
                 f(Node::Keyword(&node.emit));
                 f(Node::Expression(node.value));
                 f(Node::Terminator(&node.terminator));

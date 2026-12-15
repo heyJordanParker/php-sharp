@@ -516,6 +516,10 @@ enum KeyCrossing<'class> {
 }
 
 /// Lowers one checked file. Every node is pushed after its children, and each node's children are contiguous.
+/// The full name of `Routes`, spec section 29, whose handler and filter lambdas lift to methods.
+const ROUTES: &str = "Sharp\\Net\\Routes";
+const COMMANDS: &str = "Sharp\\System\\Commands";
+
 struct Lowering<'lowering, 'arena> {
     lines: &'lowering Lines,
     names: &'lowering ResolvedNames<'arena>,
@@ -535,6 +539,14 @@ struct Lowering<'lowering, 'arena> {
     /// The receivers being lowered that a hidden variable holds, by span, with its name: a null-safe chain's, and the
     /// object of a plain PHP property a write renumbers first.
     held_receivers: Vec<(Span, Vec<u8>)>,
+    /// The span of the `Routes` call whose arguments are being lowered, spec section 29, whose lambda handler or filter
+    /// is lifted to a method, as [`Self::route_handler`] says.
+    routes_call: Option<Span>,
+    /// The hidden method of each lambda handler or filter the class being lowered passes to `Routes`, which
+    /// [`Self::class_members`] declares after its own members.
+    route_handlers: Vec<u32>,
+    /// Whether the method being lowered is static, so a lambda handler it passes to `Routes` is lifted to a static method.
+    in_static: bool,
     /// The plain PHP properties a write being lowered renumbered first, so the write reaches each as its place.
     renumbered_places: Vec<Span>,
     /// The sides of `??`, the branches of `? :` and the `match` arms being lowered that give the value of a place that
@@ -628,6 +640,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             texts: Vec::new(),
             temporaries: 0,
             held_receivers: Vec::new(),
+            routes_call: None,
+            route_handlers: Vec::new(),
+            in_static: false,
             renumbered_places: Vec::new(),
             bound_sides: Vec::new(),
             tested_links: Vec::new(),
@@ -1978,6 +1993,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             members.extend(self.static_initial_values(class_members));
         }
         members.extend(self.initial_value_methods(class_members.as_slice()));
+        members.append(&mut self.route_handlers);
 
         members
     }
@@ -3109,6 +3125,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// A method with `flags`, whose body starts with `first_statements`, or which has no body when they are `None`.
     fn method_declaration(&mut self, method: &Method, flags: u32, first_statements: Option<&[u32]>) -> u32 {
         self.enter(method.name.value);
+        self.in_static = flags & ZEND_ACC_STATIC != 0;
         if flags & ZEND_ACC_STATIC != 0 {
             self.static_type_parameters = self.types.static_type_parameters(word(self.class));
         }
@@ -3193,9 +3210,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let mut attr = if crossing { ZEND_SHARP_RESULT_CROSSES } else { 0 };
         // Spec section 22: each PHP# call of an interface's member checks its result, so the engine links a plain PHP
         // method that declares no return type under it.
+        // Spec section 34: a plain PHP method may override an `async` one with no return type, as plain PHP's call of
+        // the parent gives its result, and `await` takes that result as an `Async` that has ended.
         if return_type != NULL
-            && first_statements.is_none()
-            && self.types.checks_results_at_call(word(self.class), word(php_method_name(method)))
+            && (method.modifiers.contains_async()
+                || (first_statements.is_none()
+                    && self.types.checks_results_at_call(word(self.class), word(php_method_name(method)))))
         {
             attr |= ZEND_SHARP_RESULT_CALLER_CHECKED;
         }
@@ -3937,11 +3957,27 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// form, as [`Self::result_hint`] writes a result plain PHP gets: `\Sharp\Map|array`, `\Sharp\Set|array` and
     /// `\Sharp\Bytes|string`. [`Self::collection_parameters`] turns the PHP array into the object, and the engine's
     /// check wraps the PHP string.
+    /// An `Async<T>` parameter gets none, spec section 34: plain PHP's call of an `async` member runs to its end, so
+    /// plain PHP passes the result, which the engine's `await` takes as an `Async` that has ended.
     fn parameter_hint(&mut self, hint: &Hint) -> u32 {
         match without_readonly(hint) {
             Hint::Never(_) => self.hint(hint),
+            hint if self.is_async_hint(hint) => NULL,
             _ => self.result_hint(hint, true),
         }
+    }
+
+    /// Whether `hint` is `Async<T>` or `Async<T>?`.
+    fn is_async_hint(&self, hint: &Hint) -> bool {
+        let r#type = self.hint_type(hint);
+
+        r#type.types.iter().filter(|atomic| !matches!(atomic, TAtomic::Null)).all(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(TNamedObject { name, .. }))
+            | TAtomic::Reference(TReference::Symbol { name, .. }) => {
+                name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async")
+            }
+            _ => false,
+        }) && r#type.types.iter().any(|atomic| !matches!(atomic, TAtomic::Null))
     }
 
     /// `if ($a === null || $b === null) { return $a === $b; }` over the two parameters of `operator ==`, on the line of
@@ -5774,8 +5810,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let dispatcher = self.types.dispatcher();
                 let dispatcher = self.string(0, line, dispatcher.as_bytes());
                 let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[event, dispatcher]);
+                let emitted = self.node(SHARP_AST_CALL, 0, line, &[function, arguments]);
+                // `await emit` waits for the `Async` the engine's emit gives, as `await` waits for a call's.
+                let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[emitted]);
 
-                self.node(SHARP_AST_CALL, 0, line, &[function, arguments])
+                self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed])
             }
             Statement::LocalDeclaration(local) => self.local(local),
             Statement::If(r#if) => self.r#if(r#if),
@@ -8381,6 +8420,66 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// local is an `ARROW_FUNC`, as php-src's grammar builds `fn`, with its expression as its body. Any other is a
     /// `CLOSURE` whose body returns the expression, as is one that captures its method's type arguments, and one with a
     /// `Set` parameter, which `fn` has no statement before its expression to make a `Set`.
+    /// Spec section 29: a lambda handler or group filter passed to `Routes` runs after `main` returns, so it is the hidden
+    /// method `route#<offset>` of the class that writes it, and the call takes `$this->route#<offset>(...)`: no closure
+    /// of it is made, and the server calls the method on the object `Routes` records. None for any other value.
+    fn route_handler(&mut self, value: &Expression) -> Option<u32> {
+        let line = self.line(value);
+        let lambda = value.unparenthesized().span();
+        let (parameters, body, return_type, attributes) = match value.unparenthesized() {
+            Expression::ArrowFunction(arrow_function) => {
+                let parameters = self.lambda_parameters(lambda, &arrow_function.parameter_list);
+                let ((mut statements, value, return_type), _) = self.lambda_body(|lowering| {
+                    (
+                        lowering.collection_parameters(&arrow_function.parameter_list.parameters),
+                        lowering.expression(arrow_function.expression),
+                        lowering.lambda_type(lambda),
+                    )
+                });
+                statements.push(self.node(SHARP_AST_RETURN, 0, line, &[value]));
+                let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
+
+                (parameters, body, return_type, self.attributes(&arrow_function.attribute_lists, None, &[]))
+            }
+            Expression::Closure(closure) => {
+                let parameters = self.lambda_parameters(lambda, &closure.parameter_list);
+                let ((body, return_type), _) = self.lambda_body(|lowering| {
+                    let statements = lowering.collection_parameters(&closure.parameter_list.parameters);
+                    let body: Vec<&Statement> = closure.body.statements.iter().collect();
+
+                    (
+                        lowering.statement_list(&body, statements, lowering.line(&closure.body)),
+                        lowering.lambda_type(lambda),
+                    )
+                });
+
+                (parameters, body, return_type, self.attributes(&closure.attribute_lists, None, &[]))
+            }
+            _ => return None,
+        };
+        let name = format!("route#{}", lambda.start.offset).into_bytes();
+        let flags = if self.in_static { ZEND_ACC_PUBLIC | ZEND_ACC_STATIC } else { ZEND_ACC_PUBLIC };
+        let method = self.declaration(
+            SHARP_AST_METHOD,
+            flags,
+            lambda,
+            lambda,
+            &name,
+            &[parameters, NULL, body, return_type, attributes],
+        );
+        self.route_handlers.push(method);
+        let member = self.string(0, line, &name);
+        let callable = self.node(SHARP_AST_CALLABLE_CONVERT, 0, line, &[]);
+        if self.in_static {
+            let class = self.string(ZEND_NAME_NOT_FQ, line, b"static");
+
+            return Some(self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, member, callable]));
+        }
+        let this = self.variable(lambda, b"this");
+
+        Some(self.node(SHARP_AST_METHOD_CALL, 0, line, &[this, member, callable]))
+    }
+
     fn arrow_function(&mut self, arrow_function: &ArrowFunction) -> u32 {
         let lambda = arrow_function.span();
         let parameters = self.lambda_parameters(lambda, &arrow_function.parameter_list);
@@ -9460,6 +9559,14 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             && self.types.codebase().is_standard_library_file(call.span().file_id)
             && self.types.runs_method_returning_its_failure(expression);
 
+        if self.types.call_target(expression).is_some_and(|target| {
+            (target.class.as_bytes() == ROUTES.as_bytes()
+                && [&b"get"[..], b"post", b"put", b"patch", b"delete", b"map", b"group", b"fallback"]
+                    .contains(&target.name.as_bytes()))
+                || (target.class.as_bytes() == COMMANDS.as_bytes() && target.name.as_bytes() == b"add")
+        }) {
+            self.routes_call = Some(call.span());
+        }
         self.call(Some(call.span()), &call.argument_list, type_arguments, parameters, callee, |this, arguments| {
             if property_call {
                 let property = this.node(SHARP_AST_PROP, 0, line, &[object, method]);
@@ -10213,6 +10320,35 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// source checked where it enters an `Iterable<T>` parameter, as [`Types::lazy_argument_checks`] says, then the
     /// caller's positions [`Self::caller_positions`] passes.
     fn sharp_arguments(&mut self, site: Option<Span>, list: &ArgumentList, callee: &FunctionLikeMetadata) -> Vec<u32> {
+        if site.is_some() && self.routes_call.is_some() && self.routes_call == site {
+            self.routes_call = None;
+            let arguments = list
+                .arguments
+                .iter()
+                .enumerate()
+                .map(|(position, argument)| {
+                    let (name, value) = match argument {
+                        Argument::Positional(positional) => (
+                            callee.parameters.get(position).map(|parameter| parameter.get_name().0.as_bytes()),
+                            positional.value,
+                        ),
+                        Argument::Named(named) => (Some(named.name.value), named.value),
+                    };
+                    let handler = name.is_some_and(|name| {
+                        let name = name.strip_prefix(b"$").unwrap_or(name);
+                        name == b"handler" || name == b"filter"
+                    });
+                    match (argument, handler.then(|| self.route_handler(value)).flatten()) {
+                        (Argument::Positional(_), Some(lifted)) => lifted,
+                        (Argument::Named(named), Some(lifted)) => self.named(named, lifted),
+                        (Argument::Positional(positional), None) => self.positional_argument(positional),
+                        (Argument::Named(named), None) => self.named_argument(named),
+                    }
+                })
+                .collect();
+
+            return arguments;
+        }
         let checks = self.types.lazy_argument_checks(callee, list);
         let mut arguments: Vec<u32> = list
             .arguments

@@ -64,6 +64,7 @@ use crate::expression::call::column_type::check_column_type_argument;
 use crate::expression::call::entity_type::check_entity_type_argument;
 use crate::expression::call::function_call::Given;
 use crate::expression::call::function_call::resolve_callable_targets;
+use crate::expression::call::query_lambda;
 use crate::expression::call::record_external_method_call;
 use crate::expression::call::record_external_method_call_targets;
 use crate::expression::call::report_comparisons;
@@ -647,6 +648,10 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
                 )
             },
         )?;
+    }
+
+    if context.dialect.is_sharp() {
+        query_lambda::check_include_chain(context, artifacts, object, selector, argument_list);
     }
 
     if (column_type.is_some() || entity_type)

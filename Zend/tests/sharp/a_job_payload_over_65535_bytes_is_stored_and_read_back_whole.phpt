@@ -3,8 +3,11 @@ Jobs.enqueue stores an event whose payload is over 65,535 bytes, on SQLite, Post
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--CONFLICTS--
+database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -47,11 +50,11 @@ final class IdleClock extends Sharp\Testing\FakeClock
 
 $databases = ['sqlite' => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $databases['postgres'] = new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $databases['mysql'] = new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 

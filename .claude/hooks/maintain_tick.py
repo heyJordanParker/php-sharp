@@ -382,7 +382,8 @@ def unowned():
             lane = re.match(r"- (engine|laws|CI|speed):", line)
             if lane:
                 by_lane[lane.group(1)] = set(re.findall(r"#(\d+)", "\n".join(
-                    field for field in line.split("|") if re.match(r"\s*(now|open|next):", field))))
+                    re.sub(r"\([^()]*\)", "", re.sub(r"\([^()]*\)", "", field))
+                    for field in line.split("|") if re.match(r"\s*(now|open|next):", field))))
     shared = sorted({number for a in by_lane for b in by_lane if a < b for number in by_lane[a] & by_lane[b]}, key=int)
     split = (f"SPLIT, ACT FIRST: #{', #'.join(shared)} sits on two lane lines' now, open or next fields; give each one "
              "lane\n\n") if shared else ""
@@ -460,6 +461,41 @@ def unworked(measured):
             "neither it nor a `blocking` fix: brief its scenario and bar, first in the speed column.\n\n")
 
 
+def unpulled(event):
+    session, transcript = event.get("session_id", ""), event.get("transcript_path", "")
+    if event.get("stop_hook_active") or not session or not os.path.isfile(transcript):
+        return ""
+    with open(STATE, encoding="utf-8") as fh:
+        lane = re.search(rf"^- (\w+): agent {re.escape(session[:8])} php-sharp-builder\b[^\n]*?\| next: #(\d+@\d\d:\d\d)",
+                         fh.read(), re.MULTILINE)
+    if not lane:
+        return ""
+    brief = f"#{lane.group(2)}"
+    with open(transcript, encoding="utf-8", errors="replace") as fh:
+        if any('"type":"assistant"' in row and brief in row for row in fh):
+            return ""
+    return (f"The {lane.group(1)} lane's next brief is {brief}. Run `/implement {brief}` before this turn ends, and report "
+            "it blocked if it is (implement/SKILL.md's report, loop.md section 6).")
+
+
+def minutes_since_reply(transcript):
+    """Minutes since the builder's last reply, its transcript's newest assistant entry. A command run in the builder's
+    session writes its transcript too: on 12-15 a local command at 14:01Z kept the engine lane "working" through 35
+    idle minutes, counted from the file's last write (retro 12-15 14:51Z, finding 6)."""
+    with open(transcript, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(transcript) - (256 << 10)))
+        rows = [row for row in fh.read().decode("utf-8", errors="replace").splitlines() if '"type":"assistant"' in row]
+    for row in reversed(rows):
+        try:
+            stamp = json.loads(row).get("timestamp")
+        except ValueError:
+            continue
+        if stamp:
+            replied = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            return int((time.time() - replied) // 60)
+    return int((time.time() - os.path.getmtime(transcript)) // 60)
+
+
 def lanes():
     """Each lane state.md names, with its builder's type and minutes since its transcript last changed."""
     try:
@@ -495,7 +531,7 @@ def lanes():
             rows.append(f"  {lane:<9} {agent} {kind}: no transcript found")
             stalled.append(f"{lane}'s builder has no transcript")
             continue
-        idle = int((time.time() - os.path.getmtime(logs[0])) // 60)
+        idle = minutes_since_reply(logs[0])
         # A lane whose batch landed and waits only for its release is marked `| done:` in state.md, so its idle
         # builder holds no batch to send again: on 11-25 the tracer lane was flagged idle after #817 merged.
         done = "| done:" in line
@@ -802,11 +838,35 @@ def retro_window(starts):
     return max(earlier) if earlier else now - datetime.timedelta(hours=4)
 
 
+def revisions_owed():
+    """Each design a reviewer refused whose file hasn't changed since: verdicts.md holds one line per verdict,
+    `- <slug>: NOT ACCEPTED MM-DD HH:MMZ` or `- <slug>: ACCEPTED MM-DD HH:MMZ`. On 12-15 jarvis's 10:20Z NOT ACCEPTED
+    of await-emit.md sat 2 h 54 min, each side reading the other as holding it, and concurrency slice 2 went past its
+    12:00Z due time (retro 14:51Z, finding 1)."""
+    path = os.path.join(LOOP, "verdicts.md")
+    if not os.path.isfile(path):
+        return []
+    year = datetime.datetime.now(datetime.timezone.utc).year
+    owed = {}
+    for found in re.finditer(r"(?m)^- ([\w.-]+): (NOT ACCEPTED|ACCEPTED) (\d\d)-(\d\d) (\d\d):(\d\d)Z", open(path).read()):
+        slug, verdict, month, day, hour, minute = found.groups()
+        at = datetime.datetime(year, int(month), int(day), int(hour), int(minute), tzinfo=datetime.timezone.utc)
+        owed[slug] = at if verdict == "NOT ACCEPTED" else None
+    lines = []
+    for slug, at in owed.items():
+        design = os.path.join(LOOP, "proposals", f"{slug}.md")
+        if at and (not os.path.isfile(design) or os.path.getmtime(design) <= at.timestamp()):
+            waited = int((time.time() - at.timestamp()) // 60)
+            lines.append(f"REVISION OWED, ACT FIRST: proposals/{slug}.md was NOT ACCEPTED {waited} min ago and hasn't "
+                         "changed since: revise it and send it back this tick.")
+    return lines
+
+
 def retro():
     """The 4-hour retro's state: when log.md last recorded one, and each retro entry in intake with a box left
     unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
     automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
-    lines = []
+    lines = revisions_owed()
     now = datetime.datetime.now(datetime.timezone.utc)
     starts = retro_starts()
     lines.append(f"RETRO WINDOW: the next retro reads from {retro_window(starts):%m-%d %H:%M}Z to its dispatch.")
@@ -881,7 +941,8 @@ def runtime():
         return ["", f"Runtime  NOT MEASURED: no release's php-http request counted (newest measured {measured.get('release', 'none')})"]
     return ["", f"Runtime of PHP#'s server on {measured['release']}, goal {read['goal']['server']}'s {goal} µs and {ram_goal}",
             f"  time per request  {measured['request_us']:.1f} µs  {measured['request_us'] / goal:.1f}x the goal",
-            "  RAM               not measured on a release"]
+            f"  RAM               {measured['ram_bytes'] / 1e6:,.1f} MB  {measured['ram_bytes'] / goal_ram:.1f}x the goal" if measured.get("ram_bytes") and goal_ram
+            else f"  RAM               NOT MEASURED on {measured['release']}: benchmark/runtime.sh prints no peak_rss_bytes"]
 
 
 def report(measured=None, lane_rows=None):
@@ -1042,7 +1103,8 @@ def state(session):
         entries = "" if held else speed_entries(measured)
         # The report's table already shows every TARGETS and TREND line, so only the status and critical path above them
         # follow it: with both copies the context passed 9,000 characters on 12-13 and showed as a preview only.
-        status = measured.split("\nTARGETS", 1)[0]
+        status, _, measures = measured.partition("\nTARGETS")
+        alarms = "".join(f"{line.strip()}\n" for line in measures.split("\n") if "ACT FIRST" in line)
         # The goal board ranks above every other line (process review 12-14, P2).
         goal = re.search(r"^GOAL.*?(?=^CRITICAL PATH)", status, re.S | re.M)
         status = status.replace(goal.group(0), "") if goal else status
@@ -1050,7 +1112,7 @@ def state(session):
         # tick to 9,632 characters.
         status = "\n".join(line for line in status.split("\n")
                             if not re.match(r"\s+(box: |(ALL|\S+) \[[█░]+\])", line))
-        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{alarms}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
@@ -1076,6 +1138,9 @@ def main():
         with open(STATE, encoding="utf-8") as fh:
             maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
         if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
+            pull = unpulled(event)
+            if pull:
+                print(json.dumps({"decision": "block", "reason": pull}))
             return 0
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
@@ -1167,20 +1232,6 @@ def main():
             held = ("NEXT NOT BRIEFED: post each brief, then write its issue and stamp as the lane's next: "
                     + "; ".join(unposted) + "\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
-        # Nor while a goal item waits on a design and a tick passed with none written: printed as a GOAL line only, the
-        # count of undesigned server capabilities sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every line
-        # this hook holds was done (retro 18:47Z, finding 1). targets.py records when the count last fell.
-        designs = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "php-sharp",
-                               "designs.json")
-        if os.path.exists(designs):
-            with open(designs, encoding="utf-8") as fh:
-                record = json.load(fh)
-            waited = (now - datetime.datetime.fromisoformat(record["since"])).total_seconds() / 60
-            if record["undesigned"] and waited > 40:
-                held = (f"DESIGN DUE: no goal item got a design in {waited:.0f} min, and {len(record['undesigned'])} wait "
-                        f"for one ({' '.join(record['undesigned'][:4])} first). Write the next one's design, "
-                        "proposals/<slug>.md or its Agent Brief, and name it on its laravel-parity.md line this turn.\n"
-                        + held)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
             if not stamp or not re.search(r"(?m)^\s*- \[ \]", entry):

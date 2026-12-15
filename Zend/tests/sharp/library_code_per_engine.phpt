@@ -18,7 +18,7 @@ foreach (glob("$builds[0]/*") as $file) {
 }
 
 $script = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';'
-    . '$basket = new Prebuilt\Basket(); $basket->sell("tea", 2); echo $basket->counted(), "\n";';
+    . '$basket = new Prebuilt\Basket(); Sharp\\Internal\\drive($basket->sell("tea", 2)); echo $basket->counted(), "\n";';
 $run = fn (string $library) => shell_exec(
     escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n -d sharp.library_code=' . escapeshellarg($library)
     . ' -r ' . escapeshellarg($script) . ' 2>&1'

@@ -187,6 +187,7 @@ pub(crate) fn record_behaviors(
             fixed_calls: Vec::new(),
             undeclared: Vec::new(),
             uses_none: None,
+            after_routes: None,
             imports: Arc::clone(&context.imported_names),
             scope: Arc::clone(&context.scope),
         });
@@ -215,6 +216,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
+        after_routes: None,
         imports: Arc::clone(&context.imported_names),
         scope: Arc::clone(&context.scope),
     };
@@ -457,6 +459,7 @@ fn summarize<'ast, 'arena>(
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
         uses_none: None,
+        after_routes: None,
         imports: Arc::clone(&imports),
         scope: Arc::clone(&scope),
     };
@@ -1386,6 +1389,58 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         }
     }
 
+    /// Spec section 29: `routes.mcp(path, tools)` serves the tools of `tools`' class, and calls each method marked
+    /// `[McpTool]` directly when a `tools/call` names it, so the call at `span` runs each of them on `tools`.
+    fn mcp_tool_calls(
+        &mut self,
+        declaring_class: Word,
+        method: Word,
+        arguments: &'ast ArgumentList<'arena>,
+        roots: &[Roots],
+        span: Span,
+    ) {
+        if !declaring_class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes")
+            || !method.as_bytes().eq_ignore_ascii_case(b"mcp")
+        {
+            return;
+        }
+        let codebase = self.codebase();
+        let Some(tools) = arguments.arguments.get(1).map(|argument| argument.value()) else {
+            return;
+        };
+        let classes: Vec<Word> = self
+            .artifacts
+            .get_expression_type(tools)
+            .into_iter()
+            .flat_map(|tools| tools.types.iter())
+            .filter_map(|atomic| match atomic {
+                TAtomic::Object(TObject::Named(named)) => Some(named.name),
+                _ => None,
+            })
+            .collect();
+        for class in classes {
+            let Some(metadata) = codebase.get_class_like(class) else {
+                continue;
+            };
+            for id in metadata.declaring_method_ids.values() {
+                let Some(tool) = codebase.get_method(id.get_class_name(), id.get_method_name()) else {
+                    continue;
+                };
+                if !tool.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool") {
+                    continue;
+                }
+                let declaring = codebase.class_key(id.get_class_name());
+                self.summary.calls.push(Call {
+                    callee: Body::Method(declaring, codebase.method_key(declaring, id.get_method_name())),
+                    span,
+                    receiver: roots.get(1).cloned().unwrap_or_default(),
+                    arguments: vec![Roots::new()],
+                    type_arguments: Vec::new(),
+                });
+            }
+        }
+    }
+
     fn method_call(
         &mut self,
         declaring_class: Word,
@@ -1433,6 +1488,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
             let declaring_class = codebase.class_key(declaring_class);
             let method = codebase.method_key(declaring_class, method_name);
+            self.mcp_tool_calls(declaring_class, method, arguments, &roots, span);
             self.left_out_defaults(declaring_class, method, parameters, Some(arguments), span);
             self.summary.calls.push(Call {
                 callee: Body::Method(declaring_class, method),
@@ -2129,16 +2185,21 @@ fn class_line(codebase: &CodebaseMetadata, class: Word) -> (Word, Word) {
     (codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name), empty_word())
 }
 
-/// The effect an object of `class` has, spec section 29: the abstract effect class it is or extends, nearest first, by
-/// its original name. Code that reaches such an object has that effect, whatever its members do and whichever class,
-/// the real one or a fake, is behind it.
+/// The effect an object of `class` has, spec section 29: the outermost abstract effect class it is or extends, the root
+/// of its chain of effect classes, by its original name. Each member of a `PostgresDatabase` has the effect `Database`,
+/// so a caller's `uses` stays the same whichever database the app runs on. Code that reaches such an object has that
+/// effect, whatever its members do and whichever class, the real one or a fake, is behind it.
 fn effect_class(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
     let metadata = codebase.get_class_like(class)?;
-
-    std::iter::once(metadata)
+    let effects: Vec<&ClassLikeMetadata> = std::iter::once(metadata)
         .chain(metadata.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
-        .find(|metadata| metadata.flags.is_abstract_effect())
-        .map(|metadata| metadata.original_name)
+        .filter(|metadata| metadata.flags.is_abstract_effect())
+        .collect();
+
+    effects
+        .iter()
+        .find(|effect| !effects.iter().any(|other| effect.all_parent_classes.contains(&other.name)))
+        .map(|effect| effect.original_name)
 }
 
 /// The index of the parameter of `parameters` that `argument`, at `position` in its call, is given to: the one it

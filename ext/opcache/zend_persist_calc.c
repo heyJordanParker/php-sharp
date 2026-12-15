@@ -35,6 +35,7 @@
 
 # define ADD_INTERNED_STRING(str) do { \
 		if (ZCG(current_persistent_script)->corrupted) { \
+			(str) = zend_accel_private_string(str); \
 			ADD_STRING(str); \
 		} else if (!IS_ACCEL_INTERNED(str)) { \
 			zend_string *tmp = accel_new_interned_string(str); \
@@ -48,6 +49,44 @@
 
 static void zend_persist_zval_calc(zval *z);
 static void zend_persist_op_array_calc(zval *zv);
+
+/* The strings of the script zend_accel_script_persist_private sizes, by their content, so two equal strings become one
+ * copy whether or not an interned storage gave them one pointer, and the script's bytes are a function of its code alone,
+ * never of which strings another interpreter of the process interned first. */
+ZEND_TLS HashTable *private_strings = NULL;
+
+void zend_accel_private_strings_begin(void)
+{
+	ALLOC_HASHTABLE(private_strings);
+	zend_hash_init(private_strings, 64, NULL, NULL, 0);
+}
+
+void zend_accel_private_strings_end(void)
+{
+	zend_hash_destroy(private_strings);
+	FREE_HASHTABLE(private_strings);
+	private_strings = NULL;
+}
+
+/* The one string of the private script with the content of `str`, which takes the place of `str`. */
+static zend_string *zend_accel_private_string(zend_string *str)
+{
+	zend_string *held;
+
+	if (!private_strings) {
+		return str;
+	}
+	held = zend_hash_find_ptr(private_strings, str);
+	if (!held) {
+		zend_hash_add_new_ptr(private_strings, str, str);
+		return str;
+	}
+	if (held != str) {
+		zend_string_addref(held);
+		zend_string_release_ex(str, 0);
+	}
+	return held;
+}
 
 static void zend_hash_persist_calc(HashTable *ht)
 {

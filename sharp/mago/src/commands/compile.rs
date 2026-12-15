@@ -106,6 +106,7 @@ use mago_orchestrator::service::incremental_analysis::compile::Family;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER_ERROR;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
+use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
@@ -1276,6 +1277,8 @@ fn write_hosts(
         let families = server.families();
         let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
         let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
+        let servers = server.mcp_servers();
+        let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
         let effects = server.extern_effects();
         let dispatcher = server.dispatcher_namespace();
         let modules = server.modules();
@@ -1288,6 +1291,7 @@ fn write_hosts(
             &externs,
             &effects,
             &families,
+            &servers,
             &modules,
             &compiled_files,
         );
@@ -1524,7 +1528,7 @@ impl Restored<'_> {
             }
             match origin {
                 ReferenceOrigin::Symbol((symbol, _)) => {
-                    by_symbol.entry(ascii_lowercase_word(symbol.as_bytes())).or_default().push(target);
+                    by_symbol.entry(symbol.to_ascii_lowercase()).or_default().push(target);
                 }
                 ReferenceOrigin::File(file) => by_file_name.entry(file).or_default().push(target),
             }
@@ -1532,7 +1536,7 @@ impl Restored<'_> {
         let mut by_class_like_file: HashMap<FileId, Vec<Word>> = HashMap::default();
         for class_like in self.server.codebase().class_like_rows().values() {
             let names = by_class_like_file.entry(class_like.file_id).or_default();
-            names.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
+            names.extend(by_symbol.get(&class_like.name.to_ascii_lowercase()).into_iter().flatten());
         }
 
         RestoredNames { by_class_like_file, by_file_name }
@@ -1645,7 +1649,7 @@ fn hosts_reach(
     }
     loop {
         for name in names.drain(..) {
-            if let Some(&index) = declaring.get(&ascii_lowercase_word(name.as_bytes()))
+            if let Some(&index) = declaring.get(&name.to_ascii_lowercase())
                 && !std::mem::replace(&mut taken[index], true)
             {
                 wave.push(index);
@@ -1795,7 +1799,7 @@ fn write_hosts_reach(
     let objects = Objects::at(folder.join(sharp::OBJECTS));
     let generation_of_hosts = Generation::start(&objects, folder)?;
     generation_of_hosts.keep_all();
-    let every_file = generation_of_hosts.keep_inputs()?;
+    generation_of_hosts.keep_inputs()?;
     let generation = stamps.generation();
     let (compiled, mut intact, write) = (
         host_compiled(&generation_of_hosts, &generation, root, sources),
@@ -1848,9 +1852,9 @@ fn write_hosts_reach(
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
-    // compile of the whole project publishes the folder's other files.
-    let inputs = every_file.map(|every_file| every_file.inputs).unwrap_or_default();
-    generation_of_hosts.publish(inputs, folder, BUILD_ID, library)?;
+    // compile of the whole project publishes the folder's other files. The generation lists the inputs every compiled
+    // file reads, `composer.lock` among them, as this compile read them, so the engine finds each file it kept current.
+    generation_of_hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
 
     Ok(reach)
 }
@@ -3326,7 +3330,11 @@ fn compiled(
     let mut errors = Vec::new();
     // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library
     // the compile can't read does.
-    let refusal = match outside_the_shape(&database) {
+    let host_entries = configuration
+        .extension_hosts
+        .values()
+        .chain(hosts.iter().flat_map(|(hosts, ..)| hosts.extension_hosts.values()));
+    let refusal = match outside_the_shape(&database, &configuration.source.workspace, host_entries) {
         Some(outcome) => Err(outcome),
         None => standard_library(&root, &database)
             .and_then(|library| Ok((library, library_codex(&root, &database)?)))
@@ -3603,6 +3611,8 @@ fn compiled(
         let families = server.families();
         let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
         let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
+        let servers = server.mcp_servers();
+        let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
         let effects = server.extern_effects();
         let table = current.join(LISTENERS);
         let dispatcher = server.dispatcher_namespace();
@@ -3616,6 +3626,7 @@ fn compiled(
             &externs,
             &effects,
             &families,
+            &servers,
             &modules,
             &compiled_files,
         );
@@ -3787,8 +3798,28 @@ fn compiled(
 
 /// The refusal of a project that has a PHP# file outside `app/` and `tests/`, spec section 35, with one `project-shape`
 /// error for each, or none when every PHP# file of the project holds the shape.
-fn outside_the_shape(database: &Database<'_>) -> Option<Outcome> {
-    let issues = project_shape::files_outside_the_shape(database);
+/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves.
+fn outside_the_shape<'a>(
+    database: &Database<'_>,
+    workspace: &Path,
+    hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
+) -> Option<Outcome> {
+    let hosts: Vec<String> = hosts
+        .map(|host| {
+            let file = workspace.join(&host.file);
+            file.strip_prefix(workspace).unwrap_or(&file).to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    let app_namespace = std::fs::read(workspace.join("composer.json"))
+        .ok()
+        .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+        .and_then(|manifest| {
+            manifest.get("autoload")?.get("psr-4")?.as_object()?.iter().find_map(|(namespace, folder)| {
+                (folder.as_str()?.trim_end_matches('/') == "app")
+                    .then(|| namespace.trim_end_matches('\\').replace('\\', "."))
+            })
+        });
+    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref());
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),
@@ -4884,7 +4915,9 @@ fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_i
 /// namespace in lowercase, and those of its environment modules, under the namespace, a space and the environment's
 /// name, which the engine loads for a class of the namespace or of a namespace below it wherever the class's file is,
 /// spec section 32. Each module's class is the one `classes.php` maps its file to, from `compiled`, so a module whose
-/// file declares no class, as one with no bindings, has none to read.
+/// file declares no class, as one with no bindings, has none to read. Its `tools` are, for each class with methods
+/// marked `[McpTool]`, under its full name, each tool's name, method, description and the full name of the struct it
+/// takes, which `routes.mcp` lists and calls, spec section 29.
 #[allow(clippy::too_many_arguments)]
 fn listener_table(
     inputs: &[unit::Input],
@@ -4894,6 +4927,7 @@ fn listener_table(
     externs: &[&ExternAttributes],
     effects: &[ExternEffects],
     families: &[&Family],
+    servers: &[&McpServer],
     modules: &[RecordedModule],
     compiled: &CompiledFiles,
 ) -> Vec<u8> {
@@ -4983,6 +5017,27 @@ fn listener_table(
             Some((last, classes)) if *last == key => classes.push(class),
             _ => keyed.push((key, vec![class])),
         }
+    }
+    table.extend_from_slice(b"\n},\n\"tools\": {");
+    for (index, served) in servers.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, served.class.as_bytes());
+        table.extend_from_slice(b": [");
+        for (place, tool) in served.tools.iter().enumerate() {
+            if place > 0 {
+                table.extend_from_slice(b", ");
+            }
+            table.push(b'[');
+            json_string(&mut table, tool.name.as_bytes());
+            table.extend_from_slice(b", ");
+            json_string(&mut table, tool.method.as_bytes());
+            table.extend_from_slice(b", ");
+            json_string(&mut table, &tool.description);
+            table.extend_from_slice(b", ");
+            json_string(&mut table, tool.argument.as_bytes());
+            table.push(b']');
+        }
+        table.push(b']');
     }
     table.extend_from_slice(b"\n},\n\"modules\": {");
     for (index, (key, classes)) in keyed.iter().enumerate() {

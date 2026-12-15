@@ -89,7 +89,7 @@ pub(crate) fn analyze_await<'ctx, 'arena>(
         Some(function) if function.kind == FunctionLikeKind::Method => {
             match plain_php_interface(context, block_context, function) {
                 Some(interface) => report_await_in_plain_php_method(context, unary, block_context, function, interface),
-                None => report_await_outside_async(context, unary, function),
+                None => report_await_outside_async(context, unary.span(), function),
             }
         }
         None if block_context.scope.get_property_hook().is_some() => {
@@ -120,16 +120,16 @@ fn report_await_of_a_value(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_
     });
 }
 
-fn report_await_outside_async(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, method: &FunctionLikeMetadata) {
-    let line = context.source_file.line_number(unary.span().start.offset) + 1;
+/// Reports the `await`, or the `await emit`, at `span` in `method`, which isn't async, with the fix that declares it
+/// `async`.
+pub(crate) fn report_await_outside_async(context: &mut Context<'_, '_>, span: Span, method: &FunctionLikeMetadata) {
+    let line = context.source_file.line_number(span.start.offset) + 1;
     let name = method.original_name;
     let Some((declaration, insert_at)) = async_declaration(context, method) else {
         return;
     };
     let issue = Issue::error(format!("`{name}` awaits on line {line}, so it's async. Declare it `{declaration}`."))
-        .with_annotation(
-            Annotation::primary(unary.span()).with_message("This `await` is in a method that isn't async."),
-        );
+        .with_annotation(Annotation::primary(span).with_message("This `await` is in a method that isn't async."));
 
     context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
         edits.push(TextEdit::insert(insert_at, "async "));

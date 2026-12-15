@@ -72,13 +72,16 @@
 			zend_set_str_gc_flags(str); \
 		} \
 	} while (0)
+/* A script that is not going to be saved in SHM holds a copy of each of its strings, as zend_persist_calc.c's
+ * ADD_INTERNED_STRING counts one for it, so its bytes depend on its code alone and never on which strings another
+ * interpreter of the process interned in SHM first. */
 #define zend_accel_store_interned_string(str) do { \
-		if (!IS_ACCEL_INTERNED(str)) { \
+		if (!IS_ACCEL_INTERNED(str) || ZCG(current_persistent_script)->corrupted) { \
 			zend_accel_store_string(str); \
 		} \
 	} while (0)
 #define zend_accel_memdup_interned_string(str) do { \
-		if (!IS_ACCEL_INTERNED(str)) { \
+		if (!IS_ACCEL_INTERNED(str) || ZCG(current_persistent_script)->corrupted) { \
 			zend_accel_memdup_string(str); \
 		} \
 	} while (0)
@@ -1588,6 +1591,7 @@ ZEND_API zend_persistent_script *zend_accel_script_persist_private(zend_persiste
 	uint32_t memory_used;
 
 	zend_shared_alloc_init_xlat_table();
+	zend_accel_private_strings_begin();
 	memory_used = zend_accel_script_persist_calc(script, 0);
 
 #if defined(__AVX__) || defined(__SSE2__)
@@ -1605,6 +1609,7 @@ ZEND_API zend_persistent_script *zend_accel_script_persist_private(zend_persiste
 	zend_shared_alloc_clear_xlat_table();
 	script = zend_accel_script_persist(script, 0);
 	zend_shared_alloc_destroy_xlat_table();
+	zend_accel_private_strings_end();
 
 	return script;
 }

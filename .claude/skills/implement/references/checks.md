@@ -6,4 +6,6 @@ A test you ran that fails is fixed before you push: on 11-29 #1254 went red twic
 
 A fix to a failed CI job is pushed only after that job's failing test, lint or check passes in your own run on the test host: on 12-15, 57 of 80 extra CI runs followed a failed first run, and at least 14 of them failed the same test, lint or finding again (#2427).
 
+A change to a `Cargo.toml` or `Cargo.lock` runs `sharp/bin/check generated` on the test host before its push: on 12-15, two of #2703's three red runs in a row failed only on the fuzz crate's lock file.
+
 A run counts only for the tree it built. An edit, or a `Brief update:` that changes what you build, voids every run started before it, so stop that run and start it again after your last edit. The stale-run hook names each one after every edit.

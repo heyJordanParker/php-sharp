@@ -2,8 +2,11 @@
 Migrations.migrate applies each pending migration once, in list order, each in a transaction with the row of sharp_migrations that records it, stops at a migration that throws with its id unrecorded, and refuses a list that holds one id twice before it makes any table, on SQLite, and on PostgreSQL and MySQL when SHARP_TEST_POSTGRES and SHARP_TEST_MYSQL name them
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -97,11 +100,11 @@ $root = container_project('database-migrations', [
 // "connection|user|password", as `SystemPostgresDatabase` and `SystemMySqlDatabase` take them.
 $providers = ['sqlite' => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $providers['postgres'] = new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $providers['mysql'] = new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 

@@ -3420,10 +3420,10 @@ public class Order
 {
     public Order(public int id { get; }, public Money total { get; }) { }
 
-    public void markPaid()
+    public async void markPaid()
     {
         …
-        emit new OrderPaid(this.id, this.total);                      // runs every listener for OrderPaid
+        await emit new OrderPaid(this.id, this.total);                // runs every listener for OrderPaid
     }
 }
 ```
@@ -3478,7 +3478,7 @@ namespace App.Imports;
 public event RowImported(int row);
 ```
 
-**Emitting:** `emit` raises an event. Any code may raise any event type:
+**Emitting:** `emit` raises an event. Any code may raise any event type. `emit` gives an `Async<void>` that runs the event's listeners, as a call of `Http` or `Database` gives one, since the emitting method can't know whether a listener elsewhere is `async`. So `emit` is always awaited, `await emit new OrderPaid(…);`, and a method that emits is `async`. An `emit` without `await` is the `async-not-awaited` error, whose fix writes the `await`:
 
 <!-- example emit-forms: statements
 public event OrderPaid(int orderId, Money amount);
@@ -3486,7 +3486,7 @@ Order order = new Order();
 Money total = new Money(500, "USD");
 -->
 ```csharp
-emit new OrderPaid(order.id, total);             // runs every listener for OrderPaid
+await emit new OrderPaid(order.id, total);       // runs every listener for OrderPaid
 ```
 
 **`new Order.Paid(…)` always calls `Order`'s named constructor `Paid`** (section 9.1). `.` in code is always member access, and a class can't share its full name with a namespace (section 23), so a type `App.Order.Paid` can't exist beside the class `App.Order`. The named constructor is the only reading.
@@ -3515,7 +3515,7 @@ import Illuminate.Queue.Events.JobFailed;
 extern event JobFailed uses Database;            // an event, and a call into JobFailed has the effect Database
 ```
 
-**Listening:** a trailing `on` clause after a method's parameters lists the events the method listens to, for as long as the app runs. The method takes zero parameters, or one parameter whose type every listed event shares. It takes no other parameter, and no parameter is implicit. PHP# creates a new object for every event and passes its constructor's services from the module of its namespace. A listener's class needs no binding.
+**Listening:** a trailing `on` clause after a method's parameters lists the events the method listens to, for as long as the app runs. The method takes zero parameters, or one parameter whose type every listed event shares. It takes no other parameter, and no parameter is implicit. PHP# creates a new object for every event and passes its constructor's services from the module of its namespace. A listener's class needs no binding. An `on` method may be `async`, so `public async void count(Hit hit) on Hit` awaits `Database` as any `async` method does, and a listener that isn't `async` is awaited as a call that completes at once.
 
 <!-- example listeners
 import Illuminate.Queue.Events.JobFailed;
@@ -3580,7 +3580,7 @@ import App.DatabaseEntity;
 
 public class Invoice : DatabaseEntity
 {
-    public void save() { emit new Saved<Invoice>(this); }           // runs the listeners for Saved<Invoice> and for EntityEvent
+    public async void save() { await emit new Saved<Invoice>(this); }  // runs the listeners for Saved<Invoice> and for EntityEvent
 }
 ```
 
@@ -3612,7 +3612,7 @@ public class Tracker<T : DatabaseEntity>
 }
 ```
 
-**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends:
+**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends. Its listener is a lambda, which can't await (section 34), so it runs to its end when the dispatcher calls it:
 
 <!-- example scoped-listener: members
 public class ProgressBar { public void advance() { } }
@@ -3635,7 +3635,7 @@ public class ImportScreen
 
 **Effects:** `emit` has the effect `Events` (section 29), so a method that emits shows `Events` among its effects, and code without a body allows it with `uses Events`.
 
-**Timing:** the default dispatcher runs listeners immediately, before `emit` returns. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. An `emit` inside a `Database.transaction` reaches the dispatcher once the transaction commits, and never when it rolls back (section 29).
+**Timing:** the default dispatcher, `ImmediateDispatcher`, awaits each listener in order, before `await emit` returns. `Dispatcher.dispatch` is `async`, and its listeners are a `List<Function<Async<void>(Any)>>`, so a dispatcher awaits each one it runs. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. Inside a `Database.transaction`, `await emit` returns at once: the event reaches the dispatcher once the transaction commits, and never when it rolls back, and `transaction` awaits its listeners before it returns (section 29).
 
 **Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload, so two workers that enqueue one payload at once store one row: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ValueError`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
 
@@ -5842,7 +5842,7 @@ public class CartsController
 }
 ```
 
-- **The line names a class, function or constant a library declares outside any namespace,** or it is a compile error. One of PHP's built-ins is no library's, except one of a PHP extension the standard library has no type for: `extern namespace ImageMagick for Imagick;` gives `ImageMagick` to every root class, function and constant of the extension that declares `Imagick`, as it gives a library's folder, and a name the standard library's own files reach, as `PDO` and `strlen`, stays the error a misspelled name gets, in the line and in a use through the namespace of a line that names another name of its extension.
+- **The line names a class, function or constant a library declares outside any namespace,** or it is a compile error. One of PHP's built-ins is no library's, except one of a PHP extension the standard library has no type for: `extern namespace ImageMagick for Imagick;` gives `ImageMagick` to every root class, function and constant of the extension that declares `Imagick`, as it gives a library's folder, and a name the standard library's own files reach, as `DateTimeImmutable` and `strlen`, stays the error a misspelled name gets, in the line and in a use through the namespace of a line that names another name of its extension.
 - **A namespace a class already has is one only a folder that holds a class of it takes,** as `helpers.php` sits beside the classes of `Illuminate\Foundation`, and giving it to another folder is a compile error.
 - **Without a line, a function of PHP's root namespace belongs to no namespace PHP# code imports,** whatever classes sit beside it, so `Foundation.abort(404)` is the error a missing function gets, as PHP's own built-ins are never named.
 - **An import of that namespace is an import like any other,** so a module's `imports` list holds it to the list (section 32).
@@ -5857,7 +5857,7 @@ import ImageMagick.Imagick;
 
 extern namespace ImageMagick for Imagick;      // compiles: no standard library type does this job
 extern Imagick uses none;
-extern namespace Db for PDO;                   // compile error: Cannot find the plain PHP class, function or constant `PDO` outside any namespace.
+extern namespace Dates for DateTimeImmutable;  // compile error: Cannot find the plain PHP class, function or constant `DateTimeImmutable` outside any namespace.
 extern namespace Profiler for ExcimerProfiler; // compiles: the prelude declares excimer
 ```
 
@@ -6113,7 +6113,7 @@ public class Layout
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess` and `Environment`.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
-- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `SystemLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, the `RedisConnection` the Redis providers take, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Logging` holds `Logger`, `LogLevel` and `SystemLogger`, which writes one JSON line to standard error for each record at or above the level `LOG_LEVEL` names, `Information` when it is not set.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
@@ -8022,7 +8022,7 @@ public class Import
 }
 ```
 
-- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log. A throw that escapes `main`, a fatal error or the memory budget answers 500 with problem details and none of the request's headers, unless the response was already flushed.
+- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log. A throw that escapes `main`, a fatal error or the memory budget answers 500 with problem details and none of the request's headers, unless the response was already flushed. A throw that escapes `main` is first logged through the app's `Logger`, at the error level with the message "An unhandled exception has occurred while executing the request." and the request's `method` and `path` as fields, inside the request's scope. A `BadHttpRequestException` that escapes `main` is the request's fault, not the app's: php-http answers it with its `status`, a 4xx, and problem details whose `title` is its message, and logs nothing. `context.request.host` is the host the client named, the `Host` header or HTTP/2's `:authority`, without its port, and `context.endpoint` is the `Endpoint` the request matched, the `RoutePath` whose `pattern` is the route's template, set by `Routes` before the route's handler runs, and null until a route matches, so a group's filter reads it after its `next` returns. `routes.mcp(path, tools)` serves each method of `tools` marked `[McpTool("what it does")]` as an MCP server's tool, over JSON-RPC 2.0 on the Streamable HTTP transport with no session: `tools/list` gives each tool's name, its method's, its description and the JSON Schema of the one struct it takes as its `inputSchema`, and `tools/call` reads the arguments as that struct, calls the method directly, and gives its result as text content, or the error -32602 with the struct's problems. `mago compile` writes each class's tools into the generation's registry, and the call of `routes.mcp` has the effects of every tool it serves.
 - When PHP runs the file as its script, the CLI's script, a server's script or `auto_prepend_file`, the engine builds the class through the container, as it builds a class that declares an `on` method, with no module binding, and calls `main`. Before it builds the class, the engine loads the project's Composer autoloader.
 - `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ValueError` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.
@@ -8179,16 +8179,31 @@ public class SignIn
 }
 ```
 
+An app signs in a second kind of user with its own cookie through a second `Authentication` whose `AuthenticationOptions.cookieName` names it, `.Sharp.Auth` by default. Each `Authentication` reads, writes and deletes only its own cookie, so signing an admin out leaves the user signed in.
+
+A sign-in can end when the user's credentials change, through `SecurityStamps`, in `Sharp.Net`, an effect whose `stamp(user)` the app implements to give each user's security stamp, a value it changes whenever the user's password changes, or null for a user that no longer exists. `new Authentication(clock, options, stamps)` takes it, and `signIn(context, user, properties, stamp: …)` puts the user's stamp in the cookie. Once `AuthenticationOptions.validationInterval`, 30 minutes by default, has passed since the cookie's last check, `user(context)` compares the cookie's stamp with the user's own: a different one, or none, reads as no user and deletes the cookie, and an equal one rewrites the cookie with the new check's time. An `Authentication` with no `SecurityStamps` never checks, and a `signIn` with a `stamp` on it throws `ValueError` naming `stamp`.
+
+A password reset link or an email confirmation carries a purpose token from `TokenProvider`, in `Sharp.Net`, which a module binds `singleton TokenProvider(Clock clock) = new TokenProvider(clock)`. `generate(purpose, user, stamp)` protects the four values and the time it was made through `ProtectedCookie`, and `validate(purpose, token, user, stamp)` is true only while the token is younger than `tokenLifespan`, one day by default, and its purpose, user and stamp all match, so a link stops working once the user's stamp changes, as a password reset changes it.
+
+An API client signs in with bearer tokens through `BearerTokens`, in `Sharp.Net`, which a module binds `singleton BearerTokens(Clock clock, SecurityStamps stamps) = new BearerTokens(clock, stamps)`. `issue(user, stamp)` gives an `AccessTokenResponse`: `tokenType` "Bearer", `accessToken`, valid for `expiresIn` seconds, one hour by default, and `refreshToken`, valid for 14 days. `user(context)` gives the user of the request's `Authorization: Bearer <accessToken>` header, or null for no header, an expired token, a refresh token, or a token whose stamp is no longer the user's. `refresh(refreshToken)` gives a new pair for a refresh token that is still valid, and null for any other. `required` is a route group's filter, named as `Authentication.required` is, that answers 401 with `WWW-Authenticate: Bearer` to a request with no user.
+
+```text
+new Authentication(clock, new AuthenticationOptions(cookieName: ".Sharp.Admin"), stamps)    // an admin's own cookie, checked against its stamp
+const link = `/reset?token=${this.tokens.generate("ResetPassword", user, stamp)}`;    // tokens.validate("ResetPassword", token, user, stamp)
+routes.group("/api", this.bearer.required, …)    // answers 401 with WWW-Authenticate: Bearer to a request with no token
+```
+
 A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and it may read data, as who the admins are. The app passes the function itself, so a policy that doesn't exist is a compile error. `requires(context, next, policy)` is called from a filter method of the app's own, as `authentication.required` is a route group's filter: it answers 401 to a request with no user, 403 to a user the policy refuses, and runs `next` for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
 
 ```text
-routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => this.authorization.requires(context, next, this.policies.admins)
+routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => await this.authorization.requires(context, next, this.policies.admins)
 if (!this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
 ```
 
-A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances.
+A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ValueError`.
 
 <!-- example rate-limit-filter: members in Front
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RateLimits;
@@ -8196,8 +8211,8 @@ import Sharp.Time.Duration;
 public Front(private RateLimits limits) { }
 -->
 ```csharp
-public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContext)> next)
-    => this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+public async HttpResponse signIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    => await this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 ```
 
 A web app signs a link and refuses a link that was changed or has expired through `SignedLinks`, in `Sharp.Net`, which a module binds `singleton SignedLinks(Clock clock) = new SignedLinks(clock)`, as it binds `Authentication`. `links.path(paths.order, route, Duration.ofMinutes(5))` gives the path of `route` as `RoutePath.path` builds it, with one more query field, `signature`, which holds the path with its query and the second the link expires, stored encrypted under `SHARP_KEYS` as a `Secret` field is, so a link signed under an older key of the ring still opens after a new key is put first. `links.required` is a route group's filter, named as `Authentication.required` is: it answers 403 as problem details to a request with no `signature`, one the key ring does not decrypt, one whose path or query, the `signature` field left out, differs from the signed one, and one whose expiry has passed, and runs `next` for any other. Every signed link expires, since a link that never does can't be revoked short of rotating the ring. A test binds `Sharp.Testing.FakeClock` as the `Clock`, and advances it.
@@ -8914,7 +8929,8 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Cache`, in `Sharp.Data`, replaces the APCu functions.
   - `Cache.set` and `Cache.getOrCreate` take `tags` after `expiresAfter`, as ASP.NET Core's `HybridCache` does, and `Cache.removeByTag(tag)` removes every entry set with the tag, and no error when the tag has none. An entry set again takes the tags of its last `set`.
   - `Cache.increment(key, by = 1, expiresAfter = null)` adds `by` to the number the key holds in one step no other process interleaves with, and gives the new value, as Redis' `INCRBY` does: `SystemCache` runs one SQLite statement, an upsert with `RETURNING`, so processes that share a cache file count one key exactly. A missing or expired key starts from 0 and takes `expiresAfter`, and a later increment keeps the expiry already set, as `EXPIRE … NX` does, so the first hit of a window sets the window's end, which makes a fixed-window rate limit. A key whose value is no number throws `UnexpectedValueException`. `FakeCache.increment` adds the same way, and no entry of a `FakeCache` expires.
-- `Locks`, in `Sharp.Data`, keeps named locks in the app's database as Laravel's database lock store does: the table `sharp_locks`, which `Locks.install(schema)` records in the `MigrationBuilder` of one of the app's migrations under `app/Migrations/`, as `Jobs.install(schema)` records its tables, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run` on a database without the table throws `Locks: the table sharp_locks does not exist. Call Locks.install(schema) from a migration in app/Migrations/.` `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported.
+  - `RedisCache`, in `Sharp.Data`, keeps the cache in Redis, which every machine that reaches the server shares, as ASP.NET Core's Redis distributed cache does. A module binds `singleton Cache = new RedisCache(new RedisConnection(url))`, `url` a `redis://` or `rediss://` URL with its password and database number. A tag is a Redis set of its keys, `increment` runs `INCRBY` and `PEXPIRE … NX` in one `MULTI`, and `set`, `remove` and `removeByTag` each run as one script.
+- `Locks`, in `Sharp.Data`, keeps named locks. An app binds its store, as it binds `Cache`: `singleton Locks = SystemLocks;` keeps them in the app's database as Laravel's database lock store does: the table `sharp_locks`, which `SystemLocks.install(schema)` records in the `MigrationBuilder` of one of the app's migrations under `app/Migrations/`, as `Jobs.install(schema)` records its tables, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run` on a database without the table throws `Locks: the table sharp_locks does not exist. Call SystemLocks.install(schema) from a migration in app/Migrations/.` `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported. `RedisLocks` keeps them in Redis instead: a lock is the key `sharp:lock:<name>`, taken with `SET … NX PX` for `holdFor`, and released by a script that deletes the key only while it holds the run's owner.
 - `Mail`, in `Sharp.Net`, replaces `mail()`.
 - `Dns`, in `Sharp.Net`, replaces `dns_get_record()` and `gethostbyname()`.
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
@@ -8925,7 +8941,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
 
-**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `emit` in the body waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
+**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
 
 <!-- example database-transaction -->
 ```csharp
@@ -8954,7 +8970,7 @@ public class Stock
     {
         const left = (await this.database.scalar("SELECT count FROM stock WHERE sku = ?", [sku])) as int ?? 0;
         await this.database.execute("UPDATE stock SET count = ? WHERE sku = ?", [left - 1, sku]);
-        emit new Reserved(sku);                                     // its listeners run once the transaction commits
+        await emit new Reserved(sku);                               // its listeners run once the transaction commits
 
         return left - 1;
     }
@@ -8967,6 +8983,12 @@ public class Stock
 **`Database.page(sql, parameters, index, size)` gives one page of a query's rows.** It returns a `Sharp.Data.Page<Map<string, Any?>>` that holds the page's `items`, its `index`, its `size`, the query's `total` row count, and `totalPages()`, `hasPreviousPage()` and `hasNextPage()`. `index` counts from 1, and an `index` or a `size` below 1 throws `ValueError` that names the argument and its value. The query orders its rows and has no `LIMIT` of its own: `page` appends `LIMIT size OFFSET (index - 1) * size` to it, with the two integers written into the SQL since MySQL refuses them bound, and counts the rows with `SELECT count(*) FROM (<the query>) AS page`. The query's own parameters stay bound for both statements. A count that is no `int` throws `UnexpectedValueException`. A list page's links to its other pages come from the route's own struct through `RoutePath` (section 27), as `Paths.orders.path(new OrdersRoute(page.index + 1))` does.
 
 **A lambda passed to a parameter typed `Expression<F>` compiles to SQL.** The compiler checks the lambda as an `F` and writes its SQL for SQLite, MySQL and PostgreSQL as text, a `?` for each value it captures, and the captured values, computed at the call. Nothing of the lambda's tree exists at run time. A lambda passed to any other parameter is a closure. `DbSet<T>` takes such lambdas in `filter(Expression<Function<bool(T)>>)`, `sortedBy` and `sortedByDescending(Expression<Function<V(T)>>)`, and each of these, `take(int)` and `skip(int)` gives a new `DbSet<T>`, so the set it started from stays as it was. `toList()`, `first()`, `firstOrNull()`, `count()` and `page(index, size)` are the calls that read: each awaits one `Database` call, `first()` throws as a `List`'s `first` does where the set has no row, and `firstOrNull()` gives `null`. A lambda holds only what the database runs: the columns of its parameter, comparisons, `&&`, `||`, `!`, `== null` and `!= null`, `list.contains(column)` of a captured list, `startsWith`, `endsWith` and `contains` of a string column with or without `ignoreCase: true`, and values computed outside it. A lambda that calls anything else, reads a relation, is a block, or is a stored `Function` is a compile error that names what to write instead. A column that may be null compares as SQL does not: `note != value` also matches a row whose `note` is null, and a captured `null` makes `note == value` mean `note IS NULL`. A query that compares or orders a `Decimal` column on SQLite throws, since SQLite stores it as text.
+
+**`include` loads a relation in the same statement,** as Entity Framework Core's `Include` does in its single-query form. `include(user => user.posts)` takes a lambda that reads one relation of the entity, a list or an entity, and it is a compile error to pass a column: ``include` takes a relation: `user.email` is a column. Pass `user => user.posts`.` The set's filter, order, `take` and `skip` run in a subquery of the parent's rows, each included relation is `LEFT JOIN`ed to it, and the outer `ORDER BY` repeats the parent's order and then adds its key, so the rows of one parent arrive together and fold into one entity whose list holds each row. `take`, `skip`, `first`, `firstOrNull` and `page` count parents, `count` ignores `include`, and one query reads one statement. A query includes one list, since each list multiplies the rows: a second one is a compile error, ``This query already includes `user.posts`. Each list multiplies the rows: load `user.comments` with its own query.` Reading a relation the query did not load is section 6's `late` error, which names the property, and a list never reads as empty when it was not loaded. The context keeps each row once, so an entity it already tracks keeps its object and takes the loaded relation.
+
+**`sharp migrations add <Name>` writes a migration from the model's changes,** as `dotnet ef migrations add` does. It reads the entities the app's `DbContext` classes declare as `DbSet<T>` properties, compares them with the model `app/Migrations/ModelSnapshot.sharp` records, and writes `app/Migrations/M<yyyyMMddHHmmss>_<Name>.sharp`, a `Migration` whose `up` makes the difference and whose `down` undoes it, with `createTable`, `addColumn`, `alterColumn`, `dropColumn`, `createIndex`, `dropIndex`, `addForeignKey`, `dropForeignKey` and `dropTable`. It then rewrites the snapshot to the model it now holds, so the next run compares with it. With no snapshot, the model is compared with nothing and the migration creates every table. A project with no `DbContext` gets an empty migration. A model that matches the snapshot prints "No changes: the model matches app/Migrations/ModelSnapshot.sharp." and writes nothing. A property that is renamed is a drop and an add, because the command can't tell it from a new column: a comment above the `dropColumn` names `renameColumn`, which keeps the data, to write instead.
+
+A `withPosts` method that reads `await this.data.users.filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).include(user => user.posts).take(20).toList()` runs one statement: the users' filter, order and `LIMIT 20` run in a subquery, `posts` is joined to it on `posts.author_id = users.id`, and the rows fold into 20 users in order.
 
 **`Dns.addresses(host)` gives every IPv4 and IPv6 address of a host,** each once, as an `IpAddress`, in the order the system resolver gives them. The system resolver reads the hosts file before it asks a DNS server, so `localhost` resolves with no network. A name that is no host name throws `ValueError` before any lookup, and a host the resolver can't find throws `RuntimeException`:
 
@@ -9406,7 +9428,7 @@ namespace App;
 
 public interface Checkout
 {
-    void complete(Order order) uses Events;                                            // implementations may emit, nothing else
+    async void complete(Order order) uses Events;                                      // implementations may emit, nothing else
 }
 ```
 
@@ -9417,7 +9439,7 @@ namespace App;
 
 public class StoreCheckout : Checkout
 {
-    public void complete(Order order) { emit new OrderPaid(order.id, order.total); }    // fits: emit has the effect Events
+    public async void complete(Order order) { await emit new OrderPaid(order.id, order.total); }  // fits: emit has the effect Events
 }
 ```
 
@@ -9453,6 +9475,7 @@ public Routes group(string prefix, Function<void(HttpContext, Function<void(Http
 The standard library's `Routes` maps a web app's routes this way, in its front's `main`:
 
 <!-- example routes-in-main: members in Front
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
@@ -9464,8 +9487,8 @@ module
 }
 public class Authorize
 {
-    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : next(context);
+    public async HttpResponse check(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : await next(context);
 }
 public class Orders
 {
@@ -9497,11 +9520,13 @@ public struct OrderRoute
 
 public static class Paths
 {
-    public static RoutePath<OrderRoute> order => new RoutePath<OrderRoute>("/orders/{id}");
+    public static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
 
-    public static RoutePath<HealthRoute> health => new RoutePath<HealthRoute>("/health");
+    public static RoutePath<HealthRoute> health { get; } = new RoutePath<HealthRoute>("/health");
 }
 ```
+
+**Handlers and filters may be `async`.** The matched route's handler runs after `main` returns, not inside the `get` call: the server runs the matched route's groups' filters outermost first, then its handler, and awaits each, so `public async HttpResponse show(HttpContext context, OrderRoute route)` may await I/O. A filter's `next` is `Function<Async<HttpResponse>(HttpContext)>`, which the filter awaits, as `this.authorize.check` does above. A sync handler or filter stays sync, and the server awaits it as a call that completes at once.
 
 **A route's path is declared once, as a `RoutePath<TRoute>`.** Its constructor takes the route's pattern, a whole path from `/` whose `{name}` segments each name a field of `TRoute`. `Routes.get`, `post`, `put`, `patch` and `delete` take it in place of a pattern string, so the value that registers a route also builds a link to it, and a redirect or a form never writes the route's path by hand. A group no longer joins its prefix to a route's pattern: a route inside `group("/orders", …)` is declared as `/orders/{id}`.
 
@@ -9531,6 +9556,7 @@ A route registered inside a group whose pattern doesn't start with the group's p
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 
 <!-- example cors-filter: members in Front
+import Sharp.Async;
 import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;
@@ -9539,8 +9565,8 @@ import Sharp.Time.Duration;
 public Front() { }
 -->
 ```csharp
-public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
-    => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
+public async HttpResponse cors(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    => await Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
 ```
 
 <!-- example function-effects: statements in Carts<T>
@@ -9844,6 +9870,8 @@ module
 ```
 
 **The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one. A host builds every `singleton` of the app's modules when it starts, so one that can't be built fails the start with its error, and a `scoped` or `transient` binding is built only in its scope.
+
+**A request's scope holds its `HttpContext`.** The standard library binds `scoped HttpContext`, and php-http puts each request's context in the scope it opens for the request before the container builds the front controller, so a `scoped` or `transient` service takes the request in its constructor, as `scoped CurrentUser(HttpContext context) = new CurrentUser(context);`. A `singleton` that takes it is the captive-service error, and a scope outside a request holds no context, so building one there throws `Sharp\ContainerError`. An app that serves tenants by host binds a `TenantStore<Tenant>`, an effect whose `find(host)` gives the tenant or null, and its tenant type as a scoped service through `Tenants.require`, so each scoped service that takes the tenant serves that tenant alone. A host no tenant serves throws `BadHttpRequestException`, which php-http answers with 404. Code outside a request, as a job, runs its work for one tenant in `Tenants.run(tenant, body)`, a new scope that already holds `tenant` as its type's scoped service. A module binds `scoped Tenant(HttpContext context, TenantStore<Tenant> tenants) = Tenants.require(tenants, context);` and `scoped Database(Tenant tenant) = new SystemPostgresDatabase(tenant.connection);`.
 
 **A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job, as `Jobs.work` does (section 15). Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
 

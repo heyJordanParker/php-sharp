@@ -177,10 +177,11 @@ impl Autoloader {
     }
 
     /// Whether the file at `path` is one only the maps serve, a plain PHP file of a served folder, which the database
-    /// leaves out.
+    /// leaves out. Every served folder lies in the vendor folder, so a file outside it is never one.
     #[must_use]
     pub fn serves(&self, path: &Path) -> bool {
-        path.extension().is_none_or(|extension| extension != "sharp" && extension != "sharphtml")
+        path.starts_with(&self.vendor)
+            && path.extension().is_none_or(|extension| extension != "sharp" && extension != "sharphtml")
             && path.ancestors().any(|folder| self.served.contains(folder))
     }
 

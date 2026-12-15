@@ -40,6 +40,9 @@ REQUIRED =("issue", "verified", "root cause", "outcome", "design", "precedent", 
 # on #516, so the third update since an issue's last Agent Brief is refused and a whole new brief replaces them: on
 # 12-04 about 14 updates answered a fact the brief never read, #1744 taking 4 after its 19:05 brief (retro 22:2xZ).
 RESEARCH = 1
+REPRODUCES = re.compile(r"^(?:\w+=\S+\s+|timeout\s+\d+\s+|taskpolicy\s+-c\s+\w+\s+)*(?:\S*/)?"
+                        r"(?:mago|sharp|php|docker|ssh|tar|curl|run|runtime\.sh)(?=\s|$)"
+                        r"|^gh\s+run\s+view\b|^gh\s+api\s+\S*/actions/(?:jobs|runs)/")
 # monitor.sh writes it when `ssh "$SHARP_HOST"` first fails and deletes it once ssh answers.
 HOST_DOWN = INTAKE.parent / "host.down"
 # The Stop hook excuses a lane waiting on the test host for the same briefs this gate holds, from one pattern.
@@ -326,12 +329,17 @@ def main(event: dict) -> None:
     if re.search(r"\bcontext=REVIEW\b", command) and len(heads) != len(re.findall(r"\bcontext=REVIEW\b", command)):
         deny("Post each REVIEW on a head written out in full in the command, so this gate checks that head: "
              "a head in a variable or a loop goes unchecked (11-29, #1330 and #1331).")
-    for head in heads:
+    # A failing REVIEW admits nothing to the queue, as bors-ng's r- merges nothing, so only a passing one is checked: on
+    # 12-15 the spec check refused three REVIEW failures of #2811 and #2815 (retro 06:47Z, finding 4).
+    passing = r"\bstatuses/([0-9a-f]{7,40})\b(?![^\n]*\bstate=(?:failure|error)\b)(?=[^\n]*\bcontext=REVIEW\b)"
+    for head in re.findall(passing, command):
         require_shippable(head)
         require_rules_run(event, head)
     # The log and state.md are written by shell as often as by Edit, so a command that names either is read too.
     if re.search(r"\b(?:log|state)\.md\b", command):
         require_true_merges(command)
+    if re.search(r">>\s*\S*\blog\.md\b", command):
+        require_clock_stamps(command)
     # A builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and reads the ruling from the
     # issue (the language owner, 11-28: "just submit your requests with implement"). A lane closes as a worker hands over
     # its card: 12-07 the language owner cut four lanes to three, "be graceful, get them to hand off".
@@ -357,16 +365,23 @@ def main(event: dict) -> None:
         url = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/issues/comments/{match.group(1)}", "--jq",
                               ".issue_url"], capture_output=True, text=True, timeout=30).stdout.strip()
         check(event, "comment", url.rsplit("/", 1)[-1] or None, api_body(command[match.start():]))
+    for _, _, invocation in gh_issue_calls(command, ("close",)):
+        require_printed(event, body_of(invocation))
     # An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
     # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
     # (retro 12-07 06:24Z, finding 10).
     for _, _, invocation in gh_issue_calls(command, ("close",)):
         if re.search(r"not.planned|duplicate", invocation):
             continue
-        if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
-            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, and the "
-                 "repro or count you reran on it, in backticks, with what it printed (loop.md section 8). Close one that "
-                 "never shipped with `--reason \"not planned\"` and why.")
+        # A CI, test, build or docs change acts once it merges, since workflows and tests run from master, so it closes
+        # naming its merged pull request: on 12-15 the tick listed #2831 (PR #2832, ci:) as shipped while this check
+        # demanded a release that no CI change ever reaches.
+        body = body_of(invocation)
+        if not re.search(r"v\d+\.\d+\.\d+|on master in PR #\d+", body) or "`" not in body:
+            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, or for a "
+                 "CI, test, build or docs change `on master in PR #<n>`, and the repro or count you reran on it, in "
+                 "backticks, with what it printed (loop.md section 8). Close one that never shipped with "
+                 "`--reason \"not planned\"` and why.")
 
 
 def require_dispatch(batch: str) -> None:
@@ -413,7 +428,7 @@ def require_shippable(head: str) -> None:
     if not out.isdigit():
         return
     pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
-                                    "title,body,commits,files"], capture_output=True, text=True, timeout=30).stdout or "{}")
+                                    "title,body,commits,files,headRefName"], capture_output=True, text=True, timeout=30).stdout or "{}")
     # A dropped experiment's line rides in its lane's next change (loop.md section 7), since a pull request of its own
     # costs a whole CI run for one Markdown line: #1463 ran alone three minutes after that rule (retro 12-02 06:3xZ).
     # A stacked pull request lands after its base: on 12-09 PR #2236 was REVIEWed while PR #2231, whose head it holds,
@@ -432,8 +447,11 @@ def require_shippable(head: str) -> None:
     # The spec is the language owner's: on 12-07 PR #2088 merged a section 27 sentence with no record of whose words it
     # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box.
     if any(p in ("docs/spec.md", "sharp/bin/spec") for p in paths):
-        # The entry is the one whose heading names the pull request or an issue it refers to.
-        named = {out} | set(re.findall(r"#(\d+)", (pr.get("body") or "") + " ".join(
+        # The entry is the one whose heading names the issue the branch builds, `issue/<n>`, or else the pull request or an
+        # issue it refers to. On 12-15 PR #2811 on issue/2724 named #2723, the matcher it left out, and the gate read
+        # #2723's entry, which comes first in intake, instead of #2724's.
+        branch = re.fullmatch(r"issue/(\d+)", pr.get("headRefName") or "")
+        named = {branch.group(1)} if branch else {out} | set(re.findall(r"#(\d+)", (pr.get("body") or "") + " ".join(
             f"{c.get('messageHeadline', '')} {c.get('messageBody', '')}" for c in pr.get("commits", []))))
         section = next((part for part in entries().split("\n## ")
                         if set(re.findall(r"#(\d+)", part.split("\n", 1)[0])) & named), "")
@@ -517,19 +535,20 @@ def require_research_ends(issue: str) -> None:
 
 
 def require_work(issue: str, stamp: str) -> None:
-  """Refuses a dispatch of an issue whose newest comment is no brief of mine, as a builder's report or a watch: such an
-  issue counts toward a batch's two issues while the lane has nothing to build. From 22:25Z to 02:27Z on 12-03 the lanes
-  sat idle 253 of 960 lane-minutes, each batch one buildable issue beside an unbriefed one (#938, #1038, #1469), the
-  same failure retro 12-02 10:2xZ found (retro 12-03 02:2xZ). The dispatch's time is that newest comment's: on 12-07
-  #2034 went to the laws lane three times in 2 minutes, two of them before the Brief update it needed (retro 12-08
-  02:3xZ, finding 5)."""
-  newest = issue_of(issue)["comments"][-1:] or [{"createdAt": "", "body": ""}]
-  created, body = newest[0]["createdAt"], newest[0]["body"]
+  """Refuses a dispatch of an issue with no brief of mine: from 22:25Z to 02:27Z on 12-03 the lanes sat idle 253 of 960
+  lane-minutes, each batch one buildable issue beside an unbriefed one (#938, #1038, #1469) (retro 12-03 02:2xZ). A
+  builder's own report on an issue it builds leaves the issue briefed: on 12-15 refusing it held the engine lane idle
+  from 04:08Z to 04:38Z (retro 06:47Z, finding 3). The dispatch's time is the newest comment's: on 12-07 #2034 went to
+  the laws lane three times in 2 minutes, two of them before the Brief update it needed (retro 12-08 02:3xZ, finding 5)."""
+  comments = issue_of(issue)["comments"]
+  created = comments[-1]["createdAt"] if comments else ""
   # Briefs posted before 12-08 03:1xZ opened with their heading and the triage line after it; `check` now refuses that.
-  if not ("> *This was generated by AI during triage.*" in body[:400]
-          and re.search(r"## Agent Brief|## Research brief|Brief update:", body)):
-    deny(f"#{issue}'s newest comment is no Agent Brief, Research brief or Brief update of mine, so the lane has nothing "
-         "of it to build. Brief it, or put a buildable issue in its place (loop.md section 6).")
+  mine = [c["body"] for c in comments if "> *This was generated by AI during triage.*" in c["body"][:400]
+          and re.search(r"## Agent Brief|## Research brief|Brief update:", c["body"])]
+  if not any(re.search(r"## Agent Brief|## Research brief", text) for text in mine):
+    deny(f"#{issue} holds no Agent Brief or Research brief of mine, so the lane has nothing of it to build. Brief it, or "
+         "put a buildable issue in its place (loop.md section 6).")
+  body = mine[-1]
   if created[11:16] != stamp:
     deny(f"#{issue}@{stamp} is not its newest comment's time, {created[11:16]}Z. Dispatch the brief the lane will read: "
          f"`#{issue}@{created[11:16]}`.")
@@ -804,6 +823,36 @@ def require_own_numbers(event: dict, issue: str, text: str) -> None:
              "yours printed. Rerun the measurement and write the brief from its output, or leave the number out.")
 
 
+def require_printed(event: dict, body: str) -> None:
+    """Refuses a close whose "`<command>` printed `<output>`" no Bash call of this session's last three hours ran and
+    printed: on 12-15 09:59Z four close comments said a grep never run printed 5, where it prints 6, written to meet the
+    close check's form after it refused the first close (retro 10:51Z, finding 4)."""
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    ran = [(" ".join((result.get("input") or {}).get("command", "").split()), result.get("output", ""))
+           for result in session_results(event) if result.get("name") == "Bash" and result.get("at", "") >= since]
+    for quoted, out in re.findall(r"`([^`\n]+)`[^`\n]{0,60}?\bprinted\s+`([^`\n]+)`", body):
+        wanted = " ".join(quoted.split())
+        if not any(wanted in command and re.search(rf"(?<![\w.]){re.escape(out)}(?![\w.])", output)
+                   for command, output in ran):
+            deny(f"`{quoted[:80]}` printed `{out}`: no command of yours ran it and printed that in the last 3 hours. "
+                 "Run it, then quote what it printed.")
+
+
+def require_server_on_master(issue: str, text: str) -> None:
+    """Refuses a brief that builds a server item on a concurrency slice's branch, since no server issue waits on
+    concurrency (loop.md section 6): on 12-15 06:09Z #2699's update stacked the store on S2's `issue/2703`, and the
+    server waited on S2 until the language owner asked at 10:36Z why the async work blocked it (retro 10:51Z, finding 1)."""
+    parity, slices = INTAKE.parent / "proposals/laravel-parity.md", INTAKE.parent / "proposals/concurrency-slices.md"
+    if not parity.is_file() or not slices.is_file() or issue not in re.findall(r"(?m)^\d+\. .*?\(#(\d+)\)", parity.read_text()):
+        return
+    later = re.findall(r"(?m)^## S\d+: .*? \(#(\d+)\)", slices.read_text())
+    stacked = r"\b(?:stack(?:ed|s)? on|on top of|merg(?:e|es|ed|ing)|rebased? onto?|based? on)\s+`?(?:origin/)?issue/(\d+)"
+    named = sorted(set(re.findall(stacked, text, re.IGNORECASE)) & set(later))
+    if named:
+        deny(f"#{issue} is a server item and builds on master: no server issue waits on concurrency (loop.md section 6). "
+             f"Brief it on `origin/master`, without {', '.join(f'`issue/{n}`' for n in named)}.")
+
+
 def require_searched_symbols(event: dict, issue: str, text: str) -> None:
     """Refuses a brief naming a code symbol no command of this session searched or ran: on 12-07 #2084, #2087 part 1,
     #1809 cut 2 and #2093 part 2 were redone on symbols, crates or binaries the maintainer never searched that turn, and
@@ -836,7 +885,8 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             r"## Agent Brief|## Research brief|Brief update:", text):
         each(lambda: require_count_image(issue, text),
              lambda: require_searched_symbols(event, issue, text), lambda: require_no_wait_on_merge(issue, text),
-             lambda: require_linux_criterion(issue, text), lambda: require_true_merges(text))
+             lambda: require_linux_criterion(issue, text), lambda: require_true_merges(text),
+             lambda: require_server_on_master(issue, text))
     # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
     # `Brief update:` from the comments it tabled, and were refused for a ruling box only an update needs.
     if verb == "comment" and issue and is_update({"body": text}):
@@ -891,22 +941,47 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     if entry is None:
         deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. Write it first, and brief it once every box is checked (loop.md section 2).")
     lines = [line.strip() for line in entry.splitlines()]
-    checked = {key for key in REQUIRED if any(line.startswith(f"- [x] {key}") for line in lines)}
-    if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
-        checked.add("design")
-    unchecked = [line for line in lines if line.startswith("- [ ]") and line[6:].startswith(REQUIRED)]
-    missing = [key for key in REQUIRED if key not in checked]
-    if missing or unchecked:
-        deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (loop.md section 2)."
+    missing = missing_boxes(entry)
+    if missing:
+        deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing) + ". Every box is checked with what it asks for before the brief (loop.md section 2)."
              + (" `- [x] built on:` names each PHP extension, library or engine mechanism the design uses or keeps, against "
                 "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
-                if "built on" in missing else ""))
+                if "built on" in missing else "")
+             + (" A defect's `- [x] verified:` quotes the command that reproduced it: PHP# run on the reporter's "
+                "settings, or CI's run log. A source read or a relayed count is no reproduction: ask the reporter for "
+                "a command that reproduces it, and brief nothing until it does."
+                if "verified" in missing and re.match(r"(?:Consumer defect|Consumer speed|Bug): ", entry) else ""))
     each(lambda: require_ruling_after_last_post(issue),
          lambda: require_tested_paths(issue, text), lambda: require_named_overlap(issue, text),
          lambda: require_code_change(issue, text),
         lambda: require_ci_repro(issue, text),
         lambda: require_class_list(issue, text),
          lambda: require_request(issue, entry, lines), lambda: require_facts(issue, entry))
+
+
+def missing_boxes(entry: str) -> list:
+    """Each box `REQUIRED` names that the entry leaves out or unchecked. A speed or CI change adds no API a PHP# program
+    calls: 95 of the 116 Speed and CI entries on 12-15 held `api: none` (retro 06:47Z, finding 5)."""
+    lines = [line.strip() for line in entry.splitlines()]
+    # A defect's or a speed target's design is its brief's first criterion, the root cause or the profile, which the
+    # builder finds: on 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates
+    # (retro 14:51Z, finding 4).
+    found_by_builder = re.match(r"(?:Speed|CI|Consumer defect|Consumer speed|Bug): ", entry)
+    required = tuple(key for key in REQUIRED
+                     if not (key == "api" and re.match(r"(?:Speed|CI): ", entry))
+                     and not (key == "design" and found_by_builder))
+    checked = {key for key in required if any(line.startswith(f"- [x] {key}") for line in lines)}
+    # A `verified:` box quotes a command this session ran: another agent's comment or report is a claim to verify.
+    verified = next((line for line in lines if line.startswith("- [x] verified")), "")
+    if verified and "`" not in verified:
+        checked.discard("verified")
+    if re.match(r"(?:Consumer defect|Consumer speed|Bug): ", entry) and not any(
+            REPRODUCES.search(span) for span in re.findall(r"`([^`]+)`", verified)):
+        checked.discard("verified")
+    if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
+        checked.add("design")
+    unchecked = [line for line in lines if line.startswith("- [ ]") and line[6:].startswith(required)]
+    return [key for key in required if key not in checked] + unchecked
 
 
 def require_compiled_programs(event: dict, issue: str, text: str) -> None:
@@ -984,6 +1059,15 @@ def require_no_wait_on_merge(issue: str, text: str) -> None:
         if state == "OPEN":
             deny(f"#{issue}'s brief starts once open PR #{number} merges, which holds the lane idle while it waits. Build "
                  f"on PR #{number}'s branch, named under **Overlap:**, with the pull request against master.")
+
+
+def require_clock_stamps(text: str) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    allowed = {f"{at:%m-%d %H}:{at.minute // 10}x" for at in (now, now - datetime.timedelta(minutes=10))}
+    wrong = sorted(set(re.findall(r"(?:^|[\n\"'])- (\d\d-\d\d \d\d:\dx) ", text)) - allowed)
+    if wrong:
+        deny(f"A log line is stamped when it is written, and it is {now:%m-%d %H:%M}Z now, so {', '.join(wrong)} is "
+             f"wrong: stamp it `{now:%m-%d %H}:{now.minute // 10}x`.")
 
 
 def require_true_merges(text: str) -> None:

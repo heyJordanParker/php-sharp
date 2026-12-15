@@ -12,3 +12,4 @@ pub use hosts::Host;
 pub use hosts::HostFile;
 pub use hosts::Hosts;
 pub use hosts::backstop;
+pub use hosts::sdk_folder;

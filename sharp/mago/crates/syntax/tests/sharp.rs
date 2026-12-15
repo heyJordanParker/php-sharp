@@ -7160,11 +7160,12 @@ fn event_stays_a_name_where_no_declaration_follows() {
     assert_eq!(field.first_variable().name, b"event");
 }
 
-/// Spec section 15 raises an event with `emit` and the expression after it. Spec section 2 reserves `emit`, so at the
-/// start of a `.sharp` statement it always raises, `emit(paid);` included. Plain PHP keeps `emit` a name.
+/// Spec section 15 raises an event with `emit` and the expression after it, awaited as `await emit`. Spec section 2
+/// reserves `emit`, so at the start of a `.sharp` statement it always raises, `emit(paid);` included. Plain PHP keeps
+/// `emit` a name.
 #[test]
 fn emit_raises_the_expression_after_it() {
-    const CODE: &str = "class Order\n{\n    public void run(OrderPaid paid)\n    {\n        emit new OrderPaid(1);\n        emit paid;\n        emit 5;\n        emit(paid);\n        emit (paid);\n    }\n}\n";
+    const CODE: &str = "class Order\n{\n    public async void run(OrderPaid paid)\n    {\n        await emit new OrderPaid(1);\n        emit paid;\n        emit 5;\n        emit(paid);\n        emit (paid);\n    }\n}\n";
     const PHP: &str = "<?php\n\nemit new Paid();\n";
     let arena = LocalArena::new();
     let program = parse(&arena, "src/Order.sharp", CODE);
@@ -7177,14 +7178,14 @@ fn emit_raises_the_expression_after_it() {
             Statement::Emit(emit) => {
                 assert_eq!(emit.emit.value, b"emit");
 
-                ("emit", source(CODE, emit.value))
+                (if emit.r#await.is_some() { "await emit" } else { "emit" }, source(CODE, emit.value))
             }
             _ => panic!("expected an emit, got {statement:#?}"),
         })
         .collect();
     assert_eq!(
         statements,
-        [("emit", "new OrderPaid(1)"), ("emit", "paid"), ("emit", "5"), ("emit", "(paid)"), ("emit", "(paid)")]
+        [("await emit", "new OrderPaid(1)"), ("emit", "paid"), ("emit", "5"), ("emit", "(paid)"), ("emit", "(paid)")]
     );
     assert!(!php.errors.is_empty(), "`emit new` must stay a parse error in plain PHP");
     assert!(!php.statements.iter().any(|statement| matches!(statement, Statement::Emit(_))), "{:#?}", php.statements);

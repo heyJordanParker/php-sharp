@@ -82,7 +82,7 @@ final class Listener
 {
     private function __construct() {}
 
-    private function hear(object $event): void {}
+    private function hear(object $event): \Generator {}
 }
 
 /**
@@ -260,9 +260,23 @@ function runFront(string $class, object $context): void {}
 
 function runScoped(\Closure $body): mixed {}
 
-function claim(\Generator $async): \Generator {}
+function runScopedWith(object $value, \Closure $body): mixed {}
 
-function drive(\Generator $async): mixed {}
+function mcpTools(object $tools): array {}
+
+function callTool(object $tools, string $name, mixed $argument): mixed {}
+
+function endpoint(?\Closure $handler, mixed $argument): void {}
+
+function openGroup(\Closure $filter): void {}
+
+function closeGroup(): void {}
+
+function callEndpoint(object $context, int $depth, \Closure $next): \Generator {}
+
+function claim(mixed $async): \Generator {}
+
+function drive(mixed $async): mixed {}
 
 function expire(int $levels): void {}
 
@@ -270,15 +284,17 @@ function scoped(string $key, mixed $value, \Generator $call): \Generator {}
 
 function scopeValue(string $key): mixed {}
 
+function request(string $request): string {}
+
 function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}
 
-function emit(object $event, string $dispatcher): void {}
+function emit(object $event, string $dispatcher): \Generator {}
 
 function holdEmits(): void {}
 
-function releaseEmits(): void {}
+function releaseEmits(): \Generator {}
 
 function dropEmits(): void {}
 

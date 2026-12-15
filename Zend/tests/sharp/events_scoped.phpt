@@ -37,24 +37,24 @@ container_project('events-scoped', [
 
         public class Screen
         {
-            public void watch(int orderId)
+            public async void watch(int orderId)
             {
                 using listening = Events.on<Paid>(e => Notices.log.add(`screen ${e.orderId}`));
-                emit new Paid(orderId);
+                await emit new Paid(orderId);
             }
 
-            public void stopEarly(int orderId)
+            public async void stopEarly(int orderId)
             {
                 using listening = Events.on<Paid>(e => Notices.log.add(`early ${e.orderId}`));
-                emit new Paid(orderId);
+                await emit new Paid(orderId);
                 listening.dispose();
-                emit new Paid(orderId + 1);
+                await emit new Paid(orderId + 1);
             }
 
-            public void watchEvery(int orderId)
+            public async void watchEvery(int orderId)
             {
                 using listening = Events.on<OrderEvent>(e => Notices.log.add(`any ${e.orderId}`));
-                emit new Paid(orderId);
+                await emit new Paid(orderId);
             }
         }
         SHARP,
@@ -65,9 +65,9 @@ container_project('events-scoped', [
 
         public class Later : Dispatcher
         {
-            public static List<Function<void()>> pending { get; set; } = [];
+            public static List<Function<Async<void>()>> pending { get; set; } = [];
 
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 for (const listener of listeners)
                 {
@@ -75,11 +75,11 @@ container_project('events-scoped', [
                 }
             }
 
-            public static void flush()
+            public static async void flush()
             {
                 for (const run of Later.pending)
                 {
-                    run();
+                    await run();
                 }
                 Later.pending = [];
             }
@@ -121,7 +121,7 @@ function listening(string $name, string $type = 'App\Scoped\Paid'): Sharp\Listen
 
 function pay(int $orderId): void
 {
-    Sharp\Internal\emit(new App\Scoped\Paid($orderId), 'Sharp\Dispatcher');
+    Sharp\Internal\drive(Sharp\Internal\emit(new App\Scoped\Paid($orderId), 'Sharp\Dispatcher'));
 }
 
 // Prints what the listeners heard while $run ran.
@@ -184,7 +184,7 @@ for ($run = 0; $run < 2; $run++) {
         $later = listening('later');
         pay(8);
         $later = null;
-        App\Scoped\Later::flush();
+        Sharp\Internal\drive(App\Scoped\Later::flush());
         Sharp\Internal\endTest();
     });
     heard('a type no class has', function (): void {
@@ -192,15 +192,15 @@ for ($run = 0; $run < 2; $run++) {
         pay(9);
     });
     heard('Events.on in PHP#, until its method returns', function (): void {
-        (new App\Scoped\Screen())->watch(10);
+        Sharp\Internal\drive((new App\Scoped\Screen())->watch(10));
         pay(11);
     });
     heard('Events.on until its handle is disposed, and its using local disposes it again for nothing', function (): void {
-        (new App\Scoped\Screen())->stopEarly(30);
+        Sharp\Internal\drive((new App\Scoped\Screen())->stopEarly(30));
         pay(32);
     });
     heard('Events.on through an interface', function (): void {
-        (new App\Scoped\Screen())->watchEvery(12);
+        Sharp\Internal\drive((new App\Scoped\Screen())->watchEvery(12));
         pay(13);
     });
     heard('a handle in a property of the object its listener uses, until the collector collects both', function (): void {

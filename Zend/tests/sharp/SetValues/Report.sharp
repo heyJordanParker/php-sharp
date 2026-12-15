@@ -64,11 +64,11 @@ public class Report
      ? "same"
      : "other"}`;
 
-    public static List<string> emitted()
+    public static async List<string> emitted()
     {
         Report.heard = [];
         using listening = Events.on<Tagged>(e => Report.heard.add(Report.described(e, "vip")));
-        emit new Tagged(["vip", "new", "vip"], 7);
+        await emit new Tagged(["vip", "new", "vip"], 7);
 
         return Report.heard;
     }

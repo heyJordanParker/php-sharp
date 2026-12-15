@@ -61,6 +61,7 @@ use mago_word::word;
 
 use crate::artifacts::AnalysisArtifacts;
 use crate::artifacts::CallTarget;
+use crate::async_call::async_of;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -2347,6 +2348,12 @@ pub(crate) fn resolve_method_value(
                 options,
             );
             signature.is_closure = true;
+            // Spec section 34: a call of an `async` method gives its `Async<T>`, so its value is a
+            // `Function<Async<T>(…)>`, which no `Function<T(…)>` holds.
+            if method_metadata.is_async {
+                signature.return_type =
+                    Some(Arc::new(async_of(signature.return_type.as_deref().cloned().unwrap_or_else(get_mixed))));
+            }
 
             TUnion::from_atomic(TAtomic::Callable(TCallable::Signature(signature)))
         },

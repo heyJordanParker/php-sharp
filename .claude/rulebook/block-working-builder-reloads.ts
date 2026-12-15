@@ -17,6 +17,8 @@ export default defineRule({
   description: "Don't reload a working builder's plugins.",
   message: 'This builder is mid-turn, and a reload stops that turn. Reload it once `maintain_tick.py lanes` shows it idle.',
   files: ['@command'],
+  // Only a plugin reload reads the loop's state, so a broken setting refuses reloads and no other command.
+  matchConditions: [{ name: 'names-reload', expression: (context) => context.sourceCode.text.includes('reload-plugins') }],
   create(context) {
     const folder = `${import.meta.dir}/../..`
     const state = Bun.spawnSync(["cat", `${setting("SHARP_LOOP")}/state.md`]).stdout.toString()

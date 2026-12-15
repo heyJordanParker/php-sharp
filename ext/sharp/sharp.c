@@ -211,6 +211,16 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * which container_activations_cleared counts. */
 	HashTable container_activations;
 	uint32_t container_activations_cleared;
+	/* Each class a scope gave a service for, by its class entry: the binding row of each type it was given, by the
+	 * type's name, as sharp_scope_holds first found it, which every later scope binds again. Emptied with
+	 * container_activations, since the bindings it was found in changed. */
+	HashTable container_scope_rows;
+	/* Spec section 29: the receiver and method name of each open group's filter of the program running now, outermost
+	 * first, and the route its `Routes` matched: [those groups, its handler's receiver and method or null, the value its
+	 * handler takes or the response the match answered], or null before a match. sharp_run_program keeps an outer
+	 * program's around its own. */
+	zval route_groups;
+	zval route_endpoint;
 	sharp_fiber_scopes container_main_scopes;
 	/* Whether the container has registered its disposal as a shutdown function this request. See
 	 * sharp_container_kept. */
@@ -11119,6 +11129,12 @@ static bool sharp_type_holds(
 			break;
 	}
 	if (type->class_name) {
+		/* Spec section 34: the compiler lowers every Async<T> to PHP's generator, which a call of an async method gives.
+		 * Plain PHP's call of one ran to its end and gave its result, which stands for an Async that has ended, as a
+		 * sync body does, and `await` takes it so. */
+		if (zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")) {
+			return true;
+		}
 		return Z_TYPE_P(value) == IS_OBJECT && sharp_object_is(Z_OBJ_P(value), type);
 	}
 	return sharp_type_built_in_holds(type, value, mode);
@@ -13121,10 +13137,37 @@ ZEND_COLD void sharp_refuse_named_variadic(const zend_function *func, const Hash
 	smart_str_free(&message);
 }
 
+/* Puts in `value`, a sync call's result where an `Async` is awaited, the Async that ends at once with it, spec section
+ * 34: a sync body, a lambda or a plain PHP callable, is awaited as a call that completes at once. */
+ZEND_API void sharp_async_settled(zval *value)
+{
+	zend_string *name = zend_string_init("Sharp\\Internal\\Settled", sizeof("Sharp\\Internal\\Settled") - 1, 0);
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_string_release(name);
+	if (!ce) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Internal\\Settled is missing: install the standard library.");
+		}
+		return;
+	}
+	zend_function *of = zend_hash_str_find_ptr_lc(&ce->function_table, "of", sizeof("of") - 1);
+	ZEND_ASSERT(of != NULL && "Settled has the method");
+	zval settled;
+	zend_call_known_function(of, NULL, ce, &settled, 1, value, NULL);
+	zval_ptr_dtor(value);
+	ZVAL_COPY_VALUE(value, &settled);
+}
+
 /* Whether `value`, renumbered where `type` is a List, is of `type`, which `target` takes. A value of another type
  * throws a TypeError worded as PHP's for a function's return value, which names `shown`, the type the code wrote. */
 static bool sharp_type_verified(const sharp_type *type, const sharp_type *shown, zval *value, const char *target)
 {
+	if (type->kind == SHARP_TYPE_NAMED && type->class_name
+		&& zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")
+		&& !(Z_TYPE_P(value) == IS_OBJECT && instanceof_function(Z_OBJCE_P(value), zend_ce_generator))) {
+		sharp_async_settled(value);
+		return !EG(exception);
+	}
 	sharp_type_renumber(type, value);
 	if (!sharp_type_accepts(type, value, NULL)) {
 		if (!EG(exception)) {
@@ -15220,6 +15263,7 @@ ZEND_FUNCTION(Sharp_Internal_includeGlobal)
 static void sharp_container_activations_clear(void)
 {
 	zend_hash_clean(&SHARP_G(container_activations));
+	zend_hash_clean(&SHARP_G(container_scope_rows));
 	SHARP_G(container_activations_cleared)++;
 }
 
@@ -15821,6 +15865,39 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 	sharp_scope_close(opened);
 }
 
+static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value);
+
+/* Spec section 32: Tenants.run runs body as Scope.run does, in a new scope that holds value as the service of the scoped
+ * binding of value's class, read from the modules of that class's namespace, as a request's scope holds its
+ * HttpContext. */
+ZEND_FUNCTION(Sharp_Internal_runScopedWith)
+{
+	zval *value;
+	zend_fcall_info fci;
+	zend_fcall_info_cache fcc;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_OBJECT(value)
+		Z_PARAM_FUNC(fci, fcc)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_opened_scope opened = sharp_scope_open();
+	zend_class_entry *ce = Z_OBJCE_P(value);
+	if (!sharp_scope_holds(ZSTR_VAL(ce->name), ZSTR_LEN(ce->name), ce, value)) {
+		sharp_scope_close(opened);
+		return;
+	}
+	fci.retval = return_value;
+	zend_try {
+		zend_call_function(&fci, &fcc);
+	} zend_catch {
+		sharp_running_fiber_scopes()->current = opened.outer;
+		zend_bailout();
+	} zend_end_try();
+
+	sharp_scope_close(opened);
+}
+
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
  * reads it, its class Sharp\Module, at its first module lookup, before any other module, so autoload.php loads before
  * anything is compiled and touches no file. The path names the file the container reports when no autoloader finds the
@@ -16255,6 +16332,50 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 	return built;
 }
 
+/* Spec section 32: the scope the running fiber runs in holds `value` as the service of the scoped binding of `type`, a
+ * class name `length` bytes long, that serves requester, so the container gives it to each service the scope builds and
+ * never runs the binding's own value. The first scope of requester finds the binding's row, and a later one holds the
+ * value under that row again, as sharp_container_build binds a constructor's recorded rows. False after a throw. */
+static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value)
+{
+	zval *rows = zend_hash_index_find(&SHARP_G(container_scope_rows), sharp_address_key(requester));
+	zval *recorded = rows ? zend_hash_str_find(Z_ARRVAL_P(rows), type, length) : NULL;
+	HashTable *row_table;
+	if (recorded) {
+		row_table = Z_ARRVAL_P(recorded);
+	} else {
+		uint32_t cleared = SHARP_G(container_activations_cleared);
+		zend_string *written = zend_string_init(type, length, 0);
+		zend_string *namespace = sharp_container_namespace(requester->name);
+		zend_string *id = sharp_container_id(written);
+		if (requester->type == ZEND_USER_CLASS) {
+			sharp_container_read_modules(requester->info.user.filename, namespace);
+		}
+		zval *row = EG(exception) ? NULL : sharp_container_bound_row(id, written, namespace, NULL);
+		zend_string_release(id);
+		zend_string_release(namespace);
+		zend_string_release(written);
+		if (row == NULL) {
+			return false;
+		}
+		row_table = Z_ARRVAL_P(row);
+		if (cleared == SHARP_G(container_activations_cleared)) {
+			if (!rows) {
+				zval empty;
+				array_init(&empty);
+				rows = zend_hash_index_add_new(&SHARP_G(container_scope_rows), sharp_address_key(requester), &empty);
+			}
+			zval kept;
+			ZVAL_COPY(&kept, row);
+			zend_hash_str_update(Z_ARRVAL_P(rows), type, length, &kept);
+		}
+	}
+	Z_TRY_ADDREF_P(value);
+	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(row_table), value);
+
+	return true;
+}
+
 /* Spec section 27: program_class, which declares main, built through the container, as a listener's is, and its
  * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
  * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
@@ -16264,6 +16385,52 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
  * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. A main that takes the
  * request's HttpContext is called with `context`, and with no context, as the CLI runs it, the program exits 1 before
  * its class is built, after "Error: " and why on stderr, as an Err's does. */
+/* Spec section 29: Routes.dispatch, which runs and awaits the route the program's `main` matched, run to its end. */
+static void sharp_route_dispatch(zval *context)
+{
+	zend_class_entry *routes = sharp_library_class(ZEND_STRL("Sharp\\Net\\Routes"));
+	zend_function *dispatch = routes ? zend_hash_str_find_ptr(&routes->function_table, ZEND_STRL("dispatch")) : NULL;
+	if (!dispatch) {
+		return;
+	}
+	zval async, done;
+	zend_call_known_function(dispatch, NULL, routes, &async, 1, context, NULL);
+	if (!EG(exception) && Z_TYPE(async) == IS_OBJECT && instanceof_function(Z_OBJCE(async), zend_ce_generator)) {
+		sharp_async_drive(&async, &done);
+		zval_ptr_dtor(&done);
+	}
+	zval_ptr_dtor(&async);
+}
+
+static void sharp_route_call(zval *target, uint32_t count, zval *arguments, zval *return_value);
+
+/* Runs the command the program's Commands recorded with its options, awaited to its end, into `ran`. */
+static void sharp_command_run(zval *ran)
+{
+	HashTable *endpoint = Z_ARRVAL(SHARP_G(route_endpoint));
+	zval *handler = zend_hash_index_find(endpoint, 1);
+	zval *argument = zend_hash_index_find(endpoint, 2);
+	zval returned;
+	ZVAL_UNDEF(&returned);
+	ZVAL_UNDEF(ran);
+	sharp_route_call(handler, 1, argument, &returned);
+	if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+		sharp_async_drive(&returned, ran);
+		zval_ptr_dtor(&returned);
+		return;
+	}
+	ZVAL_COPY_VALUE(ran, &returned);
+}
+
+/* Puts back the route state of the program that ran this one, as sharp_run_program found it. */
+static void sharp_route_restore(zval *groups, zval *endpoint)
+{
+	zval_ptr_dtor(&SHARP_G(route_groups));
+	zval_ptr_dtor(&SHARP_G(route_endpoint));
+	ZVAL_COPY_VALUE(&SHARP_G(route_groups), groups);
+	ZVAL_COPY_VALUE(&SHARP_G(route_endpoint), endpoint);
+}
+
 ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 {
 	zend_function *main = zend_hash_str_find_ptr(&program_class->function_table, ZEND_STRL("main"));
@@ -16276,27 +16443,57 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 		return;
 	}
 	zval program, returned;
-	if (!sharp_start_singletons(program_class) || !sharp_container_build(program_class, &program)) {
+	if (context != NULL && !sharp_scope_holds(ZEND_STRL("Sharp\\Net\\HttpContext"), program_class, context)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
-	zend_try {
-		if (takes_context) {
-			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
-		} else {
-			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
-		}
-		/* An async main gives the generator that runs its body, which the driver runs to the end. */
-		if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
-			zval driven;
-			sharp_async_drive(&returned, &driven);
-			zval_ptr_dtor(&returned);
-			ZVAL_COPY_VALUE(&returned, &driven);
-		}
-	} zend_catch {
-		EG(exit_status) = 101;
-		zend_bailout();
-	} zend_end_try();
+	ZVAL_UNDEF(&program);
+	if (!sharp_start_singletons(program_class)) {
+		return;
+	}
+	/* A service that throws as it is built, as Tenants.require for a host no tenant serves, ends the program as a throw
+	 * that escapes main does. */
+	bool built = sharp_container_build(program_class, &program);
+	if (!built && !EG(exception)) {
+		return;
+	}
+	zval outer_groups, outer_endpoint;
+	ZVAL_COPY_VALUE(&outer_groups, &SHARP_G(route_groups));
+	ZVAL_COPY_VALUE(&outer_endpoint, &SHARP_G(route_endpoint));
+	ZVAL_NULL(&SHARP_G(route_groups));
+	ZVAL_NULL(&SHARP_G(route_endpoint));
+	if (built) {
+		zend_try {
+			if (takes_context) {
+				zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
+			} else {
+				zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+			}
+			/* An async main gives the generator that runs its body, which the driver runs to the end. */
+			if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+				zval driven;
+				sharp_async_drive(&returned, &driven);
+				zval_ptr_dtor(&returned);
+				ZVAL_COPY_VALUE(&returned, &driven);
+			}
+			/* Spec section 29: the route `main` matched runs once `main` returns, its filters and handler awaited. */
+			if (!EG(exception) && context != NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
+				sharp_route_dispatch(context);
+			}
+			/* The command `main`'s Commands matched runs once `main` returns, and its exit code is the program's. */
+			if (!EG(exception) && context == NULL && Z_TYPE(SHARP_G(route_endpoint)) == IS_ARRAY) {
+				zval ran;
+				sharp_command_run(&ran);
+				zval_ptr_dtor(&returned);
+				ZVAL_COPY_VALUE(&returned, &ran);
+			}
+		} zend_catch {
+			sharp_route_restore(&outer_groups, &outer_endpoint);
+			EG(exit_status) = 101;
+			zend_bailout();
+		} zend_end_try();
+	}
+	sharp_route_restore(&outer_groups, &outer_endpoint);
 	zval_ptr_dtor(&program);
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);
@@ -16329,9 +16526,9 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	}
 }
 
-/* Spec section 27: builds the class name names through the container in a scope of its own, as sharp_run_program
- * builds it, then drops it and closes the scope, so each singleton it reaches is built and kept, and each scoped service
- * disposed. A throw is reported as sharp_run_program reports one that escapes main, and cleared.
+/* Spec section 27: builds each singleton the class name names reaches, in a scope of its own, and keeps them. It builds
+ * no scoped or transient service, since those belong to a request's scope. A throw is reported as sharp_run_program
+ * reports one that escapes main, and cleared.
  *
  * The build runs on a bottom frame of its own, as zend_fiber_execute gives each fiber one, since a server builds with
  * no PHP frame running: a throw from a binding, a constructor or a disposal stays in EG(exception) and returns to the
@@ -16348,9 +16545,24 @@ ZEND_API bool sharp_included_global(void)
 	return SHARP_G(included_global);
 }
 
+ZEND_API bool sharp_service_for(const char *type, size_t length, const zend_class_entry *requester, zval *service)
+{
+	zend_string *written = zend_string_init(type, length, 0);
+	zend_string *namespace = sharp_container_namespace(requester->name);
+	zend_string *id = sharp_container_id(written);
+	if (requester->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(requester->info.user.filename, namespace);
+	}
+	bool found = !EG(exception) && sharp_container_service(id, written, namespace, requester, service);
+	zend_string_release(id);
+	zend_string_release(namespace);
+	zend_string_release(written);
+
+	return found;
+}
+
 ZEND_API bool sharp_build_program(zend_string *name)
 {
-	zval program;
 	bool built = false;
 	SHARP_G(singleton_failed) = false;
 	zend_execute_data frame;
@@ -16361,10 +16573,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 	zend_try {
 		EG(current_execute_data) = &frame;
 		zend_class_entry *program_class = sharp_container_class_named(name);
-		built = program_class && sharp_start_singletons(program_class) && sharp_container_build(program_class, &program);
-		if (built) {
-			zval_ptr_dtor(&program);
-		}
+		built = program_class && sharp_start_singletons(program_class);
 		sharp_scope_close(opened);
 		EG(current_execute_data) = frame.prev_execute_data;
 		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {
@@ -16548,7 +16757,9 @@ static bool sharp_listener_lists_fit(const zval *lists, bool nullable)
  * dotted full name of each effect it declares, ...], or null for `uses any`, ...], 'tags' => [a family's full name =>
  * [the key its `[Tag]` names, or '' for a machine that stores as its value, [a variant's name => its class's full
  * name, ...]], ...], 'modules' => [a lowercase namespace, or one, a space and an environment's name => [the
- * workspace-relative path of each of its base or environment modules, ...], ...]]. A name of digits, as an
+ * workspace-relative path of each of its base or environment modules, ...], ...], 'tools' => [the full name of a class
+ * with MCP tools => [[a tool's name, its method, its description, the full name of the struct it takes], ...], ...]],
+ * whose 'tools' a table an older mago wrote leaves out. A name of digits, as an
  * int-backed machine's case's, is PHP's integer key. */
 static bool sharp_listener_table_fits(const zval *table)
 {
@@ -16568,6 +16779,24 @@ static bool sharp_listener_table_fits(const zval *table)
 			|| !sharp_listener_lists_fit(attributes, false) || !sharp_listener_lists_fit(effects, true) || !tags
 			|| Z_TYPE_P(tags) != IS_ARRAY || !sharp_listener_lists_fit(modules, false)) {
 		return false;
+	}
+	const zval *tools = zend_hash_str_find(Z_ARRVAL_P(table), "tools", sizeof("tools") - 1);
+	if (tools) {
+		if (Z_TYPE_P(tools) != IS_ARRAY) {
+			return false;
+		}
+		ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(tools), class, element) {
+			if (!class || Z_TYPE_P(element) != IS_ARRAY) {
+				return false;
+			}
+			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(element), file) {
+				for (zend_long column = 0; column < 4; column++) {
+					if (!sharp_element(file, column, IS_STRING)) {
+						return false;
+					}
+				}
+			} ZEND_HASH_FOREACH_END();
+		} ZEND_HASH_FOREACH_END();
 	}
 	ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(tags), class, element) {
 		const zval *variants = sharp_element(element, 1, IS_ARRAY);
@@ -18302,6 +18531,264 @@ ZEND_FUNCTION(Sharp_Internal_variants)
 	} ZEND_HASH_FOREACH_END();
 }
 
+/* Spec section 29: the MCP tools of the class `tools`, each `[name, method, description, argument]` as mago compile
+ * writes them into the listener table's `tools`. A compiled `routes.mcp` names a class with tools, so a table that
+ * lists none is one a compile before them wrote: it throws that, and gives NULL, as it does after an exception reading
+ * the table threw. */
+static HashTable *sharp_tool_rows(const zend_class_entry *tools)
+{
+	size_t root_length;
+	HashTable *table = NULL;
+
+	if (tools->type == ZEND_USER_CLASS && sharp_find_root(tools->info.user.filename, &root_length)) {
+		table = sharp_listener_table(ZSTR_VAL(tools->info.user.filename), root_length);
+	}
+	zval *listed = table ? zend_hash_str_find(table, "tools", sizeof("tools") - 1) : NULL;
+	zval *rows = listed && Z_TYPE_P(listed) == IS_ARRAY ? zend_hash_find(Z_ARRVAL_P(listed), tools->name) : NULL;
+	if (!rows && !EG(exception)) {
+		zend_throw_exception_ex(zend_ce_compile_error, 0,
+			SHARP_LISTENER_TABLE " is out of date: it lists no MCP tools of %s. Run vendor/bin/sharp build.",
+			ZSTR_VAL(tools->name));
+	}
+
+	return rows ? Z_ARRVAL_P(rows) : NULL;
+}
+
+/* Spec section 29: Mcp's list of the tools of `tools`' class, each a `Sharp\Net\McpToolRow` of its name, its
+ * description and the class of the struct it takes. A table that names a class that doesn't load is one a compile
+ * before the class's last change wrote, so the list throws that it is out of date. */
+ZEND_FUNCTION(Sharp_Internal_mcpTools)
+{
+	zend_object *tools;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJ(tools)
+	ZEND_PARSE_PARAMETERS_END();
+
+	HashTable *rows = sharp_tool_rows(tools->ce);
+	zend_class_entry *row_class = rows ? sharp_library_class(ZEND_STRL("Sharp\\Net\\McpToolRow")) : NULL;
+	if (!row_class) {
+		if (rows && !EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Net\\McpToolRow does not load, so an MCP server lists no tool");
+		}
+		RETURN_THROWS();
+	}
+	array_init_size(return_value, zend_hash_num_elements(rows));
+	zval *row;
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		zend_string *argument = Z_STR_P(sharp_element(row, 3, IS_STRING));
+		zend_class_entry *argument_class = zend_lookup_class(argument);
+		if (!argument_class) {
+			if (!EG(exception)) {
+				zend_throw_exception_ex(zend_ce_compile_error, 0,
+					SHARP_LISTENER_TABLE " is out of date: the MCP tool %s of %s takes %s, which doesn't load. Run vendor/bin/sharp build.",
+					Z_STRVAL_P(sharp_element(row, 0, IS_STRING)), ZSTR_VAL(tools->ce->name), ZSTR_VAL(argument));
+			}
+			RETURN_THROWS();
+		}
+		zval slots[3], tool;
+		ZVAL_STR_COPY(&slots[0], Z_STR_P(sharp_element(row, 0, IS_STRING)));
+		ZVAL_STR_COPY(&slots[1], Z_STR_P(sharp_element(row, 2, IS_STRING)));
+		ZVAL_STR_COPY(&slots[2], argument_class->name);
+		if (!sharp_reflection_value(&tool, row_class, slots, 3)) {
+			RETURN_THROWS();
+		}
+		add_next_index_zval(return_value, &tool);
+	} ZEND_HASH_FOREACH_END();
+}
+
+/* Spec section 29: Mcp's call of the tool `name` of `tools`, a direct call of the method the listener table names for
+ * it, with `argument`. */
+ZEND_FUNCTION(Sharp_Internal_callTool)
+{
+	zend_object *tools;
+	zend_string *name;
+	zval *argument;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_OBJ(tools)
+		Z_PARAM_STR(name)
+		Z_PARAM_ZVAL(argument)
+	ZEND_PARSE_PARAMETERS_END();
+
+	HashTable *rows = sharp_tool_rows(tools->ce);
+	zval *row;
+	if (!rows) {
+		RETURN_THROWS();
+	}
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		if (!zend_string_equals(Z_STR_P(sharp_element(row, 0, IS_STRING)), name)) {
+			continue;
+		}
+		zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
+		zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
+		if (function) {
+			zend_call_known_instance_method(function, tools, return_value, 1, argument);
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+	zend_throw_error(NULL, "%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
+}
+
+/* Spec section 29: [the receiver, the method's name] of `function_value`, a closure of a method, as a route's handler
+ * and a group's filter are: its object, or the class name of a static method. False after it throws for any other
+ * closure, which the lowering never passes. */
+static bool sharp_route_target(zend_object *function_value, zval *target)
+{
+	const zend_function *function = zend_get_closure_method_def(function_value);
+	zval closure;
+	ZVAL_OBJ(&closure, function_value);
+	zval *receiver = zend_get_closure_this_ptr(&closure);
+	if (!function->common.scope || !(function->common.fn_flags & ZEND_ACC_FAKE_CLOSURE)) {
+		zend_throw_error(NULL, "Routes takes a method or a lambda as a handler, and got %s", ZSTR_VAL(function->common.function_name));
+		return false;
+	}
+	array_init_size(target, 2);
+	if (Z_TYPE_P(receiver) == IS_OBJECT) {
+		Z_ADDREF_P(receiver);
+		add_next_index_zval(target, receiver);
+	} else {
+		add_next_index_str(target, zend_string_copy(function->common.scope->name));
+	}
+	add_next_index_str(target, zend_string_copy(function->common.function_name));
+
+	return true;
+}
+
+/* Spec section 29: Routes' record of the route it matched, which the server runs once `main` returns: the handler's
+ * receiver and method with the value it takes, or with no handler, the response the match answered, inside the groups
+ * open now. */
+ZEND_FUNCTION(Sharp_Internal_endpoint)
+{
+	zend_object *handler;
+	zval *argument;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_OBJ_OF_CLASS_OR_NULL(handler, zend_ce_closure)
+		Z_PARAM_ZVAL(argument)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zval endpoint, target;
+	if (handler && !sharp_route_target(handler, &target)) {
+		RETURN_THROWS();
+	}
+	array_init_size(&endpoint, 3);
+	zval groups;
+	if (Z_TYPE(SHARP_G(route_groups)) == IS_ARRAY) {
+		ZVAL_ARR(&groups, zend_array_dup(Z_ARRVAL(SHARP_G(route_groups))));
+	} else {
+		array_init(&groups);
+	}
+	add_next_index_zval(&endpoint, &groups);
+	if (handler) {
+		add_next_index_zval(&endpoint, &target);
+	} else {
+		add_next_index_null(&endpoint);
+	}
+	Z_TRY_ADDREF_P(argument);
+	add_next_index_zval(&endpoint, argument);
+	zval_ptr_dtor(&SHARP_G(route_endpoint));
+	ZVAL_COPY_VALUE(&SHARP_G(route_endpoint), &endpoint);
+}
+
+/* Spec section 29: a group's filter, which wraps each route its map matches, opened before the map runs. */
+ZEND_FUNCTION(Sharp_Internal_openGroup)
+{
+	zend_object *filter;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJ_OF_CLASS(filter, zend_ce_closure)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zval target;
+	if (!sharp_route_target(filter, &target)) {
+		RETURN_THROWS();
+	}
+	if (Z_TYPE(SHARP_G(route_groups)) != IS_ARRAY) {
+		array_init(&SHARP_G(route_groups));
+	}
+	SEPARATE_ARRAY(&SHARP_G(route_groups));
+	add_next_index_zval(&SHARP_G(route_groups), &target);
+}
+
+/* Spec section 29: the group openGroup opened last, closed once its map returns. */
+ZEND_FUNCTION(Sharp_Internal_closeGroup)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	if (Z_TYPE(SHARP_G(route_groups)) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL(SHARP_G(route_groups))) > 0) {
+		SEPARATE_ARRAY(&SHARP_G(route_groups));
+		zend_hash_index_del(Z_ARRVAL(SHARP_G(route_groups)), zend_hash_num_elements(Z_ARRVAL(SHARP_G(route_groups))) - 1);
+		Z_ARRVAL(SHARP_G(route_groups))->nNextFreeElement = zend_hash_num_elements(Z_ARRVAL(SHARP_G(route_groups)));
+	}
+}
+
+/* The call of the method `target` names, [a receiver object or class name, the method's name], with `count` arguments
+ * from `arguments`, into return_value. */
+static void sharp_route_call(zval *target, uint32_t count, zval *arguments, zval *return_value)
+{
+	zval *receiver = zend_hash_index_find(Z_ARRVAL_P(target), 0);
+	zend_string *method = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(target), 1));
+	zend_class_entry *ce = Z_TYPE_P(receiver) == IS_OBJECT ? Z_OBJCE_P(receiver) : zend_lookup_class(Z_STR_P(receiver));
+	zend_function *function = ce ? sharp_method_named(ce, method) : NULL;
+	if (!function) {
+		zend_throw_error(NULL, "The route's handler %s.%s is gone: run vendor/bin/sharp build",
+			ce ? ZSTR_VAL(ce->name) : "?", ZSTR_VAL(method));
+		return;
+	}
+	zend_call_known_function(function, Z_TYPE_P(receiver) == IS_OBJECT ? Z_OBJ_P(receiver) : NULL, ce, return_value, count, arguments, NULL);
+}
+
+/* Spec section 29: the layer `depth` of the route `main` matched, for Routes.dispatch: the filter of its group `depth`
+ * with `context` and `next`, which runs the layer inside it, or past its groups, its handler with `context` and its
+ * value, or the response the match answered. */
+ZEND_FUNCTION(Sharp_Internal_callEndpoint)
+{
+	zval *context, *next;
+	zend_long depth;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_OBJECT(context)
+		Z_PARAM_LONG(depth)
+		Z_PARAM_OBJECT_OF_CLASS(next, zend_ce_closure)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (Z_TYPE(SHARP_G(route_endpoint)) != IS_ARRAY) {
+		zend_throw_error(NULL, "No route matched, so no route runs");
+		RETURN_THROWS();
+	}
+	HashTable *endpoint = Z_ARRVAL(SHARP_G(route_endpoint));
+	HashTable *groups = Z_ARRVAL_P(zend_hash_index_find(endpoint, 0));
+	zval *handler = zend_hash_index_find(endpoint, 1);
+	zval *argument = zend_hash_index_find(endpoint, 2);
+	zval arguments[2];
+	ZVAL_COPY_VALUE(&arguments[0], context);
+	zval returned;
+	ZVAL_UNDEF(&returned);
+	if (depth < zend_hash_num_elements(groups)) {
+		ZVAL_COPY_VALUE(&arguments[1], next);
+		sharp_route_call(zend_hash_index_find(groups, depth), 2, arguments, &returned);
+	} else if (Z_TYPE_P(handler) != IS_ARRAY) {
+		ZVAL_COPY(&returned, argument);
+	} else {
+		ZVAL_COPY_VALUE(&arguments[1], argument);
+		sharp_route_call(handler, Z_TYPE_P(argument) == IS_NULL ? 1 : 2, arguments, &returned);
+	}
+	if (EG(exception)) {
+		zval_ptr_dtor(&returned);
+		RETURN_THROWS();
+	}
+	if (Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+		RETURN_COPY_VALUE(&returned);
+	}
+	zend_class_entry *routes = sharp_library_class(ZEND_STRL("Sharp\\Net\\Routes"));
+	zend_function *ready = routes ? zend_hash_str_find_ptr(&routes->function_table, ZEND_STRL("ready")) : NULL;
+	if (ready) {
+		zend_call_known_function(ready, NULL, routes, return_value, 1, &returned, NULL);
+	}
+	zval_ptr_dtor(&returned);
+}
+
 /* The name the family `family` stores for its variant `variant`, from the table `withTag` reads, or NULL when `family`
  * is no family that lists it, or after an exception reading the table threw. */
 static zend_string *sharp_variant_tag(const zend_class_entry *family, const zend_class_entry *variant)
@@ -19728,7 +20215,43 @@ ZEND_FUNCTION(Sharp_Internal_parseAs)
 /* Runs a listener on event. A table listener runs on a new object of its class, which the container builds with the
  * services of its namespace's modules, so every event gets a new one whatever lifetime a module gives the class. A
  * scoped listener whose handle is gone runs nothing. */
-static void sharp_listener_call(sharp_listener *listener, zval *event)
+/* Spec section 15: the standard library's Sharp\Internal\Emitted::`method`, an `async` method, called with `argument`
+ * when it isn't NULL, so `result` holds the Async<void> the caller awaits: `none`, which ends at once, or `each`, which
+ * awaits each dispatch of a list in order. */
+static void sharp_emitted(const char *method, size_t length, zval *argument, zval *result)
+{
+	zend_string *name = zend_string_init("Sharp\\Internal\\Emitted", sizeof("Sharp\\Internal\\Emitted") - 1, 0);
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_function *function;
+
+	zend_string_release(name);
+	ZVAL_NULL(result);
+	if (!ce) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Internal\\Emitted is missing: install the standard library.");
+		}
+		return;
+	}
+	function = zend_hash_str_find_ptr_lc(&ce->function_table, method, length);
+	ZEND_ASSERT(function != NULL && "Emitted has the method");
+	zend_call_known_function(function, NULL, ce, result, argument ? 1 : 0, argument, NULL);
+}
+
+/* A listener's call gives the Async<void> its dispatcher awaits: an `async` listener's own, and for a sync one, which
+ * has run by then, one that ends at once. */
+static void sharp_listener_result(zval *result)
+{
+	if (Z_TYPE_P(result) == IS_OBJECT && instanceof_function(Z_OBJCE_P(result), zend_ce_generator)) {
+		return;
+	}
+	zval_ptr_dtor(result);
+	ZVAL_NULL(result);
+	if (!EG(exception)) {
+		sharp_emitted("none", sizeof("none") - 1, NULL, result);
+	}
+}
+
+static void sharp_listener_call(sharp_listener *listener, zval *event, zval *return_value)
 {
 	zend_class_entry *ce;
 	zend_string *class, *name;
@@ -19746,6 +20269,7 @@ static void sharp_listener_call(sharp_listener *listener, zval *event)
 			zval_ptr_dtor(&result);
 			zval_ptr_dtor(&function);
 		}
+		sharp_listener_result(return_value);
 		return;
 	}
 	if (Z_TYPE(listener->row) != IS_ARRAY) {
@@ -19772,9 +20296,10 @@ static void sharp_listener_call(sharp_listener *listener, zval *event)
 	if (!sharp_container_build(ce, &object)) {
 		return;
 	}
-	zend_call_known_instance_method(method, Z_OBJ(object), NULL,
+	zend_call_known_instance_method(method, Z_OBJ(object), return_value,
 		Z_TYPE_P(zend_hash_index_find(Z_ARRVAL(listener->row), 3)) == IS_TRUE ? 1 : 0, event);
 	zval_ptr_dtor(&object);
+	sharp_listener_result(return_value);
 }
 
 ZEND_METHOD(Sharp_Internal_Listener, hear)
@@ -19785,7 +20310,7 @@ ZEND_METHOD(Sharp_Internal_Listener, hear)
 		Z_PARAM_OBJECT(event)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_listener_call(sharp_listener_from(Z_OBJ_P(ZEND_THIS)), event);
+	sharp_listener_call(sharp_listener_from(Z_OBJ_P(ZEND_THIS)), event, return_value);
 }
 
 ZEND_METHOD(Sharp_Internal_Listener, __construct)
@@ -19821,14 +20346,17 @@ static zend_string *sharp_dispatcher_namespace(zend_class_entry *event)
 	return ZSTR_EMPTY_ALLOC();
 }
 
-/* Hands `event` to the app's dispatcher with one function per listener. id is the dispatcher's service, the interface
- * the standard library marks DispatchesEmits, which mago compile names at each emit, so the engine names no class. */
-static void sharp_dispatch(zval *event, zend_string *id)
+/* Hands `event` to the app's dispatcher with one function per listener, and gives in `result` the Async<void> its
+ * `async` dispatch gives, which runs the listeners once awaited, or one that ends at once when no dispatch runs. id is
+ * the dispatcher's service, the interface the standard library marks DispatchesEmits, which mago compile names at each
+ * emit, so the engine names no class. */
+static void sharp_dispatch(zval *event, zend_string *id, zval *result)
 {
 	zval listeners, dispatcher;
 	zend_string *namespace;
 	bool found;
 
+	ZVAL_NULL(result);
 	if (!sharp_listeners_for(event, &listeners)) {
 		return;
 	}
@@ -19848,7 +20376,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 		ZVAL_COPY_VALUE(&arguments[0], event);
 		ZVAL_COPY_VALUE(&arguments[1], &listeners);
 		if (dispatch) {
-			zend_call_known_instance_method(dispatch, Z_OBJ(dispatcher), NULL, 2, arguments);
+			zend_call_known_instance_method(dispatch, Z_OBJ(dispatcher), result, 2, arguments);
 		} else {
 			zend_undefined_method(Z_OBJCE(dispatcher), name);
 		}
@@ -19856,6 +20384,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 		zval_ptr_dtor(&dispatcher);
 	}
 	zval_ptr_dtor(&listeners);
+	sharp_listener_result(result);
 }
 
 /* The newest hold, which the next emit joins, or NULL while no Database.transaction is open. */
@@ -19867,8 +20396,9 @@ static zval *sharp_newest_hold(void)
 }
 
 /* emit hands the event to the app's dispatcher, which sees every event, one no listener hears included, whoever
- * emits it: an app class, a PHP# package in vendor/ or plain PHP. While a Database.transaction is open, spec section
- * 29, the event waits in its hold instead, so every dispatcher, the app's own included, hears only emits that landed. */
+ * emits it: an app class, a PHP# package in vendor/ or plain PHP, and gives the Async<void> `await emit` awaits, which
+ * runs the listeners. While a Database.transaction is open, spec section 29, the event waits in its hold instead, so
+ * every dispatcher, the app's own included, hears only emits that landed, and the Async ends at once. */
 ZEND_FUNCTION(Sharp_Internal_emit)
 {
 	zval *event, *hold, held;
@@ -19881,7 +20411,7 @@ ZEND_FUNCTION(Sharp_Internal_emit)
 
 	hold = sharp_newest_hold();
 	if (!hold) {
-		sharp_dispatch(event, id);
+		sharp_dispatch(event, id, return_value);
 		return;
 	}
 	array_init_size(&held, 2);
@@ -19889,6 +20419,7 @@ ZEND_FUNCTION(Sharp_Internal_emit)
 	add_next_index_zval(&held, event);
 	add_next_index_str(&held, zend_string_copy(id));
 	add_next_index_zval(hold, &held);
+	sharp_emitted("none", sizeof("none") - 1, NULL, return_value);
 }
 
 /* Opens a hold for the transaction Database.transaction begins, inside any hold already open. */
@@ -19918,16 +20449,18 @@ static bool sharp_close_hold(zval *hold)
 }
 
 /* Closes the newest hold once its transaction commits: each emit it held joins the hold around it, or, when none is
- * open, reaches the app's dispatcher in emit order. An exception a dispatch throws drops the emits after it. */
+ * open, reaches the app's dispatcher in emit order. Gives the Async<void> Database.transaction awaits, which runs each
+ * dispatch in order, so an exception a dispatch throws drops the emits after it. */
 ZEND_FUNCTION(Sharp_Internal_releaseEmits)
 {
-	zval hold, *held;
+	zval hold, *held, dispatches, dispatched;
 
 	ZEND_PARSE_PARAMETERS_NONE();
 
 	if (!sharp_close_hold(&hold)) {
 		RETURN_THROWS();
 	}
+	array_init(&dispatches);
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL(hold), held) {
 		zval *outer = sharp_newest_hold();
 		if (outer) {
@@ -19935,12 +20468,18 @@ ZEND_FUNCTION(Sharp_Internal_releaseEmits)
 			add_next_index_zval(outer, held);
 			continue;
 		}
-		sharp_dispatch(zend_hash_index_find(Z_ARRVAL_P(held), 0), Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(held), 1)));
+		sharp_dispatch(zend_hash_index_find(Z_ARRVAL_P(held), 0), Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(held), 1)),
+			&dispatched);
 		if (EG(exception)) {
 			break;
 		}
+		add_next_index_zval(&dispatches, &dispatched);
 	} ZEND_HASH_FOREACH_END();
 	zval_ptr_dtor(&hold);
+	if (!EG(exception)) {
+		sharp_emitted("each", sizeof("each") - 1, &dispatches, return_value);
+	}
+	zval_ptr_dtor(&dispatches);
 }
 
 /* Closes the newest hold once its transaction rolls back, so no dispatcher hears the emits it held. */
@@ -22110,6 +22649,7 @@ static PHP_RINIT_FUNCTION(sharp)
 	zend_hash_init(&SHARP_G(container_singletons), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_started) = false;
 	zend_hash_init(&SHARP_G(container_activations), 8, NULL, ZVAL_PTR_DTOR, false);
+	zend_hash_init(&SHARP_G(container_scope_rows), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_activations_cleared) = 0;
 	SHARP_G(container_disposes) = false;
 	if (sharp_effect_report) {
@@ -22134,6 +22674,12 @@ static PHP_RINIT_FUNCTION(sharp)
 static PHP_RSHUTDOWN_FUNCTION(sharp)
 {
 	sharp_scopes_end();
+	/* A route a call recorded outside a program's run, as a script that calls Internal.endpoint does, ends with the
+	 * request. */
+	zval_ptr_dtor(&SHARP_G(route_groups));
+	zval_ptr_dtor(&SHARP_G(route_endpoint));
+	ZVAL_UNDEF(&SHARP_G(route_groups));
+	ZVAL_UNDEF(&SHARP_G(route_endpoint));
 	zend_hash_destroy(&SHARP_G(request_stamps));
 	if (sharp_effect_report) {
 		sharp_write_effect_report();
@@ -22144,6 +22690,7 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	sharp_scope_end(SHARP_G(container_main_scopes).started_in, false);
 	sharp_fiber_scopes_end(&SHARP_G(container_main_scopes));
 	zend_hash_destroy(&SHARP_G(container_activations));
+	zend_hash_destroy(&SHARP_G(container_scope_rows));
 	zend_hash_destroy(&SHARP_G(container_singletons));
 	zend_hash_destroy(&SHARP_G(container_bindings));
 	zend_hash_destroy(&SHARP_G(container_environment));
