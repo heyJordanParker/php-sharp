@@ -73,10 +73,10 @@ public struct AccessTokenResponse(string tokenType, string accessToken, int expi
 **Precedent.** ASP.NET Core's host, with one dependency-injection scope per request. Two parts copy their own system: Finbuckle.MultiTenant's host strategy for tenants, and the official C# MCP SDK for MCP.
 
 **Design.**
-- **#2723, the matcher built once.** The route table is built once per worker. A request matches against it before any filter runs, as `UseRouting` does, at a cost that doesn't grow with the table.
+- **#2723, the matcher built once, is a design of its own.** `Routes` answers inside each call, and each handler closes over the request's own objects, so a table built once per worker changes how a program's routes run. It copies ASP.NET Core's endpoint routing in its own design.
 - **#2724, the request.**
   - Each request's scope binds its `HttpContext`, so a `scoped` service takes it. A singleton that takes it gets the existing captive-service error.
-  - `context.endpoint` is the matched `RoutePath`, and a group's filter runs only around a matched route of its group.
+  - `context.endpoint` is the matched `RoutePath`, set the moment a route matches, before its handler runs. A group's filter reads it after its `next` returns.
   - Per-request values live in a `scoped` service of the app's own. A filter takes it and sets it, and every later filter and the handler take the same instance, since the scope builds it once per request:
 
     ```csharp
@@ -86,8 +86,8 @@ public struct AccessTokenResponse(string tokenType, string accessToken, int expi
 
     That is the capability `Items` gave, with a type in place of a string key and a cast. So `Items` and `IHttpContextAccessor` are not added.
 - **#2698, unhandled exceptions.** php-http passes an exception that escapes `main` to the app's `Logger` at the error level, before the 500. Today it reaches only PHP's plain-text "Uncaught" line on standard error. An app reports to Flare or Sentry by binding a `Logger` that sends error records there, as Sentry's ASP.NET Core package is a logging provider.
-- **#2694, tenants.** `TenantStore<TTenant>` finds the tenant by host, and each request's scope binds it. So `scoped Database(Tenant tenant) = new SystemPostgresDatabase(tenant.connection);` gives each tenant its own database. A host with no tenant answers 404. `Tenants.run(tenant, body)` gives a job or command the tenant's scope.
-- **#2697, MCP.** Methods marked `[McpTool("…")]` on a bound class are tools, each taking one struct whose `Json.schema<T>()` is its `inputSchema`. `routes.mcp(path, tools)` answers JSON-RPC 2.0 over stateless Streamable HTTP: `initialize`, `tools/list` and `tools/call`.
+- **#2694, tenants.** The app binds its tenant as a scoped service, `scoped Tenant(HttpContext context, TenantStore<Tenant> tenants) = Tenants.require(tenants, context);`, which is Finbuckle's host strategy as a binding. So `scoped Database(Tenant tenant) = new SystemPostgresDatabase(tenant.connection);` gives each tenant its own database. A host with no tenant throws `BadHttpRequestException` with 404, which php-http answers with that status, as Kestrel answers ASP.NET Core's. The engine never learns the tenant's type. `Tenants.run(tenant, body)` gives a job or command the tenant's scope.
+- **#2697, MCP.** Methods marked `[McpTool("…")]` on a bound class are tools, each taking one struct whose `Json.schema<T>()` is its `inputSchema`. `routes.mcp(path, tools)` answers JSON-RPC 2.0 over stateless Streamable HTTP: `initialize`, `tools/list` and `tools/call`. `mago compile` writes a direct call of each tool, as it writes the event listener table, so a tool's effects are checked like any call's and no reflection runs.
 
 **Public API once it lands, in `Sharp.Net`.**
 
@@ -112,10 +112,9 @@ public final class McpTool(string description) : Attribute
 **Proof, run as the app uses it, under php-http.**
 1. Two requests to two tenant hosts each write and read their own database. A request to an unknown host gets 404.
 2. A filter sets the tenant in a scoped service, and the handler reads the same value.
-3. A filter reads `context.endpoint`.
-4. A route table of 1,040 routes answers within 1.1 times the instructions of a one-route table, counted in the `php-sharp-linux` image.
-5. A handler that throws writes one structured error record through the app's `Logger`, and the client gets 500.
-6. An MCP client lists the tools and calls one.
+3. A filter reads `context.endpoint` after its `next` returns.
+4. A handler that throws writes one structured error record through the app's `Logger`, and the client gets 500.
+5. An MCP client lists the tools and calls one.
 
 ## Feature 3, the shared store: #2699, #2720, #2721
 
