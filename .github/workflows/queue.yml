@@ -449,8 +449,9 @@ jobs:
             # merge in the 03:27 batch found 8255a3ea51f and 59d1d960acb, where full history has 8255a3ea51f alone,
             # and it conflicted in files no other pull request of the batch changed (#1002).
             base=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$master...$head" --jq .merge_base_commit.sha)
-            git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
-              "+refs/pull/$number/head:refs/queue/$number" "$base"
+            echo "fetch: master=$master base=$base head=$head"
+            GIT_TRACE=1 GIT_TRACE_PACKET=1 GIT_SSH_COMMAND="$(git config --get core.sshCommand) -v" git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
+              "+refs/pull/$number/head:refs/queue/$number" "$base" 2>&1 | grep -v '\.have\|ACK\|NAK' | tail -60
             if [[ $(git rev-parse "refs/queue/$number") != "$head" ]]; then
               leaves_out "#$number's head moved past $head, the commit its checks passed on, so it waits for its new checks."
               continue
