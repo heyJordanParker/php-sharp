@@ -10,12 +10,12 @@ use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
-use mago_syntax::cst::Variable;
 
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::invocation::Invocation;
+use crate::utils::expression::get_direct_variable_id;
 
 /// What a call maps, for the errors that name it.
 enum Mapped {
@@ -105,6 +105,34 @@ pub(crate) fn check_route_handlers(
     };
     let mapper = mapping_method(context, block_context, invocation.span);
 
+    if let Some(variable) = get_direct_variable_id(handler, context.resolved_names) {
+        let variable = variable.as_bytes();
+        let local = String::from_utf8_lossy(variable).trim_start_matches('$').to_owned();
+        if local == "this" {
+            return;
+        }
+        if !mapper.parameters.iter().any(|parameter| parameter.as_slice() == variable) {
+            report_capture(context, &subject, &mapper, &local, handler.span());
+
+            return;
+        }
+        let (verb, fix) = match subject {
+            Mapped::Group(_) => ("groups its routes under", "Group them where the filter is written."),
+            Mapped::Route(_) => ("maps", "Map the route where the handler is written."),
+            Mapped::Command(_) => ("adds", "Add the command where the handler is written."),
+        };
+        context.collector.report_with_code(
+            IssueCode::InvalidArgument,
+            Issue::error(format!(
+                "`{}` {verb} its parameter `{local}`, which the compiler can't call after `main`. {fix}",
+                mapper.qualified
+            ))
+            .with_annotation(Annotation::primary(handler.span()).with_message("Passed here.")),
+        );
+
+        return;
+    }
+
     match handler {
         Expression::Closure(_) | Expression::ArrowFunction(_) => {
             let captured = context
@@ -117,31 +145,7 @@ pub(crate) fn check_route_handlers(
                 report_capture(context, &subject, &mapper, &local, handler.span());
             }
         }
-        Expression::Variable(Variable::Direct(variable)) => {
-            let local = String::from_utf8_lossy(variable.name).trim_start_matches('$').to_owned();
-            if local == "this" {
-                return;
-            }
-            if !mapper.parameters.iter().any(|parameter| parameter.as_slice() == variable.name) {
-                report_capture(context, &subject, &mapper, &local, handler.span());
-
-                return;
-            }
-            let (verb, fix) = match subject {
-                Mapped::Group(_) => ("groups its routes under", "Group them where the filter is written."),
-                Mapped::Route(_) => ("maps", "Map the route where the handler is written."),
-                Mapped::Command(_) => ("adds", "Add the command where the handler is written."),
-            };
-            context.collector.report_with_code(
-                IssueCode::InvalidArgument,
-                Issue::error(format!(
-                    "`{}` {verb} its parameter `{local}`, which the compiler can't call after `main`. {fix}",
-                    mapper.qualified
-                ))
-                .with_annotation(Annotation::primary(handler.span()).with_message("Passed here.")),
-            );
-        }
-        Expression::Access(access) if is_method_reference(access) => {}
+        Expression::Access(access) if is_method_reference(context, access) => {}
         _ => {
             context.collector.report_with_code(
                 IssueCode::InvalidArgument,
@@ -197,18 +201,22 @@ fn mapping_method(context: &Context<'_, '_>, block_context: &BlockContext<'_>, c
 }
 
 /// A method reference: a member of `this`, of a member chain of `this`, or of a class.
-fn is_method_reference(access: &Access<'_>) -> bool {
+fn is_method_reference(context: &Context<'_, '_>, access: &Access<'_>) -> bool {
     match access {
-        Access::Property(property) => is_receiver(property.object),
-        Access::NullSafeProperty(property) => is_receiver(property.object),
+        Access::Property(property) => is_receiver(context, property.object),
+        Access::NullSafeProperty(property) => is_receiver(context, property.object),
         Access::ClassConstant(_) | Access::StaticProperty(_) => true,
     }
 }
 
-fn is_receiver(expression: &Expression<'_>) -> bool {
+fn is_receiver(context: &Context<'_, '_>, expression: &Expression<'_>) -> bool {
     match expression {
-        Expression::Variable(Variable::Direct(variable)) => variable.name == b"$this",
-        Expression::Access(access) => is_method_reference(access),
+        Expression::Access(access) => is_method_reference(context, access),
+        Expression::Self_(_) | Expression::Static(_) | Expression::Parent(_) | Expression::Identifier(_) => true,
+        Expression::ConstantAccess(_) | Expression::Variable(_) => {
+            get_direct_variable_id(expression, context.resolved_names)
+                .is_none_or(|variable| variable.as_bytes() == b"$this")
+        }
         _ => false,
     }
 }
