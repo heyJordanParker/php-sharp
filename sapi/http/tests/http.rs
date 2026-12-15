@@ -1857,6 +1857,50 @@ fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
     }
 }
 
+/// A front controller whose `/take` takes one of the key `signin`'s 2 permits a minute, answering 200 or 429, and whose
+/// `/reset` clears the key, as an app does once a sign-in succeeds.
+const RESETTING_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.RateLimits;
+import Sharp.Time.Duration;
+
+public class Web
+{
+    public Web(private RateLimits limits) {}
+
+    public void main(HttpContext context)
+    {
+        if (context.request.url.endsWith("/reset")) {
+            this.limits.reset("signin");
+            context.response.write("reset");
+
+            return;
+        }
+        if (this.limits.take("signin", 2, Duration.ofMinutes(1)) != null) {
+            context.response.status(429);
+        }
+    }
+}
+"#;
+
+const RESETTING_MODULE: &str = "namespace App;\n\nimport Sharp.Net.RateLimits;\nimport Sharp.Net.SystemRateLimits;\n\nmodule\n{\n    singleton RateLimits = new SystemRateLimits();\n}\n";
+
+#[test]
+fn a_reset_key_has_a_full_windows_permits_again() {
+    let project =
+        Project::new("rate-reset", &[("app/Web.sharp", RESETTING_WEB), ("app/Module.sharp", RESETTING_MODULE)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let take = || server.get("/take", &[]).status;
+
+    let before: Vec<u16> = (0..3).map(|_| take()).collect();
+    assert_eq!(server.get("/reset", &[]).status, 200);
+    let after: Vec<u16> = (0..3).map(|_| take()).collect();
+
+    assert_eq!(before, vec![200, 200, 429]);
+    assert_eq!(after, vec![200, 200, 429]);
+}
+
 /// php-http on the front controller that logs a warning and a debug record on each request, with `level` as `LOG_LEVEL`.
 fn logging(level: &str) -> Server {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Logging.sharp"));

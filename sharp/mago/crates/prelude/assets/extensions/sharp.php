@@ -433,6 +433,13 @@ function writeResponse(string $text): void {}
 function rateLimit(string $key, int $permits, int $windowMilliseconds): int {}
 
 /**
+ * Forgets `$key`'s window in the process of the server whose worker threads all count in it, so its next request
+ * starts a new window with every permit. php-http defines it, and the standard library's `SystemRateLimits.reset` calls
+ * it.
+ */
+function rateLimitReset(string $key): void {}
+
+/**
  * The entries of the folder `$directory`, in the name order `scandir` gives, without `.` and `..`, each name mapped to
  * whether it is a folder that is not a link, or null when the folder can't be opened. It reads each entry's kind from
  * the folder's listing, so it stats no entry. The standard library's `Files.walk` lists each folder by it.
