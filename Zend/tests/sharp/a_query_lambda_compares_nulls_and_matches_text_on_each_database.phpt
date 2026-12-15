@@ -59,7 +59,7 @@ foreach (query_connections() as $driver => $connect) {
     BlockOn::run($data->saveChanges());
     $queries = new App\Data\Queries(new App\Data\AppData($database));
     $lines = [];
-    if ($driver === 'mysql' && ($charset = $database->scalar('SELECT @@character_set_connection')) !== 'utf8mb4') {
+    if ($driver === 'mysql' && ($charset = Sharp\Internal\drive($database->scalar('SELECT @@character_set_connection'))) !== 'utf8mb4') {
         $lines[] = "the connection's character set is $charset";
     }
     $lines[] = 'note != "x": ' . BlockOn::run($queries->notEqual('x'));
