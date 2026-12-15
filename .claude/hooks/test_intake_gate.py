@@ -574,5 +574,63 @@ class ArchiveFinished(unittest.TestCase):
         self.assertIn("## Retro", self.archived("## Retro 12-11: findings\n- [x] finding 1: fixed\n"))
 
 
+def loaded_gate() -> dict:
+    source = GATE.read_text()
+    gate = {"__name__": "gate", "__file__": str(GATE)}
+    exec(source[:source.index("EVENT = json.load")], gate)
+    return gate
+
+
+class Dispatches(unittest.TestCase):
+    def refused(self, gate: dict, comments: list, stamp: str) -> bool:
+        gate["issue_of"] = lambda issue: {"comments": comments}
+        try:
+            gate["require_work"]("1", stamp)
+        except gate["Refused"]:
+            return True
+        return False
+
+    def test_an_issue_whose_builder_reported_last_dispatches_at_the_reports_time(self):
+        # 12-15 03:54Z: #2724's newest comment was its builder's report, the dispatch was refused, and the engine lane
+        # never got #2726's update and sat idle from 04:08Z to 04:38Z (retro 06:47Z, finding 3).
+        gate = loaded_gate()
+        gate["HOST_DOWN"] = Path("/nonexistent")
+        brief = {"createdAt": "2026-12-15T03:31:00Z", "body": f"{LINE}\n\n## Agent Brief\n\n- [ ] the phpt test passes"}
+        report = {"createdAt": "2026-12-15T03:53:00Z", "body": "> *Built by the engine lane builder.*\n\nMCP is next."}
+        self.assertFalse(self.refused(gate, [brief, report], "03:53"))
+        self.assertTrue(self.refused(gate, [brief, report], "03:31"))
+
+    def test_an_issue_with_no_brief_of_mine_is_refused(self):
+        gate = loaded_gate()
+        report = {"createdAt": "2026-12-15T03:53:00Z", "body": "> *Built by the engine lane builder.*\n\nMCP is next."}
+        self.assertTrue(self.refused(gate, [report], "03:53"))
+
+
+class ReviewFailures(unittest.TestCase):
+    def test_a_failing_review_runs_no_landing_check(self):
+        # 12-15 06:02Z to 06:32Z: the spec check refused three REVIEW failures of #2811 and #2815 (retro 06:47Z, finding 4).
+        gate = loaded_gate()
+        checked = []
+        gate["require_shippable"] = checked.append
+        gate["require_rules_run"] = lambda event, head: None
+        head = "834b807c78cc967864b5ac8c273ecc66d77ec6d8"
+        for state in ("failure", "success"):
+            command = (f"gh api repos/heyJordanParker/php-sharp/statuses/{head} -f state={state} -f context=REVIEW "
+                       "-f description=x")
+            gate["main"]({"tool_name": "Bash", "tool_input": {"command": command}})
+        self.assertEqual(checked, [head])
+
+
+class ReadyBoxes(unittest.TestCase):
+    def test_a_speed_or_ci_entry_needs_no_api_box(self):
+        # 12-15: #2805's brief was refused three times and #2813's once for boxes a CI change has nothing to put in;
+        # 95 of the 116 Speed and CI entries held `api: none` (retro 06:47Z, finding 5).
+        gate = loaded_gate()
+        boxes = "".join(f"- [x] {key}: x\n" for key in gate["REQUIRED"] if key != "api")
+        for heading, missing in (("CI: a queue run fails", []), ("Speed: CI CPU rose", []),
+                                 ("Server: a tenant per host", ["api"])):
+            self.assertEqual(gate["missing_boxes"](f"{heading}\n{boxes}"), missing)
+
+
 if __name__ == "__main__":
     unittest.main()
