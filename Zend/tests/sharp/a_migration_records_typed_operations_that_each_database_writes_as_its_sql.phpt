@@ -2,6 +2,8 @@
 A migration records typed operations in up and down through MigrationBuilder, Migrations writes each as the database's SQL, and each database reports the same tables, columns and indexes
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
