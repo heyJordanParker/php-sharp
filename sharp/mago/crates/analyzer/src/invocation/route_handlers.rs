@@ -1,0 +1,228 @@
+//! Spec section 29: a route's handler, a route group's filter and a command's handler run after the call that maps them,
+//! through the dispatch `mago compile` writes for that call site, so each is written at its call, as a method reference
+//! or a lambda, and holds nothing that is gone once the method that maps it returns.
+
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
+use mago_span::HasSpan;
+use mago_span::Span;
+use mago_syntax::cst::Access;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
+use mago_syntax::cst::Variable;
+
+use crate::code::IssueCode;
+use crate::context::Context;
+use crate::context::block::BlockContext;
+use crate::invocation::Invocation;
+
+/// What a call maps, for the errors that name it.
+enum Mapped {
+    /// A route's handler, named by its path's text.
+    Route(String),
+    /// A group's filter, named by its prefix.
+    Group(String),
+    /// A command's handler, named by its command.
+    Command(String),
+}
+
+impl Mapped {
+    fn subject(&self) -> String {
+        match self {
+            Mapped::Route(path) => format!("The handler of `{path}`"),
+            Mapped::Group(prefix) => format!("The filter of the group `{prefix}`"),
+            Mapped::Command(name) => format!("The handler of `{name}`"),
+        }
+    }
+
+    fn returned_subject(&self) -> String {
+        match self {
+            Mapped::Route(path) => format!("The handler of `{path}`"),
+            Mapped::Group(prefix) => format!("The filter of `{prefix}`"),
+            Mapped::Command(name) => format!("The handler of `{name}`"),
+        }
+    }
+
+    fn reader(&self) -> &'static str {
+        match self {
+            Mapped::Group(_) => "filter",
+            Mapped::Route(_) | Mapped::Command(_) => "handler",
+        }
+    }
+
+    fn example(&self) -> &'static str {
+        match self {
+            Mapped::Group(_) => "this.account.signedIn",
+            Mapped::Route(_) => "this.orders.show",
+            Mapped::Command(_) => "this.jobs.work",
+        }
+    }
+}
+
+/// The method a call is written in, as the errors name it: its own name, and its class's name before it.
+struct Mapper {
+    name: String,
+    qualified: String,
+    parameters: Vec<Vec<u8>>,
+}
+
+/// Refuses a handler or filter that the dispatch can't call after the method that maps it returns: a lambda that
+/// captures one of that method's locals, a function a method returns, and one the method took as a parameter.
+pub(crate) fn check_route_handlers(
+    context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    invocation: &Invocation<'_, '_, '_>,
+) {
+    let Some(FunctionLikeIdentifier::Method(class, method)) = invocation.target.get_function_like_identifier() else {
+        return;
+    };
+    let method = method.as_bytes().to_ascii_lowercase();
+    let (mapped_at, handler_at) = if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes") {
+        match method.as_slice() {
+            b"get" | b"post" | b"put" | b"patch" | b"delete" | b"group" => (Some(0), 1),
+            b"map" => (Some(1), 2),
+            b"fallback" => (None, 0),
+            _ => return,
+        }
+    } else if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\System\\Commands") && method == b"add" {
+        (Some(0), 2)
+    } else {
+        return;
+    };
+    let Some(handler) = invocation.arguments_source.get_argument(handler_at).and_then(|argument| argument.value())
+    else {
+        return;
+    };
+    let name = mapped_at
+        .and_then(|index| invocation.arguments_source.get_argument(index))
+        .and_then(|argument| argument.value())
+        .map_or_else(|| "fallback".to_owned(), |value| written(context, value));
+    let subject = match method.as_slice() {
+        b"group" => Mapped::Group(name),
+        b"add" => Mapped::Command(name),
+        _ => Mapped::Route(name),
+    };
+    let mapper = mapping_method(context, block_context, invocation.span);
+
+    match handler {
+        Expression::Closure(_) | Expression::ArrowFunction(_) => {
+            let captured = context
+                .resolved_names
+                .captures(&handler.span())
+                .iter()
+                .map(|(local, _)| String::from_utf8_lossy(local).trim_start_matches('$').to_owned())
+                .find(|local| local != "this");
+            if let Some(local) = captured {
+                report_capture(context, &subject, &mapper, &local, handler.span());
+            }
+        }
+        Expression::Variable(Variable::Direct(variable)) => {
+            let local = String::from_utf8_lossy(variable.name).trim_start_matches('$').to_owned();
+            if local == "this" {
+                return;
+            }
+            if !mapper.parameters.iter().any(|parameter| parameter.as_slice() == variable.name) {
+                report_capture(context, &subject, &mapper, &local, handler.span());
+
+                return;
+            }
+            let (verb, fix) = match subject {
+                Mapped::Group(_) => ("groups its routes under", "Group them where the filter is written."),
+                Mapped::Route(_) => ("maps", "Map the route where the handler is written."),
+                Mapped::Command(_) => ("adds", "Add the command where the handler is written."),
+            };
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!(
+                    "`{}` {verb} its parameter `{local}`, which the compiler can't call after `main`. {fix}",
+                    mapper.qualified
+                ))
+                .with_annotation(Annotation::primary(handler.span()).with_message("Passed here.")),
+            );
+        }
+        Expression::Access(access) if is_method_reference(access) => {}
+        _ => {
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!(
+                    "{} is the value `{}` returns, which the compiler can't call after `main`. Name the method, as `{}`.",
+                    subject.returned_subject(),
+                    written(context, handler),
+                    subject.example()
+                ))
+                .with_annotation(Annotation::primary(handler.span()).with_message("Passed here.")),
+            );
+        }
+    }
+}
+
+fn report_capture(context: &mut Context<'_, '_>, subject: &Mapped, mapper: &Mapper, local: &str, span: Span) {
+    context.collector.report_with_code(
+        IssueCode::InvalidArgument,
+        Issue::error(format!(
+            "{} captures `{}`'s local `{local}`, which is gone once `{}` returns. Read it in the {} from `context`, or from a service.",
+            subject.subject(),
+            mapper.name,
+            mapper.name,
+            subject.reader()
+        ))
+        .with_annotation(Annotation::primary(span).with_message("Captured here.")),
+    );
+}
+
+fn mapping_method(context: &Context<'_, '_>, block_context: &BlockContext<'_>, call: Span) -> Mapper {
+    let class = block_context.scope.get_class_like();
+    let written_in =
+        block_context.scope.get_function_like().filter(|function| function.get_kind().is_method()).or_else(|| {
+            let class = class?;
+            class.methods.iter().filter_map(|method| context.codebase.get_method(class.name, *method)).find(|method| {
+                method.span.start.offset <= call.start.offset && call.end.offset <= method.span.end.offset
+            })
+        });
+    let name = written_in.map_or_else(|| "main".to_owned(), |method| method.original_name.to_string());
+    let qualified = match class {
+        Some(class) => {
+            let class = class.original_name.to_string();
+            format!("{}.{name}", class.rsplit('\\').next().unwrap_or(&class))
+        }
+        None => name.clone(),
+    };
+
+    let parameters = written_in
+        .map(|method| method.parameters.iter().map(|parameter| parameter.get_name().0.as_bytes().to_vec()).collect())
+        .unwrap_or_default();
+
+    Mapper { name, qualified, parameters }
+}
+
+/// A method reference: a member of `this`, of a member chain of `this`, or of a class.
+fn is_method_reference(access: &Access<'_>) -> bool {
+    match access {
+        Access::Property(property) => is_receiver(property.object),
+        Access::NullSafeProperty(property) => is_receiver(property.object),
+        Access::ClassConstant(_) | Access::StaticProperty(_) => true,
+    }
+}
+
+fn is_receiver(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::Variable(Variable::Direct(variable)) => variable.name == b"$this",
+        Expression::Access(access) => is_method_reference(access),
+        _ => false,
+    }
+}
+
+/// The text a value is written as, with a string literal's quotes taken off.
+fn written(context: &Context<'_, '_>, value: &Expression<'_>) -> String {
+    if let Expression::Literal(Literal::String(string)) = value
+        && let Some(text) = string.value
+    {
+        return String::from_utf8_lossy(text).into_owned();
+    }
+    let span = value.span();
+    let contents = context.source_file.contents();
+
+    String::from_utf8_lossy(contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
+        .into_owned()
+}

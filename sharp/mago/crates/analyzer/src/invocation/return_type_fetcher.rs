@@ -31,6 +31,7 @@ use crate::invocation::Invocation;
 use crate::invocation::InvocationArgumentsSource;
 use crate::invocation::InvocationTarget;
 use crate::invocation::resolver::resolve_invocation_type;
+use crate::invocation::route_handlers;
 use crate::resolver::extension::is_collection_member;
 use crate::statement::class_like::r#struct::report_class_held_by_key;
 use crate::statement::function_like::collection_key_error;
@@ -49,6 +50,7 @@ pub fn fetch_invocation_return_type<'ctx, 'arena>(
     record_resolved_return_type(context, artifacts, invocation, template_result, parameters);
     if context.dialect.is_sharp() {
         check_mcp_tools(context, artifacts, invocation);
+        route_handlers::check_route_handlers(context, block_context, invocation);
     }
     if context.dialect.is_sharp()
         && let Some(return_type) = fetch_list_wrap_return_type(context, artifacts, invocation)
