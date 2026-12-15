@@ -348,6 +348,12 @@ def main(event: dict) -> None:
         message = match.group(3).strip()
         if match.group(1)[:8] not in builders or message == "/implement handoff":
             continue
+        # A stamp held in a shell variable is refused with its own cause: from 12-15 09:58Z to 22:47Z eight dispatches
+        # sent `@$t` after posting their Brief update in the same command, and the reason below, which told the
+        # orchestrator to post a Brief update it had already written, sent it to retry each one (retro 22:47Z).
+        if re.fullmatch(r"/implement( #\d+@\$\{?\w+\}?)+", message):
+            deny("This gate reads a dispatch's stamp only when it is written out: `@$t` is a shell variable. Post the "
+                 "`Brief update:` in one command, then send `/implement #<issue>@<HH:MM>` with the time it printed.")
         if not re.fullmatch(r"/implement( #\d+@\d\d:\d\d)+", message):
             deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
                  "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")

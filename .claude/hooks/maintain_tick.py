@@ -573,9 +573,10 @@ def lanes():
         # A lane on research writes `next: from #<issue>'s results`, which the Stop hook checks against the issue.
         if not done and not re.search(r"next: (#\d+@\d\d:\d\d|from #\d+'s results)", line):
             stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>@<HH:MM>, …` on its state.md line")
-        # Every lane works toward a target the report names: on 12-07 22:0xZ all three lanes read "moves no target" while
-        # each worked a speed target, since their state.md lines had lost the `target:` field.
-        if not re.search(r"\| target: [^|]+\|", line):
+        # The speed lane owns every speed target (loop.md section 6), so only its line names one. Requiring a target of
+        # every lane gave laws "the consumer's compile and analyze speed", and from 18:59Z to 22:05Z on 12-15 the edit's
+        # rise (#2852) went to laws three times while its goal item, concurrency S2, was past due (retro 22:47Z).
+        if lane == "speed" and not re.search(r"\| target: [^|]+\|", line):
             stalled.append(f"{lane} has no next batch briefed for a target: write `target: <a TARGETS name>` on its state.md line")
         # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (loop.md section 6).
         if kind != "php-sharp-builder":
@@ -678,6 +679,11 @@ def speed_entries(measured):
     # 21:5xZ, and this check, which looked only for an `x<n>` off-goal mark, never named it (it was 28.5 s, x94.9).
     unmeasured = [name for name in SPEED_TARGETS if re.search(rf"^  {re.escape(name)}: NOT MEASURED", measured, re.M)]
     lines = [f"SPEED, ACT FIRST: {name} is not measured: measure it this tick." for name in unmeasured]
+    # The server's time per request is a target too: on 12-15 seven reports from 19:38Z to 22:41Z printed it NOT MEASURED
+    # with no ACT FIRST, and the census bug behind it was fixed in one minute at 22:44Z, once the language owner asked
+    # whether the server was done (retro 22:47Z).
+    lines += [f"SPEED, ACT FIRST: the server's time per request is not measured, {line.split('NOT MEASURED: ', 1)[1]}: "
+              "measure the newest release this tick." for line in runtime() if line.startswith("Runtime  NOT MEASURED")]
     if missing:
         lines.append("SPEED, ACT FIRST: " + "; ".join(missing) + " off its goal with no intake entry. Enter each as "
                      "`## Speed: <target>` at a consumer defect's rank (loop.md section 2).")
@@ -1056,7 +1062,7 @@ def report(measured=None, lane_rows=None):
         target = re.search(rf"^- {re.escape(lane)}:.*\| target: ([^|\n]+)", open(STATE, encoding="utf-8").read(), re.M)
         off = target and next((m.group(0) for _, r in goals if target.group(1).strip() in r
                                for m in [re.search(r"\d+\.\dx off|met", r)] if m), "not measured")
-        block.append(f"  {lane:<8} {state}; moves " + (f"{target.group(1).strip()}, {off}" if target else "no target"))
+        block.append(f"  {lane:<8} {state}" + (f"; moves {target.group(1).strip()}, {off}" if target else ""))
     # The report times itself against 5 s, so its own cost shows on every reply: it grew to over 2 minutes on 11-26
     # with nothing measuring it.
     took = time.time() - began
@@ -1279,10 +1285,14 @@ def main():
         drafts = subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "5", "--json",
                                  "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],
                                 capture_output=True, text=True, timeout=60).stdout.split()
-        failed = subprocess.run(["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--workflow", "release.yml",
-                                 "--branch", "master", "--limit", "1", "--json", "databaseId,conclusion", "--jq",
-                                 ".[]|select(.conclusion==\"failure\")|.databaseId"],
-                                capture_output=True, text=True, timeout=60).stdout.split()
+        newest_run = subprocess.run(["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--workflow", "release.yml",
+                                     "--branch", "master", "--limit", "1", "--json", "databaseId,status,conclusion", "--jq",
+                                     ".[]|\"\\(.databaseId) \\(.status) \\(.conclusion)\""],
+                                    capture_output=True, text=True, timeout=60).stdout.split()
+        failed = newest_run[:1] if newest_run[2:3] == ["failure"] else []
+        # A release run still going is the release, not a stale one: at 22:09Z on 12-15 RELEASE STALE held the turn on
+        # v0.16.92's draft while run 49654682589 published it, from 21:42Z to 22:14Z (retro 22:47Z).
+        releasing = len(newest_run) > 1 and newest_run[1] != "completed"
         # Only a run on master is a release: on 12-14 a builder's scratch release run on issue/2767-fix-release, which
         # reproduced its bug on purpose, held the turn as a blocked release.
         # A failed release run blocks with no draft too: on 12-09 the 22:24Z run failed on HTTP 403 before it made one,
@@ -1302,7 +1312,7 @@ def main():
         unreleased = int(subprocess.run(["git", "-C", repo, "rev-list", "--count", "--no-merges",
                                          f"{newest[0]['tagName']}..origin/master"], capture_output=True, text=True,
                                         timeout=30).stdout.strip() or 0) if newest else 0
-        if failed or (age > 2 and unreleased):
+        if failed or (age > 2 and unreleased and not releasing):
             named = bool(failed) and issue_names(failed[0])
             held = ((f"RELEASE BLOCKED: release run {failed[0]} failed" if failed else
                      f"RELEASE STALE: {newest[0]['tagName']} published {age:.1f} h ago, {unreleased} commits since")
