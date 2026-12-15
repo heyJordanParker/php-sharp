@@ -2196,6 +2196,77 @@ fn tenants_run_gives_a_jobs_scope_the_tenants_database() {
     assert!(project.root.join("job.test.sqlite").exists());
 }
 
+/// A front controller that serves its `Tools` as an MCP server at `/mcp`.
+const MCP_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private Tools tools) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context).mcp(new RoutePath<McpRoute>("/mcp"), this.tools);
+    }
+}
+"#;
+
+const MCP_ROUTE: &str = "namespace App;\n\ninternal struct McpRoute\n{\n}\n";
+
+const MCP_TOOLS: &str = r#"namespace App;
+
+import Sharp.Net.McpTool;
+
+public class Tools
+{
+    [McpTool("Adds two numbers.")]
+    public int add(Sum sum) => sum.a + sum.b;
+}
+"#;
+
+const MCP_SUM: &str = "namespace App;\n\ninternal struct Sum\n{\n    public Sum(internal int a { get; }, internal int b { get; }) {}\n}\n";
+
+const MCP_MODULE: &str = "namespace App;\n\nmodule\n{\n    transient Tools = Tools;\n}\n";
+
+#[test]
+fn an_mcp_server_lists_and_calls_its_tools_and_refuses_bad_arguments() {
+    let project = Project::new(
+        "mcp",
+        &[
+            ("app/Web.sharp", MCP_WEB),
+            ("app/McpRoute.sharp", MCP_ROUTE),
+            ("app/Tools.sharp", MCP_TOOLS),
+            ("app/Sum.sharp", MCP_SUM),
+            ("app/Module.sharp", MCP_MODULE),
+        ],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let send = |body: &str| server.post("/mcp", "application/json", body.as_bytes());
+
+    let listed = send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let called = send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3}}}"#);
+    let refused = send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"add","arguments":{"a":"two"}}}"#);
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!(listed.status, 200, "{stderr}");
+    for part in [
+        r#""name":"add""#,
+        r#""description":"Adds two numbers.""#,
+        r#""inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object""#,
+        r#""required":["a","b"]"#,
+    ] {
+        assert!(listed.body.contains(part), "{part} is not in {}", listed.body);
+    }
+    assert_eq!(
+        called.body,
+        r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"5"}],"isError":false}}"#
+    );
+    assert!(refused.body.contains(r#""error":{"code":-32602,"message":"Invalid params""#), "{}", refused.body);
+}
+
 /// A front controller whose `/orders` group's filter writes the endpoint it reads after `next` returns as a header, and
 /// whose route's handler writes the endpoint it reads.
 const ENDPOINT_WEB: &str = r#"namespace App;

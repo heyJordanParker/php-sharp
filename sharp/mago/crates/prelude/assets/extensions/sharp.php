@@ -1150,6 +1150,21 @@ function runScoped(\Closure $body): mixed {}
 function runScopedWith(object $value, \Closure $body): mixed {}
 
 /**
+ * The MCP tools of `$tools`'s class, as `mago compile` writes them into the registry: for each method marked
+ * `[McpTool]`, its tool's name, its description and the full name of the struct it takes. The standard library's
+ * `Mcp` reads it.
+ *
+ * @return list<list<string>>
+ */
+function mcpTools(object $tools): array {}
+
+/**
+ * Calls the method of `$tools` whose tool is named `$name` with `$argument`, directly, and returns what it returns.
+ * The standard library's `Mcp` runs it for `tools/call`.
+ */
+function callTool(object $tools, string $name, mixed $argument): mixed {}
+
+/**
  * Runs the Async a call of an `async` method gave to its end and gives what the method returns, as a program's driver
  * does for its `main`. A test method that has no `async` of its own calls it.
  *

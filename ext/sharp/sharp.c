@@ -16625,7 +16625,9 @@ static bool sharp_listener_lists_fit(const zval *lists, bool nullable)
  * dotted full name of each effect it declares, ...], or null for `uses any`, ...], 'tags' => [a family's full name =>
  * [the key its `[Tag]` names, or '' for a machine that stores as its value, [a variant's name => its class's full
  * name, ...]], ...], 'modules' => [a lowercase namespace, or one, a space and an environment's name => [the
- * workspace-relative path of each of its base or environment modules, ...], ...]]. A name of digits, as an
+ * workspace-relative path of each of its base or environment modules, ...], ...], 'tools' => [the full name of a class
+ * with MCP tools => [[a tool's name, its method, its description, the full name of the struct it takes], ...], ...]],
+ * whose 'tools' a table an older mago wrote leaves out. A name of digits, as an
  * int-backed machine's case's, is PHP's integer key. */
 static bool sharp_listener_table_fits(const zval *table)
 {
@@ -16645,6 +16647,24 @@ static bool sharp_listener_table_fits(const zval *table)
 			|| !sharp_listener_lists_fit(attributes, false) || !sharp_listener_lists_fit(effects, true) || !tags
 			|| Z_TYPE_P(tags) != IS_ARRAY || !sharp_listener_lists_fit(modules, false)) {
 		return false;
+	}
+	const zval *tools = zend_hash_str_find(Z_ARRVAL_P(table), "tools", sizeof("tools") - 1);
+	if (tools) {
+		if (Z_TYPE_P(tools) != IS_ARRAY) {
+			return false;
+		}
+		ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(tools), class, element) {
+			if (!class || Z_TYPE_P(element) != IS_ARRAY) {
+				return false;
+			}
+			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(element), file) {
+				for (zend_long column = 0; column < 4; column++) {
+					if (!sharp_element(file, column, IS_STRING)) {
+						return false;
+					}
+				}
+			} ZEND_HASH_FOREACH_END();
+		} ZEND_HASH_FOREACH_END();
 	}
 	ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(tags), class, element) {
 		const zval *variants = sharp_element(element, 1, IS_ARRAY);
@@ -18377,6 +18397,85 @@ ZEND_FUNCTION(Sharp_Internal_variants)
 	ZEND_HASH_FOREACH_VAL(variants, variant) {
 		add_next_index_str(return_value, zend_string_copy(Z_STR_P(variant)));
 	} ZEND_HASH_FOREACH_END();
+}
+
+/* Spec section 29: the MCP tools of the class `tools`, each `[name, method, description, argument]` as mago compile
+ * writes them into the listener table's `tools`, or NULL for a class with none, or after an exception reading the
+ * table threw. */
+static HashTable *sharp_tool_rows(const zend_class_entry *tools)
+{
+	size_t root_length;
+
+	if (tools->type != ZEND_USER_CLASS || !sharp_find_root(tools->info.user.filename, &root_length)) {
+		return NULL;
+	}
+	HashTable *table = sharp_listener_table(ZSTR_VAL(tools->info.user.filename), root_length);
+	zval *listed = table ? zend_hash_str_find(table, "tools", sizeof("tools") - 1) : NULL;
+	zval *rows = listed && Z_TYPE_P(listed) == IS_ARRAY ? zend_hash_find(Z_ARRVAL_P(listed), tools->name) : NULL;
+
+	return rows ? Z_ARRVAL_P(rows) : NULL;
+}
+
+/* Spec section 29: Mcp's list of the tools of `tools`' class, each `[name, description, argument]`. */
+ZEND_FUNCTION(Sharp_Internal_mcpTools)
+{
+	zend_object *tools;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJ(tools)
+	ZEND_PARSE_PARAMETERS_END();
+
+	HashTable *rows = sharp_tool_rows(tools->ce);
+	if (!rows) {
+		if (EG(exception)) {
+			RETURN_THROWS();
+		}
+		RETURN_EMPTY_ARRAY();
+	}
+	array_init_size(return_value, zend_hash_num_elements(rows));
+	zval *row;
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		zval tool;
+		array_init_size(&tool, 3);
+		add_next_index_str(&tool, zend_string_copy(Z_STR_P(sharp_element(row, 0, IS_STRING))));
+		add_next_index_str(&tool, zend_string_copy(Z_STR_P(sharp_element(row, 2, IS_STRING))));
+		add_next_index_str(&tool, zend_string_copy(Z_STR_P(sharp_element(row, 3, IS_STRING))));
+		add_next_index_zval(return_value, &tool);
+	} ZEND_HASH_FOREACH_END();
+}
+
+/* Spec section 29: Mcp's call of the tool `name` of `tools`, a direct call of the method the listener table names for
+ * it, with `argument`. */
+ZEND_FUNCTION(Sharp_Internal_callTool)
+{
+	zend_object *tools;
+	zend_string *name;
+	zval *argument;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_OBJ(tools)
+		Z_PARAM_STR(name)
+		Z_PARAM_ZVAL(argument)
+	ZEND_PARSE_PARAMETERS_END();
+
+	HashTable *rows = sharp_tool_rows(tools->ce);
+	zval *row;
+	if (rows) {
+		ZEND_HASH_FOREACH_VAL(rows, row) {
+			if (!zend_string_equals(Z_STR_P(sharp_element(row, 0, IS_STRING)), name)) {
+				continue;
+			}
+			zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
+			zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
+			if (function) {
+				zend_call_known_instance_method(function, tools, return_value, 1, argument);
+				return;
+			}
+		} ZEND_HASH_FOREACH_END();
+	}
+	if (!EG(exception)) {
+		zend_throw_error(NULL, "%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
+	}
 }
 
 /* The name the family `family` stores for its variant `variant`, from the table `withTag` reads, or NULL when `family`
