@@ -1528,7 +1528,7 @@ impl Restored<'_> {
             }
             match origin {
                 ReferenceOrigin::Symbol((symbol, _)) => {
-                    by_symbol.entry(ascii_lowercase_word(symbol.as_bytes())).or_default().push(target);
+                    by_symbol.entry(symbol.to_ascii_lowercase()).or_default().push(target);
                 }
                 ReferenceOrigin::File(file) => by_file_name.entry(file).or_default().push(target),
             }
@@ -1536,7 +1536,7 @@ impl Restored<'_> {
         let mut by_class_like_file: HashMap<FileId, Vec<Word>> = HashMap::default();
         for class_like in self.server.codebase().class_like_rows().values() {
             let names = by_class_like_file.entry(class_like.file_id).or_default();
-            names.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
+            names.extend(by_symbol.get(&class_like.name.to_ascii_lowercase()).into_iter().flatten());
         }
 
         RestoredNames { by_class_like_file, by_file_name }
@@ -1649,7 +1649,7 @@ fn hosts_reach(
     }
     loop {
         for name in names.drain(..) {
-            if let Some(&index) = declaring.get(&ascii_lowercase_word(name.as_bytes()))
+            if let Some(&index) = declaring.get(&name.to_ascii_lowercase())
                 && !std::mem::replace(&mut taken[index], true)
             {
                 wave.push(index);
