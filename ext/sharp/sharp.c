@@ -18422,7 +18422,9 @@ static HashTable *sharp_tool_rows(const zend_class_entry *tools)
 	return rows ? Z_ARRVAL_P(rows) : NULL;
 }
 
-/* Spec section 29: Mcp's list of the tools of `tools`' class, each `[name, description, argument]`. */
+/* Spec section 29: Mcp's list of the tools of `tools`' class, each a `Sharp\Net\McpToolRow` of its name, its
+ * description and the class of the struct it takes. A table that names a class that doesn't load is one a compile
+ * before the class's last change wrote, so the list throws that it is out of date. */
 ZEND_FUNCTION(Sharp_Internal_mcpTools)
 {
 	zend_object *tools;
@@ -18432,17 +18434,33 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 	ZEND_PARSE_PARAMETERS_END();
 
 	HashTable *rows = sharp_tool_rows(tools->ce);
-	if (!rows) {
+	zend_class_entry *row_class = rows ? sharp_library_class(ZEND_STRL("Sharp\\Net\\McpToolRow")) : NULL;
+	if (!row_class) {
+		if (rows && !EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Net\\McpToolRow does not load, so an MCP server lists no tool");
+		}
 		RETURN_THROWS();
 	}
 	array_init_size(return_value, zend_hash_num_elements(rows));
 	zval *row;
 	ZEND_HASH_FOREACH_VAL(rows, row) {
-		zval tool;
-		array_init_size(&tool, 3);
-		add_next_index_str(&tool, zend_string_copy(Z_STR_P(sharp_element(row, 0, IS_STRING))));
-		add_next_index_str(&tool, zend_string_copy(Z_STR_P(sharp_element(row, 2, IS_STRING))));
-		add_next_index_str(&tool, zend_string_copy(Z_STR_P(sharp_element(row, 3, IS_STRING))));
+		zend_string *argument = Z_STR_P(sharp_element(row, 3, IS_STRING));
+		zend_class_entry *argument_class = zend_lookup_class(argument);
+		if (!argument_class) {
+			if (!EG(exception)) {
+				zend_throw_exception_ex(zend_ce_compile_error, 0,
+					SHARP_LISTENER_TABLE " is out of date: the MCP tool %s of %s takes %s, which doesn't load. Run vendor/bin/sharp build.",
+					Z_STRVAL_P(sharp_element(row, 0, IS_STRING)), ZSTR_VAL(tools->ce->name), ZSTR_VAL(argument));
+			}
+			RETURN_THROWS();
+		}
+		zval slots[3], tool;
+		ZVAL_STR_COPY(&slots[0], Z_STR_P(sharp_element(row, 0, IS_STRING)));
+		ZVAL_STR_COPY(&slots[1], Z_STR_P(sharp_element(row, 2, IS_STRING)));
+		ZVAL_STR_COPY(&slots[2], argument_class->name);
+		if (!sharp_reflection_value(&tool, row_class, slots, 3)) {
+			RETURN_THROWS();
+		}
 		add_next_index_zval(return_value, &tool);
 	} ZEND_HASH_FOREACH_END();
 }
