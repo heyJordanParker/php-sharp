@@ -2,6 +2,8 @@
 A DbSet filter or sortedBy that reads a Decimal column throws on SQLite, which stores it as text, and runs on PostgreSQL and MySQL
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
