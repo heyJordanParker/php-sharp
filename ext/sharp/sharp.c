@@ -22561,6 +22561,12 @@ static PHP_RINIT_FUNCTION(sharp)
 /* Runs after the request's destructors and before its objects are freed. */
 static PHP_RSHUTDOWN_FUNCTION(sharp)
 {
+	/* A route a call recorded outside a program's run, as a script that calls Internal.endpoint does, ends with the
+	 * request. */
+	zval_ptr_dtor(&SHARP_G(route_groups));
+	zval_ptr_dtor(&SHARP_G(route_endpoint));
+	ZVAL_UNDEF(&SHARP_G(route_groups));
+	ZVAL_UNDEF(&SHARP_G(route_endpoint));
 	zend_hash_destroy(&SHARP_G(request_stamps));
 	if (sharp_effect_report) {
 		sharp_write_effect_report();
