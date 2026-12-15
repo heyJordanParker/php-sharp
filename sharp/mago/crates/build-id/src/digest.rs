@@ -1,7 +1,13 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-/// Hashes everything the workspace at `root` builds the binary from, followed by `toolchain`.
+/// The archive of the engine's code in an installed engine's folder, which mago links.
+pub const ENGINE_ARCHIVE: &str = "lib/libphp.a";
+
+/// Hashes the workspace at `root`, the installed engine at `engine` it links, and `toolchain`.
+///
+/// The engine's code is in each file a compile writes, so a binary that links another engine build compiles every
+/// file again.
 ///
 /// The inputs, hashed in path order, are every Rust source under `crates/` and `src/`, every
 /// `Cargo.toml`, `Cargo.lock`, the root `build.rs`, the prelude stubs under
@@ -12,7 +18,7 @@ use std::path::PathBuf;
 ///
 /// Panics when a directory or file under `root` cannot be read.
 #[must_use]
-pub fn digest(root: &Path, toolchain: &str) -> u128 {
+pub fn digest(root: &Path, engine: &Path, toolchain: &str) -> u128 {
     let mut files = vec![root.join("Cargo.toml"), root.join("Cargo.lock"), root.join("build.rs")];
     collect(&root.join("crates"), Some("rs"), &mut files);
     collect(&root.join("src"), Some("rs"), &mut files);
@@ -30,6 +36,9 @@ pub fn digest(root: &Path, toolchain: &str) -> u128 {
         hasher.update(&contents);
     }
 
+    if let Ok(archive) = std::fs::read(engine.join(ENGINE_ARCHIVE)) {
+        hasher.update(&archive);
+    }
     hasher.update(toolchain.as_bytes());
     hasher.digest128()
 }
