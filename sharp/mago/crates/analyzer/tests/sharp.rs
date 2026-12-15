@@ -24108,7 +24108,7 @@ const STORE_EFFECT: (&str, &str) = (
 
 const CACHE_EFFECT: (&str, &str) = (
     "app/Cache/Cache.sharp",
-    "namespace App.Cache;\n\npublic effect abstract class Cache : Store\n{\n    public abstract void listen(string channel) uses Cache;\n}\n",
+    "namespace App.Cache;\n\npublic effect abstract class Cache : Store\n{\n    public abstract void listen(string channel) uses Store;\n}\n",
 );
 
 const MEMORY_CACHE: (&str, &str) = (
@@ -24116,28 +24116,32 @@ const MEMORY_CACHE: (&str, &str) = (
     "namespace App.Cache;\n\npublic class MemoryCache : Cache\n{\n    public override int size() => 0;\n\n    public override void listen(string channel) { }\n}\n",
 );
 
-const STORE_RUNNER: (&str, &str) =
-    ("app/Cache/Runner.sharp", "namespace App.Cache;\n\npublic interface Runner\n{\n    void go() uses Store;\n}\n");
+const STORE_RUNNER: (&str, &str) = (
+    "app/Cache/Runner.sharp",
+    "namespace App.Cache;\n\npublic interface Runner\n{\n    void go() uses Store;\n\n    void quiet();\n}\n",
+);
 
-/// A fake of an effect that extends another overrides a member of each: each override has the effect of the class
-/// that first declares its member, spec section 29, so `size` is `Store`'s and `listen` is `Cache`'s.
+/// A fake of an effect that extends another overrides a member of each, and each override has the effect `Store`, the
+/// root of its chain, spec section 29, so it compiles.
 #[test]
 fn a_fake_of_an_effect_that_extends_another_overrides_the_members_of_both() {
     assert_eq!(effect_issues(&[STORE_EFFECT, CACHE_EFFECT, MEMORY_CACHE]), Vec::<String>::new());
 }
 
-/// A method whose declaration says `uses Store` can't call the member `Cache` declares through the fake.
+/// Each member of an effect that extends another has the root's effect, spec section 29, as each member of a
+/// `PostgresDatabase` has the effect `Database`: `uses Store` holds the call of `Cache`'s own `listen`, and a pure
+/// declaration refuses it, naming `Store`.
 #[test]
-fn a_method_that_uses_the_outer_effect_cannot_call_the_inner_effect_s_member() {
+fn a_member_of_an_effect_that_extends_another_has_the_root_s_effect() {
     let job = (
         "app/Cache/Job.sharp",
-        "namespace App.Cache;\n\npublic class Job : Runner\n{\n    public Job(private MemoryCache cache) { }\n\n    public void go()\n    {\n        this.cache.size();\n        this.cache.listen(\"orders\");\n    }\n}\n",
+        "namespace App.Cache;\n\npublic class Job : Runner\n{\n    public Job(private MemoryCache cache) { }\n\n    public void go()\n    {\n        this.cache.listen(\"orders\");\n    }\n\n    public void quiet()\n    {\n        this.cache.listen(\"orders\");\n    }\n}\n",
     );
 
     assert_eq!(
         effect_issues(&[STORE_EFFECT, CACHE_EFFECT, MEMORY_CACHE, STORE_RUNNER, job]),
         [
-            "app/Cache/Job.sharp:10:9 incompatible-effects: `Job.go` calls `MemoryCache.listen`, which has the effect `App.Cache.Cache`, so `uses Store` on `Runner.go` cannot accept it."
+            "app/Cache/Job.sharp:14:9 incompatible-effects: `Job.quiet` calls `MemoryCache.listen`, which has the effect `Store`, so the pure `Runner.quiet` cannot accept it."
         ]
     );
 }
