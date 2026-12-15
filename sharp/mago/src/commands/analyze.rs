@@ -1114,7 +1114,10 @@ mod tests {
     /// An environment whose cache folder is under `directory`, where a project with an extension host has mago write
     /// the SDK its analysis reads.
     fn cache_environment(directory: &tempfile::TempDir) -> Environment {
-        Environment::from([(std::ffi::OsString::from("XDG_CACHE_HOME"), directory.path().join("cache").into_os_string())])
+        Environment::from([(
+            std::ffi::OsString::from("XDG_CACHE_HOME"),
+            directory.path().join("cache").into_os_string(),
+        )])
     }
 
     /// `--no-extensions` keeps the extension hosts off when watch mode loads the configuration again.
@@ -1137,7 +1140,8 @@ mod tests {
                 .contains_key("logger")
         );
         let configuration =
-            Configuration::load(CliOverrides { no_extensions: true, ..cli_overrides }, cache_environment(&directory)).unwrap();
+            Configuration::load(CliOverrides { no_extensions: true, ..cli_overrides }, cache_environment(&directory))
+                .unwrap();
 
         let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 

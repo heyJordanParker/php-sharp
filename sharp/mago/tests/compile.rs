@@ -1791,47 +1791,47 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         .replace("'App\\\\' => '/app/'", "'App\\\\Mago\\\\' => '/Mago/'");
     let rule = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
     for excluded in [false, true] {
-    let hosts = |file: &str| {
-        let excludes = if excluded { format!("excludes = [\"{file}\"]\n") } else { String::new() };
-        format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n{excludes}\n[extension-hosts.rules]\nfile = \"{file}\"\n"
-        )
-    };
-    let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
-    let root = directory.path();
-    write(root, "mago.toml", &hosts("tools/Mago/worker.php"));
-    write(
-        root,
-        "composer.json",
-        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
-    );
-    let build = |cache: &Path| {
-        process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
-                .env("XDG_CACHE_HOME", cache)
-                .current_dir(root),
-        )
-        .unwrap()
-    };
-    let cache = tempfile::tempdir().unwrap();
+        let hosts = |file: &str| {
+            let excludes = if excluded { format!("excludes = [\"{file}\"]\n") } else { String::new() };
+            format!(
+                "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n{excludes}\n[extension-hosts.rules]\nfile = \"{file}\"\n"
+            )
+        };
+        let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
+        let root = directory.path();
+        write(root, "mago.toml", &hosts("tools/Mago/worker.php"));
+        write(
+            root,
+            "composer.json",
+            "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+        );
+        let build = |cache: &Path| {
+            process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--colors", "never", "build"])
+                    .env("XDG_CACHE_HOME", cache)
+                    .current_dir(root),
+            )
+            .unwrap()
+        };
+        let cache = tempfile::tempdir().unwrap();
 
-    let refused = build(cache.path());
-    std::fs::create_dir_all(root.join("app")).unwrap();
-    std::fs::rename(root.join("tools/Mago"), root.join("app/Mago")).unwrap();
-    write(root, "mago.toml", &hosts("app/Mago/worker.php"));
-    let moved_cache = tempfile::tempdir().unwrap();
-    let moved = build(moved_cache.path());
+        let refused = build(cache.path());
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::rename(root.join("tools/Mago"), root.join("app/Mago")).unwrap();
+        write(root, "mago.toml", &hosts("app/Mago/worker.php"));
+        let moved_cache = tempfile::tempdir().unwrap();
+        let moved = build(moved_cache.path());
 
-    assert!(
+        assert!(
         printed(&refused).contains(
             "`tools/Mago/Naming.sharp` is host code outside app/ and tests/. Move `tools/Mago/`, the host's file with its code, to `app/Mago/`, and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml."
         ),
         "excluded: {excluded}: {}",
         printed(&refused)
     );
-    assert!(moved.status.success(), "excluded: {excluded}: {}", printed(&moved));
-    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "excluded: {excluded}");
+        assert!(moved.status.success(), "excluded: {excluded}: {}", printed(&moved));
+        assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "excluded: {excluded}");
     }
 }
 
