@@ -1342,7 +1342,7 @@ jobs:
         working-directory: sapi/http
         run: |
           engine="$GITHUB_WORKSPACE/sharp/build/linux-${{ matrix.architecture }}-engine"
-          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+          MAGO_ENGINE="$engine/install" sharp/bin/record "build php-http against the engine" -- cargo build --release --locked \
             --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
@@ -1357,7 +1357,7 @@ jobs:
       - name: Pack the install as an archive, for BOOT_IMAGE
         run: |
           mkdir "$RUNNER_TEMP/archive"
-          tar -czf "$RUNNER_TEMP/archive/install.tar.gz" -C "$RUNNER_TEMP" install
+          sharp/bin/record "pack the install as an archive" -- tar -czf "$RUNNER_TEMP/archive/install.tar.gz" -C "$RUNNER_TEMP" install
       - name: Upload the archive for BOOT_IMAGE
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1377,14 +1377,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
           git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
-          docker run --rm \
+          sharp/bin/record "restore, build and serve a project on a clean Debian" -- docker run --rm \
             --volume "$RUNNER_TEMP/install:/install" --volume "$GITHUB_WORKSPACE:/repository" \
             --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
             ghcr.io/heyjordanparker/debian:trixie \
             /repository/.github/actions/archive/check /install /repository /library /project
       # The Composer package's launcher downloads the archive, so it runs where curl is, which the clean Debian lacks.
       - name: Install the archive through the Composer package's vendor/bin/sharp
-        run: .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+        run: sharp/bin/record "install the archive through vendor/bin/sharp" -- .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
