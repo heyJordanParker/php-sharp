@@ -16251,6 +16251,30 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 	return built;
 }
 
+/* Spec section 32: the scope the running fiber runs in holds `context` as the service of the scoped HttpContext
+ * binding that serves program_class, so the container gives it to each service of the request and never runs the
+ * binding's own value. False after a throw. */
+static bool sharp_scope_holds_context(const zend_class_entry *program_class, zval *context)
+{
+	zend_string *written = zend_string_init(ZEND_STRL("Sharp\\Net\\HttpContext"), 0);
+	zend_string *namespace = sharp_container_namespace(program_class->name);
+	zend_string *id = sharp_container_id(written);
+	if (program_class->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(program_class->info.user.filename, namespace);
+	}
+	zval *row = EG(exception) ? NULL : sharp_container_bound_row(id, written, namespace, NULL);
+	zend_string_release(id);
+	zend_string_release(namespace);
+	zend_string_release(written);
+	if (row == NULL) {
+		return false;
+	}
+	Z_TRY_ADDREF_P(context);
+	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(Z_ARRVAL_P(row)), context);
+
+	return true;
+}
+
 /* Spec section 27: program_class, which declares main, built through the container, as a listener's is, and its
  * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
  * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
@@ -16272,6 +16296,9 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 		return;
 	}
 	zval program, returned;
+	if (context != NULL && !sharp_scope_holds_context(program_class, context)) {
+		return;
+	}
 	if (!sharp_start_singletons(program_class) || !sharp_container_build(program_class, &program)) {
 		return;
 	}

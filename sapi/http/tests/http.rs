@@ -150,7 +150,10 @@ fn request(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Reply {
-    let mut text = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
+    let mut text = format!("{method} {target} HTTP/1.1\r\n");
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("host")) {
+        text.push_str("Host: localhost\r\n");
+    }
     for (name, value) in headers {
         text.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -2081,6 +2084,137 @@ fn a_logger_that_throws_still_leaves_the_request_answered_and_the_worker_serving
     assert_eq!((replies[0].status, replies[0].body.as_str()), (500, PROBLEM_500));
     assert_eq!((replies[1].status, replies[1].body.as_str()), (200, "fine"));
     assert!(server.writes_to_stderr("the logger is down"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
+#[test]
+fn a_scoped_service_takes_the_requests_http_context() {
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private CurrentUser user) {}\n\n    \
+               public void main(HttpContext context)\n    {\n        \
+               context.response.write(`user: ${this.user.name()}`);\n    }\n}\n";
+    let user = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\ninternal class CurrentUser\n{\n    \
+                public CurrentUser(private HttpContext context) {}\n\n    \
+                internal string name() => this.context.request.headers[\"x-user\"] ?? \"nobody\";\n}\n";
+    let module = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nmodule\n{\n    \
+                  scoped CurrentUser(HttpContext context) = new CurrentUser(context);\n}\n";
+    let project = Project::new(
+        "scoped-context",
+        &[("app/Web.sharp", web), ("app/CurrentUser.sharp", user), ("app/Module.sharp", module)],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let ada = server.get("/", &[("X-User", "ada")]);
+    let nobody = server.get("/", &[]);
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!((ada.status, ada.body.as_str()), (200, "user: ada"), "{stderr}");
+    assert_eq!((nobody.status, nobody.body.as_str()), (200, "user: nobody"));
+
+    project.write("app/Module.sharp", &module.replace("scoped CurrentUser", "singleton CurrentUser"));
+    let refused = project.mago_compile();
+    let printed = String::from_utf8_lossy(&refused.stdout);
+    assert_eq!(refused.status.code(), Some(1), "{printed}");
+    assert!(
+        printed.contains(
+            "The singleton `CurrentUser` holds the scoped `HttpContext`, which would outlive the scope it belongs to."
+        ),
+        "{printed}"
+    );
+}
+
+/// Two hosts, each a tenant with its own SQLite file, which the app's scoped `Database` opens for the tenant
+/// `Tenants.require` finds.
+const TENANT_MODULE: &str = r#"namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.Net.HttpContext;
+import Sharp.Net.TenantStore;
+import Sharp.Net.Tenants;
+
+module
+{
+    singleton TenantStore<Tenant> = AppTenants;
+    scoped Tenant(HttpContext context, TenantStore<Tenant> tenants) = Tenants.require(tenants, context);
+    scoped Database(Tenant tenant) = new SystemSqliteDatabase(tenant.file);
+}
+"#;
+
+const TENANT: &str = "namespace App;\n\ninternal class Tenant\n{\n    public Tenant(public string file { get; }) {}\n}\n";
+
+const APP_TENANTS: &str = r#"namespace App;
+
+import Sharp.Net.TenantStore;
+import Sharp.System.Environment;
+
+internal effect class AppTenants : TenantStore<Tenant>
+{
+    public AppTenants(private Environment environment) {}
+
+    public override Tenant? find(string host)
+    {
+        const folder = this.environment.variable("TENANTS") ?? ".";
+
+        return host.endsWith(".test") && !host.startsWith("c.") ? new Tenant(`${folder}/${host}.sqlite`) : null;
+    }
+}
+"#;
+
+const TENANT_WEB: &str = r#"namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public void main(HttpContext context)
+    {
+        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        context.response.write(`hits: ${this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
+    }
+}
+"#;
+
+#[test]
+fn each_host_reads_its_own_tenants_database_and_an_unknown_host_answers_404() {
+    let project = Project::new(
+        "tenants",
+        &[
+            ("app/Web.sharp", TENANT_WEB),
+            ("app/Tenant.sharp", TENANT),
+            ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/Module.sharp", TENANT_MODULE),
+        ],
+    );
+    let folder = project.root.to_str().expect("a path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("TENANTS", folder)]);
+
+    let replies: Vec<(u16, String)> = ["a.test", "a.test", "b.test", "c.test"]
+        .iter()
+        .map(|host| {
+            let reply = server.get("/", &[("Host", host)]);
+            (reply.status, reply.body)
+        })
+        .collect();
+
+    assert_eq!(
+        replies,
+        [
+            (200, "hits: 1".to_owned()),
+            (200, "hits: 2".to_owned()),
+            (200, "hits: 1".to_owned()),
+            (
+                404,
+                r#"{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"No tenant serves the host c.test.","status":404}"#
+                    .to_owned()
+            ),
+        ]
+    );
+    assert!(project.root.join("a.test.sqlite").exists() && project.root.join("b.test.sqlite").exists());
+    assert!(!server.writes_to_stderr("No tenant"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
 #[test]
