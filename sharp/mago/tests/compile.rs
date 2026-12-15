@@ -1773,8 +1773,8 @@ fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_ma
 
 /// Spec section 35: a PHP# file of an application beside an extension host's file is that host's code, which the host loads from its own
 /// folder, so its `project-shape` refusal names the move of the folder whole and of the host's `file` in mago.toml, and a
-/// project moved so builds cold with `sharp build`, the host loading its code. The moved rule is public and only the host
-/// calls it, so the build still reports it too wide, which this test leaves aside.
+/// project moved so builds cold with `sharp build`, the host loading its code. The host's plain PHP file is the rule's
+/// one use, and a use from plain PHP counts, spec section 5.
 #[test]
 fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_project_builds_cold() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1785,7 +1785,7 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
     let rule = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
     let hosts = |file: &str| {
         format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\nexcludes = [\"{file}\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
         )
     };
     let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
@@ -1795,6 +1795,12 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         root,
         "composer.json",
         "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+    );
+    copy_folder(&repository.join("composer/src"), &root.join("vendor/heyjordanparker/mago-sharp/composer/src"));
+    write(
+        root,
+        "vendor/heyjordanparker/mago-sharp/composer.json",
+        "{\"name\": \"heyjordanparker/mago-sharp\", \"autoload\": {\"psr-4\": {\"Mago\\\\\": \"composer/src/\"}}}\n",
     );
     let build = |cache: &Path| {
         process::output(
@@ -1821,9 +1827,22 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         "{}",
         printed(&refused)
     );
-    assert!(!printed(&moved).contains("could not load"), "{}", printed(&moved));
-    assert!(!printed(&moved).contains("project-shape"), "{}", printed(&moved));
+    assert!(moved.status.success(), "{}", printed(&moved));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+}
+
+/// Copies the folder `from` with every file under it to `to`.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 /// The `extern` lines of a file nothing names apply to every file, as an analysis of the whole project applies them, so
