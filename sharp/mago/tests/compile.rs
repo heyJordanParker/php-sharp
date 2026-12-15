@@ -1893,8 +1893,9 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
 }
 
 /// Spec section 35: host code whose namespace is outside the app's `App` has one clean move, the move with a rename, so
-/// its refusal names both: `tools/mago/`, whose PHP# files declare `Acme.Tools.Rules` and whose host's file names them,
-/// moves where the refusal says with the namespace renamed in the files it lists, and the moved project's second cold
+/// its refusal names both: `tools/mago/`, whose PHP# files declare `Acme.Tools.Rules`, one in a lowercase folder, and
+/// whose host's file names them, moves where the refusal says, its folder renamed and the namespace renamed in the files
+/// it lists, and the moved project's second cold
 /// `sharp build` passes with no warning, the host loading its code.
 #[test]
 fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_and_the_host_starts() {
@@ -1904,12 +1905,11 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
         .replace("App\\Rules\\Naming::message()", "Acme\\Tools\\Rules\\Naming::message()")
         .replace("'App\\\\' => '/app/'", "'Acme\\\\Tools\\\\Rules\\\\' => '/'")
         .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
-    let naming = "namespace Acme.Tools.Rules;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
-    let words =
-        "namespace Acme.Tools.Rules;\n\ninternal class Words\n{\n    internal static string first() => \"first\";\n}\n";
+    let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
+    let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
     let directory = library_project(&[
         ("tools/mago/Naming.sharp", naming),
-        ("tools/mago/Words.sharp", words),
+        ("tools/mago/words/Words.sharp", words),
         ("tools/mago/worker.php", &host),
     ]);
     let root = directory.path();
@@ -1935,11 +1935,13 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     };
 
     let refused = printed(&build(tempfile::tempdir().unwrap().path()));
-    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml.";
+    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename its folder `words/` to `Words/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml.";
     assert!(refused.contains(expected), "{refused}");
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::rename(root.join("tools/mago"), root.join("app/Mago")).unwrap();
-    for file in ["app/Mago/Naming.sharp", "app/Mago/Words.sharp"] {
+    std::fs::rename(root.join("app/Mago/words"), root.join("app/Mago/moving")).unwrap();
+    std::fs::rename(root.join("app/Mago/moving"), root.join("app/Mago/Words")).unwrap();
+    for file in ["app/Mago/Naming.sharp", "app/Mago/Words/Words.sharp"] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         write(root, file, &text.replace("Acme.Tools.Rules", "App.Mago"));
     }

@@ -52,7 +52,8 @@ pub(crate) fn files_outside_the_shape(
                                 .and_then(|(root, namespace)| inside_folder(namespace, root))
                                 .unwrap_or_else(|| beside_app(folder).to_owned());
                             format!(
-                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml."
+                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml.",
+                                folder_renames(&outside, folder),
                             )
                         }
                     }
@@ -143,8 +144,45 @@ fn renamed_host_code(
     let count = if sharp_files == 1 { "its file".to_owned() } else { format!("its {sharp_files} files") };
 
     format!(
-        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml."
+        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml.",
+        folder_renames(outside, folder),
     )
+}
+
+/// The renames the folders under the host's `folder` need, among the PHP# files `outside` the shape, so that under
+/// `app/` each folder holds the part of the namespace its files declare: each folder whose name differs from that part,
+/// by its path within `folder`, to the path of the parts, deepest first, or nothing when every folder holds its part.
+fn folder_renames(outside: &[(String, Arc<File>)], folder: &str) -> String {
+    let mut renames = std::collections::BTreeSet::new();
+    for (name, file) in outside {
+        let Some(relative) = name.strip_prefix(folder).and_then(|rest| rest.strip_prefix('/')) else {
+            continue;
+        };
+        let folders: Vec<&str> = relative.split('/').collect();
+        let folders = &folders[..folders.len() - 1];
+        let Some(declared) = std::str::from_utf8(file.contents())
+            .ok()
+            .and_then(|text| text.lines().find_map(|line| line.trim().strip_prefix("namespace ")))
+            .map(|declared| declared.trim_end_matches(';').trim().to_owned())
+        else {
+            continue;
+        };
+        let parts: Vec<&str> = declared.split('.').collect();
+        let Some(parts) = parts.len().checked_sub(folders.len()).map(|start| &parts[start..]) else {
+            continue;
+        };
+        for depth in 0..folders.len() {
+            if folders[depth] != parts[depth] {
+                renames.insert((std::cmp::Reverse(depth), folders[..=depth].join("/"), parts[..=depth].join("/")));
+            }
+        }
+    }
+    let renames: Vec<String> = renames.into_iter().map(|(_, from, to)| format!("`{from}/` to `{to}/`")).collect();
+    match renames.len() {
+        0 => String::new(),
+        1 => format!(", rename its folder {}", renames[0]),
+        _ => format!(", rename its folders {}", renames.join(", ")),
+    }
 }
 
 /// `name` in PascalCase: each of its words, split at each character that is no letter or digit, with its first letter
