@@ -461,6 +461,23 @@ def unworked(measured):
             "neither it nor a `blocking` fix: brief its scenario and bar, first in the speed column.\n\n")
 
 
+def unpulled(event):
+    session, transcript = event.get("session_id", ""), event.get("transcript_path", "")
+    if event.get("stop_hook_active") or not session or not os.path.isfile(transcript):
+        return ""
+    with open(STATE, encoding="utf-8") as fh:
+        lane = re.search(rf"^- (\w+): agent {re.escape(session[:8])} php-sharp-builder\b[^\n]*?\| next: #(\d+@\d\d:\d\d)",
+                         fh.read(), re.MULTILINE)
+    if not lane:
+        return ""
+    brief = f"#{lane.group(2)}"
+    with open(transcript, encoding="utf-8", errors="replace") as fh:
+        if any('"type":"assistant"' in row and brief in row for row in fh):
+            return ""
+    return (f"The {lane.group(1)} lane's next brief is {brief}. Run `/implement {brief}` before this turn ends, and report "
+            "it blocked if it is (implement/SKILL.md's report, loop.md section 6).")
+
+
 def minutes_since_reply(transcript):
     """Minutes since the builder's last reply, its transcript's newest assistant entry. A command run in the builder's
     session writes its transcript too: on 12-15 a local command at 14:01Z kept the engine lane "working" through 35
@@ -1121,6 +1138,9 @@ def main():
         with open(STATE, encoding="utf-8") as fh:
             maintainer = re.search(r"^- orchestrator: session ([0-9a-f]{8})", fh.read(), re.M)
         if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
+            pull = unpulled(event)
+            if pull:
+                print(json.dumps({"decision": "block", "reason": pull}))
             return 0
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
