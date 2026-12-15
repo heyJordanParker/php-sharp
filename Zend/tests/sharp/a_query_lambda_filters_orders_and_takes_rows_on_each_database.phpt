@@ -2,6 +2,8 @@
 A DbSet filters with a lambda that ends with a captured domain, orders by an Instant column, and takes, skips, counts and pages its rows, on each database
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';

@@ -2,6 +2,8 @@
 A DbSet filter compares a nullable column with a captured value or null, matches the start, end or part of a string with or without ignoring case, and filters by a captured list, on each database
 --EXTENSIONS--
 pdo_sqlite
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
