@@ -426,11 +426,19 @@ function processorCount(): int {}
 function writeResponse(string $text): void {}
 
 /**
- * Counts one request against `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
- * request, in the process of the server whose worker threads all call it: 0 when the request is counted, else the
- * milliseconds until the window ends. php-http defines it, and the standard library's `SystemRateLimits.take` calls it.
+ * Spends `$permitCount` of `$key`'s `$permits` in a window of `$windowMilliseconds` that starts at the key's first
+ * request, in the process of the server whose worker threads all call it: 0 when the window has them, which it counts,
+ * else the milliseconds until the window ends. A `$permitCount` of 0 spends nothing. php-http defines it, and the
+ * standard library's `SystemRateLimits.take` calls it.
  */
-function rateLimit(string $key, int $permits, int $windowMilliseconds): int {}
+function rateLimit(string $key, int $permits, int $permitCount, int $windowMilliseconds): int {}
+
+/**
+ * Forgets `$key`'s window in the process of the server whose worker threads all count in it, so its next request
+ * starts a new window with every permit. php-http defines it, and the standard library's `SystemRateLimits.reset` calls
+ * it.
+ */
+function rateLimitReset(string $key): void {}
 
 /**
  * The entries of the folder `$directory`, in the name order `scandir` gives, without `.` and `..`, each name mapped to
@@ -1165,6 +1173,40 @@ function mcpTools(object $tools): array {}
 function callTool(object $tools, string $name, mixed $argument): mixed {}
 
 /**
+ * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the
+ * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
+ * response the match answered. It keeps no closure.
+ *
+ * @param (\Closure(never, never=): mixed)|null $handler
+ */
+function endpoint(?\Closure $handler, mixed $argument): void {}
+
+/**
+ * Opens a group whose filter is the receiver and method `$filter` closes over, which wraps each route
+ * matched until `closeGroup`. It keeps no closure.
+ *
+ * @param \Closure(never, never): mixed $filter
+ */
+function openGroup(\Closure $filter): void {}
+
+/**
+ * Closes the group `openGroup` opened last.
+ */
+function closeGroup(): void {}
+
+/**
+ * Runs the layer `$depth` of the route `endpoint` recorded: the filter of its group `$depth` with `$context` and
+ * `$next`, its handler past its groups, or the response the match answered, as the `Async` of its response, which
+ * `Routes.ready` gives a method that isn't `async`. The standard
+ * library's `Routes.dispatch` runs it.
+ *
+ * @param \Closure(\Sharp\Net\HttpContext): \Sharp\Async<\Sharp\Net\HttpResponse> $next
+ *
+ * @return \Sharp\Async<\Sharp\Net\HttpResponse>
+ */
+function callEndpoint(object $context, int $depth, \Closure $next): \Generator {}
+
+/**
  * Runs the Async a call of an `async` method gave to its end and gives what the method returns, as a program's driver
  * does for its `main`. A test method that has no `async` of its own calls it.
  *
@@ -1211,6 +1253,13 @@ function scoped(string $key, mixed $value, \Generator $call): \Generator {}
  * What the nearest `scoped` call up the chain of the calling `async` method holds under `$key`, null when none does.
  */
 function scopeValue(string $key): mixed {}
+
+/**
+ * Makes `$request` on the engine's I/O thread and gives its answer, while the calling thread sleeps, as a synchronous
+ * library member does: the Redis stores send each command through it. A failed request throws a RuntimeException of
+ * its message.
+ */
+function request(string $request): string {}
 
 /**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield

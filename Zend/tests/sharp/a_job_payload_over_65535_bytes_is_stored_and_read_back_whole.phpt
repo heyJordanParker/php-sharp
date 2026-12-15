@@ -3,6 +3,8 @@ Jobs.enqueue stores an event whose payload is over 65,535 bytes, on SQLite, Post
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/test_database.inc';

@@ -9,16 +9,16 @@ require __DIR__ . '/identity.inc';
 $root = identity_project('identity-bearer', <<<'SHARP'
 import Sharp.Net.AccessTokenResponse;
 import Sharp.Net.BearerTokens;
-import Sharp.Net.HttpResponse;
+import Sharp.Testing.BlockOn;
 import Sharp.Time.Duration;
 SHARP, <<<'SHARP'
         const bearer = new BearerTokens(clock, stamps);
         const issued = bearer.issue("ada", "s1");
         this.console.writeLine(`${issued.tokenType} for ${issued.expiresIn} seconds`);
-        const next = (HttpContext c) => HttpResponse.text("ok");
+        const next = (HttpContext c) => Probe.ok();
         string challenge = "www-authenticate";
         const ask = (string? authorization) => {
-            const answer = bearer.required(Probe.context(new FakeHttpResponseFeature(), null, authorization), next);
+            const answer = BlockOn.run(bearer.required(Probe.context(new FakeHttpResponseFeature(), null, authorization), next));
 
             return `${answer.status} ${answer.headers.get(challenge)?.join(",") ?? "-"}`;
         };

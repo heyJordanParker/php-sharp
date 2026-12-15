@@ -266,6 +266,14 @@ function mcpTools(object $tools): array {}
 
 function callTool(object $tools, string $name, mixed $argument): mixed {}
 
+function endpoint(?\Closure $handler, mixed $argument): void {}
+
+function openGroup(\Closure $filter): void {}
+
+function closeGroup(): void {}
+
+function callEndpoint(object $context, int $depth, \Closure $next): \Generator {}
+
 function claim(\Generator $async): \Generator {}
 
 function drive(\Generator $async): mixed {}
@@ -277,6 +285,8 @@ function expire(int $levels): void {}
 function scoped(string $key, mixed $value, \Generator $call): \Generator {}
 
 function scopeValue(string $key): mixed {}
+
+function request(string $request): string {}
 
 function building(object $object): bool {}
 

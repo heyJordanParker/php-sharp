@@ -3,6 +3,8 @@ Jobs.continueWith stores a job that runs only after the job it follows succeeds:
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--CONFLICTS--
+database
 --FILE--
 <?php
 require __DIR__ . '/test_database.inc';

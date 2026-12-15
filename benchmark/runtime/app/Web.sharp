@@ -1,9 +1,9 @@
-namespace Bench;
+namespace App;
 
 import Sharp.Net.HttpContext;
 
 // The plaintext test's front controller: each request answers `Hello, World!` as text/plain.
-public class Plaintext
+public class Web
 {
     public void main(HttpContext context)
     {

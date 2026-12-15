@@ -8,6 +8,7 @@ mod mysql;
 mod native;
 mod postgres;
 mod process;
+mod redis;
 mod sqlite;
 
 pub use generation::OBJECTS;

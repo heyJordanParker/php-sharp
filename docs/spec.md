@@ -6113,7 +6113,7 @@ public class Layout
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess` and `Environment`.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
-- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
+- `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `SystemLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, the `RedisConnection` the Redis providers take, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Logging` holds `Logger`, `LogLevel` and `SystemLogger`, which writes one JSON line to standard error for each record at or above the level `LOG_LEVEL` names, `Information` when it is not set.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
@@ -8196,13 +8196,14 @@ routes.group("/api", this.bearer.required, …)    // answers 401 with WWW-Authe
 A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and it may read data, as who the admins are. The app passes the function itself, so a policy that doesn't exist is a compile error. `requires(context, next, policy)` is called from a filter method of the app's own, as `authentication.required` is a route group's filter: it answers 401 to a request with no user, 403 to a user the policy refuses, and runs `next` for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
 
 ```text
-routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => this.authorization.requires(context, next, this.policies.admins)
+routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => await this.authorization.requires(context, next, this.policies.admins)
 if (!this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
 ```
 
-A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances.
+A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ValueError`.
 
 <!-- example rate-limit-filter: members in Front
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RateLimits;
@@ -8210,8 +8211,8 @@ import Sharp.Time.Duration;
 public Front(private RateLimits limits) { }
 -->
 ```csharp
-public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContext)> next)
-    => this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+public async HttpResponse signIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    => await this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 ```
 
 A web app signs a link and refuses a link that was changed or has expired through `SignedLinks`, in `Sharp.Net`, which a module binds `singleton SignedLinks(Clock clock) = new SignedLinks(clock)`, as it binds `Authentication`. `links.path(paths.order, route, Duration.ofMinutes(5))` gives the path of `route` as `RoutePath.path` builds it, with one more query field, `signature`, which holds the path with its query and the second the link expires, stored encrypted under `SHARP_KEYS` as a `Secret` field is, so a link signed under an older key of the ring still opens after a new key is put first. `links.required` is a route group's filter, named as `Authentication.required` is: it answers 403 as problem details to a request with no `signature`, one the key ring does not decrypt, one whose path or query, the `signature` field left out, differs from the signed one, and one whose expiry has passed, and runs `next` for any other. Every signed link expires, since a link that never does can't be revoked short of rotating the ring. A test binds `Sharp.Testing.FakeClock` as the `Clock`, and advances it.
@@ -8928,7 +8929,8 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Cache`, in `Sharp.Data`, replaces the APCu functions.
   - `Cache.set` and `Cache.getOrCreate` take `tags` after `expiresAfter`, as ASP.NET Core's `HybridCache` does, and `Cache.removeByTag(tag)` removes every entry set with the tag, and no error when the tag has none. An entry set again takes the tags of its last `set`.
   - `Cache.increment(key, by = 1, expiresAfter = null)` adds `by` to the number the key holds in one step no other process interleaves with, and gives the new value, as Redis' `INCRBY` does: `SystemCache` runs one SQLite statement, an upsert with `RETURNING`, so processes that share a cache file count one key exactly. A missing or expired key starts from 0 and takes `expiresAfter`, and a later increment keeps the expiry already set, as `EXPIRE … NX` does, so the first hit of a window sets the window's end, which makes a fixed-window rate limit. A key whose value is no number throws `UnexpectedValueException`. `FakeCache.increment` adds the same way, and no entry of a `FakeCache` expires.
-- `Locks`, in `Sharp.Data`, keeps named locks in the app's database as Laravel's database lock store does: the table `sharp_locks`, which `Locks.install(schema)` records in the `MigrationBuilder` of one of the app's migrations under `app/Migrations/`, as `Jobs.install(schema)` records its tables, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run` on a database without the table throws `Locks: the table sharp_locks does not exist. Call Locks.install(schema) from a migration in app/Migrations/.` `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported.
+  - `RedisCache`, in `Sharp.Data`, keeps the cache in Redis, which every machine that reaches the server shares, as ASP.NET Core's Redis distributed cache does. A module binds `singleton Cache = new RedisCache(new RedisConnection(url))`, `url` a `redis://` or `rediss://` URL with its password and database number. A tag is a Redis set of its keys, `increment` runs `INCRBY` and `PEXPIRE … NX` in one `MULTI`, and `set`, `remove` and `removeByTag` each run as one script.
+- `Locks`, in `Sharp.Data`, keeps named locks. An app binds its store, as it binds `Cache`: `singleton Locks = SystemLocks;` keeps them in the app's database as Laravel's database lock store does: the table `sharp_locks`, which `SystemLocks.install(schema)` records in the `MigrationBuilder` of one of the app's migrations under `app/Migrations/`, as `Jobs.install(schema)` records its tables, holds one row for each held name, so every worker and machine that reaches the database shares the lock. `Locks.run` on a database without the table throws `Locks: the table sharp_locks does not exist. Call SystemLocks.install(schema) from a migration in app/Migrations/.` `Locks.run(name, holdFor, body, wait)` takes the lock, runs `body`, and releases the lock whether `body` returns or throws, giving what `body` gives. A lock held elsewhere is tried again every 100 milliseconds until `wait`, `Duration.zero` by default, passes, and then `run` throws `LockTakenError` naming the lock. A lock whose holder died is taken again after `holdFor`, and each row keeps a random owner, so only the run that took the lock releases it. There is no `acquire` or `release`. PostgreSQL, MySQL and SQLite are supported. `RedisLocks` keeps them in Redis instead: a lock is the key `sharp:lock:<name>`, taken with `SET … NX PX` for `holdFor`, and released by a script that deletes the key only while it holds the run's owner.
 - `Mail`, in `Sharp.Net`, replaces `mail()`.
 - `Dns`, in `Sharp.Net`, replaces `dns_get_record()` and `gethostbyname()`.
 - `Environment`, in `Sharp.System`, replaces `getenv()` and PHP's other environment functions.
@@ -9473,6 +9475,7 @@ public Routes group(string prefix, Function<void(HttpContext, Function<void(Http
 The standard library's `Routes` maps a web app's routes this way, in its front's `main`:
 
 <!-- example routes-in-main: members in Front
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
@@ -9484,8 +9487,8 @@ module
 }
 public class Authorize
 {
-    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : next(context);
+    public async HttpResponse check(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : await next(context);
 }
 public class Orders
 {
@@ -9517,11 +9520,13 @@ public struct OrderRoute
 
 public static class Paths
 {
-    public static RoutePath<OrderRoute> order => new RoutePath<OrderRoute>("/orders/{id}");
+    public static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
 
-    public static RoutePath<HealthRoute> health => new RoutePath<HealthRoute>("/health");
+    public static RoutePath<HealthRoute> health { get; } = new RoutePath<HealthRoute>("/health");
 }
 ```
+
+**Handlers and filters may be `async`.** The matched route's handler runs after `main` returns, not inside the `get` call: the server runs the matched route's groups' filters outermost first, then its handler, and awaits each, so `public async HttpResponse show(HttpContext context, OrderRoute route)` may await I/O. A filter's `next` is `Function<Async<HttpResponse>(HttpContext)>`, which the filter awaits, as `this.authorize.check` does above. A sync handler or filter stays sync, and the server awaits it as a call that completes at once.
 
 **A route's path is declared once, as a `RoutePath<TRoute>`.** Its constructor takes the route's pattern, a whole path from `/` whose `{name}` segments each name a field of `TRoute`. `Routes.get`, `post`, `put`, `patch` and `delete` take it in place of a pattern string, so the value that registers a route also builds a link to it, and a redirect or a form never writes the route's path by hand. A group no longer joins its prefix to a route's pattern: a route inside `group("/orders", …)` is declared as `/orders/{id}`.
 
@@ -9551,6 +9556,7 @@ A route registered inside a group whose pattern doesn't start with the group's p
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 
 <!-- example cors-filter: members in Front
+import Sharp.Async;
 import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;
@@ -9559,8 +9565,8 @@ import Sharp.Time.Duration;
 public Front() { }
 -->
 ```csharp
-public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
-    => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
+public async HttpResponse cors(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    => await Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
 ```
 
 <!-- example function-effects: statements in Carts<T>

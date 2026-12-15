@@ -360,16 +360,23 @@ def main(event: dict) -> None:
         url = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/issues/comments/{match.group(1)}", "--jq",
                               ".issue_url"], capture_output=True, text=True, timeout=30).stdout.strip()
         check(event, "comment", url.rsplit("/", 1)[-1] or None, api_body(command[match.start():]))
+    for _, _, invocation in gh_issue_calls(command, ("close",)):
+        require_printed(event, body_of(invocation))
     # An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
     # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
     # (retro 12-07 06:24Z, finding 10).
     for _, _, invocation in gh_issue_calls(command, ("close",)):
         if re.search(r"not.planned|duplicate", invocation):
             continue
-        if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
-            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, and the "
-                 "repro or count you reran on it, in backticks, with what it printed (loop.md section 8). Close one that "
-                 "never shipped with `--reason \"not planned\"` and why.")
+        # A CI, test, build or docs change acts once it merges, since workflows and tests run from master, so it closes
+        # naming its merged pull request: on 12-15 the tick listed #2831 (PR #2832, ci:) as shipped while this check
+        # demanded a release that no CI change ever reaches.
+        body = body_of(invocation)
+        if not re.search(r"v\d+\.\d+\.\d+|on master in PR #\d+", body) or "`" not in body:
+            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, or for a "
+                 "CI, test, build or docs change `on master in PR #<n>`, and the repro or count you reran on it, in "
+                 "backticks, with what it printed (loop.md section 8). Close one that never shipped with "
+                 "`--reason \"not planned\"` and why.")
 
 
 def require_dispatch(batch: str) -> None:
@@ -811,6 +818,36 @@ def require_own_numbers(event: dict, issue: str, text: str) -> None:
              "yours printed. Rerun the measurement and write the brief from its output, or leave the number out.")
 
 
+def require_printed(event: dict, body: str) -> None:
+    """Refuses a close whose "`<command>` printed `<output>`" no Bash call of this session's last three hours ran and
+    printed: on 12-15 09:59Z four close comments said a grep never run printed 5, where it prints 6, written to meet the
+    close check's form after it refused the first close (retro 10:51Z, finding 4)."""
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    ran = [(" ".join((result.get("input") or {}).get("command", "").split()), result.get("output", ""))
+           for result in session_results(event) if result.get("name") == "Bash" and result.get("at", "") >= since]
+    for quoted, out in re.findall(r"`([^`\n]+)`[^`\n]{0,60}?\bprinted\s+`([^`\n]+)`", body):
+        wanted = " ".join(quoted.split())
+        if not any(wanted in command and re.search(rf"(?<![\w.]){re.escape(out)}(?![\w.])", output)
+                   for command, output in ran):
+            deny(f"`{quoted[:80]}` printed `{out}`: no command of yours ran it and printed that in the last 3 hours. "
+                 "Run it, then quote what it printed.")
+
+
+def require_server_on_master(issue: str, text: str) -> None:
+    """Refuses a brief that builds a server item on a concurrency slice's branch, since no server issue waits on
+    concurrency (loop.md section 6): on 12-15 06:09Z #2699's update stacked the store on S2's `issue/2703`, and the
+    server waited on S2 until the language owner asked at 10:36Z why the async work blocked it (retro 10:51Z, finding 1)."""
+    parity, slices = INTAKE.parent / "proposals/laravel-parity.md", INTAKE.parent / "proposals/concurrency-slices.md"
+    if not parity.is_file() or not slices.is_file() or issue not in re.findall(r"(?m)^\d+\. .*?\(#(\d+)\)", parity.read_text()):
+        return
+    later = re.findall(r"(?m)^## S\d+: .*? \(#(\d+)\)", slices.read_text())
+    stacked = r"\b(?:stack(?:ed|s)? on|on top of|merg(?:e|es|ed|ing)|rebased? onto?|based? on)\s+`?(?:origin/)?issue/(\d+)"
+    named = sorted(set(re.findall(stacked, text, re.IGNORECASE)) & set(later))
+    if named:
+        deny(f"#{issue} is a server item and builds on master: no server issue waits on concurrency (loop.md section 6). "
+             f"Brief it on `origin/master`, without {', '.join(f'`issue/{n}`' for n in named)}.")
+
+
 def require_searched_symbols(event: dict, issue: str, text: str) -> None:
     """Refuses a brief naming a code symbol no command of this session searched or ran: on 12-07 #2084, #2087 part 1,
     #1809 cut 2 and #2093 part 2 were redone on symbols, crates or binaries the maintainer never searched that turn, and
@@ -843,7 +880,8 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             r"## Agent Brief|## Research brief|Brief update:", text):
         each(lambda: require_count_image(issue, text),
              lambda: require_searched_symbols(event, issue, text), lambda: require_no_wait_on_merge(issue, text),
-             lambda: require_linux_criterion(issue, text), lambda: require_true_merges(text))
+             lambda: require_linux_criterion(issue, text), lambda: require_true_merges(text),
+             lambda: require_server_on_master(issue, text))
     # Only my update is one, as is_update reads it: on 12-08 00:4xZ the speed lane's #2020 results quoted the words
     # `Brief update:` from the comments it tabled, and were refused for a ruling box only an update needs.
     if verb == "comment" and issue and is_update({"body": text}):
@@ -916,8 +954,18 @@ def missing_boxes(entry: str) -> list:
     """Each box `REQUIRED` names that the entry leaves out or unchecked. A speed or CI change adds no API a PHP# program
     calls: 95 of the 116 Speed and CI entries on 12-15 held `api: none` (retro 06:47Z, finding 5)."""
     lines = [line.strip() for line in entry.splitlines()]
-    required = tuple(key for key in REQUIRED if key != "api" or not re.match(r"(?:Speed|CI): ", entry))
+    # A defect's or a speed target's design is its brief's first criterion, the root cause or the profile, which the
+    # builder finds: on 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates
+    # (retro 14:51Z, finding 4).
+    found_by_builder = re.match(r"(?:Speed|CI|Consumer defect|Consumer speed|Bug): ", entry)
+    required = tuple(key for key in REQUIRED
+                     if not (key == "api" and re.match(r"(?:Speed|CI): ", entry))
+                     and not (key == "design" and found_by_builder))
     checked = {key for key in required if any(line.startswith(f"- [x] {key}") for line in lines)}
+    # A `verified:` box quotes a command this session ran: another agent's comment or report is a claim to verify.
+    verified = next((line for line in lines if line.startswith("- [x] verified")), "")
+    if verified and "`" not in verified:
+        checked.discard("verified")
     if any(line.startswith("- [x] proposal: `proposals/") for line in lines):
         checked.add("design")
     unchecked = [line for line in lines if line.startswith("- [ ]") and line[6:].startswith(required)]

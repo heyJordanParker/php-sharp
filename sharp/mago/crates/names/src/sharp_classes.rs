@@ -374,6 +374,7 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 27] = [
 pub(crate) const STANDARD_EFFECTS: [&str; 18] = [
     "Sharp\\Data\\Cache",
     "Sharp\\Data\\Database",
+    "Sharp\\Data\\Locks",
     "Sharp\\Data\\PostgresDatabase",
     "Sharp\\IO\\Console",
     "Sharp\\IO\\Files",

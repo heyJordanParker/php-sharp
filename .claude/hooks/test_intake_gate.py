@@ -390,10 +390,17 @@ class TrueMerges(unittest.TestCase):
 
 
 class Closes(unittest.TestCase):
-    def refusal(self, command):
-        event = {"tool_name": "Bash", "tool_input": {"command": command}}
-        out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                             timeout=60).stdout
+    def refusal(self, command, ran="gh run view 2", printed='{"conclusion":"success"}'):
+        """The gate's refusal of `command` from a session that ran `ran`, which printed `printed`, a minute ago."""
+        with tempfile.TemporaryDirectory() as home:
+            record = Path(home, ".local/state/php-sharp/tool-calls/s.jsonl")
+            record.parent.mkdir(parents=True)
+            at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1)
+            record.write_text(json.dumps({"at": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "name": "Bash",
+                                          "input": {"command": ran}, "output": printed}) + "\n")
+            event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": command}}
+            out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                                 timeout=60, env={**os.environ, "HOME": home}).stdout
         return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
 
     def test_a_close_whose_comment_names_the_release_on_a_later_line_goes_through(self):
@@ -401,11 +408,43 @@ class Closes(unittest.TestCase):
         self.assertEqual("", self.refusal('gh issue close 2755 --comment "Run 1 failed.\n\nShipped in v0.16.9: '
                                           '`gh run view 2` printed `success`."'))
 
+    def test_a_close_quoting_a_count_its_command_never_printed_is_refused(self):
+        # 12-15 09:59Z: four close comments said a grep printed 5, where it printed 6 (retro 10:51Z, finding 4).
+        grep = 'git log v0.16.54..v0.16.66 --oneline | grep -c -E "6d89572df5c|488c99f7d94"'
+        close = f"gh issue close 2724 --comment 'Shipped in v0.16.66. Rerun: `{grep}` printed `5`.'"
+        self.assertIn("no command of yours ran it", self.refusal(close, ran=grep, printed="6\n"))
+        self.assertIn("no command of yours ran it", self.refusal(close, ran="git log --oneline", printed="5\n"))
+        self.assertEqual("", self.refusal(close, ran=grep, printed="5\n"))
+
     def test_a_close_with_no_release_is_refused(self):
         self.assertIn("v<version>", self.refusal('gh issue close 2755 --comment "Fixed.\nIt works."'))
 
     def test_a_close_named_inside_another_commands_argument_is_no_close(self):
         self.assertEqual("", self.refusal("grep -n 'gh issue close' messages.txt"))
+
+
+class ServerOnMaster(unittest.TestCase):
+    def test_a_server_brief_stacked_on_a_concurrency_branch_is_refused(self):
+        # 12-15 06:09Z: #2699's update stacked the store on S2's issue/2703 (retro 10:51Z, finding 1).
+        source = GATE.read_text()
+        gate = {"__name__": "gate", "__file__": str(GATE)}
+        exec(source[:source.index("EVENT = json.load")], gate)
+        with tempfile.TemporaryDirectory() as loop:
+            Path(loop, "proposals").mkdir()
+            Path(loop, "proposals/laravel-parity.md").write_text("Missing:\n12. (#2699) A shared store, design: x.\n")
+            Path(loop, "proposals/concurrency-slices.md").write_text("## S2: every library I/O member async (#2703), due 12-15 12:00Z\n")
+            gate["INTAKE"] = Path(loop, "intake.md")
+            for issue, text, refused in (
+                    ("2699", "Brief update: it is stacked on `issue/2703` (PR #2734).", True),
+                    ("2699", "Brief update: merge `issue/2703` again whenever it moves.", True),
+                    ("2699", "Brief update: base the branch on `origin/master`, without one commit of issue/2703.", False),
+                    ("2703", "Brief update: merge `issue/2703` again.", False)):
+                try:
+                    gate["require_server_on_master"](issue, text)
+                    self.assertFalse(refused, text)
+                except gate["Refused"]:
+                    self.assertTrue(refused, text)
+                    self.assertIn("without `issue/2703`", gate["REFUSALS"][-1])
 
 
 class ResearchLimit(unittest.TestCase):

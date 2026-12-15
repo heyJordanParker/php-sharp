@@ -489,6 +489,19 @@ def goal_board():
     # 12.9 s of a 24.5 s report at load 200 on 12-14 21:0xZ, each process start slow under that load (TICK INPUT MISSING).
     staged = dict(zip((n for n in issues if issues[n].get("state") != "CLOSED"),
                       pool.map(stage, (i for i in issues.values() if i.get("state") != "CLOSED"))))
+    # A server item builds on master, since no server issue waits on concurrency (loop.md section 6): on 12-15 #2699's
+    # store was built on S2's issue/2703 from 06:09Z, took five Brief updates on S2's async rules, and waited on S2 until
+    # the language owner asked at 10:36Z why the async work blocked the server (retro 10:51Z, finding 1).
+    slice_refs = [f"origin/issue/{item['number']}" for item in items if item["due"]]
+
+    def stacked_on(n):
+        for ref in slice_refs:
+            base = git("merge-base", f"origin/issue/{n}", ref).strip()
+            if base and subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", base, "origin/master"]).returncode:
+                return ref.removeprefix("origin/")
+        return None
+    server = [item["number"] for item in items if not item["due"] and issues.get(item["number"], {}).get("state") == "OPEN"]
+    stacked = dict(zip(server, pool.map(stacked_on, server)))
     for item in items:
         n = item["number"]
         issue, pull = issues.get(n, {}), pulls.get(n)
@@ -504,6 +517,8 @@ def goal_board():
         # (retro 06:47Z, finding 2).
         if n not in lanes:
             why.append("in no lane's column")
+        if stacked.get(n):
+            why.append(f"built on concurrency's {stacked[n]}: rebuild it on master")
         # An item with no design, no lane and no pull request is one of many waiting on a design, so it is counted on one
         # line: on 12-14 19 such rows pushed the report past the 9,000 characters a hook shows (TICK INPUT MISSING).
         if why == ["no design", "in no lane's column"] and not pull and not item["due"]:
@@ -555,6 +570,12 @@ for name, key, target, unit in (("edit to feedback", "wall_s", 0.3, " s"), ("edi
         print(f"  {name}: NOT MEASURED / {target}{unit}, {unanchored or source}")
     else:
         print(line(name, speed.get(key), target, unit) + f", measured on {source}{stale}")
+# A STALE reading is a red check, not a note: from v0.13.456 to v0.16.68 every release measurement stopped at a 404,
+# since the release archive was renamed, and the report showed STALE for three weeks while no tick acted (12-15, the
+# language owner: "our speed targets are not nice to have"). So two or more unmeasured releases put an ACT FIRST line.
+if len(unmeasured) >= 2:
+    print(f"  MEASUREMENT STALE, ACT FIRST: {len(unmeasured)} releases since {source} are unmeasured: read the test host's "
+          f"~/measure-{unmeasured[-1]}.log and fix its first error this tick")
 # Edit to feedback trends by its own seconds, the time a user waits: the language owner, 12-08, "I care about SPEED.
 # That's measured in TIME. Not instructions." Instructions retired stay the count SPEED gates a pull request on, which
 # load can't move, and never appear in a report.

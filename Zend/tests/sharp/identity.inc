@@ -6,17 +6,20 @@ require __DIR__ . '/program.inc';
 // `clock`, the module's FakeClock at 1_800_000_000, `stamps`, the module's `Stamps`, whose `current` is every user's
 // security stamp, and the methods `context(feature, cookie, authorization)`, which builds the HttpContext of a request
 // that sends `cookie` and `authorization`, `pair(feature)`, which gives the name and value of the last cookie the
-// feature recorded as a `Cookie` header sends them, and `line(feature)`, which gives its whole `Set-Cookie` line.
+// feature recorded as a `Cookie` header sends them, `line(feature)`, which gives its whole `Set-Cookie` line, and `ok()`,
+// an async 200 "ok", a filter's `next`.
 function identity_project(string $name, string $imports, string $body): string
 {
     $probe = <<<'SHARP'
 namespace App.Console;
 
+import Sharp.Async;
 import Sharp.IO.Console;
 __IMPORTS__
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
 import Sharp.Net.HttpResponseWriter;
 import Sharp.Testing.FakeClock;
 import Sharp.Testing.FakeHttpResponseFeature;
@@ -35,6 +38,8 @@ public class Probe
         const stamps = this.stamps;
 __BODY__
     }
+
+    private static async HttpResponse ok() => HttpResponse.text("ok");
 
     private static HttpContext context(
         FakeHttpResponseFeature feature,

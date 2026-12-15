@@ -288,6 +288,48 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 	sharp_async_run(async, NULL, return_value);
 }
 
+/* `Sharp\Internal\request(string $request): string`: a call a synchronous library member makes on the I/O thread,
+ * as the Redis stores make each command. The request's thread sleeps until the I/O thread answers, as it does while a
+ * driver serves an `await`, and the answer is returned, or thrown as a RuntimeException of its message. A `timeout`
+ * never cuts the call: a deadline that passes while it runs stops its caller at the caller's next `await`. */
+ZEND_FUNCTION(Sharp_Internal_request)
+{
+	zend_string *request;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(request)
+	ZEND_PARSE_PARAMETERS_END();
+
+	int read_end = -1;
+	sharp_io_str payload = { ZSTR_VAL(request), ZSTR_LEN(request) };
+	void *exchange = sharp_io_start(payload, &read_end);
+	if (exchange == NULL) {
+		zend_throw_exception(spl_ce_RuntimeException, "The I/O thread could not take the request.", 0);
+		RETURN_THROWS();
+	}
+	for (;;) {
+		sharp_wait_result waited = sharp_async_wait(read_end, false);
+		if (waited == SHARP_WAIT_ANSWERED) {
+			break;
+		}
+		if (waited == SHARP_WAIT_TIME_LIMIT) {
+			sharp_io_cancel(exchange);
+			zend_timeout();
+			RETURN_THROWS();
+		}
+	}
+	bool ok = false;
+	sharp_io_str answer = sharp_io_finish(exchange, &ok);
+	zend_string *text = zend_string_init(answer.ptr, answer.len, false);
+	sharp_native_str_free(answer);
+	if (!ok) {
+		zend_throw_exception(spl_ce_RuntimeException, ZSTR_VAL(text), 0);
+		zend_string_release(text);
+		RETURN_THROWS();
+	}
+	RETURN_STR(text);
+}
+
 /* `Sharp\Internal\drive(\Generator $async): mixed`: the program's driver. It runs the Async a handler's call gave, and
  * gives what the handler returns. */
 ZEND_FUNCTION(Sharp_Internal_drive)
