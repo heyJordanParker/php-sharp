@@ -726,6 +726,28 @@ jobs:
           name: mago-test-run-timings-linux
           path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
           if-no-files-found: warn
+      - name: Profile mago-analyzer's test-run compile
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-x86_64-engine/install
+          RUSTC_BOOTSTRAP: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/profile"
+          rustup run "${{ needs.CHANGES.outputs.rust }}" cargo rustc --locked --manifest-path sharp/mago/Cargo.toml \
+            --target-dir sharp/build/linux-x86_64/mago --jobs 4 --profile test-run -p mago-analyzer --lib -- \
+            -Z time-passes -Z self-profile="$RUNNER_TEMP/profile" -Z self-profile-events=default \
+            2>&1 | tee "$RUNNER_TEMP/profile/time-passes.txt" | tail -n 90
+          cargo binstall --no-confirm --quiet cargo-llvm-lines
+          rustup run "${{ needs.CHANGES.outputs.rust }}" cargo llvm-lines --locked --manifest-path sharp/mago/Cargo.toml \
+            --target-dir sharp/build/linux-x86_64/mago --jobs 4 --profile test-run -p mago-analyzer --lib \
+            2>&1 | tee "$RUNNER_TEMP/profile/llvm-lines.txt" | head -n 70
+      - name: Upload mago-analyzer's compile profile
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mago-analyzer-profile-linux
+          path: ${{ runner.temp }}/profile
+          if-no-files-found: warn
       - name: Upload the test-run mago for PLAIN_PHP and SPEED
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
