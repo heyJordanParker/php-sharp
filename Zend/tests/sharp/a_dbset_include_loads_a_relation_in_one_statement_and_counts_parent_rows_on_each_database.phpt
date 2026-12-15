@@ -44,11 +44,11 @@ trait StatementLog
 {
     public array $log = [];
 
-    public function query(string $sql, array $parameters = []): Generator
+    public function query(string $sql, array $parameters = [])
     {
         $this->log[] = $sql;
 
-        return yield from parent::query($sql, $parameters);
+        return parent::query($sql, $parameters);
     }
 }
 class LoggedSqlite extends Sharp\Data\SystemSqliteDatabase { use StatementLog; }

@@ -3193,9 +3193,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let mut attr = if crossing { ZEND_SHARP_RESULT_CROSSES } else { 0 };
         // Spec section 22: each PHP# call of an interface's member checks its result, so the engine links a plain PHP
         // method that declares no return type under it.
+        // Spec section 34: a plain PHP method may override an `async` one with no return type, as plain PHP's call of
+        // the parent gives its result, and `await` takes that result as an `Async` that has ended.
         if return_type != NULL
-            && first_statements.is_none()
-            && self.types.checks_results_at_call(word(self.class), word(php_method_name(method)))
+            && (method.modifiers.contains_async()
+                || (first_statements.is_none()
+                    && self.types.checks_results_at_call(word(self.class), word(php_method_name(method)))))
         {
             attr |= ZEND_SHARP_RESULT_CALLER_CHECKED;
         }
