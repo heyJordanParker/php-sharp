@@ -8203,6 +8203,7 @@ if (!this.authorization.allows(context, this.policies.owns, order)) { return Htt
 A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ValueError`.
 
 <!-- example rate-limit-filter: members in Front
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RateLimits;
@@ -8210,8 +8211,8 @@ import Sharp.Time.Duration;
 public Front(private RateLimits limits) { }
 -->
 ```csharp
-public HttpResponse signIn(HttpContext context, Function<HttpResponse(HttpContext)> next)
-    => this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+public async HttpResponse signIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    => await this.limits.limit(context, next, `sign-in:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 ```
 
 A web app signs a link and refuses a link that was changed or has expired through `SignedLinks`, in `Sharp.Net`, which a module binds `singleton SignedLinks(Clock clock) = new SignedLinks(clock)`, as it binds `Authentication`. `links.path(paths.order, route, Duration.ofMinutes(5))` gives the path of `route` as `RoutePath.path` builds it, with one more query field, `signature`, which holds the path with its query and the second the link expires, stored encrypted under `SHARP_KEYS` as a `Secret` field is, so a link signed under an older key of the ring still opens after a new key is put first. `links.required` is a route group's filter, named as `Authentication.required` is: it answers 403 as problem details to a request with no `signature`, one the key ring does not decrypt, one whose path or query, the `signature` field left out, differs from the signed one, and one whose expiry has passed, and runs `next` for any other. Every signed link expires, since a link that never does can't be revoked short of rotating the ring. A test binds `Sharp.Testing.FakeClock` as the `Clock`, and advances it.
@@ -9472,6 +9473,7 @@ public Routes group(string prefix, Function<void(HttpContext, Function<void(Http
 The standard library's `Routes` maps a web app's routes this way, in its front's `main`:
 
 <!-- example routes-in-main: members in Front
+import Sharp.Async;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
@@ -9483,8 +9485,8 @@ module
 }
 public class Authorize
 {
-    public HttpResponse check(HttpContext context, Function<HttpResponse(HttpContext)> next)
-        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : next(context);
+    public async HttpResponse check(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+        => (context.request.headers["authorization"] ?? "").isEmpty() ? HttpResponse.statusCode(401) : await next(context);
 }
 public class Orders
 {
@@ -9522,6 +9524,8 @@ public static class Paths
 }
 ```
 
+**Handlers and filters may be `async`.** The matched route's handler runs after `main` returns, not inside the `get` call: the server runs the matched route's groups' filters outermost first, then its handler, and awaits each, so `public async HttpResponse show(HttpContext context, OrderRoute route)` may await I/O. A filter's `next` is `Function<Async<HttpResponse>(HttpContext)>`, which the filter awaits, as `this.authorize.check` does above. A sync handler or filter stays sync, and the server awaits it as a call that completes at once.
+
 **A route's path is declared once, as a `RoutePath<TRoute>`.** Its constructor takes the route's pattern, a whole path from `/` whose `{name}` segments each name a field of `TRoute`. `Routes.get`, `post`, `put`, `patch` and `delete` take it in place of a pattern string, so the value that registers a route also builds a link to it, and a redirect or a form never writes the route's path by hand. A group no longer joins its prefix to a route's pattern: a route inside `group("/orders", …)` is declared as `/orders/{id}`.
 
 `path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`. With no value, `path()` gives a pattern that has no `{name}` segment as it is, so `Paths.health.path()` is `/health`, and it throws `ValueError` for a pattern that has one: `` RoutePath `/users/{email}` fills `{email}` from a `Shop.CreateUser`: pass one to path ``.
@@ -9550,6 +9554,7 @@ A route registered inside a group whose pattern doesn't start with the group's p
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 
 <!-- example cors-filter: members in Front
+import Sharp.Async;
 import Sharp.Net.Cors;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;
@@ -9558,8 +9563,8 @@ import Sharp.Time.Duration;
 public Front() { }
 -->
 ```csharp
-public HttpResponse cors(HttpContext context, Function<HttpResponse(HttpContext)> next)
-    => Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
+public async HttpResponse cors(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    => await Cors.allow(context, next, ["https://app.example"], [HttpMethod.Get, HttpMethod.Post], ["content-type"], Duration.ofMinutes(10));
 ```
 
 <!-- example function-effects: statements in Carts<T>
