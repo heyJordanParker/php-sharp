@@ -518,16 +518,8 @@ def goal_board():
                      f" | {f'PR #{pull['number']}' if pull else 'no PR'} | {where}")
     alarms[:0] = [f"laravel-parity.md has a numbered line with no issue number, so the board can't read it: {text}"
                   for text in unread]
-    # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
         alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
-    # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
-    # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
-    designs = RECORDS / "designs.json"
-    before = json.loads(designs.read_text()) if designs.is_file() else {}
-    fell = len(undesigned) < len(before.get("undesigned", undesigned)) or "since" not in before
-    designs.write_text(json.dumps({"undesigned": undesigned,
-                                   "since": now.isoformat() if fell else before["since"]}))
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
     print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
