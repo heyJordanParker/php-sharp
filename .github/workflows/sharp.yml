@@ -928,9 +928,10 @@ jobs:
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
-    # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES: a service container runs beside the job on the runner and publishes its
-    # port there, which a sharp/docker/run container on Docker's default bridge reaches at the bridge's gateway,
-    # 172.17.0.1, where `localhost` is the container's own.
+    # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES, and the Redis the Redis stores' tests read from SHARP_TEST_REDIS: a
+    # service container runs beside the job on the runner and publishes its port there, which a sharp/docker/run
+    # container on Docker's default bridge reaches at the bridge's gateway, 172.17.0.1, where `localhost` is the
+    # container's own.
     services:
       mysql:
         image: mysql:8.4
@@ -953,6 +954,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 1s
           --health-timeout 5s
           --health-retries 20
@@ -980,6 +990,7 @@ jobs:
         env:
           SHARP_TEST_MYSQL: host=172.17.0.1;port=3306;dbname=sharp|root|sharp
           SHARP_TEST_POSTGRES: host=172.17.0.1;port=5432;dbname=sharp|postgres|sharp
+          SHARP_TEST_REDIS: redis://172.17.0.1:6379
           TEST_PARTS: |
             composer install in Zend/tests/sharp
             mago compile, built from sharp/mago

@@ -136,6 +136,7 @@ async fn run(
         }
         b"sleep" => sleep(rest).await,
         b"postgres" => super::postgres::run(rest).await,
+        b"redis" => super::redis::run(rest).await,
         _ => Err(format!(
             "no driver is named {}",
             String::from_utf8_lossy(driver)
