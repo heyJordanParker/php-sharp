@@ -31,6 +31,7 @@ use mago_orchestrator::service::incremental_analysis::compile::ExternEffects;
 use mago_orchestrator::service::incremental_analysis::compile::Family;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
+use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
@@ -426,6 +427,12 @@ impl Server {
     #[must_use]
     pub fn families(&self) -> Vec<Family> {
         self.service.families()
+    }
+
+    /// Every PHP# class with MCP tools, by its full name, with each tool's name, method, description and argument.
+    #[must_use]
+    pub fn mcp_servers(&self) -> Vec<McpServer> {
+        self.service.mcp_servers()
     }
 
     /// The namespace of the app's modules whose binding of the dispatcher serves the whole app.

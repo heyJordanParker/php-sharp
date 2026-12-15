@@ -4403,6 +4403,7 @@ fn listener_table(
         "attributes": {},
         "effects": {},
         "tags": {},
+        "tools": {},
         "modules": {},
     })
 }

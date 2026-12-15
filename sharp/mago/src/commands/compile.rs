@@ -106,6 +106,7 @@ use mago_orchestrator::service::incremental_analysis::compile::Family;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER_ERROR;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
+use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
@@ -1276,6 +1277,8 @@ fn write_hosts(
         let families = server.families();
         let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
         let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
+        let servers = server.mcp_servers();
+        let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
         let effects = server.extern_effects();
         let dispatcher = server.dispatcher_namespace();
         let modules = server.modules();
@@ -1288,6 +1291,7 @@ fn write_hosts(
             &externs,
             &effects,
             &families,
+            &servers,
             &modules,
             &compiled_files,
         );
@@ -3603,6 +3607,8 @@ fn compiled(
         let families = server.families();
         let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
         let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
+        let servers = server.mcp_servers();
+        let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
         let effects = server.extern_effects();
         let table = current.join(LISTENERS);
         let dispatcher = server.dispatcher_namespace();
@@ -3616,6 +3622,7 @@ fn compiled(
             &externs,
             &effects,
             &families,
+            &servers,
             &modules,
             &compiled_files,
         );
@@ -4884,7 +4891,9 @@ fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_i
 /// namespace in lowercase, and those of its environment modules, under the namespace, a space and the environment's
 /// name, which the engine loads for a class of the namespace or of a namespace below it wherever the class's file is,
 /// spec section 32. Each module's class is the one `classes.php` maps its file to, from `compiled`, so a module whose
-/// file declares no class, as one with no bindings, has none to read.
+/// file declares no class, as one with no bindings, has none to read. Its `tools` are, for each class with methods
+/// marked `[McpTool]`, under its full name, each tool's name, method, description and the full name of the struct it
+/// takes, which `routes.mcp` lists and calls, spec section 29.
 #[allow(clippy::too_many_arguments)]
 fn listener_table(
     inputs: &[unit::Input],
@@ -4894,6 +4903,7 @@ fn listener_table(
     externs: &[&ExternAttributes],
     effects: &[ExternEffects],
     families: &[&Family],
+    servers: &[&McpServer],
     modules: &[RecordedModule],
     compiled: &CompiledFiles,
 ) -> Vec<u8> {
@@ -4983,6 +4993,27 @@ fn listener_table(
             Some((last, classes)) if *last == key => classes.push(class),
             _ => keyed.push((key, vec![class])),
         }
+    }
+    table.extend_from_slice(b"\n},\n\"tools\": {");
+    for (index, served) in servers.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, served.class.as_bytes());
+        table.extend_from_slice(b": [");
+        for (place, tool) in served.tools.iter().enumerate() {
+            if place > 0 {
+                table.extend_from_slice(b", ");
+            }
+            table.push(b'[');
+            json_string(&mut table, tool.name.as_bytes());
+            table.extend_from_slice(b", ");
+            json_string(&mut table, tool.method.as_bytes());
+            table.extend_from_slice(b", ");
+            json_string(&mut table, &tool.description);
+            table.extend_from_slice(b", ");
+            json_string(&mut table, tool.argument.as_bytes());
+            table.push(b']');
+        }
+        table.push(b']');
     }
     table.extend_from_slice(b"\n},\n\"modules\": {");
     for (index, (key, classes)) in keyed.iter().enumerate() {
