@@ -2275,14 +2275,10 @@ fn an_mcp_server_lists_and_calls_its_tools_and_refuses_bad_arguments() {
 
     let stderr = server.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!(listed.status, 200, "{stderr}");
-    for part in [
-        r#""name":"add""#,
-        r#""description":"Adds two numbers.""#,
-        r#""inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object""#,
-        r#""required":["a","b"]"#,
-    ] {
-        assert!(listed.body.contains(part), "{part} is not in {}", listed.body);
-    }
+    assert_eq!(
+        listed.body,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"add","description":"Adds two numbers.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}}]}}"#
+    );
     assert_eq!(
         called.body,
         r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"5"}],"isError":false}}"#

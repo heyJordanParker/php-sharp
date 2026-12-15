@@ -1151,10 +1151,10 @@ function runScopedWith(object $value, \Closure $body): mixed {}
 
 /**
  * The MCP tools of `$tools`'s class, as `mago compile` writes them into the registry: for each method marked
- * `[McpTool]`, its tool's name, its description and the full name of the struct it takes. The standard library's
+ * `[McpTool]`, its tool's name, its description and the class of the struct it takes. The standard library's
  * `Mcp` reads it.
  *
- * @return list<list<string>>
+ * @return list<\Sharp\Net\McpToolRow>
  */
 function mcpTools(object $tools): array {}
 
