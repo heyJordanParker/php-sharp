@@ -231,8 +231,7 @@ pub struct DatabaseUpdateCommand {
 }
 
 impl DatabaseUpdateCommand {
-    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let root = configuration.source.workspace.clone();
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let options = match self.migration.as_deref() {
             None => String::new(),
             Some(id) if is_migration_id(id) => format!("target: \"{id}\""),
@@ -242,43 +241,52 @@ impl DatabaseUpdateCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let app = match Install::find() {
-            Ok(install) => App::script(install, &root, DATABASE_UPDATE_FILE),
-            Err(message) => {
-                eprintln!("{message}");
+        run_generated(configuration, color_choice, DATABASE_UPDATE_FILE, &database_update_source(&options))
+    }
+}
 
-                return Ok(ExitCode::FAILURE);
-            }
-        };
-        let file = root.join(DATABASE_UPDATE_FILE);
-        let written = file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&file, database_update_source(&options)));
-        if let Err(error) = written {
-            eprintln!("error: {DATABASE_UPDATE_FILE} could not be written: {error}.");
+/// Builds the project with one more class, `source`, which is written to `file` in the compiled folder for the build and
+/// the run alone and removed after them, then runs that class as the app's program, and exits as it does.
+pub fn run_generated(
+    mut configuration: Configuration,
+    color_choice: ColorChoice,
+    file: &str,
+    source: &str,
+) -> Result<ExitCode, Error> {
+    let root = configuration.source.workspace.clone();
+    let app = match Install::find() {
+        Ok(install) => App::script(install, &root, file),
+        Err(message) => {
+            eprintln!("{message}");
 
             return Ok(ExitCode::FAILURE);
         }
-        // The build reads the whole project, as it does with no `paths`, and the generated class with it.
-        if configuration.source.paths.is_empty() {
-            configuration.source.paths.push(".".to_owned());
-        }
-        configuration.source.paths.push(DATABASE_UPDATE_FILE.to_owned());
-        let outcome = BuildCommand::default().execute(configuration, color_choice);
-        let code = match outcome {
-            Ok(outcome) if outcome.exit_code == ExitCode::SUCCESS => run_to_the_end(&app),
-            Ok(outcome) => outcome.exit_code,
-            Err(error) => {
-                remove_generated(&file);
+    };
+    let path = root.join(file);
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, source));
+    if let Err(error) = written {
+        eprintln!("error: {file} could not be written: {error}.");
 
-                return Err(error);
-            }
-        };
-        remove_generated(&file);
-
-        Ok(code)
+        return Ok(ExitCode::FAILURE);
     }
+    // The build reads the whole project, as it does with no `paths`, and the generated class with it.
+    if configuration.source.paths.is_empty() {
+        configuration.source.paths.push(".".to_owned());
+    }
+    configuration.source.paths.push(file.to_owned());
+    let outcome = BuildCommand::default().execute(configuration, color_choice);
+    let code = match outcome {
+        Ok(outcome) if outcome.exit_code == ExitCode::SUCCESS => run_to_the_end(&app),
+        Ok(outcome) => outcome.exit_code,
+        Err(error) => {
+            remove_generated(&path);
+
+            return Err(error);
+        }
+    };
+    remove_generated(&path);
+
+    Ok(code)
 }
 
 /// Removes the generated class and the folder it was written to.

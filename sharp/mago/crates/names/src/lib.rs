@@ -155,6 +155,9 @@ pub const DECIMAL_CLASS: &str = "Sharp\\Decimal";
 /// The library class a lambda is compiled to SQL for: a parameter typed `Expression<F>` takes a lambda of type `F`.
 pub const EXPRESSION: &str = "Sharp\\Data\\Expression";
 
+/// The library class whose `include` calls chain: a query includes one list.
+pub const DB_SET: &str = "Sharp\\Data\\DbSet";
+
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
 /// The checker gives each argument for it the check `emit` gives its value: the argument's type is an event, and an

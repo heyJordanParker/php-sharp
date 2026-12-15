@@ -54,6 +54,8 @@ use tracing::trace;
 
 use crate::commands::CliArguments;
 use crate::commands::MagoCommand;
+use crate::commands::project::MigrationsCommand;
+use crate::commands::project::MigrationsSubcommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::DatabaseSubcommand;
 use crate::commands::sharp::DebugCommand;
@@ -360,6 +362,9 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Database(DatabaseCommand { command: DatabaseSubcommand::Update(cmd) }) => {
             cmd.execute(configuration, arguments.colors)
         }
+        SharpCommand::Migrations(MigrationsCommand { command: MigrationsSubcommand::Add(cmd) }) => {
+            cmd.execute_from_the_model(configuration, arguments.colors, SystemTime::now())
+        }
         SharpCommand::Debug(DebugCommand { command }) => match command {
             DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
@@ -370,11 +375,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
                 unreachable!("The outline command should have been handled before this point.")
             }
         },
-        SharpCommand::Completions(_)
-        | SharpCommand::New(_)
-        | SharpCommand::Migrations(_)
-        | SharpCommand::Restore(_)
-        | SharpCommand::Add(_) => {
+        SharpCommand::Completions(_) | SharpCommand::New(_) | SharpCommand::Restore(_) | SharpCommand::Add(_) => {
             unreachable!("A command that reads no project should have been handled before this point.")
         }
     };

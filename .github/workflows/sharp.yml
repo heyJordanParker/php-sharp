@@ -47,6 +47,26 @@ jobs:
   # what building and testing PHP# costs (#721). No run of this workflow builds a release: release.yml's run builds and
   # publishes master's tip, once staging runs landed it. A red staging run opens an issue, as CI_PASSED does, for a pull
   # request that fixes it forward, and master stays where it was.
+  # A try dispatch requested while a staging run goes waits for it, as a try request waits in homu's queue while a build runs:
+  # the run records itself as held and cancels itself before any Mac job queues, and queue.yml dispatches the branch again
+  # once staging's run ended (#2772).
+  HOLD:
+    if: github.event_name == 'workflow_dispatch' && inputs.try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: /sharp/bin/
+      - name: Hold this try dispatch while a staging run goes
+        run: sharp/bin/queue-try hold
   CHANGES:
     if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.try) }}
     runs-on: ubuntu-24.04
@@ -1358,6 +1378,9 @@ jobs:
             --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
             ghcr.io/heyjordanparker/debian:trixie \
             /repository/.github/actions/archive/check /install /repository /library /project
+      # The Composer package's launcher downloads the archive, so it runs where curl is, which the clean Debian lacks.
+      - name: Install the archive through the Composer package's vendor/bin/sharp
+        run: .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1667,6 +1690,10 @@ jobs:
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/check "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+      - name: Install the archive through the Composer package's vendor/bin/sharp
+        run: |
+          env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
+            .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()

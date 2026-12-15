@@ -345,7 +345,10 @@ def stage(issue):
     n = issue["number"]
     own = f"origin/issue/{n}"
     refs = ["master", "origin/master"] + ([own] if git("rev-parse", "--verify", "--quiet", own).strip() else [])
-    sha = git("log", "-1", "--format=%H", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).strip()
+    # A loop change that only names an issue builds none of it: on 12-15 03:0xZ the board called #2699, #2724 and #2726
+    # shipped in v0.16.44 because ad9ae4e7296, the server design, named them.
+    named = git("log", "--format=%H %s", f"--since={issue['createdAt']}", "-E", f"--grep=#{n}([^0-9]|$)", *refs).splitlines()
+    sha = next((line.split(" ", 1)[0] for line in named if not line.split(" ", 1)[1].startswith("chore(loop)")), "")
     if not sha:
         return "", "no commit"
     green = green_at(sha)
@@ -518,16 +521,8 @@ def goal_board():
                      f" | {f'PR #{pull['number']}' if pull else 'no PR'} | {where}")
     alarms[:0] = [f"laravel-parity.md has a numbered line with no issue number, so the board can't read it: {text}"
                   for text in unread]
-    # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
         alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
-    # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
-    # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
-    designs = RECORDS / "designs.json"
-    before = json.loads(designs.read_text()) if designs.is_file() else {}
-    fell = len(undesigned) < len(before.get("undesigned", undesigned)) or "since" not in before
-    designs.write_text(json.dumps({"undesigned": undesigned,
-                                   "since": now.isoformat() if fell else before["since"]}))
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
     print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
