@@ -8,6 +8,8 @@ export default defineRule({
   description: "Don't delete with rm as a PHP# builder.",
   message: 'Move it to the Trash with `trash <path>`, as /implement step 4 says.',
   files: ['@command'],
+  // Only the commands this rule guards read state.md, so a broken setting refuses those and no others.
+  matchConditions: [{ name: 'names-rm', expression: (context) => /\brm\b/.test(context.sourceCode.text) }],
   create(context) {
     if (!fromBuilder(context.call)) return {}
     return {
