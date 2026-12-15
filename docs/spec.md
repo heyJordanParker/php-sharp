@@ -8179,6 +8179,20 @@ public class SignIn
 }
 ```
 
+An app signs in a second kind of user with its own cookie through a second `Authentication` whose `AuthenticationOptions.cookieName` names it, `.Sharp.Auth` by default. Each `Authentication` reads, writes and deletes only its own cookie, so signing an admin out leaves the user signed in.
+
+A sign-in can end when the user's credentials change, through `SecurityStamps`, in `Sharp.Net`, an effect whose `stamp(user)` the app implements to give each user's security stamp, a value it changes whenever the user's password changes, or null for a user that no longer exists. `new Authentication(clock, options, stamps)` takes it, and `signIn(context, user, properties, stamp: …)` puts the user's stamp in the cookie. Once `AuthenticationOptions.validationInterval`, 30 minutes by default, has passed since the cookie's last check, `user(context)` compares the cookie's stamp with the user's own: a different one, or none, reads as no user and deletes the cookie, and an equal one rewrites the cookie with the new check's time. An `Authentication` with no `SecurityStamps` never checks, and a `signIn` with a `stamp` on it throws `ValueError` naming `stamp`.
+
+A password reset link or an email confirmation carries a purpose token from `TokenProvider`, in `Sharp.Net`, which a module binds `singleton TokenProvider(Clock clock) = new TokenProvider(clock)`. `generate(purpose, user, stamp)` protects the four values and the time it was made through `ProtectedCookie`, and `validate(purpose, token, user, stamp)` is true only while the token is younger than `tokenLifespan`, one day by default, and its purpose, user and stamp all match, so a link stops working once the user's stamp changes, as a password reset changes it.
+
+An API client signs in with bearer tokens through `BearerTokens`, in `Sharp.Net`, which a module binds `singleton BearerTokens(Clock clock, SecurityStamps stamps) = new BearerTokens(clock, stamps)`. `issue(user, stamp)` gives an `AccessTokenResponse`: `tokenType` "Bearer", `accessToken`, valid for `expiresIn` seconds, one hour by default, and `refreshToken`, valid for 14 days. `user(context)` gives the user of the request's `Authorization: Bearer <accessToken>` header, or null for no header, an expired token, a refresh token, or a token whose stamp is no longer the user's. `refresh(refreshToken)` gives a new pair for a refresh token that is still valid, and null for any other. `required` is a route group's filter, named as `Authentication.required` is, that answers 401 with `WWW-Authenticate: Bearer` to a request with no user.
+
+```text
+new Authentication(clock, new AuthenticationOptions(cookieName: ".Sharp.Admin"), stamps)    // an admin's own cookie, checked against its stamp
+const link = `/reset?token=${this.tokens.generate("ResetPassword", user, stamp)}`;    // tokens.validate("ResetPassword", token, user, stamp)
+routes.group("/api", this.bearer.required, …)    // answers 401 with WWW-Authenticate: Bearer to a request with no token
+```
+
 A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and it may read data, as who the admins are. The app passes the function itself, so a policy that doesn't exist is a compile error. `requires(context, next, policy)` is called from a filter method of the app's own, as `authentication.required` is a route group's filter: it answers 401 to a request with no user, 403 to a user the policy refuses, and runs `next` for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
 
 ```text
