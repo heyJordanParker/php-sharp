@@ -67,8 +67,8 @@ fn start() -> Result<Runtime, String> {
     })
 }
 
-/// What an exchange holds: its answer once the I/O thread has it, the pipe that thread writes a byte to, and the handle
-/// that stops the call.
+/// What an exchange holds: its answer once the I/O thread has it, the pipe that thread writes a byte to and the request
+/// thread waits on, and the handle that stops the call. Finishing or cancelling the exchange closes both ends.
 pub struct Exchange {
     state: Mutex<State>,
 }
@@ -76,6 +76,7 @@ pub struct Exchange {
 struct State {
     answer: Option<Result<Vec<u8>, String>>,
     write_end: Option<c_int>,
+    read_end: Option<c_int>,
     abort: Option<AbortHandle>,
 }
 
@@ -102,9 +103,12 @@ impl Exchange {
         if let Some(abort) = state.abort.take() {
             abort.abort();
         }
-        if let Some(write_end) = state.write_end.take() {
+        for end in [state.write_end.take(), state.read_end.take()]
+            .into_iter()
+            .flatten()
+        {
             unsafe {
-                libc::close(write_end);
+                libc::close(end);
             }
         }
     }
@@ -171,18 +175,37 @@ pub unsafe extern "C" fn sharp_io_start(
         state: Mutex::new(State {
             answer: None,
             write_end: Some(pipe[1]),
+            read_end: Some(pipe[0]),
             abort: None,
         }),
     });
     let started = Ok::<_, String>(unsafe { payload.bytes() }.to_vec()).and_then(|payload| {
         let runtime = runtime().map_err(str::to_owned)?;
         let task = Arc::clone(&exchange);
-        let join = runtime.handle.spawn(async move {
-            let answer = run(&runtime.client, payload).await;
+        // A call that panics answers with the panic's message, so the request thread that waits on its pipe ends.
+        let call = runtime.handle.spawn(run(&runtime.client, payload));
+        let abort = call.abort_handle();
+        runtime.handle.spawn(async move {
+            let answer = match call.await {
+                Ok(answer) => answer,
+                Err(stopped) if stopped.is_panic() => {
+                    let payload = stopped.into_panic();
+                    Err(payload
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| {
+                            payload
+                                .downcast_ref::<&str>()
+                                .map(|text| (*text).to_owned())
+                        })
+                        .unwrap_or_else(|| "the call panicked".to_owned()))
+                }
+                Err(_) => return,
+            };
             task.finish(answer);
         });
 
-        Ok(join.abort_handle())
+        Ok(abort)
     });
     match started {
         Ok(abort) => {

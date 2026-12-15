@@ -45,7 +45,9 @@ fn connections<T>(change: impl FnOnce(&mut HashMap<u64, Arc<Connection>>) -> T) 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if held.as_ref().is_none_or(|(owner, _)| *owner != process) {
-        *held = Some((process, HashMap::new()));
+        // The parent's clients wake the parent's I/O thread when they drop, which a child doesn't have, so a child
+        // forgets them.
+        std::mem::forget(held.replace((process, HashMap::new())));
     }
 
     change(&mut held.get_or_insert_with(|| (process, HashMap::new())).1)
