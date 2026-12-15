@@ -10,6 +10,9 @@ fn main() {
     for input in ["crates", "src", "Cargo.lock", "Cargo.toml", "build.rs"] {
         println!("cargo:rerun-if-changed={}", root.join(input).display());
     }
+    let engine = engine_folder(&root);
+    println!("cargo:rerun-if-env-changed=MAGO_ENGINE");
+    println!("cargo:rerun-if-changed={}", engine.join(ENGINE_ARCHIVE).display());
 
     let rustc = std::env::var("RUSTC").expect("cargo sets RUSTC");
     #[allow(
@@ -25,5 +28,23 @@ fn main() {
     );
 
     let output = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("build_id.rs");
-    std::fs::write(output, format!("{:#034x}", digest(&root, &toolchain))).expect("OUT_DIR is writable");
+    std::fs::write(output, format!("{:#034x}", digest(&root, &engine, &toolchain))).expect("OUT_DIR is writable");
+}
+
+/// The installed engine mago links, as the `mago-engine` crate's build script finds it: the folder `MAGO_ENGINE` names, or
+/// else sharp/build/<os>-<arch>-engine/install.
+fn engine_folder(root: &Path) -> std::path::PathBuf {
+    if let Some(folder) = std::env::var_os("MAGO_ENGINE") {
+        return folder.into();
+    }
+
+    let os = std::env::var("CARGO_CFG_TARGET_OS").expect("cargo sets CARGO_CFG_TARGET_OS");
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("cargo sets CARGO_CFG_TARGET_ARCH");
+    let platform = match (os.as_str(), arch.as_str()) {
+        ("macos", "aarch64") => "darwin-arm64".to_owned(),
+        ("macos", arch) => format!("darwin-{arch}"),
+        (os, arch) => format!("{os}-{arch}"),
+    };
+
+    root.join("../build").join(format!("{platform}-engine")).join("install")
 }
