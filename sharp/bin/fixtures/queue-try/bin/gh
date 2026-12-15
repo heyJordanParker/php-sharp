@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The gh that sharp/bin/check's queue_try runs sharp/bin/queue-try cancel with: it answers `gh run list` from runs.json
-# and `gh run view <run> --json jobs` from jobs-<run>.json, each through the --jq filter the caller gave, which are the
-# shapes GitHub's API gives, and writes the number of each run it is asked to cancel to the file QUEUE_TRY_CANCELLED names.
+# The gh that sharp/bin/check's queue_waits_for_a_running_try_dispatch runs sharp/bin/queue-try with: it answers `gh run list`
+# from the runs file QUEUE_TRY_RUNS names, runs.json when it names none, through the --jq filter the caller gave, which is the
+# shape GitHub's API gives.
 
 folder="$(cd "$(dirname "$0")/.." && pwd)"
 filter=.
@@ -13,10 +13,7 @@ for ((position = 0; position < ${#arguments[@]} - 1; position++)); do
 done
 
 case "$1 $2" in
-  "run list") jq -r "$filter" "$folder/runs.json" ;;
-  "run view") jq -r "$filter" "$folder/jobs-$3.json" ;;
-  "run cancel") echo "$3" >> "$QUEUE_TRY_CANCELLED" ;;
-  "api "* | "pr list" | "pr comment") ;;
+  "run list") jq -r "$filter" "${QUEUE_TRY_RUNS:-$folder/runs.json}" ;;
   *)
     echo "gh $*: the fixture answers no such call." >&2
     exit 1

@@ -461,19 +461,28 @@ queue_lost_runner() {
     fi
   done
 }
-# The queue's cancel of try dispatches, on two runs whose Mac job a fake gh answers: run 1001's MAC_TESTS is running on the Mac, where
-# cancelling it throws its minutes away, and run 1002's is queued. Only run 1002 is cancelled (#2772).
-queue_try_cancels_only_a_queued_mac_job() {
-  local cancelled="$TMPDIR/queue-try-cancelled" fixtures="$root/sharp/bin/fixtures/queue-try"
-  : > "$cancelled"
-  (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_CANCELLED="$cancelled" \
-    sharp/bin/queue-try cancel > "$TMPDIR/queue-try.log" 2>&1) || {
-    echo "sharp/bin/queue-try cancel failed on the saved runs:" >&2
+# The try dispatches the queue's next batch waits for, on runs a fake gh answers: runs 1001 and 1002 have not ended, so the
+# queue waits for both, and once every run ended it waits for none (#2772).
+queue_waits_for_a_running_try_dispatch() {
+  local fixtures="$root/sharp/bin/fixtures/queue-try" printed
+  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository sharp/bin/queue-try 2> "$TMPDIR/queue-try.log" \
+    | tr '\n' ' ')" || {
+    echo "sharp/bin/queue-try failed on the saved runs:" >&2
     cat "$TMPDIR/queue-try.log" >&2
     return 1
   }
-  if [[ "$(cat "$cancelled")" != 1002 ]]; then
-    echo "sharp/bin/queue-try cancel cancelled runs '$(tr '\n' ' ' < "$cancelled")', where only run 1002, whose MAC_TESTS is queued, belongs: run 1001's MAC_TESTS is running on the Mac." >&2
+  if [[ $printed != "1001 1002 " ]]; then
+    echo "sharp/bin/queue-try printed '$printed' for the saved runs, where runs 1001 and 1002 have not ended." >&2
+    return 1
+  fi
+  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_RUNS="$fixtures/ended.json" \
+    sharp/bin/queue-try 2> "$TMPDIR/queue-try.log")" || {
+    echo "sharp/bin/queue-try failed on the ended runs:" >&2
+    cat "$TMPDIR/queue-try.log" >&2
+    return 1
+  }
+  if [[ -n $printed ]]; then
+    echo "sharp/bin/queue-try printed '$printed' for runs that all ended." >&2
     return 1
   fi
 }
@@ -1132,7 +1141,7 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
-  step queue_try_cancels_only_a_queued_mac_job
+  step queue_waits_for_a_running_try_dispatch
   step land_master
   step next_version
   step network_retries

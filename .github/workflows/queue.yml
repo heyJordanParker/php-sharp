@@ -249,6 +249,15 @@ jobs:
               exit 0
             fi
           done
+          # The one Mac hands its queued jobs out in arrival order, so a try dispatch that holds it keeps staging's MAC_TESTS
+          # waiting (#2679). The batch waits for each try dispatch not yet ended instead of cancelling it, and a try dispatch's
+          # end starts the queue again, as homu runs one build at a time and never cancels the try build it runs (#2772).
+          tries=$(sharp/bin/queue-try | tr '\n' ' ')
+          if [[ -n $tries ]]; then
+            echo "Try dispatches ${tries% } haven't ended, so the next batch waits for them."
+            release 2
+            exit 0
+          fi
           # master and staging are read once every staging run's LAND ended, so the batch builds on the master the last
           # LAND left, as a merge queue builds each group on the base branch's tip. Read before the loop above, master
           # missed staging run 47058413596's LAND, which pushed it from 07:50:21 to 07:50:38 while queue run
@@ -451,27 +460,4 @@ jobs:
           fi
           git push --force origin HEAD:refs/heads/staging
           echo "staging is $(git rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
-          # The one Mac hands its queued jobs out in arrival order, so a try dispatch that holds it keeps staging's MAC_TESTS
-          # waiting (#2679): each try dispatch not yet ended is cancelled, and TRY dispatches it again once staging's run ends.
-          sharp/bin/queue-try cancel
           release 2
-  # A try dispatch the queue cancelled for staging's run starts again once that run ended, and a queue run follows each
-  # staging run's end. It reads staging, so it runs after BATCH, which may have pushed it (#2679).
-  TRY:
-    needs: BATCH
-    if: ${{ always() && github.event_name != 'status' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: master
-      - name: Dispatch the try runs the queue cancelled, once staging's run ended
-        run: sharp/bin/queue-try again
