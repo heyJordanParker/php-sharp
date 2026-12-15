@@ -514,9 +514,11 @@ fn a_super_argument_change_changes_the_fingerprint() {
 #[test]
 fn an_emitted_event_change_changes_the_fingerprint() {
     let order = |code| fingerprint_of(b"src/Order.sharp", code);
-    let paid = order(b"class Order\n{\n    public async void run()\n    {\n        await emit new OrderPaid(1);\n    }\n}\n");
-    let refunded =
-        order(b"class Order\n{\n    public async void run()\n    {\n        await emit new OrderRefunded(1);\n    }\n}\n");
+    let paid =
+        order(b"class Order\n{\n    public async void run()\n    {\n        await emit new OrderPaid(1);\n    }\n}\n");
+    let refunded = order(
+        b"class Order\n{\n    public async void run()\n    {\n        await emit new OrderRefunded(1);\n    }\n}\n",
+    );
 
     assert_ne!(paid, refunded, "Changing what `emit` raises should change the fingerprint");
 }

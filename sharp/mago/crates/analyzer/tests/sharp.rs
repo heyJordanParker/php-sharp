@@ -15796,7 +15796,9 @@ fn an_interface_declares_no_static_member_a_type_parameter_reaches_through_its_t
     };
     assert_eq!(
         refused("static string make();"),
-        ["5:5 semantics: An interface method takes no modifier but `override` and `async`: every interface method is public."]
+        [
+            "5:5 semantics: An interface method takes no modifier but `override` and `async`: every interface method is public."
+        ]
     );
     assert_eq!(refused("static string tag { get; }"), ["5:12 parse: Unexpected `string`"]);
     assert_eq!(
@@ -26825,13 +26827,19 @@ fn code_without_a_body_allows_emit_with_uses_events() {
     );
 
     for (declaration, allowed) in [
-        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId) uses Events;\n}\n", true),
+        (
+            "namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId) uses Events;\n}\n",
+            true,
+        ),
         (
             "namespace App.Shop;\n\npublic abstract class Checkout\n{\n    public abstract async void complete(int orderId) uses Events;\n}\n",
             true,
         ),
         ("namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId);\n}\n", false),
-        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId) uses Mail;\n}\n", false),
+        (
+            "namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId) uses Mail;\n}\n",
+            false,
+        ),
     ] {
         let issues =
             effect_issues(&[implementation, ("app/Shop/Checkout.sharp", declaration), order_event, order_paid]);

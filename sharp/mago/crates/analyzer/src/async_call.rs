@@ -129,9 +129,7 @@ pub(crate) fn report_await_outside_async(context: &mut Context<'_, '_>, span: Sp
         return;
     };
     let issue = Issue::error(format!("`{name}` awaits on line {line}, so it's async. Declare it `{declaration}`."))
-        .with_annotation(
-            Annotation::primary(span).with_message("This `await` is in a method that isn't async."),
-        );
+        .with_annotation(Annotation::primary(span).with_message("This `await` is in a method that isn't async."));
 
     context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
         edits.push(TextEdit::insert(insert_at, "async "));
