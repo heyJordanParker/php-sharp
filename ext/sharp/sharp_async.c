@@ -23,14 +23,25 @@ static bool sharp_async_unstarted(zend_generator *generator)
 
 /* `Sharp\Internal\claim(\Generator $async): \Generator`: the Async an `await` runs, which runs once. An Async that has
  * started or ended is a program's second `await` of it, a `LogicException`. */
+static bool sharp_async_stop_pending(void);
+
 ZEND_FUNCTION(Sharp_Internal_claim)
 {
 	zval *async;
 
 	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_OBJECT_OF_CLASS(async, zend_ce_generator)
+		Z_PARAM_ZVAL(async)
 	ZEND_PARSE_PARAMETERS_END();
 
+	if (sharp_async_stop_pending()) {
+		RETURN_THROWS();
+	}
+	/* A result plain PHP's call gave, or a sync body's, is an Async that has ended. */
+	if (Z_TYPE_P(async) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(async), zend_ce_generator)) {
+		ZVAL_COPY(return_value, async);
+		sharp_async_settled(return_value);
+		return;
+	}
 	if (!sharp_async_unstarted((zend_generator *) Z_OBJ_P(async))) {
 		zend_throw_exception(spl_ce_LogicException, "An Async runs once, and this one has run or is running.", 0);
 		RETURN_THROWS();
@@ -80,9 +91,48 @@ typedef struct sharp_deadline {
 	struct sharp_deadline *outer;
 	zend_hrtime_t at;
 	bool expired;
+	/* It ended during a blocked call, which ran on to its end, and it stops its chain at the chain's next `await`. */
+	bool pending;
 } sharp_deadline;
 
 ZEND_TLS sharp_deadline *sharp_deadlines;
+
+/* How many drivers run on this thread, so plain PHP's call of an `async` member knows whether a chain runs. */
+ZEND_TLS int sharp_async_running;
+
+/* The innermost frame of the chain a blocked call blocks, and every frame out from it, which no deadline of cuts the
+ * blocked call: spec section 34, a plain PHP call of an `async` member inside a running chain runs to its end. */
+ZEND_TLS sharp_deadline *sharp_blocked_top;
+
+static bool sharp_deadline_blocked(const sharp_deadline *frame);
+
+/* Stops the chain at this `await` when a frame of it, which no blocked call blocks now, ended during a blocked call:
+ * the stop unwinds as the end of its `timeout` does, and the frame gives `Err`. */
+static bool sharp_async_stop_pending(void)
+{
+	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
+		if (frame->pending && !sharp_deadline_blocked(frame)) {
+			frame->pending = false;
+			zend_throw_graceful_exit();
+
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* Whether `frame` is one of the frames a blocked call blocks. */
+static bool sharp_deadline_blocked(const sharp_deadline *frame)
+{
+	for (const sharp_deadline *blocked = sharp_blocked_top; blocked != NULL; blocked = blocked->outer) {
+		if (blocked == frame) {
+			return true;
+		}
+	}
+
+	return false;
+}
 
 /* The soonest frame of the chain whose time has passed, or NULL. */
 static sharp_deadline *sharp_async_passed(void)
@@ -90,7 +140,7 @@ static sharp_deadline *sharp_async_passed(void)
 	zend_hrtime_t now = zend_hrtime();
 	sharp_deadline *passed = NULL;
 	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
-		if (frame->at != 0 && !frame->expired && frame->at <= now) {
+		if (frame->at != 0 && !frame->expired && frame->at <= now && !sharp_deadline_blocked(frame)) {
 			passed = frame;
 		}
 	}
@@ -104,7 +154,7 @@ static int sharp_async_next_wait(void)
 	zend_hrtime_t now = zend_hrtime();
 	zend_hrtime_t soonest = 0;
 	for (sharp_deadline *frame = sharp_deadlines; frame != NULL; frame = frame->outer) {
-		if (frame->at != 0 && !frame->expired && (soonest == 0 || frame->at < soonest)) {
+		if (frame->at != 0 && !frame->expired && (soonest == 0 || frame->at < soonest) && !sharp_deadline_blocked(frame)) {
 			soonest = frame->at;
 		}
 	}
@@ -191,6 +241,7 @@ static void sharp_async_run(zval *async, sharp_deadline *own, zval *return_value
 	bool time_limit = false;
 	zval current, valid, next;
 
+	sharp_async_running++;
 	ZVAL_UNDEF(&current);
 	sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
 	for (;;) {
@@ -261,6 +312,7 @@ static void sharp_async_run(zval *async, sharp_deadline *own, zval *return_value
 		}
 	}
 	zval_ptr_dtor(&current);
+	sharp_async_running--;
 	bool stopped = unwinding || (own != NULL && own->expired);
 	if (stopped && EG(exception) && zend_is_graceful_exit(EG(exception))) {
 		zend_clear_exception();
@@ -286,6 +338,55 @@ static void sharp_async_run(zval *async, sharp_deadline *own, zval *return_value
 ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 {
 	sharp_async_run(async, NULL, return_value);
+}
+
+/* Spec section 34: plain PHP called an `async` member, which gave the generator `async`, and gets its result there in
+ * its place. With no chain running the call starts the request's driver. Inside a running chain it is a blocked call:
+ * a driver of its own runs it to its end, and no deadline of the chain cuts it. A deadline that passes meanwhile, or
+ * that a fake clock ends, stops the chain at its next `await`. */
+/* Gives plain PHP the result `value` of a call it made as plain PHP holds it: each Map and Set in it as its PHP array,
+ * and each Bytes as its string, spec sections 12 and 18. */
+static void sharp_plain_result(zval *value)
+{
+	if (EG(exception)) {
+		return;
+	}
+	zval plain;
+	sharp_array_of(&plain, value);
+	zval_ptr_dtor(value);
+	ZVAL_COPY_VALUE(value, &plain);
+}
+
+ZEND_API void sharp_async_plain_call(zval *async)
+{
+	zval call;
+	ZVAL_COPY_VALUE(&call, async);
+	ZVAL_UNDEF(async);
+	if (sharp_async_running == 0) {
+		sharp_async_drive(&call, async);
+		zval_ptr_dtor(&call);
+		if (Z_ISUNDEF_P(async)) {
+			ZVAL_NULL(async);
+		}
+		sharp_plain_result(async);
+		return;
+	}
+	sharp_deadline *outer_blocked = sharp_blocked_top;
+	sharp_blocked_top = sharp_deadlines;
+	sharp_async_drive(&call, async);
+	zend_hrtime_t now = zend_hrtime();
+	for (sharp_deadline *frame = sharp_blocked_top; frame != NULL; frame = frame->outer) {
+		if (frame->at != 0 && !frame->expired && frame->at <= now) {
+			frame->expired = true;
+			frame->pending = true;
+		}
+	}
+	sharp_blocked_top = outer_blocked;
+	zval_ptr_dtor(&call);
+	if (Z_ISUNDEF_P(async)) {
+		ZVAL_NULL(async);
+	}
+	sharp_plain_result(async);
 }
 
 /* `Sharp\Internal\request(string $request): string`: a call a synchronous library member makes on the I/O thread,
@@ -330,16 +431,20 @@ ZEND_FUNCTION(Sharp_Internal_request)
 	RETURN_STR(text);
 }
 
-/* `Sharp\Internal\drive(\Generator $async): mixed`: the program's driver. It runs the Async a handler's call gave, and
- * gives what the handler returns. */
+/* `Sharp\Internal\drive(mixed $async): mixed`: the program's driver. It runs the Async a handler's call gave, and
+ * gives what the handler returns. A value that is no generator is a call plain PHP made, which ran to its end and gave
+ * its result already, spec section 34, and it gives that value. */
 ZEND_FUNCTION(Sharp_Internal_drive)
 {
 	zval *async;
 
 	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_OBJECT_OF_CLASS(async, zend_ce_generator)
+		Z_PARAM_ZVAL(async)
 	ZEND_PARSE_PARAMETERS_END();
 
+	if (Z_TYPE_P(async) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(async), zend_ce_generator)) {
+		RETURN_COPY(async);
+	}
 	sharp_async_drive(async, return_value);
 	/* Plain PHP that drives a call gets its result as plain PHP holds it, as it gets the result of a call it makes
 	 * itself: each Map and Set in it as its PHP array, and each Bytes as its string, spec sections 12 and 18. */
@@ -372,7 +477,7 @@ ZEND_FUNCTION(Sharp_Internal_timeout)
 		RETURN_THROWS();
 	}
 
-	sharp_deadline frame = { .outer = sharp_deadlines, .at = nanoseconds >= 0 ? zend_hrtime() + (zend_hrtime_t) nanoseconds : 0, .expired = false };
+	sharp_deadline frame = { .outer = sharp_deadlines, .at = nanoseconds >= 0 ? zend_hrtime() + (zend_hrtime_t) nanoseconds : 0, .expired = false, .pending = false };
 	zval value;
 	sharp_deadlines = &frame;
 	sharp_async_run(async, &frame, &value);
@@ -380,7 +485,7 @@ ZEND_FUNCTION(Sharp_Internal_timeout)
 
 	bool outer_expired = false;
 	for (sharp_deadline *outer = frame.outer; outer != NULL; outer = outer->outer) {
-		outer_expired = outer_expired || outer->expired;
+		outer_expired = outer_expired || (outer->expired && !outer->pending);
 	}
 	if (EG(exception)) {
 		zval_ptr_dtor(&value);
@@ -392,8 +497,9 @@ ZEND_FUNCTION(Sharp_Internal_timeout)
 		RETURN_THROWS();
 	}
 
+	/* A frame that ended during a blocked call, where the call gave its result with no `await` after it, keeps it. */
 	array_init_size(return_value, 2);
-	add_next_index_bool(return_value, !frame.expired);
+	add_next_index_bool(return_value, !frame.expired || frame.pending);
 	add_next_index_zval(return_value, &value);
 }
 
@@ -413,6 +519,10 @@ ZEND_FUNCTION(Sharp_Internal_expire)
 		RETURN_THROWS();
 	}
 	ended->expired = true;
+	if (sharp_deadline_blocked(ended)) {
+		ended->pending = true;
+		return;
+	}
 	zend_throw_graceful_exit();
 }
 

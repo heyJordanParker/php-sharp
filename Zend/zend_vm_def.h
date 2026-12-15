@@ -4809,15 +4809,27 @@ ZEND_VM_HANDLER(139, ZEND_GENERATOR_CREATE, ANY, ANY)
 
 		call_info = EX_CALL_INFO();
 		EG(current_execute_data) = EX(prev_execute_data);
+		/* Spec section 34: plain PHP's call of an `async` PHP# member runs the call to its end and gets its result. */
+		if (UNEXPECTED(sharp_async_called_from_plain_php(EX(func), EX(prev_execute_data)))) {
+			sharp_async_plain_call(return_value);
+		}
 		if (EXPECTED(!(call_info & (ZEND_CALL_TOP|ZEND_CALL_ALLOCATED)))) {
 			EG(vm_stack_top) = (zval*)execute_data;
 			execute_data = EX(prev_execute_data);
+			if (UNEXPECTED(EG(exception) != NULL)) {
+				zend_rethrow_exception(execute_data);
+				HANDLE_EXCEPTION_LEAVE();
+			}
 			LOAD_NEXT_OPLINE();
 			ZEND_VM_LEAVE();
 		} else if (EXPECTED(!(call_info & ZEND_CALL_TOP))) {
 			zend_execute_data *old_execute_data = execute_data;
 			execute_data = EX(prev_execute_data);
 			zend_vm_stack_free_call_frame_ex(call_info, old_execute_data);
+			if (UNEXPECTED(EG(exception) != NULL)) {
+				zend_rethrow_exception(execute_data);
+				HANDLE_EXCEPTION_LEAVE();
+			}
 			LOAD_NEXT_OPLINE();
 			ZEND_VM_LEAVE();
 		} else {

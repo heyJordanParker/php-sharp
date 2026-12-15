@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: e1f870237f069c2c60d942a0d30502c257f6fd45 */
+ * Stub hash: 8eebe142ab5de2d00507b9e4c53d3bf0ef01f979 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -390,11 +390,11 @@ ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_callEndpoint, 0, 3
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_claim, 0, 1, Generator, 0)
-	ZEND_ARG_OBJ_INFO(0, async, Generator, 0)
+	ZEND_ARG_TYPE_INFO(0, async, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_drive, 0, 1, IS_MIXED, 0)
-	ZEND_ARG_OBJ_INFO(0, async, Generator, 0)
+	ZEND_ARG_TYPE_INFO(0, async, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_timeout, 0, 2, IS_ARRAY, 0)

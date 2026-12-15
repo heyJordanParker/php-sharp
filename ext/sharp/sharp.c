@@ -11129,9 +11129,11 @@ static bool sharp_type_holds(
 			break;
 	}
 	if (type->class_name) {
-		/* Spec section 34: the compiler lowers every Async<T> to PHP's generator, which a call of an async method gives. */
+		/* Spec section 34: the compiler lowers every Async<T> to PHP's generator, which a call of an async method gives.
+		 * Plain PHP's call of one ran to its end and gave its result, which stands for an Async that has ended, as a
+		 * sync body does, and `await` takes it so. */
 		if (zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")) {
-			return Z_TYPE_P(value) == IS_OBJECT && instanceof_function(Z_OBJCE_P(value), zend_ce_generator);
+			return true;
 		}
 		return Z_TYPE_P(value) == IS_OBJECT && sharp_object_is(Z_OBJ_P(value), type);
 	}
@@ -13135,10 +13137,37 @@ ZEND_COLD void sharp_refuse_named_variadic(const zend_function *func, const Hash
 	smart_str_free(&message);
 }
 
+/* Puts in `value`, a sync call's result where an `Async` is awaited, the Async that ends at once with it, spec section
+ * 34: a sync body, a lambda or a plain PHP callable, is awaited as a call that completes at once. */
+ZEND_API void sharp_async_settled(zval *value)
+{
+	zend_string *name = zend_string_init("Sharp\\Internal\\Settled", sizeof("Sharp\\Internal\\Settled") - 1, 0);
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_string_release(name);
+	if (!ce) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Internal\\Settled is missing: install the standard library.");
+		}
+		return;
+	}
+	zend_function *of = zend_hash_str_find_ptr_lc(&ce->function_table, "of", sizeof("of") - 1);
+	ZEND_ASSERT(of != NULL && "Settled has the method");
+	zval settled;
+	zend_call_known_function(of, NULL, ce, &settled, 1, value, NULL);
+	zval_ptr_dtor(value);
+	ZVAL_COPY_VALUE(value, &settled);
+}
+
 /* Whether `value`, renumbered where `type` is a List, is of `type`, which `target` takes. A value of another type
  * throws a TypeError worded as PHP's for a function's return value, which names `shown`, the type the code wrote. */
 static bool sharp_type_verified(const sharp_type *type, const sharp_type *shown, zval *value, const char *target)
 {
+	if (type->kind == SHARP_TYPE_NAMED && type->class_name
+		&& zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")
+		&& !(Z_TYPE_P(value) == IS_OBJECT && instanceof_function(Z_OBJCE_P(value), zend_ce_generator))) {
+		sharp_async_settled(value);
+		return !EG(exception);
+	}
 	sharp_type_renumber(type, value);
 	if (!sharp_type_accepts(type, value, NULL)) {
 		if (!EG(exception)) {

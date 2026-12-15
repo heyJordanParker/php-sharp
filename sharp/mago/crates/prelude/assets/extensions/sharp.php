@@ -1216,7 +1216,7 @@ function callEndpoint(object $context, int $depth, \Closure $next): \Generator {
  *
  * @return T
  */
-function drive(\Generator $async): mixed {}
+function drive(mixed $async): mixed {}
 
 /**
  * Runs the Async a `Clock.timeout` was given under its limit, `$nanoseconds` of the machine's clock, or under the limit

@@ -274,9 +274,9 @@ function closeGroup(): void {}
 
 function callEndpoint(object $context, int $depth, \Closure $next): \Generator {}
 
-function claim(\Generator $async): \Generator {}
+function claim(mixed $async): \Generator {}
 
-function drive(\Generator $async): mixed {}
+function drive(mixed $async): mixed {}
 
 function timeout(\Generator $async, int $nanoseconds): array {}
 
