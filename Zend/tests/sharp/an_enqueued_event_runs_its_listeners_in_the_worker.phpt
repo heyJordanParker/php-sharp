@@ -83,6 +83,7 @@ final class IdleClock extends Sharp\Testing\FakeClock
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+Sharp\Internal\drive(Sharp\Jobs\Jobs::install($database));
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 
 Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(7, 'overdue')));

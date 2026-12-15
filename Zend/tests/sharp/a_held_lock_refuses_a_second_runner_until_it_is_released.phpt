@@ -28,6 +28,7 @@ function done(mixed $value): Generator
 
 foreach ($providers as $provider => $database) {
     Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS sharp_locks'));
+    Sharp\Internal\drive(Sharp\Data\Locks::install($database));
     $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
     $locks = new Sharp\Data\Locks($database, $clock, new Sharp\Testing\FakeRandom(1));
     $hold = Duration::ofSeconds(30);

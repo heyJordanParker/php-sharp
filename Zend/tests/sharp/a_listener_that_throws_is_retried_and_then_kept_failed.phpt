@@ -69,6 +69,7 @@ final class WatchedClock extends Sharp\Testing\FakeClock
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+Sharp\Internal\drive(Sharp\Jobs\Jobs::install($database));
 $clock = new WatchedClock($database);
 $console = new Sharp\Testing\FakeConsole();
 $jobs = new Sharp\Jobs\Jobs($database, $clock, $console, new Sharp\Testing\FakeRandom(1));

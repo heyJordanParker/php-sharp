@@ -24,6 +24,7 @@ $root = container_project('jobs-unique', [
 ]);
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+Sharp\Internal\drive(Sharp\Jobs\Jobs::install($database));
 $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
 $jobs = new Sharp\Jobs\Jobs($database, $clock, new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 
@@ -56,6 +57,7 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
 $agree = [];
 foreach ($connections as $provider => $connect) {
     Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_jobs'));
+    Sharp\Internal\drive(Sharp\Jobs\Jobs::install($connect()));
     Sharp\Internal\drive((new Sharp\Jobs\Jobs($connect(), new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1)))
         ->enqueue(new App\Billing\Reminder(1)));
     $start = microtime(true) + 1.5;

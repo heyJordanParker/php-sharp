@@ -9,6 +9,7 @@ require __DIR__ . '/vendor/autoload.php';
 use Sharp\Time\Duration;
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
+Sharp\Internal\drive(Sharp\Data\Locks::install($database));
 $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
 $locks = new Sharp\Data\Locks($database, $clock, new Sharp\Testing\FakeRandom(1));
 function done(mixed $value): Generator
