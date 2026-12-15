@@ -546,10 +546,12 @@ fn edits(
     // A new import goes after the last import line that stays, so it never lands inside a line the move deletes.
     let mut kept_end = None;
     for import in &source.imports {
-        // PHP# imports a class of another namespace only, spec section 23.
-        if let [(_, _, full)] = import.items.as_slice()
+        // PHP# imports a class of another namespace only, spec section 23. An alias is a name of its own, so its import
+        // stays.
+        if let [(item, name, full)] = import.items.as_slice()
             && source.is_sharp
             && import.group.is_none()
+            && item.end.offset == name.end.offset
             && in_namespace(&new_name(full).unwrap_or_else(|| full.clone()))
         {
             let (start, end) = whole_lines(contents, import.span);

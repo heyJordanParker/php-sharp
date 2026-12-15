@@ -34,6 +34,9 @@ function query_files(string $queries): array
 
                 [InverseProperty(nameof(Post.author))]
                 public late List<Post> posts { get; private set; }
+
+                [InverseProperty(nameof(Comment.author))]
+                public late List<Comment> comments { get; private set; }
             }
             SHARP,
         'app/Data/Post.sharp' => <<<'SHARP'
@@ -60,6 +63,33 @@ function query_files(string $queries): array
                 public late int authorId { get; private set; }
 
                 [ForeignKey(nameof(Post.authorId))]
+                public required late User author { get; set; }
+            }
+            SHARP,
+        'app/Data/Comment.sharp' => <<<'SHARP'
+            namespace App.Data;
+
+            import Sharp.Data.Column;
+            import Sharp.Data.ForeignKey;
+            import Sharp.Data.Key;
+            import Sharp.Data.MaxLength;
+            import Sharp.Data.Table;
+
+            [Table("comments")]
+            public class Comment
+            {
+                public Comment(
+                    [MaxLength(200)]
+                    public string text { get; set; },
+                ) { }
+
+                [Key]
+                public late int id { get; private set; }
+
+                [Column("author_id")]
+                public late int authorId { get; private set; }
+
+                [ForeignKey(nameof(Comment.authorId))]
                 public required late User author { get; set; }
             }
             SHARP,
@@ -92,6 +122,7 @@ function query_files(string $queries): array
 
                 public DbSet<User> users => this.set<User>();
                 public DbSet<Post> posts => this.set<Post>();
+                public DbSet<Comment> comments => this.set<Comment>();
                 public DbSet<Order> orders => this.set<Order>();
             }
             SHARP,
@@ -122,20 +153,23 @@ function query_tables(Sharp\Data\Database $database, string $driver): void
         'sqlite' => [
             'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, created_at TEXT NOT NULL, note TEXT)',
             'CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, author_id INTEGER NOT NULL, title TEXT NOT NULL)',
+            'CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, author_id INTEGER NOT NULL, text TEXT NOT NULL)',
             'CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, total TEXT NOT NULL)',
         ],
         'mysql' => [
             'CREATE TABLE users (id BIGINT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(320) NOT NULL, created_at DATETIME(6) NOT NULL, note VARCHAR(100))',
             'CREATE TABLE posts (id BIGINT AUTO_INCREMENT PRIMARY KEY, author_id BIGINT NOT NULL, title VARCHAR(200) NOT NULL)',
+            'CREATE TABLE comments (id BIGINT AUTO_INCREMENT PRIMARY KEY, author_id BIGINT NOT NULL, text VARCHAR(200) NOT NULL)',
             'CREATE TABLE orders (id BIGINT AUTO_INCREMENT PRIMARY KEY, total DECIMAL(12,2) NOT NULL)',
         ],
         'pgsql' => [
             'CREATE TABLE users (id BIGSERIAL PRIMARY KEY, email VARCHAR(320) NOT NULL, created_at TIMESTAMPTZ NOT NULL, note VARCHAR(100))',
             'CREATE TABLE posts (id BIGSERIAL PRIMARY KEY, author_id BIGINT NOT NULL, title VARCHAR(200) NOT NULL)',
+            'CREATE TABLE comments (id BIGSERIAL PRIMARY KEY, author_id BIGINT NOT NULL, text VARCHAR(200) NOT NULL)',
             'CREATE TABLE orders (id BIGSERIAL PRIMARY KEY, total NUMERIC(12,2) NOT NULL)',
         ],
     ];
-    foreach (['orders', 'posts', 'users'] as $table) {
+    foreach (['orders', 'comments', 'posts', 'users'] as $table) {
         $database->execute("DROP TABLE IF EXISTS $table");
     }
     foreach ($tables[$driver] as $statement) {
