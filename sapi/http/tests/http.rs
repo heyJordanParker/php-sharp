@@ -1952,6 +1952,137 @@ fn an_uncaught_throw_ends_only_its_request_and_answers_problem_details() {
     ends_only_its_request("throw", 500, PROBLEM_500);
 }
 
+/// A project whose front controller's `main` throws `Error("boom")` when the request asks `?throw`, and answers "fine"
+/// otherwise, beside the app's `extra` files.
+fn throwing_project(name: &str, extra: &[(&str, &str)]) -> Project {
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                 public void main(HttpContext context)\n    {\n        \
+                 if (context.request.url.endsWith(\"/throw\")) {\n            throw new ValueError(\"boom\");\n        }\n        \
+                 context.response.write(\"fine\");\n    }\n}\n";
+    let mut files = vec![("app/Web.sharp", index)];
+    files.extend_from_slice(extra);
+    let project = Project::new(name, &files);
+    project.compile();
+    project
+}
+
+#[test]
+fn an_uncaught_throw_is_logged_through_the_apps_logger() {
+    let project = throwing_project("logged-throw", &[]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let reply = server.get("/throw", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (500, PROBLEM_500));
+    assert!(server.writes_to_stderr(r#""level":"Error""#), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let stderr = server.stderr.lock().expect("the stderr buffer");
+    let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with('{')).collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    for part in [
+        r#""message":"An unhandled exception has occurred while executing the request.""#,
+        r#""fields":{"method":"GET","path":"/throw"}"#,
+        r#""class":"ValueError""#,
+        r#""message":"boom""#,
+    ] {
+        assert!(lines[0].contains(part), "{part} is not in {}", lines[0]);
+    }
+    assert!(!stderr.contains("Uncaught"), "{stderr}");
+}
+
+/// A module that binds a `Logger` which writes `reported: <message>` to the file `REPORTS` names.
+const REPORTING_MODULE: &str = r#"namespace App;
+
+import Sharp.Logging.Logger;
+
+module
+{
+    singleton Logger = Reporter;
+}
+"#;
+
+const REPORTER: &str = r#"namespace App;
+
+import Sharp.IO.Files;
+import Sharp.Logging.Logger;
+import Sharp.System.Environment;
+
+public effect class Reporter : Logger
+{
+    public Reporter(private Files files, private Environment environment) {}
+
+    public override void trace(string message, Map<string, Any> fields = [:]) {}
+
+    public override void debug(string message, Map<string, Any> fields = [:]) {}
+
+    public override void information(string message, Map<string, Any> fields = [:]) {}
+
+    public override void warning(string message, Map<string, Any> fields = [:]) {}
+
+    public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
+    {
+        this.files.append(this.environment.variable("REPORTS") ?? "reports", `reported: ${message}\n`);
+    }
+
+    public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
+}
+"#;
+
+#[test]
+fn an_app_binding_of_the_logger_gets_the_throw_and_none_for_a_request_that_succeeds() {
+    let project =
+        throwing_project("bound-logger", &[("app/Module.sharp", REPORTING_MODULE), ("app/Reporter.sharp", REPORTER)]);
+    let reports = project.root.join("reports");
+    let server =
+        Server::serving(&project.root.join("app/Web.sharp"), &[("REPORTS", reports.to_str().expect("a path"))]);
+
+    let fine = server.get("/", &[]);
+    let thrown = server.get("/throw", &[]);
+
+    assert_eq!((fine.status, fine.body.as_str()), (200, "fine"));
+    assert_eq!(thrown.status, 500);
+    let reports = std::fs::read_to_string(reports).unwrap_or_default();
+    assert_eq!(reports, "reported: An unhandled exception has occurred while executing the request.\n");
+}
+
+/// A module whose `Logger` throws from `error`.
+const BROKEN_REPORTER: &str = r#"namespace App;
+
+import Sharp.Logging.Logger;
+
+public effect class Reporter : Logger
+{
+    public override void trace(string message, Map<string, Any> fields = [:]) {}
+
+    public override void debug(string message, Map<string, Any> fields = [:]) {}
+
+    public override void information(string message, Map<string, Any> fields = [:]) {}
+
+    public override void warning(string message, Map<string, Any> fields = [:]) {}
+
+    public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
+    {
+        throw new RuntimeException("the logger is down");
+    }
+
+    public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
+}
+"#;
+
+#[test]
+fn a_logger_that_throws_still_leaves_the_request_answered_and_the_worker_serving() {
+    let project = throwing_project(
+        "throwing-logger",
+        &[("app/Module.sharp", REPORTING_MODULE), ("app/Reporter.sharp", BROKEN_REPORTER)],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let replies = server.get_each(&["/throw", "/"]);
+
+    assert_eq!((replies[0].status, replies[0].body.as_str()), (500, PROBLEM_500));
+    assert_eq!((replies[1].status, replies[1].body.as_str()), (200, "fine"));
+    assert!(server.writes_to_stderr("the logger is down"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
 #[test]
 fn a_fatal_error_ends_only_its_request_and_answers_problem_details() {
     ends_only_its_request("fatal", 500, PROBLEM_500);

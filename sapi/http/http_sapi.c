@@ -4,6 +4,7 @@
  * http_handle as its connection's buffer holds them, and writes the response the request flushes and leaves. */
 #include <php.h>
 #include <SAPI.h>
+#include <Zend/zend_closures.h>
 #include <Zend/zend_enum.h>
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_ini.h>
@@ -80,7 +81,7 @@ static __thread struct {
   zend_class_entry *front, *method, *request, *server_response, *writer, *context, *form_file;
   zend_function *main;
   /* The type arguments of the Maps request_of builds, which the process keeps, so no request parses their text. */
-  const sharp_type *headers_type, *form_type;
+  const sharp_type *headers_type, *form_type, *fields_type;
 } kept;
 
 /* The front controller and the project's autoloader, which every worker loads once. */
@@ -945,12 +946,75 @@ static bool context_of(const http_request *r, zval *context) {
   return made;
 }
 
+/* PHP's exception handler of each request's program, which sharp_run_program calls with an exception that escaped main,
+ * inside the request's scope: the Logger the front controller's modules bind gets one error record, as ASP.NET Core's
+ * exception handler middleware logs it, with the request's method and path as fields. A Logger that throws is written
+ * to standard error, as any other failure of the server is. The handler leaves the request ending as an uncaught throw
+ * ends it. */
+static ZEND_FUNCTION(http_report_exception) {
+  zend_object *thrown;
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+  Z_PARAM_OBJ_OF_CLASS(thrown, zend_ce_throwable)
+  ZEND_PARSE_PARAMETERS_END();
+  (void)return_value;
+  zval logger;
+  if (current_request == NULL || kept.front == NULL || !sharp_service_for(ZEND_STRL("Sharp\\Logging\\Logger"), kept.front, &logger)) {
+    if (EG(exception)) {
+      zend_exception_error(EG(exception), E_WARNING);
+      zend_clear_exception();
+    }
+    zend_exception_error(thrown, E_WARNING);
+    return;
+  }
+  size_t path_length = 0;
+  while (path_length < current_request->request_uri.len && current_request->request_uri.ptr[path_length] != '?') {
+    path_length++;
+  }
+  HashTable fields;
+  zend_hash_init(&fields, 2, NULL, ZVAL_PTR_DTOR, false);
+  zval value;
+  ZVAL_STRING(&value, current_request->method);
+  mark_valid(&value);
+  zend_hash_str_add_new(&fields, ZEND_STRL("method"), &value);
+  ZVAL_STRINGL(&value, current_request->request_uri.ptr, path_length);
+  mark_valid(&value);
+  zend_hash_str_add_new(&fields, ZEND_STRL("path"), &value);
+  zval arguments[3];
+  ZVAL_STRING(&arguments[0], "An unhandled exception has occurred while executing the request.");
+  mark_valid(&arguments[0]);
+  zend_object *map = sharp_map_of_type(&fields, kept.fields_type);
+  zend_hash_destroy(&fields);
+  if (map != NULL) {
+    ZVAL_OBJ(&arguments[1], map);
+    ZVAL_OBJ_COPY(&arguments[2], thrown);
+    zend_function *error = zend_hash_str_find_ptr(&Z_OBJCE(logger)->function_table, ZEND_STRL("error"));
+    zend_call_known_instance_method(error, Z_OBJ(logger), NULL, 3, arguments);
+    zval_ptr_dtor(&arguments[1]);
+    zval_ptr_dtor(&arguments[2]);
+  }
+  zval_ptr_dtor(&arguments[0]);
+  zval_ptr_dtor(&logger);
+  if (EG(exception)) {
+    zend_exception_error(EG(exception), E_WARNING);
+    zend_clear_exception();
+  }
+}
+
+static zend_internal_function exception_reporter = {
+    .type = ZEND_INTERNAL_FUNCTION,
+    .fn_flags = ZEND_ACC_PUBLIC,
+    .handler = ZEND_FN(http_report_exception),
+};
+
 /* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
  * program that ends with a status marks. A main that takes the request's HttpContext is called with it. A build of the
  * context that throws ends the request as a throw that escapes main ends it. */
 static ZEND_FUNCTION(http_front_controller) {
   ZEND_PARSE_PARAMETERS_NONE();
   (void)return_value;
+  if (Z_TYPE(EG(user_exception_handler)) == IS_UNDEF) {
+    zend_create_fake_closure(&EG(user_exception_handler), (zend_function *)&exception_reporter, NULL, NULL, NULL);
+  }
   if (kept.front == NULL) {
     zend_throw_error(NULL, "Class \"%s\" not found", front_class ? ZSTR_VAL(front_class) : script_filename);
     return;
@@ -1060,6 +1124,7 @@ void http_engine_init(size_t heap_hard_limit) {
     zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
   }
   front_controller.function_name = persistent_string("main", 4);
+  exception_reporter.function_name = persistent_string("report_exception", 16);
 }
 
 /* text as a PHP single-quoted string literal, into `out`. */
@@ -1166,6 +1231,7 @@ static void keep_classes(void) {
   kept.form_file = class_named(ZEND_STRL("Sharp\\Net\\FormFile"));
   kept.headers_type = sharp_type_list(ZEND_STRL("string, string"));
   kept.form_type = sharp_type_list(ZEND_STRL("int|string, Any?"));
+  kept.fields_type = sharp_type_list(ZEND_STRL("string, Any"));
 }
 
 /* Drops the headers a PHP request's shutdown sent through http_send_headers, which no HTTP response carries. */

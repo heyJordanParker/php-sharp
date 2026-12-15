@@ -544,6 +544,11 @@ ZEND_API void sharp_bytes_of(zval *value);
  * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
 ZEND_API bool sharp_build_program(zend_string *name);
 
+/* Spec section 32: the service of `type`, a class name `length` bytes long, that the modules serving `requester` bind,
+ * as a parameter of `requester`'s constructor of that type is filled, in the scope the running fiber runs in. Returns
+ * false after a throw, which stays in EG(exception). */
+ZEND_API bool sharp_service_for(const char *type, size_t length, const zend_class_entry *requester, zval *service);
+
 /* Whether the last sharp_build_program on this thread failed because a singleton of the app's modules could not be built. */
 ZEND_API bool sharp_singleton_failed(void);
 

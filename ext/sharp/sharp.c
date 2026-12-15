@@ -16344,6 +16344,22 @@ ZEND_API bool sharp_included_global(void)
 	return SHARP_G(included_global);
 }
 
+ZEND_API bool sharp_service_for(const char *type, size_t length, const zend_class_entry *requester, zval *service)
+{
+	zend_string *written = zend_string_init(type, length, 0);
+	zend_string *namespace = sharp_container_namespace(requester->name);
+	zend_string *id = sharp_container_id(written);
+	if (requester->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(requester->info.user.filename, namespace);
+	}
+	bool found = !EG(exception) && sharp_container_service(id, written, namespace, requester, service);
+	zend_string_release(id);
+	zend_string_release(namespace);
+	zend_string_release(written);
+
+	return found;
+}
+
 ZEND_API bool sharp_build_program(zend_string *name)
 {
 	zval program;
