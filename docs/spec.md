@@ -8196,7 +8196,7 @@ routes.group("/api", this.bearer.required, …)    // answers 401 with WWW-Authe
 A route group or a handler asks what a signed-in user may do through `Authorization`, which a module binds `singleton Authorization(Authentication authentication) = new Authorization(authentication)`, beside `Authentication`. A policy is a function the app writes that takes the user, as `bool admins(string user)`, and it may read data, as who the admins are. The app passes the function itself, so a policy that doesn't exist is a compile error. `requires(context, next, policy)` is called from a filter method of the app's own, as `authentication.required` is a route group's filter: it answers 401 to a request with no user, 403 to a user the policy refuses, and runs `next` for the rest. `allows(context, policy, resource)` is whether the request has a user that a policy taking the user and `resource` lets act on it, and a handler returns `HttpResponse.statusCode(403)` when it is false.
 
 ```text
-routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => this.authorization.requires(context, next, this.policies.admins)
+routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => await this.authorization.requires(context, next, this.policies.admins)
 if (!this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
 ```
 

@@ -541,6 +541,8 @@ struct Lowering<'lowering, 'arena> {
     /// The hidden method of each lambda handler or filter the class being lowered passes to `Routes`, which
     /// [`Self::class_members`] declares after its own members.
     route_handlers: Vec<u32>,
+    /// Whether the method being lowered is static, so a lambda handler it passes to `Routes` is lifted to a static method.
+    in_static: bool,
     /// The plain PHP properties a write being lowered renumbered first, so the write reaches each as its place.
     renumbered_places: Vec<Span>,
     /// The sides of `??`, the branches of `? :` and the `match` arms being lowered that give the value of a place that
@@ -635,6 +637,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             held_receivers: Vec::new(),
             routes_call: None,
             route_handlers: Vec::new(),
+            in_static: false,
             renumbered_places: Vec::new(),
             bound_sides: Vec::new(),
             tested_links: Vec::new(),
@@ -3113,6 +3116,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// A method with `flags`, whose body starts with `first_statements`, or which has no body when they are `None`.
     fn method_declaration(&mut self, method: &Method, flags: u32, first_statements: Option<&[u32]>) -> u32 {
         self.enter(method.name.value);
+        self.in_static = flags & ZEND_ACC_STATIC != 0;
         if flags & ZEND_ACC_STATIC != 0 {
             self.static_type_parameters = self.types.static_type_parameters(word(self.class));
         }
@@ -8387,18 +8391,24 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             _ => return None,
         };
         let name = format!("route#{}", lambda.start.offset).into_bytes();
+        let flags = if self.in_static { ZEND_ACC_PUBLIC | ZEND_ACC_STATIC } else { ZEND_ACC_PUBLIC };
         let method = self.declaration(
             SHARP_AST_METHOD,
-            ZEND_ACC_PUBLIC,
+            flags,
             lambda,
             lambda,
             &name,
             &[parameters, NULL, body, return_type, attributes],
         );
         self.route_handlers.push(method);
-        let this = self.variable(lambda, b"this");
         let member = self.string(0, line, &name);
         let callable = self.node(SHARP_AST_CALLABLE_CONVERT, 0, line, &[]);
+        if self.in_static {
+            let class = self.string(ZEND_NAME_NOT_FQ, line, b"static");
+
+            return Some(self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, member, callable]));
+        }
+        let this = self.variable(lambda, b"this");
 
         Some(self.node(SHARP_AST_METHOD_CALL, 0, line, &[this, member, callable]))
     }
