@@ -6,6 +6,7 @@ pcntl
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('jobs-install', [
     'app/Reports/Tick.sharp' => <<<'SHARP'
@@ -66,9 +67,7 @@ function exercise(Sharp\Data\Database $owner, Sharp\Data\Database $runtime, Clos
         }
     }
 
-    Sharp\Jobs\Jobs::install($owner);
-    Sharp\Jobs\Jobs::install($owner);
-    Sharp\Data\Locks::install($owner);
+    install_tables($owner, jobs: true, locks: true);
     $grant();
 
     $jobs->enqueue(new App\Reports\Tick());
@@ -115,9 +114,9 @@ echo 'databases agree: ', count(array_unique(array_map('json_encode', $runs))) =
 remove_project($root);
 ?>
 --EXPECT--
-enqueue before the install: Jobs: the table sharp_jobs does not exist. Call Jobs.install(database) from a migration in app/Migrations/.
-work before the install: Jobs: the table sharp_jobs does not exist. Call Jobs.install(database) from a migration in app/Migrations/.
-lock before the install: Locks: the table sharp_locks does not exist. Call Locks.install(database) from a migration in app/Migrations/.
+enqueue before the install: Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.
+work before the install: Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.
+lock before the install: Locks: the table sharp_locks does not exist. Call Locks.install(schema) from a migration in app/Migrations/.
 stored: 1
 worked: 1 job, then the worker found no job due
 lock: ran

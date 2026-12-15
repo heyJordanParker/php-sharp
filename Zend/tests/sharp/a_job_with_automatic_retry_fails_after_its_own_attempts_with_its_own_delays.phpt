@@ -6,6 +6,7 @@ pcntl
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('jobs-retry', [
     'app/Billing/InvoiceDue.sharp' => <<<'SHARP'
@@ -71,7 +72,7 @@ final class WatchedClock extends Sharp\Testing\FakeClock
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-Sharp\Jobs\Jobs::install($database);
+install_tables($database, jobs: true, locks: false);
 $clock = new WatchedClock($database);
 $console = new Sharp\Testing\FakeConsole();
 $jobs = new Sharp\Jobs\Jobs($database, $clock, $console, new Sharp\Testing\FakeRandom(1));
