@@ -1173,6 +1173,40 @@ function mcpTools(object $tools): array {}
 function callTool(object $tools, string $name, mixed $argument): mixed {}
 
 /**
+ * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the
+ * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
+ * response the match answered. It keeps no closure.
+ *
+ * @param (\Closure(never, never=): mixed)|null $handler
+ */
+function endpoint(?\Closure $handler, mixed $argument): void {}
+
+/**
+ * Opens a group whose filter is the receiver and method `$filter` closes over, which wraps each route
+ * matched until `closeGroup`. It keeps no closure.
+ *
+ * @param \Closure(never, never): mixed $filter
+ */
+function openGroup(\Closure $filter): void {}
+
+/**
+ * Closes the group `openGroup` opened last.
+ */
+function closeGroup(): void {}
+
+/**
+ * Runs the layer `$depth` of the route `endpoint` recorded: the filter of its group `$depth` with `$context` and
+ * `$next`, its handler past its groups, or the response the match answered, as the `Async` of its response, which
+ * `Routes.ready` gives a method that isn't `async`. The standard
+ * library's `Routes.dispatch` runs it.
+ *
+ * @param \Closure(\Sharp\Net\HttpContext): \Sharp\Async<\Sharp\Net\HttpResponse> $next
+ *
+ * @return \Sharp\Async<\Sharp\Net\HttpResponse>
+ */
+function callEndpoint(object $context, int $depth, \Closure $next): \Generator {}
+
+/**
  * Runs the Async a call of an `async` method gave to its end and gives what the method returns, as a program's driver
  * does for its `main`. A test method that has no `async` of its own calls it.
  *

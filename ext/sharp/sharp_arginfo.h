@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 494bfca5bb11674094c4d20d4e986985940c3a34 */
+ * Stub hash: 31f5309ed815a03a2791ea8179489e67e200adf4 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -370,6 +370,23 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_callTool, 0, 3, I
 	ZEND_ARG_TYPE_INFO(0, tools, IS_OBJECT, 0)
 	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, argument, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_endpoint, 0, 2, IS_VOID, 0)
+	ZEND_ARG_OBJ_INFO(0, handler, Closure, 1)
+	ZEND_ARG_TYPE_INFO(0, argument, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_openGroup, 0, 1, IS_VOID, 0)
+	ZEND_ARG_OBJ_INFO(0, filter, Closure, 0)
+ZEND_END_ARG_INFO()
+
+#define arginfo_Sharp_Internal_closeGroup arginfo_Sharp_Internal_endTest
+
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_callEndpoint, 0, 3, Generator, 0)
+	ZEND_ARG_TYPE_INFO(0, context, IS_OBJECT, 0)
+	ZEND_ARG_TYPE_INFO(0, depth, IS_LONG, 0)
+	ZEND_ARG_OBJ_INFO(0, next, Closure, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_claim, 0, 1, Generator, 0)
@@ -746,6 +763,10 @@ ZEND_FUNCTION(Sharp_Internal_runScoped);
 ZEND_FUNCTION(Sharp_Internal_runScopedWith);
 ZEND_FUNCTION(Sharp_Internal_mcpTools);
 ZEND_FUNCTION(Sharp_Internal_callTool);
+ZEND_FUNCTION(Sharp_Internal_endpoint);
+ZEND_FUNCTION(Sharp_Internal_openGroup);
+ZEND_FUNCTION(Sharp_Internal_closeGroup);
+ZEND_FUNCTION(Sharp_Internal_callEndpoint);
 ZEND_FUNCTION(Sharp_Internal_claim);
 ZEND_FUNCTION(Sharp_Internal_drive);
 ZEND_FUNCTION(Sharp_Internal_request);
@@ -901,6 +922,10 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runScopedWith"), zif_Sharp_Internal_runScopedWith, arginfo_Sharp_Internal_runScopedWith, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "mcpTools"), zif_Sharp_Internal_mcpTools, arginfo_Sharp_Internal_mcpTools, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callTool"), zif_Sharp_Internal_callTool, arginfo_Sharp_Internal_callTool, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "endpoint"), zif_Sharp_Internal_endpoint, arginfo_Sharp_Internal_endpoint, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "openGroup"), zif_Sharp_Internal_openGroup, arginfo_Sharp_Internal_openGroup, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeGroup"), zif_Sharp_Internal_closeGroup, arginfo_Sharp_Internal_closeGroup, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callEndpoint"), zif_Sharp_Internal_callEndpoint, arginfo_Sharp_Internal_callEndpoint, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "claim"), zif_Sharp_Internal_claim, arginfo_Sharp_Internal_claim, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "drive"), zif_Sharp_Internal_drive, arginfo_Sharp_Internal_drive, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "request"), zif_Sharp_Internal_request, arginfo_Sharp_Internal_request, 0, NULL, NULL)
