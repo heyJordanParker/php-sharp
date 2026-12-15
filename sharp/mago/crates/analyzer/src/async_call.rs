@@ -10,6 +10,7 @@ use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::get_mixed;
+use mago_names::MIGRATION;
 use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -293,6 +294,29 @@ fn async_declaration(context: &Context<'_, '_>, method: &FunctionLikeMetadata) -
     let after = String::from_utf8_lossy(contents.get(at..end)?);
 
     Some((format!("{}async {after}", before.trim_start()), returned.start.offset))
+}
+
+/// Whether the statement is in the `up` of a migration written before `up` took a `MigrationBuilder`, whose `Database`
+/// parameter the migration's own fix replaces: its `database.execute(x)` becomes `schema.sql(x)`, which takes no `await`.
+pub(crate) fn in_old_migration_up(context: &Context<'_, '_>, block_context: &BlockContext<'_>) -> bool {
+    let Some(function) = block_context.scope.get_function_like() else {
+        return false;
+    };
+    let Some(class) = block_context.scope.get_class_like() else {
+        return false;
+    };
+    if function.kind != FunctionLikeKind::Method
+        || function.original_name.as_str_lossy() != "up"
+        || !context.codebase.class_extends(class.name, word(MIGRATION))
+    {
+        return false;
+    }
+    function.parameters.first().is_some_and(|parameter| {
+        let written = text(context, parameter.span);
+        let written = written.trim_start();
+
+        written.starts_with("Database ") || written.starts_with("Sharp.Data.Database ")
+    })
 }
 
 fn text(context: &Context<'_, '_>, span: Span) -> String {

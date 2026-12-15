@@ -26,16 +26,20 @@ SHARP,
     'app/Migrations/M20261213153000_CreateUsers.sharp' => <<<'SHARP'
 namespace App.Migrations;
 
-import Sharp.Data.Database;
+import Sharp.Data.MigrationBuilder;
 import Sharp.Data.Migration;
 
 public class M20261213153000_CreateUsers : Migration
 {
     public override string id => "M20261213153000_CreateUsers";
 
-    public override async void up(Database database)
+    public override void down(MigrationBuilder schema)
     {
-        await database.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+    }
+
+    public override void up(MigrationBuilder schema)
+    {
+        schema.sql("CREATE TABLE users (id INTEGER PRIMARY KEY)");
     }
 }
 SHARP,

@@ -6,9 +6,11 @@ set -uo pipefail
 # GitHub hands the one self-hosted Mac its queued jobs in arrival order. A merge queue runs merges ahead of tries, as
 # bors and homu do.
 #
-#   sharp/bin/queue-try cancel   cancels every sharp.yml try dispatch not yet ended, and records each on its head
-#                                commit, and on its pull request when it has one, as
-#                                <!-- queue: try <run> on <branch> cancelled -->.
+#   sharp/bin/queue-try cancel   cancels every sharp.yml try dispatch not yet ended whose MAC_TESTS isn't running or ended,
+#                                and records each on its head commit, and on its pull request when it has one, as
+#                                <!-- queue: try <run> on <branch> cancelled -->. A try dispatch whose MAC_TESTS is running
+#                                finishes, and staging's MAC_TESTS starts after it, as a merge queue lets a build
+#                                already running end (#2772).
 #   sharp/bin/queue-try again    once no staging run is left to run, dispatches each recorded run's branch again and
 #                                comments the old and the new run's id, as
 #                                <!-- queue: try <run> on <branch> dispatched again as <new> -->, on the same places.
@@ -32,6 +34,11 @@ record() {
 
 if [[ $1 == cancel ]]; then
   while IFS=$'\t' read -r run branch sha; do
+    mac=$(sharp/bin/network gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "MAC_TESTS") | .status') || continue
+    if [[ $mac == in_progress || $mac == completed ]]; then
+      echo "Leaving try dispatch $run on $branch to finish: its MAC_TESTS is $mac."
+      continue
+    fi
     echo "Cancelling try dispatch $run on $branch, so staging's MAC_TESTS doesn't queue behind it."
     gh run cancel "$run" || continue
     record "$sha" "<!-- queue: try $run on $branch cancelled -->

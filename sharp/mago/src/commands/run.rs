@@ -205,18 +205,43 @@ impl RunCommand {
 /// own tree never holds it, whether the run ends or is killed.
 const DATABASE_UPDATE_FILE: &str = ".sharp/database-update/SharpDatabaseUpdate.sharp";
 
-const DATABASE_UPDATE: &str = "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{\n    public SharpDatabaseUpdate(private Migrations migrations) {}\n\n    public async ExitCode main() => await this.migrations.migrate(new MigrateOptions());\n}\n";
+/// The generated class, with `options` as the arguments of the `MigrateOptions` it passes to `migrate`.
+fn database_update_source(options: &str) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{{\n    public SharpDatabaseUpdate(private Migrations migrations) {{}}\n\n    public async ExitCode main() => await this.migrations.migrate(new MigrateOptions({options}));\n}}\n"
+    )
+}
+
+/// Whether `id` is written as a migration's id is: letters, digits and `_`.
+fn is_migration_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
 
 /// Builds the app with one more class, which `sharp database update` writes into the compiled folder for the build and
 /// the run alone and removes after them, then runs that class as the app's program: `Migrations.migrate`, with `Migrations` from the app's module,
-/// as `dotnet ef database update` takes its DbContext from the app's own host. It exits as `migrate` does.
+/// as `dotnet ef database update` takes its DbContext from the app's own host. With a migration's id it ends the schema
+/// there, as `dotnet ef database update <migration>` does. It exits as `migrate` does.
 #[derive(Parser, Debug)]
 #[command(name = "update", about = "Build the project and apply its pending migrations")]
-pub struct DatabaseUpdateCommand;
+pub struct DatabaseUpdateCommand {
+    /// The id of the migration the schema ends at: each pending migration up to it is applied, and each applied migration
+    /// after it is reverted, newest first.
+    #[arg(value_name = "MIGRATION")]
+    pub migration: Option<String>,
+}
 
 impl DatabaseUpdateCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let root = configuration.source.workspace.clone();
+        let options = match self.migration.as_deref() {
+            None => String::new(),
+            Some(id) if is_migration_id(id) => format!("target: \"{id}\""),
+            Some(id) => {
+                eprintln!("error: `{id}` is no migration id: an id holds letters, digits and `_`.");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         let app = match Install::find() {
             Ok(install) => App::script(install, &root, DATABASE_UPDATE_FILE),
             Err(message) => {
@@ -226,8 +251,10 @@ impl DatabaseUpdateCommand {
             }
         };
         let file = root.join(DATABASE_UPDATE_FILE);
-        let written =
-            file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, DATABASE_UPDATE));
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, database_update_source(&options)));
         if let Err(error) = written {
             eprintln!("error: {DATABASE_UPDATE_FILE} could not be written: {error}.");
 

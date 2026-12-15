@@ -1,11 +1,12 @@
 --TEST--
-Jobs.continueWith stores a job that runs only after the job it follows succeeds: a chain runs in order, stops at its first failed job, a continuation of a job that already succeeded runs, and a table made before parent_id existed gains the column
+Jobs.continueWith stores a job that runs only after the job it follows succeeds: a chain runs in order, stops at its first failed job, a continuation of a job that already succeeded runs
 --EXTENSIONS--
 pdo_sqlite
 pcntl
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
+require __DIR__ . '/install_tables.inc';
 
 $root = container_project('jobs-continuations', [
     'app/Chain/A.sharp' => "namespace App.Chain;\n\npublic event A();\n",
@@ -64,7 +65,7 @@ function drain(Sharp\Jobs\Jobs $jobs): string
 function chain(): array
 {
     $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-    Sharp\Internal\drive(Sharp\Jobs\Jobs::install($database));
+    install_tables($database, jobs: true, locks: false);
     $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
     $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
@@ -85,22 +86,12 @@ foreach (Sharp\Internal\drive($database->query('SELECT event, state FROM sharp_j
 App\Chain\Log::$failB = false;
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-Sharp\Internal\drive(Sharp\Jobs\Jobs::install($database));
+install_tables($database, jobs: true, locks: false);
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
 echo 'A alone: ', drain($jobs), "\n";
 Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $a));
 echo 'after A succeeded, C is ', Sharp\Internal\drive($database->scalar('SELECT state FROM sharp_jobs')), ': ', drain($jobs), "\n";
-
-// A table made before parent_id existed, with a queued row in it.
-$database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-Sharp\Internal\drive($database->execute('CREATE TABLE sharp_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, payload TEXT NOT NULL, run_at BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, taken_at BIGINT, error TEXT)'));
-Sharp\Internal\drive($database->execute("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state) VALUES ('App.Chain.A', '{}', 0, 0, 'queued')"));
-Sharp\Internal\drive(Sharp\Jobs\Jobs::install($database));
-$jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-$a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
-Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $a));
-echo 'an old table: ', drain($jobs), "\n";
 
 // The same chain on PostgreSQL and MySQL when the environment names them as "connection|user|password".
 $connections = [];
@@ -115,7 +106,8 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
 $agree = ['A B C, and with B failing, A and C awaiting'];
 foreach ($connections as $provider => $connect) {
     Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_jobs'));
-    Sharp\Internal\drive(Sharp\Jobs\Jobs::install($connect()));
+    Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_scheduled'));
+    install_tables($connect(), jobs: true, locks: false);
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
     $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
@@ -123,7 +115,8 @@ foreach ($connections as $provider => $connect) {
     $ran = drain($jobs);
     App\Chain\Log::$failB = true;
     Sharp\Internal\drive($connect()->execute('DROP TABLE sharp_jobs'));
-    Sharp\Internal\drive(Sharp\Jobs\Jobs::install($connect()));
+    Sharp\Internal\drive($connect()->execute('DROP TABLE sharp_scheduled'));
+    install_tables($connect(), jobs: true, locks: false);
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
     $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
@@ -143,5 +136,4 @@ B throws: A
   App.Chain.C awaiting
 A alone: A
 after A succeeded, C is queued: C
-an old table: A A C
 every database: same
