@@ -822,6 +822,20 @@ static bool is_form_content_type(http_bytes type) {
 /* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
  * header fields by name, the fields of one name joined by ", " and the Cookie fields by "; " (RFC 9113 section 8.2.3),
  * and its body as Bytes, or null when it has none. False when its build throws. */
+/* The host the client named, `Host` or HTTP/2's `:authority`, without its port: an IPv6 literal keeps its brackets. */
+static void host_of(const http_request *r, zval *host) {
+  size_t length = r->host.len;
+  if (length > 0 && r->host.ptr[0] == '[') {
+    const char *end = memchr(r->host.ptr, ']', r->host.len);
+    length = end ? (size_t)(end - r->host.ptr) + 1 : length;
+  } else {
+    const char *colon = memchr(r->host.ptr, ':', r->host.len);
+    length = colon ? (size_t)(colon - r->host.ptr) : length;
+  }
+  ZVAL_STRINGL(host, r->host.ptr, length);
+  mark_valid(host);
+}
+
 static bool request_of(const http_request *r, zval *request) {
   zend_string *method_name = zend_string_init(r->method, strlen(r->method), false);
   zend_object *method = NULL;
@@ -890,9 +904,12 @@ static bool request_of(const http_request *r, zval *request) {
     array_init(&files);
     ZVAL_STRING(&remote_address, r->remote_addr);
     mark_valid(&remote_address);
-    HashTable *named = zend_new_array(2);
+    zval host;
+    host_of(r, &host);
+    HashTable *named = zend_new_array(3);
     zend_hash_str_add_new(named, ZEND_STRL("files"), &files);
     zend_hash_str_add_new(named, ZEND_STRL("remoteAddress"), &remote_address);
+    zend_hash_str_add_new(named, ZEND_STRL("host"), &host);
     bool made = built_proven(request, kept.request, 5, arguments, named);
     zend_array_destroy(named);
     for (size_t i = 0; i < 4; i++) {
@@ -915,7 +932,12 @@ static bool request_of(const http_request *r, zval *request) {
   ZVAL_STRING(&arguments[7], r->remote_addr);
   mark_valid(&arguments[7]);
 
-  bool made = built_proven(request, kept.request, 8, arguments, NULL);
+  zval host;
+  host_of(r, &host);
+  HashTable *named = zend_new_array(1);
+  zend_hash_str_add_new(named, ZEND_STRL("host"), &host);
+  bool made = built_proven(request, kept.request, 8, arguments, named);
+  zend_array_destroy(named);
   for (size_t i = 0; i < 8; i++) {
     zval_ptr_dtor(&arguments[i]);
   }

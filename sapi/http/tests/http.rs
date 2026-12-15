@@ -505,7 +505,7 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
-/// Each worker builds its app's services as the app starts, so a service whose binding throws is reported on stderr
+/// Each worker builds its app's singletons as the app starts, so a singleton whose binding throws is reported on stderr
 /// before any request reaches the worker.
 #[test]
 fn a_worker_builds_its_apps_services_before_its_first_request() {
@@ -2120,6 +2120,130 @@ fn a_scoped_service_takes_the_requests_http_context() {
         ),
         "{printed}"
     );
+}
+
+/// A front controller that counts hits in a tenant's database the way a job does, outside the request's tenant: it
+/// emits `Hit` inside `Tenants.run`, which gives the scope the listener is built in the tenant `job.test`, and answers
+/// with the count the listener wrote.
+const TENANT_JOB_WEB: &str = r#"namespace App;
+
+import Sharp.IO.Files;
+import Sharp.Net.HttpContext;
+import Sharp.Net.Tenants;
+import Sharp.System.Environment;
+
+public class Web
+{
+    public Web(private Files files, private Environment environment) {}
+
+    public void main(HttpContext context)
+    {
+        const folder = this.environment.variable("TENANTS") ?? ".";
+        Tenants.run(new Tenant(`${folder}/job.test.sqlite`), () => {
+            emit new Hit(1);
+
+            return 0;
+        });
+        context.response.write(`job hits: ${this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    }
+}
+"#;
+
+const HIT: &str = "namespace App;\n\ninternal event Hit(int count);\n";
+
+const HIT_COUNTER: &str = r#"namespace App;
+
+import Sharp.Data.Database;
+import Sharp.IO.Files;
+import Sharp.System.Environment;
+
+internal class HitCounter
+{
+    public HitCounter(private Database database, private Files files, private Environment environment) {}
+
+    internal void count(Hit hit) on Hit
+    {
+        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        const hits = this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
+        this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
+    }
+}
+"#;
+
+#[test]
+fn tenants_run_gives_a_jobs_scope_the_tenants_database() {
+    let project = Project::new(
+        "tenant-job",
+        &[
+            ("app/Web.sharp", TENANT_JOB_WEB),
+            ("app/Hit.sharp", HIT),
+            ("app/HitCounter.sharp", HIT_COUNTER),
+            ("app/Tenant.sharp", TENANT),
+            ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/Module.sharp", TENANT_MODULE),
+        ],
+    );
+    let folder = project.root.to_str().expect("a path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("TENANTS", folder)]);
+
+    let first = server.get("/", &[("Host", "c.test")]);
+    let second = server.get("/", &[("Host", "c.test")]);
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!((first.status, first.body.as_str()), (200, "job hits: 1"), "{stderr}");
+    assert_eq!((second.status, second.body.as_str()), (200, "job hits: 2"), "{stderr}");
+    assert!(project.root.join("job.test.sqlite").exists());
+}
+
+/// A front controller whose `/orders` group's filter writes the endpoint it reads after `next` returns as a header, and
+/// whose route's handler writes the endpoint it reads.
+const ENDPOINT_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        new Routes(context).group("/orders", this.filter, (Routes orders) => orders.get(
+            new RoutePath<OrderRoute>("/orders/{id}"),
+            (HttpContext c, OrderRoute route) => HttpResponse.text(`handler: ${c.endpoint?.pattern ?? "none"}`),
+        ));
+    }
+
+    private HttpResponse filter(HttpContext context, Function<HttpResponse(HttpContext)> next)
+    {
+        const response = next(context);
+        context.response.header("x-endpoint", context.endpoint?.pattern ?? "none");
+
+        return response;
+    }
+}
+"#;
+
+const ORDER_ROUTE: &str =
+    "namespace App;\n\ninternal struct OrderRoute\n{\n    public OrderRoute(public int id { get; }) {}\n}\n";
+
+#[test]
+fn a_matched_routes_endpoint_reaches_its_handler_and_its_groups_filter() {
+    let project =
+        Project::new("endpoint", &[("app/Web.sharp", ENDPOINT_WEB), ("app/OrderRoute.sharp", ORDER_ROUTE)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let matched = server.get("/orders/5", &[]);
+    let unmatched = server.get("/orders", &[]);
+
+    let endpoint = |reply: &Reply| {
+        reply.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("x-endpoint")).map(|(_, value)| value.clone())
+    };
+    assert_eq!((matched.status, matched.body.as_str()), (200, "handler: /orders/{id}"));
+    assert_eq!(endpoint(&matched).as_deref(), Some("/orders/{id}"));
+    assert_eq!(unmatched.status, 404);
+    assert_eq!(endpoint(&unmatched).as_deref(), Some("none"));
 }
 
 /// Two hosts, each a tenant with its own SQLite file, which the app's scoped `Database` opens for the tenant

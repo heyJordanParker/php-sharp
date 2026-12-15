@@ -539,9 +539,10 @@ ZEND_API bool sharp_arguments_proven(const zend_function *function);
 /* Replaces the string `value` holds by the `Bytes` that holds it, every byte kept. */
 ZEND_API void sharp_bytes_of(zval *value);
 
-/* Spec section 27: builds the class `name` names as sharp_run_program does, in a scope of its own that it closes, and
- * calls nothing on it, so each singleton the class reaches is built before the program first runs. Returns false when
- * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
+/* Spec section 27: builds each singleton the class `name` names reaches, in a scope of its own that it closes, so a
+ * broken singleton fails before the program first runs. It builds no scoped or transient service, the class itself
+ * included: those are built only inside a request's scope, where the request's HttpContext is. Returns false when the
+ * build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
 ZEND_API bool sharp_build_program(zend_string *name);
 
 /* Spec section 32: the service of `type`, a class name `length` bytes long, that the modules serving `requester` bind,

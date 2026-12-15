@@ -15817,6 +15817,39 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 	sharp_scope_close(opened);
 }
 
+static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value);
+
+/* Spec section 32: Tenants.run runs body as Scope.run does, in a new scope that holds value as the service of the scoped
+ * binding of value's class, read from the modules of that class's namespace, as a request's scope holds its
+ * HttpContext. */
+ZEND_FUNCTION(Sharp_Internal_runScopedWith)
+{
+	zval *value;
+	zend_fcall_info fci;
+	zend_fcall_info_cache fcc;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_OBJECT(value)
+		Z_PARAM_FUNC(fci, fcc)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_opened_scope opened = sharp_scope_open();
+	zend_class_entry *ce = Z_OBJCE_P(value);
+	if (!sharp_scope_holds(ZSTR_VAL(ce->name), ZSTR_LEN(ce->name), ce, value)) {
+		sharp_scope_close(opened);
+		return;
+	}
+	fci.retval = return_value;
+	zend_try {
+		zend_call_function(&fci, &fcc);
+	} zend_catch {
+		sharp_running_fiber_scopes()->current = opened.outer;
+		zend_bailout();
+	} zend_end_try();
+
+	sharp_scope_close(opened);
+}
+
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
  * reads it, its class Sharp\Module, at its first module lookup, before any other module, so autoload.php loads before
  * anything is compiled and touches no file. The path names the file the container reports when no autoloader finds the
@@ -16251,16 +16284,16 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 	return built;
 }
 
-/* Spec section 32: the scope the running fiber runs in holds `context` as the service of the scoped HttpContext
- * binding that serves program_class, so the container gives it to each service of the request and never runs the
- * binding's own value. False after a throw. */
-static bool sharp_scope_holds_context(const zend_class_entry *program_class, zval *context)
+/* Spec section 32: the scope the running fiber runs in holds `value` as the service of the scoped binding of `type`, a
+ * class name `length` bytes long, that serves requester, so the container gives it to each service the scope builds and
+ * never runs the binding's own value. False after a throw. */
+static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value)
 {
-	zend_string *written = zend_string_init(ZEND_STRL("Sharp\\Net\\HttpContext"), 0);
-	zend_string *namespace = sharp_container_namespace(program_class->name);
+	zend_string *written = zend_string_init(type, length, 0);
+	zend_string *namespace = sharp_container_namespace(requester->name);
 	zend_string *id = sharp_container_id(written);
-	if (program_class->type == ZEND_USER_CLASS) {
-		sharp_container_read_modules(program_class->info.user.filename, namespace);
+	if (requester->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(requester->info.user.filename, namespace);
 	}
 	zval *row = EG(exception) ? NULL : sharp_container_bound_row(id, written, namespace, NULL);
 	zend_string_release(id);
@@ -16269,8 +16302,8 @@ static bool sharp_scope_holds_context(const zend_class_entry *program_class, zva
 	if (row == NULL) {
 		return false;
 	}
-	Z_TRY_ADDREF_P(context);
-	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(Z_ARRVAL_P(row)), context);
+	Z_TRY_ADDREF_P(value);
+	zend_hash_index_update(&sharp_running_fiber_scopes()->current->services, sharp_address_key(Z_ARRVAL_P(row)), value);
 
 	return true;
 }
@@ -16296,30 +16329,39 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 		return;
 	}
 	zval program, returned;
-	if (context != NULL && !sharp_scope_holds_context(program_class, context)) {
-		return;
-	}
-	if (!sharp_start_singletons(program_class) || !sharp_container_build(program_class, &program)) {
+	if (context != NULL && !sharp_scope_holds(ZEND_STRL("Sharp\\Net\\HttpContext"), program_class, context)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
-	zend_try {
-		if (takes_context) {
-			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
-		} else {
-			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
-		}
-		/* An async main gives the generator that runs its body, which the driver runs to the end. */
-		if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
-			zval driven;
-			sharp_async_drive(&returned, &driven);
-			zval_ptr_dtor(&returned);
-			ZVAL_COPY_VALUE(&returned, &driven);
-		}
-	} zend_catch {
-		EG(exit_status) = 101;
-		zend_bailout();
-	} zend_end_try();
+	ZVAL_UNDEF(&program);
+	if (!sharp_start_singletons(program_class)) {
+		return;
+	}
+	/* A service that throws as it is built, as Tenants.require for a host no tenant serves, ends the program as a throw
+	 * that escapes main does. */
+	bool built = sharp_container_build(program_class, &program);
+	if (!built && !EG(exception)) {
+		return;
+	}
+	if (built) {
+		zend_try {
+			if (takes_context) {
+				zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
+			} else {
+				zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+			}
+			/* An async main gives the generator that runs its body, which the driver runs to the end. */
+			if (!EG(exception) && Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+				zval driven;
+				sharp_async_drive(&returned, &driven);
+				zval_ptr_dtor(&returned);
+				ZVAL_COPY_VALUE(&returned, &driven);
+			}
+		} zend_catch {
+			EG(exit_status) = 101;
+			zend_bailout();
+		} zend_end_try();
+	}
 	zval_ptr_dtor(&program);
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);
@@ -16352,9 +16394,9 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	}
 }
 
-/* Spec section 27: builds the class name names through the container in a scope of its own, as sharp_run_program
- * builds it, then drops it and closes the scope, so each singleton it reaches is built and kept, and each scoped service
- * disposed. A throw is reported as sharp_run_program reports one that escapes main, and cleared.
+/* Spec section 27: builds each singleton the class name names reaches, in a scope of its own, and keeps them. It builds
+ * no scoped or transient service, since those belong to a request's scope. A throw is reported as sharp_run_program
+ * reports one that escapes main, and cleared.
  *
  * The build runs on a bottom frame of its own, as zend_fiber_execute gives each fiber one, since a server builds with
  * no PHP frame running: a throw from a binding, a constructor or a disposal stays in EG(exception) and returns to the
@@ -16389,7 +16431,6 @@ ZEND_API bool sharp_service_for(const char *type, size_t length, const zend_clas
 
 ZEND_API bool sharp_build_program(zend_string *name)
 {
-	zval program;
 	bool built = false;
 	SHARP_G(singleton_failed) = false;
 	zend_execute_data frame;
@@ -16400,10 +16441,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 	zend_try {
 		EG(current_execute_data) = &frame;
 		zend_class_entry *program_class = sharp_container_class_named(name);
-		built = program_class && sharp_start_singletons(program_class) && sharp_container_build(program_class, &program);
-		if (built) {
-			zval_ptr_dtor(&program);
-		}
+		built = program_class && sharp_start_singletons(program_class);
 		sharp_scope_close(opened);
 		EG(current_execute_data) = frame.prev_execute_data;
 		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {

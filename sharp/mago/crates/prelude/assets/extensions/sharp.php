@@ -1138,6 +1138,18 @@ function runFront(string $class, object $context): void {}
 function runScoped(\Closure $body): mixed {}
 
 /**
+ * Runs `$body` as `runScoped` does, in a new scope that already holds `$value` as the scoped service its class's
+ * binding serves, so each scoped service `$body` builds takes `$value`. The standard library's `Tenants.run` runs it.
+ *
+ * @template T
+ *
+ * @param \Closure(): T $body
+ *
+ * @return T
+ */
+function runScopedWith(object $value, \Closure $body): mixed {}
+
+/**
  * Runs the Async a call of an `async` method gave to its end and gives what the method returns, as a program's driver
  * does for its `main`. A test method that has no `async` of its own calls it.
  *

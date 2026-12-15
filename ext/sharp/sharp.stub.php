@@ -260,6 +260,8 @@ function runFront(string $class, object $context): void {}
 
 function runScoped(\Closure $body): mixed {}
 
+function runScopedWith(object $value, \Closure $body): mixed {}
+
 function claim(\Generator $async): \Generator {}
 
 function drive(\Generator $async): mixed {}
