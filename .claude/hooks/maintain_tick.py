@@ -211,9 +211,13 @@ def finished_worktrees():
     deletes a job's workspace when the job ends, and on 12-14 eleven finished trees held 5.2 GB of the checkout's 9.2."""
     root = os.path.join(PROJECT, "worktrees")
     try:
-        heads = set(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit",
-                                    "200", "--json", "headRefName", "--jq", ".[].headRefName"],
-                                   capture_output=True, text=True, timeout=20).stdout.split())
+        # A builder's tree exists before its pull request does, so a branch counts as finished only once a pull request
+        # of it merged or closed and none of it is open.
+        prs = json.loads(subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all",
+                                         "--limit", "300", "--json", "headRefName,state"],
+                                        capture_output=True, text=True, timeout=20).stdout or "[]")
+        open_heads = {pr["headRefName"] for pr in prs if pr["state"] == "OPEN"}
+        ended = {pr["headRefName"] for pr in prs if pr["state"] != "OPEN"} - open_heads
         listed = subprocess.run(["git", "-C", PROJECT, "worktree", "list", "--porcelain"], capture_output=True,
                                 text=True, timeout=20).stdout
     except subprocess.TimeoutExpired as error:
@@ -224,14 +228,26 @@ def finished_worktrees():
         branch = re.search(r"^branch refs/heads/(.+)$", block, re.M)
         if path:
             branches[os.path.realpath(path[1])] = branch[1] if branch else ""
-    finished = []
+    # A tree a running session sits in can't go until that session moves: on 12-14 the engine and laws builders' own
+    # sessions had their working folders in finished trees, and removing one breaks every command the session runs.
+    try:
+        cwds = [line[1:] for line in subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True,
+                                                   timeout=20).stdout.splitlines() if line.startswith("n")]
+    except subprocess.TimeoutExpired:
+        cwds = []
+    finished, held = [], []
     for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
         path = os.path.realpath(os.path.join(root, name))
-        if branches.get(path) not in heads:
-            finished.append(name)
+        branch = branches.get(path)
+        if branch is None or branch in ("", "master") or branch in ended:
+            if any(cwd == path or cwd.startswith(path + "/") for cwd in cwds):
+                held.append(name)
+            else:
+                finished.append(name)
     return (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
             f"empty, nothing is unpushed and no process works in it, and delete each other entry: {', '.join(finished)}\n\n"
-            if finished else "")
+            if finished else "") + (f"WORKTREES HELD: finished, but a running session works in each, so each goes once it "
+                                    f"moves: {', '.join(held)}\n\n" if held else "")
 
 
 def unlogged_failures():
@@ -1134,6 +1150,20 @@ def main():
             held = ("NEXT NOT BRIEFED: post each brief, then write its issue and stamp as the lane's next: "
                     + "; ".join(unposted) + "\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
+        # Nor while a goal item waits on a design and a tick passed with none written: printed as a GOAL line only, the
+        # count of undesigned server capabilities sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every line
+        # this hook holds was done (retro 18:47Z, finding 1). targets.py records when the count last fell.
+        designs = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "php-sharp",
+                               "designs.json")
+        if os.path.exists(designs):
+            with open(designs, encoding="utf-8") as fh:
+                record = json.load(fh)
+            waited = (now - datetime.datetime.fromisoformat(record["since"])).total_seconds() / 60
+            if record["undesigned"] and waited > 40:
+                held = (f"DESIGN DUE: no goal item got a design in {waited:.0f} min, and {len(record['undesigned'])} wait "
+                        f"for one ({' '.join(record['undesigned'][:4])} first). Write the next one's design, "
+                        "proposals/<slug>.md or its Agent Brief, and name it on its laravel-parity.md line this turn.\n"
+                        + held)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
             if not stamp or not re.search(r"(?m)^\s*- \[ \]", entry):

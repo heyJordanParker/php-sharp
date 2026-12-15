@@ -359,6 +359,25 @@ fn a_module_lists_its_imports_once_in_its_folders_module_sharp() {
     }
 }
 
+/// Spec section 35 dictates a migration's name, `M<yyyyMMddHHmmss>_<Name>`, so the casing rule leaves the classes of
+/// `app/Migrations/` that carry it alone, and no other class.
+#[test]
+fn a_migration_named_as_the_spec_names_it_draws_no_casing_warning() {
+    let migration = "namespace App.Migrations;\n\npublic class M20261213153000_CreateUsers\n{\n}\n";
+    let outside = "namespace App.Shop;\n\npublic class M20261213153000_CreateUsers\n{\n}\n";
+    let other = "namespace App.Migrations;\n\npublic class Bad_Name\n{\n}\n";
+
+    assert_eq!(issues_in("app/Migrations/M20261213153000_CreateUsers.sharp", migration), Vec::<String>::new());
+    assert_eq!(
+        issues_in("app/Shop/M20261213153000_CreateUsers.sharp", outside),
+        ["3:14 Type name `M20261213153000_CreateUsers` should be in Pascal case."]
+    );
+    assert_eq!(
+        issues_in("app/Migrations/Bad_Name.sharp", other),
+        ["3:14 Type name `Bad_Name` should be in Pascal case."]
+    );
+}
+
 /// Spec section 27: the file's type is named like the file, case included, as a PSR-4 lookup on Linux reads it.
 #[test]
 fn a_sharp_file_is_named_like_its_type() {

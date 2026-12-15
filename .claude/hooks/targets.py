@@ -398,15 +398,29 @@ print(f"  {flight} {bar(share)}  carries {len(reached)} issues: {staged}, 0 rele
 # "Shipped:" is one shipped on a release, and each numbered line under "Missing" one not yet shipped. It counted
 # closed `server` issues until 12-10, and read 41 of 41 while 19 capabilities had no library (the language owner,
 # 12-10: "our server is complete when it can replace LARAVEL, not when it can do a simple request"; retro 12-10
-# 21:59Z, finding 3). A capability moves to "Shipped:" when the release that carries it is verified (loop.md section 8).
+# 21:59Z, finding 3). A numbered line whose issue closed is shipped too, since an issue closes only on the release
+# that carries it, its repro rerun there: on 12-14 #2725 and #2729 closed on v0.16.18 at 19:2xZ and 19:4xZ, their
+# lines stayed under "Missing", and the bar read 35 of 54 through the language owner's 21:50Z question.
 parity = (LOOP / "proposals/laravel-parity.md").read_text().split("\n")
 shipped_at = parity.index("Shipped:")
 missing_at = next(i for i, text in enumerate(parity) if text.startswith("Missing"))
-capabilities_shipped = sum(1 for text in parity[shipped_at:missing_at] if text.startswith("- "))
-capabilities_missing = sum(1 for text in parity[missing_at:] if re.match(r"\d+\. ", text))
+numbered = [re.search(r"\(#(\d+)\)", text) for text in parity[missing_at:] if re.match(r"\d+\. ", text)]
+closed_lines = sum(1 for found in numbered if found and everything.get(int(found[1]), {}).get("state") == "CLOSED")
+capabilities_shipped = sum(1 for text in parity[shipped_at:missing_at] if text.startswith("- ")) + closed_lines
+capabilities_missing = len(numbered) - closed_lines
 capabilities = capabilities_shipped + capabilities_missing
 print(f"  Server {bar(capabilities_shipped / capabilities)}  {capabilities_shipped} of {capabilities} Laravel "
       f"capabilities shipped, {capabilities_missing} missing")
+# Concurrency is the Goal's second item (state.md), so its slices get a bar of their own, each shipped once its issue
+# closed on a release: on 12-14 21:50Z the language owner asked "what's the progress of multithereaded fucking work",
+# which no bar showed.
+slices = re.findall(r"(?m)^## (S\d+): .*? \(#(\d+)\), due (\d\d-\d\d \d\d:\d\dZ)",
+                    (LOOP / "proposals/concurrency-slices.md").read_text())
+slices_shipped = [s for s in slices if everything.get(int(s[1]), {}).get("state") == "CLOSED"]
+slice_next = next((f"; {s[0]} due {s[2]}" for s in slices if s not in slices_shipped), "")
+if slices:
+    print(f"  Concurrency {bar(len(slices_shipped) / len(slices))}  {len(slices_shipped)} of {len(slices)} slices "
+          f"shipped{slice_next}")
 # The server is complete only when the migrating app holds no Laravel, as the migrator counts it under "## Laravel
 # left in the app": a library PHP# ships that the app doesn't use yet replaces nothing (the language owner, 12-13).
 left_at = parity.index("## Laravel left in the app")
@@ -502,6 +516,13 @@ def goal_board():
     # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
         alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR, one designed per tick: {' '.join(undesigned)}")
+    # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
+    # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
+    designs = RECORDS / "designs.json"
+    before = json.loads(designs.read_text()) if designs.is_file() else {}
+    fell = len(undesigned) < len(before.get("undesigned", undesigned)) or "since" not in before
+    designs.write_text(json.dumps({"undesigned": undesigned,
+                                   "since": now.isoformat() if fell else before["since"]}))
     # maintain_tick.py's unowned() reads the goal items from here, so these two files have one reader.
     (RECORDS / "goal.json").write_text(json.dumps([item["number"] for item in items]))
     print("GOAL, ACT FIRST: " + "; ".join(alarms) if alarms else "GOAL: every goal item is designed, held and moving")
