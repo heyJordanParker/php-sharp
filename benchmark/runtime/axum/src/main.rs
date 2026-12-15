@@ -1,5 +1,5 @@
 //! The plaintext test's server in Rust: each request answers `Hello, World!` as text/plain, on one tokio worker thread,
-//! as benchmark/runtime/Plaintext.sharp answers it in PHP#. benchmark/runtime/axum/count.sh counts the instructions a
+//! as benchmark/runtime/app/Web.sharp answers it in PHP#. benchmark/runtime/axum/count.sh counts the instructions a
 //! request of it retires.
 
 use axum::Router;
