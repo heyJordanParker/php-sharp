@@ -10,6 +10,8 @@ export default defineRule({
   description: "Don't write the intake file from a shell command.",
   message: 'Change $SHARP_LOOP/intake.md with Edit or Write, so the intake gate checks the change.',
   files: ['@command'],
+  // Only a command that names intake.md reads the loop's setting, so a broken setting refuses those commands and no others.
+  matchConditions: [{ name: 'names-intake', expression: (context) => context.sourceCode.text.includes('intake.md') }],
   create(context) {
     const loop = setting('SHARP_LOOP')
     const names = [loop, loop.replace(homedir(), '~'), '$SHARP_LOOP', '${SHARP_LOOP}']

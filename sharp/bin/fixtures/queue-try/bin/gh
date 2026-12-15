@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The gh that sharp/bin/check's queue_try runs sharp/bin/queue-try cancel with: it answers `gh run list` from runs.json
-# and `gh run view <run> --json jobs` from jobs-<run>.json, each through the --jq filter the caller gave, which are the
-# shapes GitHub's API gives, and writes the number of each run it is asked to cancel to the file QUEUE_TRY_CANCELLED names.
+# The gh that sharp/bin/check's queue_waits_for_a_running_try_dispatch and queue_dispatches_a_held_try_only_after_staging_ends
+# run sharp/bin/queue-try with. It answers `gh run list` through the --jq filter the caller gave, which is the shape GitHub's
+# API gives: from the file QUEUE_TRY_STAGING names for staging's runs, from the file QUEUE_TRY_RUNS names, runs.json when
+# it names none, for the try dispatches, and with run 1004 for the newest run of any other branch. A read of a commit's comments
+# answers comments.txt, which holds the comment held run 1003 left, and a dispatch writes its arguments to the file
+# QUEUE_TRY_DISPATCHED names.
 
 folder="$(cd "$(dirname "$0")/.." && pwd)"
 filter=.
@@ -13,10 +16,22 @@ for ((position = 0; position < ${#arguments[@]} - 1; position++)); do
 done
 
 case "$1 $2" in
-  "run list") jq -r "$filter" "$folder/runs.json" ;;
-  "run view") jq -r "$filter" "$folder/jobs-$3.json" ;;
-  "run cancel") echo "$3" >> "$QUEUE_TRY_CANCELLED" ;;
-  "api "* | "pr list" | "pr comment") ;;
+  "run list")
+    if [[ " $* " == *" --branch staging "* ]]; then
+      jq -r "$filter" "${QUEUE_TRY_STAGING:-$folder/staging-ended.json}"
+    elif [[ " $* " == *" --branch "* ]]; then
+      echo 1004
+    else
+      jq -r "$filter" "${QUEUE_TRY_RUNS:-$folder/runs.json}"
+    fi
+    ;;
+  "api repos/example/repository/commits/"*)
+    if [[ " $* " != *" -f "* ]]; then
+      cat "$folder/comments.txt"
+    fi
+    ;;
+  "workflow run") echo "$*" >> "$QUEUE_TRY_DISPATCHED" ;;
+  "pr list" | "pr comment" | "run cancel") ;;
   *)
     echo "gh $*: the fixture answers no such call." >&2
     exit 1
