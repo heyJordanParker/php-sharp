@@ -31,7 +31,7 @@ foreach ($providers as $provider => $database) {
     Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS sharp_locks'));
     install_tables($database, jobs: false, locks: true);
     $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
-    $locks = new Sharp\Data\Locks($database, $clock, new Sharp\Testing\FakeRandom(1));
+    $locks = new Sharp\Data\SystemLocks($database, $clock, new Sharp\Testing\FakeRandom(1));
     $hold = Duration::ofSeconds(30);
 
     $inside = Sharp\Internal\drive($locks->run('report', $hold, function () use ($locks, $hold): Generator {
