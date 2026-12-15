@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 8eebe142ab5de2d00507b9e4c53d3bf0ef01f979 */
+ * Stub hash: 98f81ad22fac86a37a9a9fa7788f8e138acf88de */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -397,11 +397,6 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_drive, 0, 1, IS_M
 	ZEND_ARG_TYPE_INFO(0, async, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_timeout, 0, 2, IS_ARRAY, 0)
-	ZEND_ARG_OBJ_INFO(0, async, Generator, 0)
-	ZEND_ARG_TYPE_INFO(0, nanoseconds, IS_LONG, 0)
-ZEND_END_ARG_INFO()
-
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_expire, 0, 1, IS_VOID, 0)
 	ZEND_ARG_TYPE_INFO(0, levels, IS_LONG, 0)
 ZEND_END_ARG_INFO()
@@ -789,7 +784,6 @@ ZEND_FUNCTION(Sharp_Internal_closeGroup);
 ZEND_FUNCTION(Sharp_Internal_callEndpoint);
 ZEND_FUNCTION(Sharp_Internal_claim);
 ZEND_FUNCTION(Sharp_Internal_drive);
-ZEND_FUNCTION(Sharp_Internal_timeout);
 ZEND_FUNCTION(Sharp_Internal_expire);
 ZEND_FUNCTION(Sharp_Internal_scoped);
 ZEND_FUNCTION(Sharp_Internal_scopeValue);
@@ -952,7 +946,6 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callEndpoint"), zif_Sharp_Internal_callEndpoint, arginfo_Sharp_Internal_callEndpoint, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "claim"), zif_Sharp_Internal_claim, arginfo_Sharp_Internal_claim, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "drive"), zif_Sharp_Internal_drive, arginfo_Sharp_Internal_drive, 0, NULL, NULL)
-	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "timeout"), zif_Sharp_Internal_timeout, arginfo_Sharp_Internal_timeout, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "expire"), zif_Sharp_Internal_expire, arginfo_Sharp_Internal_expire, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "scoped"), zif_Sharp_Internal_scoped, arginfo_Sharp_Internal_scoped, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "scopeValue"), zif_Sharp_Internal_scopeValue, arginfo_Sharp_Internal_scopeValue, 0, NULL, NULL)
