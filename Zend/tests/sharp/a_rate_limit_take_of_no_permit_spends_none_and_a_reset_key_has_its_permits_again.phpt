@@ -12,19 +12,19 @@ $show = fn (?Duration $wait) => $wait === null ? 'go' : $wait->seconds . 's';
 
 $seen = [];
 foreach ([0, 1, 0, 1, 0, 1] as $permitCount) {
-    $seen[] = $show(Sharp\Internal\drive($limits->take('signin', 2, $minute, $permitCount)));
+    $seen[] = $show($limits->take('signin', 2, $minute, $permitCount));
 }
 echo 'looks and takes: ', implode(' ', $seen), "\n";
 
 $limits->advance(Duration::ofSeconds(20));
-echo 'a look 20 seconds on: ', $show(Sharp\Internal\drive($limits->take('signin', 2, $minute, 0))), "\n";
+echo 'a look 20 seconds on: ', $show($limits->take('signin', 2, $minute, 0)), "\n";
 
-Sharp\Internal\drive($limits->reset('signin'));
-echo 'after the reset: ', $show(Sharp\Internal\drive($limits->take('signin', 2, $minute))), ' ', $show(Sharp\Internal\drive($limits->take('signin', 2, $minute))), ' ', $show(Sharp\Internal\drive($limits->take('signin', 2, $minute))), "\n";
+$limits->reset('signin');
+echo 'after the reset: ', $show($limits->take('signin', 2, $minute)), ' ', $show($limits->take('signin', 2, $minute)), ' ', $show($limits->take('signin', 2, $minute)), "\n";
 
 foreach ([-1, 3] as $permitCount) {
     try {
-        Sharp\Internal\drive($limits->take('signin', 2, $minute, $permitCount));
+        $limits->take('signin', 2, $minute, $permitCount);
     } catch (ValueError $e) {
         echo $e->getMessage(), "\n";
     }

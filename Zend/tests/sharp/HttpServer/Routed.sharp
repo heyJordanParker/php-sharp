@@ -53,8 +53,8 @@ public class Routed
     public HttpResponse adminsOnly(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
         this.authorization.requires(context, next, this.authorize.admins);
 
-    public async HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
-        await this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
+    public HttpResponse limit(HttpContext context, Function<HttpResponse(HttpContext)> next) =>
+        this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 
     public HttpResponse signIn(HttpContext context, HealthRoute route)
     {
