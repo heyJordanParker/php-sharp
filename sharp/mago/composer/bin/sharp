@@ -1,9 +1,11 @@
 #!/bin/sh
-# Runs this platform's sharp release binary, composer/bin/<target triple>/sharp, with every argument, so one vendor/ serves
-# every platform it is mounted on and no start runs PHP. The release's version is composer/bin/version, which the
-# release commits into the package beside composer/sha256sums.txt, and php-sharp-composer's plugin, which installs the
-# installing platform's binary, writes too. A platform whose binary is missing downloads it once here, checked against
-# the SHA-256 the package pins in composer/sha256sums.txt, as the plugin checks it.
+# Runs this platform's sharp release, composer/bin/<target triple>/bin/sharp, with every argument, so one vendor/ serves
+# every platform it is mounted on and no start runs PHP. The platform's folder holds the release archive's whole tree, as
+# Homebrew pours a bottle's whole keg: bin/sharp, bin/library-code and libexec/sharp, with the version it was installed at
+# in .version. The release's version is composer/bin/version, which the release commits into the package beside
+# composer/sha256sums.txt. A platform whose tree is missing, or holds another version, downloads the archive once here,
+# checked against the SHA-256 the package pins in composer/sha256sums.txt, and replaces the tree whole. SHARP_ARCHIVE_URL
+# names the archive to download in place of the release's, so a run installs the archive it built.
 set -eu
 self=$0
 while [ -L "$self" ]; do
@@ -32,15 +34,15 @@ case ${platform%% *}-$architecture in
   Linux-*) triple=$architecture-unknown-linux-gnu ;;
   *) refuse "${platform%% *}: it builds for macOS and Linux" ;;
 esac
-binary=$bin/$triple/sharp
-if [ -x "$binary" ]; then
-  exec "$binary" "$@"
+tree=$bin/$triple
+version=$(cat "$bin/version")
+if [ -x "$tree/bin/sharp" ] && [ "$(cat "$tree/.version" 2> /dev/null || true)" = "$version" ]; then
+  exec "$tree/bin/sharp" "$@"
 fi
 
 if [ "$triple" != aarch64-apple-darwin ] && command -v ldd > /dev/null 2>&1 && ldd --version 2>&1 | grep -q musl; then
   refuse 'musl Linux, such as Alpine: it builds for glibc Linux'
 fi
-version=$(cat "$bin/version")
 name=sharp-$version-$triple
 sums=$package/composer/sha256sums.txt
 expected=$(awk -v name="$name.tar.gz" '$2 == name { print $1 }' "$sums" 2> /dev/null || true)
@@ -48,7 +50,7 @@ if [ -z "$expected" ]; then
   echo "$sums pins no SHA-256 for $name.tar.gz, so its download cannot be verified." >&2
   exit 1
 fi
-url=https://github.com/heyJordanParker/php-sharp/releases/download/v$version/$name.tar.gz
+url=${SHARP_ARCHIVE_URL:-https://github.com/heyJordanParker/php-sharp/releases/download/v$version/$name.tar.gz}
 work=$bin/.download-$$
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"
@@ -83,10 +85,11 @@ if [ "$actual" != "$expected" ]; then
   echo "The downloaded $name.tar.gz has SHA-256 $actual, and heyjordanparker/mago-sharp pins $expected for it, so it is not the archive the release built. Nothing was installed." >&2
   exit 1
 fi
-tar -xzf "$work/$name.tar.gz" -C "$work"
-mkdir -p "$bin/$triple"
-chmod 755 "$work/$name/sharp"
-mv "$work/$name/sharp" "$binary"
+mkdir "$work/tree"
+tar -xzf "$work/$name.tar.gz" -C "$work/tree" --strip-components 1
+echo "$version" > "$work/tree/.version"
+rm -rf "$tree"
+mv "$work/tree" "$tree"
 rm -rf "$work"
 trap - EXIT
-exec "$binary" "$@"
+exec "$tree/bin/sharp" "$@"

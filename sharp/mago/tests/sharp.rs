@@ -2212,6 +2212,52 @@ fn move_imports_the_standard_class_a_bare_name_named_before_a_class_of_its_name_
     compiles_clean(root);
 }
 
+const ALIASED_ACCOUNT: &str = "namespace App.Data;\n\nimport App.Auth.Attributes.Access;\nimport App.Data.Access as AccessRow;\n\npublic final class Account\n{\n    public Account(public AccessRow row { get; }) { }\n}\n";
+
+fn write_aliased_project(root: &Path) {
+    let configuration = "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\nextensions = [\"php\", \"sharp\"]\n";
+    write(root, "mago.toml", configuration);
+    write(root, "composer.json", r#"{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}"#);
+    let auth = "namespace App.Auth.Attributes;\n\npublic final class Access { }\n";
+    write(root, "src/App/Auth/Attributes/Access.sharp", auth);
+    write(root, "src/App/Data/Access.sharp", "namespace App.Data;\n\npublic final class Access { }\n");
+    write(root, "src/App/Data/Account.sharp", ALIASED_ACCOUNT);
+    write(root, "src/App/Old/Thing.sharp", "namespace App.Old;\n\npublic final class Thing { }\n");
+}
+
+/// A file that imports two classes named `Access`, one of its own namespace under an alias, names nothing a move of
+/// `App.Old` changes, so the move leaves it as it was.
+#[test]
+fn move_leaves_alone_a_file_that_imports_a_class_of_its_own_namespace_under_an_alias() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_aliased_project(root);
+
+    let output = run(root, "move", &["App.Old", "App.New"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(root.join("src/App/New/Thing.sharp").exists());
+    assert_eq!(std::fs::read_to_string(root.join("src/App/Data/Account.sharp")).unwrap(), ALIASED_ACCOUNT);
+}
+
+/// Moving `App.Data` renames the aliased import's class and keeps its alias.
+#[test]
+fn move_keeps_the_alias_of_an_import_it_renames() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_aliased_project(root);
+
+    let output = run(root, "move", &["App.Data", "App.Rows"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/App/Rows/Account.sharp")).unwrap(),
+        ALIASED_ACCOUNT
+            .replace("namespace App.Data;", "namespace App.Rows;")
+            .replace("import App.Data.Access as AccessRow;", "import App.Rows.Access as AccessRow;")
+    );
+}
+
 /// A plain PHP file whose `App\Shop` block names `Behavior` bare and whose `Lib` block declares a `Behavior` can't
 /// take the `use` that would keep the bare name naming the moved class, as PHP refuses a `use` of a name the file
 /// declares, so the move refuses, naming the file, the line and the name, and changes no file.

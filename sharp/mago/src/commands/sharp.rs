@@ -390,7 +390,9 @@ impl SharpCommand {
                 Some(Ok(command.execute(CONSOLE, &current_folder(workspace))))
             }
             Self::Migrations(MigrationsCommand { command: MigrationsSubcommand::Add(command) }) => {
-                Some(Ok(command.execute(&current_folder(workspace), SystemTime::now())))
+                let folder = current_folder(workspace);
+
+                (!command.scaffolds_from_a_model(&folder)).then(|| Ok(command.execute(&folder, SystemTime::now())))
             }
             Self::Restore(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
