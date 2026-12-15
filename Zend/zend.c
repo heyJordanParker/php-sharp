@@ -869,6 +869,7 @@ static void executor_globals_persistent_list_dtor(void *storage)
 static void executor_globals_dtor(zend_executor_globals *executor_globals) /* {{{ */
 {
 	zend_ini_dtor(executor_globals->ini_directives);
+	zend_strtod_state_free(&executor_globals->strtod_state);
 
 	if (executor_globals->zend_constants != GLOBAL_CONSTANTS_TABLE) {
 		zend_hash_destroy(executor_globals->zend_constants);
