@@ -239,6 +239,15 @@ static void sharp_task_resume_value(sharp_task *task, zval *value)
 	task->state = SHARP_TASK_READY;
 }
 
+/* Resumes `task` with null. */
+static void sharp_task_resume_null(sharp_task *task)
+{
+	zval_ptr_dtor(&task->sent);
+	ZVAL_NULL(&task->sent);
+	task->resume = SHARP_RESUME_VALUE;
+	task->state = SHARP_TASK_READY;
+}
+
 static void sharp_task_resume_exit(sharp_task *task)
 {
 	zval_ptr_dtor(&task->sent);
@@ -305,9 +314,7 @@ static void sharp_monitor_pass(sharp_monitor *monitor)
 	monitor->owner = sharp_chain_root(next);
 	monitor->depth = 1;
 	next->blocked_on = NULL;
-	zval none;
-	ZVAL_NULL(&none);
-	sharp_task_resume_value(next, &none);
+	sharp_task_resume_null(next);
 }
 
 /* Whether the chain `chain` waits, through a monitor it waits to enter or a call it started and waits for, for the
@@ -607,12 +614,10 @@ static void sharp_task_enter(sharp_scheduler *scheduler, sharp_task *task, HashT
 	}
 	sharp_monitor *monitor = sharp_monitor_find(scheduler, Z_OBJ_P(object));
 	sharp_task *chain = sharp_chain_root(task);
-	zval none;
-	ZVAL_NULL(&none);
 	if (monitor->owner == NULL || monitor->owner == chain) {
 		monitor->owner = chain;
 		monitor->depth++;
-		sharp_task_resume_value(task, &none);
+		sharp_task_resume_null(task);
 		return;
 	}
 	if (sharp_chain_reaches(scheduler, monitor->owner, chain, 1)) {
@@ -640,9 +645,7 @@ static void sharp_task_leave(sharp_scheduler *scheduler, sharp_task *task, HashT
 			sharp_monitor_pass(monitor);
 		}
 	}
-	zval none;
-	ZVAL_NULL(&none);
-	sharp_task_resume_value(task, &none);
+	sharp_task_resume_null(task);
 }
 
 /* Hands a string request, `driver\npayload`, to the I/O runtime, and parks `task` until it answers. */
