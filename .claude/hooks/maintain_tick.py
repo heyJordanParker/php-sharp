@@ -442,7 +442,10 @@ def unworked(measured):
     #2679, which doesn't move it, and log lines naming an issue per target passed the old check (process review 12-14,
     P6 and R8)."""
     rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
-    off = {m.group(1): float(m.group(2)) for m in re.finditer(r"^\s+(.+?): .* x([\d.]+)$", measured, re.MULTILINE)}
+    # A CI line goes on past its ratio, ", median of 48 green runs in 24 h", so a ratio anchored at the line's end read
+    # every CI target as 0x: on 12-15 the first ROSE line, CI run, pull request at 7.1x, passed as the worst while CI
+    # CPU, staging rose at 16.6x (retro 22:47Z).
+    off = {m.group(1): float(m.group(2)) for m in re.finditer(r"^\s+(.+?): .*? x([\d.]+)\b", measured, re.MULTILINE)}
     if not rose:
         return ""
     worst = max(rose, key=lambda name: off.get(name, 0))

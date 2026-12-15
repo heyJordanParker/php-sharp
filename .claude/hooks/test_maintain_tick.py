@@ -94,5 +94,21 @@ class UnmeasuredServer(unittest.TestCase):
         self.assertNotIn("time per request", quiet)
 
 
+class WorstRose(unittest.TestCase):
+    def test_the_worst_rose_target_is_the_one_furthest_off_its_goal(self):
+        # 12-15: every CI line goes on past its ratio, so all read 0x and the first ROSE line, CI run, pull request at
+        # 7.1x, passed as the worst while CI CPU, staging rose at 16.6x (retro 22:47Z, finding 3).
+        measured = ("TARGETS\n"
+                    "  CI run, pull request: 14.2 min / 2 min x7.1, median of 48 green runs in 24 h\n"
+                    "  CI CPU, staging: 166.0 CPU-min / 10 CPU-min x16.6, median of 37 green runs in 24 h\n"
+                    "TREND\n"
+                    "  CI run, pull request: 12.36 -> 14.18 ROSE\n"
+                    "  CI CPU, staging: 146.48 -> 165.98 ROSE\n")
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, "state.md").write_text("- speed: agent b4e56d57 php-sharp-builder | files: x | next: #2869@21:43\n")
+            told = loaded_tick(home).unworked(measured)
+        self.assertIn("the speed lane holds no `now` issue, and CI CPU, staging is the worst ROSE target", told)
+
+
 if __name__ == "__main__":
     unittest.main()
