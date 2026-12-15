@@ -460,6 +460,24 @@ def unworked(measured):
             "neither it nor a `blocking` fix: brief its scenario and bar, first in the speed column.\n\n")
 
 
+def minutes_since_reply(transcript):
+    """Minutes since the builder's last reply, its transcript's newest assistant entry. A command run in the builder's
+    session writes its transcript too: on 12-15 a local command at 14:01Z kept the engine lane "working" through 35
+    idle minutes, counted from the file's last write (retro 12-15 14:51Z, finding 6)."""
+    with open(transcript, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(transcript) - (256 << 10)))
+        rows = [row for row in fh.read().decode("utf-8", errors="replace").splitlines() if '"type":"assistant"' in row]
+    for row in reversed(rows):
+        try:
+            stamp = json.loads(row).get("timestamp")
+        except ValueError:
+            continue
+        if stamp:
+            replied = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            return int((time.time() - replied) // 60)
+    return int((time.time() - os.path.getmtime(transcript)) // 60)
+
+
 def lanes():
     """Each lane state.md names, with its builder's type and minutes since its transcript last changed."""
     try:
@@ -495,7 +513,7 @@ def lanes():
             rows.append(f"  {lane:<9} {agent} {kind}: no transcript found")
             stalled.append(f"{lane}'s builder has no transcript")
             continue
-        idle = int((time.time() - os.path.getmtime(logs[0])) // 60)
+        idle = minutes_since_reply(logs[0])
         # A lane whose batch landed and waits only for its release is marked `| done:` in state.md, so its idle
         # builder holds no batch to send again: on 11-25 the tracer lane was flagged idle after #817 merged.
         done = "| done:" in line
