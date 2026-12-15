@@ -143,6 +143,7 @@ pub mod listener;
 pub mod machine;
 pub mod method;
 pub mod method_signature;
+pub mod migration_signature;
 pub mod override_attribute;
 pub mod property;
 pub mod shape;
