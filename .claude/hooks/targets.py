@@ -504,8 +504,10 @@ def goal_board():
             undesigned.append(f"#{n}")
             continue
         where = staged[n][1] if issue else "no issue"
+        # The board row below says what to do, so the alarm names the stage alone: on 12-15 five shipped items said it
+        # twice each and the report passed 9,000 characters.
         if "ACT FIRST" in where:
-            why.append(where.replace(", ACT FIRST", ""))
+            why.append(where.split(", ACT FIRST")[0])
         if why:
             alarms.append(f"#{n} {', '.join(why)}")
         rows.append(f"    #{n} {item['name']} | due {item['due']:%m-%d %H:%M}Z" if item["due"] else f"    #{n} {item['name']} | no due date")
