@@ -802,11 +802,35 @@ def retro_window(starts):
     return max(earlier) if earlier else now - datetime.timedelta(hours=4)
 
 
+def revisions_owed():
+    """Each design a reviewer refused whose file hasn't changed since: verdicts.md holds one line per verdict,
+    `- <slug>: NOT ACCEPTED MM-DD HH:MMZ` or `- <slug>: ACCEPTED MM-DD HH:MMZ`. On 12-15 jarvis's 10:20Z NOT ACCEPTED
+    of await-emit.md sat 2 h 54 min, each side reading the other as holding it, and concurrency slice 2 went past its
+    12:00Z due time (retro 14:51Z, finding 1)."""
+    path = os.path.join(LOOP, "verdicts.md")
+    if not os.path.isfile(path):
+        return []
+    year = datetime.datetime.now(datetime.timezone.utc).year
+    owed = {}
+    for found in re.finditer(r"(?m)^- ([\w.-]+): (NOT ACCEPTED|ACCEPTED) (\d\d)-(\d\d) (\d\d):(\d\d)Z", open(path).read()):
+        slug, verdict, month, day, hour, minute = found.groups()
+        at = datetime.datetime(year, int(month), int(day), int(hour), int(minute), tzinfo=datetime.timezone.utc)
+        owed[slug] = at if verdict == "NOT ACCEPTED" else None
+    lines = []
+    for slug, at in owed.items():
+        design = os.path.join(LOOP, "proposals", f"{slug}.md")
+        if at and (not os.path.isfile(design) or os.path.getmtime(design) <= at.timestamp()):
+            waited = int((time.time() - at.timestamp()) // 60)
+            lines.append(f"REVISION OWED, ACT FIRST: proposals/{slug}.md was NOT ACCEPTED {waited} min ago and hasn't "
+                         "changed since: revise it and send it back this tick.")
+    return lines
+
+
 def retro():
     """The 4-hour retro's state: when log.md last recorded one, and each retro entry in intake with a box left
     unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
     automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
-    lines = []
+    lines = revisions_owed()
     now = datetime.datetime.now(datetime.timezone.utc)
     starts = retro_starts()
     lines.append(f"RETRO WINDOW: the next retro reads from {retro_window(starts):%m-%d %H:%M}Z to its dispatch.")
