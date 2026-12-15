@@ -35,15 +35,17 @@ jobs:
           sparse-checkout: sharp/bin/network
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # A run's pull requests empty once it merges, so its runs are the pull_request runs of its head branch.
+      # A run's pull requests empty once it merges, so its runs are the pull_request runs of its head branch. A run created
+      # after the close is the one a reopen started, and it runs to its end (#2831).
       - name: Cancel every run of the pull request that hasn't ended
         env:
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
         run: |
           for status in requested waiting pending queued in_progress; do
             sharp/bin/network gh api --paginate \
               "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&branch=$BRANCH&status=$status&per_page=100" \
-              --jq '.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY) | "\(.id)\t\(.name)"'
+              --jq '.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY and .created_at < env.CLOSED_AT) | "\(.id)\t\(.name)"'
           done | sort -u > "$RUNNER_TEMP/runs"
           echo "$(wc -l < "$RUNNER_TEMP/runs") runs of $BRANCH haven't ended."
           while IFS=$'\t' read -r id name; do

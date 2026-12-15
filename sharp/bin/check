@@ -545,6 +545,28 @@ sparse_checkouts_suit_their_mode() {
   done <<< "$listed"
   return "$status"
 }
+# A release run finds no staging run: release 49487859348 searched the staging runs for its commit's, and the search missed
+# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). queue.yml names the staging run
+# whose LAND moved master as release.yml's input, and every download of that run's artifacts reads it.
+release_takes_its_staging_run_as_input() {
+  local workflow="$root/.github/workflows/release.yml" queue="$root/.github/workflows/queue.yml"
+  if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      staging:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
+    echo "release.yml's workflow_dispatch has no staging input." >&2
+    return 1
+  fi
+  if grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" > /dev/null; then
+    echo "release.yml searches for its staging run: $(grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" | head -1)" >&2
+    return 1
+  fi
+  if grep -nE 'run-id: \$\{\{ steps\.' "$workflow" > /dev/null; then
+    echo "release.yml downloads from a run a step found, not from its staging input." >&2
+    return 1
+  fi
+  if ! grep -qE 'gh workflow run release\.yml .*-f "?staging=' "$queue"; then
+    echo "queue.yml starts release.yml without the staging run it landed." >&2
+    return 1
+  fi
+}
 # BATCH's merge step, run from master's workspace as GitHub runs queue.yml from master, on a queue of one ready pull request that
 # changes sharp/bin/network into a script whose usage queue.yml's master doesn't follow: every script the step calls is
 # master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
@@ -587,6 +609,35 @@ queue_batch_runs_master_scripts() {
   if ! git -C "$folder/origin.git" rev-parse -q --verify refs/heads/staging > /dev/null; then
     echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed no staging, and printed:" >&2
     tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+}
+# closed-pull-request.yml's step cancels the runs a pull request had when it closed, and leaves the run its reopen starts: a
+# run created after the close's closed_at runs to its end (#2831). The step runs with a gh that lists one run before the close
+# and one after it, and the cancels it posts are the ones the pull request's close owes.
+closing_cancels_only_runs_created_before_the_close() {
+  local folder="$TMPDIR/closed-pull-request" fixtures="$root/sharp/bin/fixtures/closed-pull-request" cancelled
+  mkdir -p "$folder/runner"
+  awk '
+    /^      - name: Cancel every run of the pull request that hasn.t ended$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      - / { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/closed-pull-request.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "closed-pull-request.yml has no step that cancels the pull request's runs." >&2
+    return 1
+  fi
+  : > "$folder/cancelled"
+  if ! (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository RUNNER_TEMP="$folder/runner" GH_TOKEN=check \
+    BRANCH=issue/1 CLOSED_AT=2026-12-15T09:10:00Z CANCELLED_LOG="$folder/cancelled" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+    echo "closed-pull-request.yml's cancelling step failed, and printed:" >&2
+    tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  cancelled="$(sed 's|.*/runs/\([0-9]*\)/cancel|\1|' "$folder/cancelled" | paste -sd ' ' -)"
+  if [[ $cancelled != 11 ]]; then
+    echo "A pull request closed at 09:10 with run 11 created at 09:00 and run 12 created at 09:30 by its reopen had runs '$cancelled' cancelled, not run 11 alone." >&2
     return 1
   fi
 }
@@ -1150,14 +1201,10 @@ GIT
     return 1
   fi
 }
-# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
-# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
-# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
-# modes pack their packages, then two earlier recipes' packages and a staging folder of a pid that is gone join them, and
-# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
-# recipe's package that came back, leaves the current packages alone.
-build_mago_keeps_one_crates_package() {
-  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier dead mago
+# A copy of the build scripts in $1, with a cargo that stages one unit, serde, and writes the staging folder it built it in
+# into the unit's files, as the folder of a build script's output is in the files of a crate that includes what it wrote.
+fake_build_mago() {
+  local fake=$1
   mkdir -p "$fake/tools" "$fake/sharp/bin" "$fake/sharp/mago/vendor" "$fake/sharp/composer" "$fake/ext/sharp"
   cp "$root/sharp/bin/build-mago" "$root/sharp/bin/jobs" "$root/sharp/bin/network" "$fake/sharp/bin/"
   if [[ -d $root/sharp/.cargo ]]; then
@@ -1189,8 +1236,8 @@ case $1 in
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
     mkdir -p "$2/test-run/deps" "$2/debug/deps"
-    echo unit > "$2/test-run/deps/serde.rlib"
-    echo unit > "$2/debug/deps/serde.rlib"
+    echo "$2" > "$2/test-run/deps/serde.rlib"
+    echo "$2" > "$2/debug/deps/serde.rlib"
     ;;
 esac
 CARGO
@@ -1199,6 +1246,16 @@ CARGO
 printf 404
 CURL
   chmod +x "$fake/sharp/bin/"* "$fake/tools/"*
+}
+# A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
+# cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# modes pack their packages, then two earlier recipes' packages and the staging folder of a run that was killed join them, and
+# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
+# recipe's package that came back, leaves the current packages alone.
+build_mago_keeps_one_crates_package() {
+  local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier mago
+  fake_build_mago "$fake"
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   mago="$fake/sharp/build/$platform/mago"
   packages="$mago/packages"
@@ -1221,14 +1278,11 @@ CURL
   for earlier in 000000000000 111111111111; do
     cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
   done
-  (exit 0) &
-  dead=$!
-  wait "$dead"
-  mkdir -p "$mago/third-party-crates.$dead"
+  mkdir -p "$mago/third-party-crates"
   rm -f "$mago/test-run/third-party-crates.built"
   "${run[@]}" --test-run > "$fake/second.log" 2>&1 || true
-  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates.$dead ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates.*)' beside it, where only '$kept' belongs, and printed:" >&2
+  if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates ]]; then
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates*)' beside it, where only '$kept' belongs, and printed:" >&2
     cat "$fake/second.log" >&2
     return 1
   fi
@@ -1240,6 +1294,30 @@ CURL
     return 1
   fi
 }
+# The packages of two modes that share a folder hold one copy of each unit they both hold, since a crate compiled against
+# one copy can't load another, and a unit's files hold the folder it was built in, as a crate's that includes what its
+# build script wrote does (#1986). With a cargo that writes the folder it builds in into the unit, the tests mode's
+# unit stays as it is after the bin mode and the tests mode again install their packages.
+build_mago_holds_one_copy_of_a_unit() {
+  local fake="$TMPDIR/build-mago-one-copy" platform mago unit
+  fake_build_mago "$fake"
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  mago="$fake/sharp/build/$platform/mago"
+  unit="$mago/debug/deps/serde.rlib"
+  local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
+    GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago")
+  "${run[@]}" > "$fake/tests.log" 2>&1 || true
+  cp "$unit" "$fake/tests-copy"
+  local mode
+  for mode in --bin ""; do
+    "${run[@]}" ${mode:+"$mode"} > "$fake/mode.log" 2>&1 || true
+    if ! cmp -s "$unit" "$fake/tests-copy"; then
+      echo "build_mago_holds_one_copy_of_a_unit: sharp/bin/build-mago ${mode:-for its tests}, which ran after the tests mode built the unit, left '$(cat "$unit")' in $unit, where the tests mode's '$(cat "$fake/tests-copy")' belongs, and printed:" >&2
+      cat "$fake/mode.log" >&2
+      return 1
+    fi
+  done
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -1249,6 +1327,8 @@ gate_workflows() {
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
+  step release_takes_its_staging_run_as_input
+  step closing_cancels_only_runs_created_before_the_close
   step land_master
   step next_version
   step network_retries
@@ -1263,6 +1343,7 @@ gate_workflows() {
   step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
+  step build_mago_holds_one_copy_of_a_unit
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
