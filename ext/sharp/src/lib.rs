@@ -3,6 +3,7 @@ mod files;
 mod generation;
 mod http;
 mod io;
+mod mail;
 mod mysql;
 mod native;
 mod postgres;

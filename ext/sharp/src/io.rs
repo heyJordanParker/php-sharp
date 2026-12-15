@@ -136,6 +136,7 @@ async fn run(
         }
         b"sleep" => sleep(rest).await,
         b"files" => super::files::run(rest).await,
+        b"mail" => super::mail::run(rest).await,
         b"mysql" => super::mysql::run(rest).await,
         b"process" => super::process::run(rest).await,
         b"postgres" => super::postgres::run(rest).await,
