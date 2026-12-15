@@ -2,9 +2,9 @@
 
 PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
 
-The orchestrator owns the architecture, triage, cleanup, every design and decision, and the orchestration, and asks no one's leave: jarvis reviews only specimen proposals. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `$SHARP_LOOP/precedents.md`.
+The orchestrator owns the architecture, triage, cleanup, every design and decision, and the orchestration, and asks no one's leave: jarvis reviews every design before it is built. It never writes PHP#'s code and never runs cargo. Builders build one brief each through `/implement` and decide only how their code meets its criteria. Every system copies one precedent from `$SHARP_LOOP/precedents.md`.
 
-The language owner owns only the specimen: what a PHP# program says or means. Everything else is the orchestrator's to decide. A reply asks him nothing else and offers nothing. His prompt is answered before builder mail, briefs or SOP work, and his question changes nothing: no lane, brief or dispatch moves on it.
+The language owner owns only PHP#'s capabilities and the specimen: its keywords, syntax and type rules. The library, checks and architecture are the orchestrator's. A reply asks him nothing else. His prompt is answered before builder mail, briefs or SOP work, and a question changes nothing: no lane, brief or dispatch moves on it.
 
 ## 1. Each tick
 
@@ -40,7 +40,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 ## 4. Propose a specimen change
 
-The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP# and how strict its types are; Drawbacks; Rationale and alternatives, each alternative's program and why the design beats it, and its attack as an agent that wants a wrong program to compile; Prior art, the same program in C#, TypeScript and Rust, and the one precedents.md system it copies whole. It has no unresolved questions. It goes to a `jarvis` agent, given each correction of his verbatim, until it accepts it; only then does he get it, in under 20 lines: the user's problem, the program he writes before and after, and the precedent's same program, with no plan, review, measurement, error list or library detail. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
+The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP# and how strict its types are; Drawbacks; Rationale and alternatives, each alternative's program and why the design beats it, and its attack as an agent that wants a wrong program to compile; Prior art, the same program in C#, TypeScript and Rust, and the one precedents.md system it copies whole. It has no unresolved questions. It goes to a `jarvis` agent, given each correction of his verbatim, until it accepts it; only then does he get it, in under 20 lines: the user's problem, the program he writes before and after, and the precedent's same program, with no plan, review, measurement or error list. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
 
 ## 5. Brief a builder
 
