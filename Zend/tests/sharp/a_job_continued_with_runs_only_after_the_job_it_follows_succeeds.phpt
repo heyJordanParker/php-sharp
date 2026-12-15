@@ -114,7 +114,7 @@ if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
 }
 $agree = ['A B C, and with B failing, A and C awaiting'];
 foreach ($connections as $provider => $connect) {
-    $connect()->execute('DROP TABLE IF EXISTS sharp_jobs');
+    Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_jobs'));
     Sharp\Internal\drive(Sharp\Jobs\Jobs::install($connect()));
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
@@ -122,14 +122,15 @@ foreach ($connections as $provider => $connect) {
     Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $b));
     $ran = drain($jobs);
     App\Chain\Log::$failB = true;
-    $connect()->execute('DROP TABLE sharp_jobs');
+    Sharp\Internal\drive($connect()->execute('DROP TABLE sharp_jobs'));
     Sharp\Internal\drive(Sharp\Jobs\Jobs::install($connect()));
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
     $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
     $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
     Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $b));
     $failed = drain($jobs);
-    $agree[] = "$ran, and with B failing, $failed and C {$connect()->scalar("SELECT state FROM sharp_jobs WHERE event = 'App.Chain.C'")}";
+    $stateOfC = Sharp\Internal\drive($connect()->scalar("SELECT state FROM sharp_jobs WHERE event = 'App.Chain.C'"));
+    $agree[] = "$ran, and with B failing, $failed and C $stateOfC";
     App\Chain\Log::$failB = false;
 }
 echo 'every database: ', implode(' | ', array_unique(str_replace(['A B C, and with B failing, A and C awaiting'], 'same', $agree))), "\n";
