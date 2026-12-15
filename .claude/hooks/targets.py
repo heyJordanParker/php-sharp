@@ -467,11 +467,14 @@ def goal_board():
         if lane:
             fields = {f.split(":", 1)[0].strip(): f.split(":", 1)[1] for f in text.split("|") if ":" in f}
             now_held = re.findall(r"#(\d+)", fields.get("now", ""))
-            first_next = re.match(r"\s*#(\d+)@\d\d:\d\d", fields.get("next", ""))
+            # A lane builds whole features, each one brief that holds several goal items (the language owner, 12-15:
+            # "an agent can fully implement a FULL feature"), so every item its column names is held, the members a
+            # feature lists in its parentheses included.
+            next_held = re.findall(r"#(\d+)", fields.get("next", ""))
             for number in now_held:
                 lanes[int(number)] = f"{lane[1]} now"
-            if first_next:
-                lanes.setdefault(int(first_next[1]), f"{lane[1]} next")
+            for number in next_held:
+                lanes.setdefault(int(number), f"{lane[1]} next")
     issues = {i["number"]: i for i in gh("issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all",
                                          "--limit", "300", "--search", " ".join(f"#{i['number']}" for i in items) or "#0",
                                          "--json", "number,state,createdAt,updatedAt")}
@@ -495,12 +498,12 @@ def goal_board():
         if not item["design"]:
             why.append("no design")
         if n not in lanes:
-            why.append("in no lane's now or first next")
+            why.append("in no lane's column")
         elif moved and (now - moved).total_seconds() > 2 * 3600:
             why.append(f"nothing new since {moved:%H:%M}Z")
         # An item with no design, no lane and no pull request is one of many waiting on a design, so it is counted on one
         # line: on 12-14 19 such rows pushed the report past the 9,000 characters a hook shows (TICK INPUT MISSING).
-        if why == ["no design", "in no lane's now or first next"] and not pull and not item["due"]:
+        if why == ["no design", "in no lane's column"] and not pull and not item["due"]:
             undesigned.append(f"#{n}")
             continue
         where = staged[n][1] if issue else "no issue"
