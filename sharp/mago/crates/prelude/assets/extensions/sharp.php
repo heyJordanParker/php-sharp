@@ -1173,7 +1173,7 @@ function mcpTools(object $tools): array {}
 function callTool(object $tools, string $name, mixed $argument): mixed {}
 
 /**
- * Records the route `Routes` matched, spec section 29: the receiver and method `$handler` closes over, which the
+ * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the
  * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
  * response the match answered. It keeps no closure.
  *
@@ -1182,7 +1182,7 @@ function callTool(object $tools, string $name, mixed $argument): mixed {}
 function endpoint(?\Closure $handler, mixed $argument): void {}
 
 /**
- * Opens a group whose filter is the receiver and method `$filter` closes over, spec section 29, which wraps each route
+ * Opens a group whose filter is the receiver and method `$filter` closes over, which wraps each route
  * matched until `closeGroup`. It keeps no closure.
  *
  * @param \Closure(never, never): mixed $filter
