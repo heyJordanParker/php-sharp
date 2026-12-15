@@ -465,7 +465,7 @@ queue_lost_runner() {
 # queue waits for both, and once every run ended it waits for none (#2772).
 queue_waits_for_a_running_try_dispatch() {
   local fixtures="$root/sharp/bin/fixtures/queue-try" printed
-  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository sharp/bin/queue-try 2> "$TMPDIR/queue-try.log" \
+  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log" \
     | tr '\n' ' ')" || {
     echo "sharp/bin/queue-try failed on the saved runs:" >&2
     cat "$TMPDIR/queue-try.log" >&2
@@ -476,7 +476,7 @@ queue_waits_for_a_running_try_dispatch() {
     return 1
   fi
   printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_RUNS="$fixtures/ended.json" \
-    sharp/bin/queue-try 2> "$TMPDIR/queue-try.log")" || {
+    sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log")" || {
     echo "sharp/bin/queue-try failed on the ended runs:" >&2
     cat "$TMPDIR/queue-try.log" >&2
     return 1
@@ -485,6 +485,28 @@ queue_waits_for_a_running_try_dispatch() {
     echo "sharp/bin/queue-try printed '$printed' for runs that all ended." >&2
     return 1
   fi
+}
+# A try dispatch held while a staging run is going, on a fake gh: held run 1003 is dispatched again once staging's run ended, and
+# not while it goes, so no try's MAC_TESTS queues ahead of staging's (#2772).
+queue_dispatches_a_held_try_only_after_staging_ends() {
+  local fixtures="$root/sharp/bin/fixtures/queue-try" dispatched="$TMPDIR/queue-try-dispatched" staging
+  for staging in going ended; do
+    : > "$dispatched"
+    (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_DISPATCHED="$dispatched" \
+      QUEUE_TRY_STAGING="$fixtures/staging-$staging.json" sharp/bin/queue-try again > "$TMPDIR/queue-try.log" 2>&1) || {
+      echo "sharp/bin/queue-try again failed with staging's run $staging:" >&2
+      cat "$TMPDIR/queue-try.log" >&2
+      return 1
+    }
+    if [[ $staging == going && -s $dispatched ]]; then
+      echo "sharp/bin/queue-try again dispatched '$(tr '\n' ' ' < "$dispatched")' while a staging run goes." >&2
+      return 1
+    fi
+    if [[ $staging == ended && $(cat "$dispatched") != *"--ref issue/held"* ]]; then
+      echo "sharp/bin/queue-try again dispatched '$(tr '\n' ' ' < "$dispatched")' once staging's run ended, where held run 1003's branch issue/held belongs." >&2
+      return 1
+    fi
+  done
 }
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
@@ -1142,6 +1164,7 @@ gate_workflows() {
   step lint_workflows
   step queue_lost_runner
   step queue_waits_for_a_running_try_dispatch
+  step queue_dispatches_a_held_try_only_after_staging_ends
   step land_master
   step next_version
   step network_retries

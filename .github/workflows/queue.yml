@@ -34,8 +34,28 @@ concurrency:
   group: queue
   cancel-in-progress: false
 jobs:
+  # A try dispatch held while a staging run went starts again once that run ended, and a queue run follows each staging
+  # run's end, so it runs before BATCH, which then waits for the try runs it started (#2772).
+  TRY:
+    if: github.event_name != 'status'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+      - name: Dispatch the held try runs again, once staging's run ended
+        run: sharp/bin/queue-try again
   BATCH:
-    if: github.event_name != 'status' || (github.event.context == 'REVIEW' && github.event.state == 'success')
+    needs: TRY
+    if: ${{ always() && (github.event_name != 'status' || (github.event.context == 'REVIEW' && github.event.state == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -252,7 +272,7 @@ jobs:
           # The one Mac hands its queued jobs out in arrival order, so a try dispatch that holds it keeps staging's MAC_TESTS
           # waiting (#2679). The batch waits for each try dispatch not yet ended instead of cancelling it, and a try dispatch's
           # end starts the queue again, as homu runs one build at a time and never cancels the try build it runs (#2772).
-          tries=$(sharp/bin/queue-try | tr '\n' ' ')
+          tries=$(sharp/bin/queue-try running | tr '\n' ' ')
           if [[ -n $tries ]]; then
             echo "Try dispatches ${tries% } haven't ended, so the next batch waits for them."
             release 2
