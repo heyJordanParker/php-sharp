@@ -146,6 +146,7 @@ docker run --rm --init \
   --env TEST_PARTS \
   --env SHARP_TEST_MYSQL \
   --env SHARP_TEST_POSTGRES \
+  --env SHARP_TEST_REDIS \
   --env CC \
   --env CXX \
   --env GH_TOKEN \

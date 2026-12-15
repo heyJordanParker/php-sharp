@@ -259,16 +259,28 @@ pub unsafe extern "C" fn sharp_http_start(
             abort: None,
         }),
     });
-    let started = parse(unsafe { payload.bytes() }).and_then(|parsed| {
-        let runtime = runtime().map_err(str::to_owned)?;
-        let task = Arc::clone(&exchange);
-        let join = runtime.handle.spawn(async move {
-            let answer = perform(&runtime.client, parsed).await;
-            task.finish(answer);
-        });
+    let bytes = unsafe { payload.bytes() };
+    let started = if let Some(command) = bytes.strip_prefix(b"redis\n") {
+        let command = command.to_vec();
+        runtime().map_err(str::to_owned).map(|runtime| {
+            let task = Arc::clone(&exchange);
+            runtime
+                .handle
+                .spawn(async move { task.finish(super::redis::run(&command).await) })
+                .abort_handle()
+        })
+    } else {
+        parse(bytes).and_then(|parsed| {
+            let runtime = runtime().map_err(str::to_owned)?;
+            let task = Arc::clone(&exchange);
+            let join = runtime.handle.spawn(async move {
+                let answer = perform(&runtime.client, parsed).await;
+                task.finish(answer);
+            });
 
-        Ok(join.abort_handle())
-    });
+            Ok(join.abort_handle())
+        })
+    };
     match started {
         Ok(abort) => {
             exchange

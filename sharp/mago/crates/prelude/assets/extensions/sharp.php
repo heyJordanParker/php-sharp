@@ -1185,6 +1185,13 @@ function callTool(object $tools, string $name, mixed $argument): mixed {}
 function drive(\Generator $async): mixed {}
 
 /**
+ * Makes `$request` on the engine's I/O thread and gives its answer, while the calling thread sleeps, as a synchronous
+ * library member does: the Redis stores send each command through it. A failed request throws a RuntimeException of
+ * its message.
+ */
+function request(string $request): string {}
+
+/**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
  * $request`, which hands the request to the program's driver, and the call's value is the driver's answer.
  */

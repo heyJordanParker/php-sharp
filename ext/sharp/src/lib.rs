@@ -1,6 +1,7 @@
 mod generation;
 mod http;
 mod native;
+mod redis;
 
 pub use generation::OBJECTS;
 pub use generation::generation_file;
