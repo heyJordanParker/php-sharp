@@ -1843,16 +1843,16 @@ public class Web
 {
     public Web(private RateLimits limits) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
         if (context.request.url.endsWith("/reset")) {
-            this.limits.reset("signin");
+            await this.limits.reset("signin");
             context.response.write("reset");
 
             return;
         }
         const permitCount = context.request.url.endsWith("/look") ? 0 : 1;
-        if (this.limits.take("signin", 2, Duration.ofMinutes(1), permitCount) != null) {
+        if (await this.limits.take("signin", 2, Duration.ofMinutes(1), permitCount) != null) {
             context.response.status(429);
         }
     }
