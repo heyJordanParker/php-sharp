@@ -29,8 +29,9 @@ export default defineRule({
     "The repository is open source: name the role, as the test host, or read the value from .claude/settings.local.json's env, as `$SHARP_HOST`, `$SHARP_LOOP` or `$SHARP_FROZEN`.",
   files: ['**'],
   create(context) {
-    // docs/agents/ is the agents' untracked working folder.
-    if (/(^|\/)docs\/agents\//.test(context.filename)) return {}
+    // docs/agents/ is the agents' untracked working folder, and .claude/settings.local.json, which git ignores, is
+    // where the values live: on 12-15 the rule refused pointing SHARP_FROZEN at a new snapshot there.
+    if (/(^|\/)docs\/agents\/|(^|\/)\.claude\/settings\.local\.json$/.test(context.filename)) return {}
     const pattern = specifics()
     context.sourceCode.lines.forEach((line, at) => {
       if (pattern.test(line)) context.report({ loc: { start: { line: at + 1, column: 0 } } })
