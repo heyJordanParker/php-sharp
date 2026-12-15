@@ -508,6 +508,45 @@ queue_dispatches_a_held_try_only_after_staging_ends() {
     fi
   done
 }
+# Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
+# turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
+# `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
+# ever held (#2772).
+sparse_checkouts_suit_their_mode() {
+  local repository="$TMPDIR/sparse-checkouts"
+  mkdir -p "$repository"
+  git -C "$repository" init -q
+  python3 - "$root" "$repository" <<'PYTHON'
+import glob, re, subprocess, sys
+
+root, repository = sys.argv[1:3]
+failed = False
+for path in sorted(glob.glob(f"{root}/.github/workflows/*.yml") + glob.glob(f"{root}/.github/actions/*/action.yml")):
+    lines = open(path).read().split("\n")
+    for number, line in enumerate(lines):
+        found = re.match(r"^(\s*)sparse-checkout:\s*(\|?)\s*(.*)$", line)
+        if not found:
+            continue
+        indent, block, inline = found.groups()
+        values = []
+        if block:
+            for following in lines[number + 1:]:
+                if following.strip() and len(following) - len(following.lstrip()) <= len(indent):
+                    break
+                if following.strip():
+                    values.append(following.strip())
+        else:
+            values = inline.split()
+        siblings = [other.strip() for other in lines[max(0, number - 6):number + len(values) + 8] if other.startswith(indent) and not other.startswith(indent + " ")]
+        if "sparse-checkout-cone-mode: false" in siblings:
+            continue
+        result = subprocess.run(["git", "-C", repository, "sparse-checkout", "set", "--cone", "--", *values], capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"{path.removeprefix(root + '/')}:{number + 1}: git sparse-checkout set --cone {' '.join(values)} printed: {result.stderr.strip()}", file=sys.stderr)
+            failed = True
+sys.exit(1 if failed else 0)
+PYTHON
+}
 # BATCH's merge step, run from master's workspace as GitHub runs queue.yml from master, on a queue of one ready pull request that
 # changes sharp/bin/network into a script whose usage queue.yml's master doesn't follow: every script the step calls is
 # master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
@@ -1211,6 +1250,7 @@ gate_workflows() {
   step queue_waits_for_a_running_try_dispatch
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
+  step sparse_checkouts_suit_their_mode
   step land_master
   step next_version
   step network_retries
