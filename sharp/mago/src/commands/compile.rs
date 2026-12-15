@@ -5678,7 +5678,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_fresh_analyze_after_a_one_file_edit_lowers_only_that_file() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
         write(
             &root,
             "tools/host.php",
@@ -5708,7 +5709,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn after_an_edit_the_hosts_analyze_only_the_changed_file() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
         write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
         write(
             &root,
@@ -5749,7 +5751,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_module_outside_the_hosts_reach_leaves_an_edit_s_recheck_to_the_edited_file() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
         write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
         write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Order = Order;\n}\n");
         write(
