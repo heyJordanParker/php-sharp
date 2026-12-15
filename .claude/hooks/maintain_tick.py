@@ -248,7 +248,16 @@ def finished_worktrees():
                 held.append(name)
             else:
                 finished.append(name)
-    return (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
+    # One worktree per lane beside the main checkout, as each hosted runner keeps one workspace (the language owner,
+    # 12-15: "we should generally have up to 4 worktrees - 1 for each agent + 1 for you"): on 12-15 eleven trees stood.
+    trees = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    lanes_held = {}
+    for name in trees:
+        lanes_held.setdefault(name.split("-")[0], []).append(name)
+    extra = [f"{lane} {', '.join(held_trees)}" for lane, held_trees in lanes_held.items() if len(held_trees) > 1]
+    over = (f"WORKTREES OVER 4, ACT FIRST: each lane keeps one tree and switches its branch there (/implement step 4), so "
+            f"each lane's other trees go once their work is pushed: {'; '.join(extra)}\n\n" if extra else "")
+    return over + (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
             f"empty, nothing is unpushed and no process works in it, and delete each other entry: {', '.join(finished)}\n\n"
             if finished else "") + (f"WORKTREES HELD: finished, but a running session works in each, so each goes once it "
                                     f"moves: {', '.join(held)}\n\n" if held else "")

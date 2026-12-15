@@ -517,7 +517,7 @@ def goal_board():
                   for text in unread]
     # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
-        alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR, one designed per tick: {' '.join(undesigned)}")
+        alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
     # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
     # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
     designs = RECORDS / "designs.json"
