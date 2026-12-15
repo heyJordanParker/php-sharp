@@ -504,8 +504,10 @@ def goal_board():
             undesigned.append(f"#{n}")
             continue
         where = staged[n][1] if issue else "no issue"
+        # The board row below says what to do, so the alarm names the stage alone: on 12-15 five shipped items said it
+        # twice each and the report passed 9,000 characters.
         if "ACT FIRST" in where:
-            why.append(where.replace(", ACT FIRST", ""))
+            why.append(where.split(", ACT FIRST")[0])
         if why:
             alarms.append(f"#{n} {', '.join(why)}")
         rows.append(f"    #{n} {item['name']} | due {item['due']:%m-%d %H:%M}Z" if item["due"] else f"    #{n} {item['name']} | no due date")
@@ -515,7 +517,7 @@ def goal_board():
                   for text in unread]
     # The design rate the 14:47Z retro set, one design per Loop tick, shows as this count each tick (jarvis, NB).
     if undesigned:
-        alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR, one designed per tick: {' '.join(undesigned)}")
+        alarms.insert(0, f"{len(undesigned)} items with no design, no lane and no PR: design them together in proposals/server.md, each slice one brief: {' '.join(undesigned)}")
     # When the count last fell, which maintain_tick.py's stop hook reads to hold a turn once a tick passes with no design:
     # as a GOAL line only, the count sat at 11 from 19:19Z to 22:47Z on 12-14, six ticks, while every held line was done.
     designs = RECORDS / "designs.json"
