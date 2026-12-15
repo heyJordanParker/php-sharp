@@ -18239,6 +18239,20 @@ fn an_unused_type_parameter_is_named_as_sharp_declares_it() {
     );
 }
 
+/// Only `Expression`'s type parameter counts as used with no member naming it, since each lambda passed to an
+/// `Expression<F>` is checked as an `F`. Any other class whose type parameter no member names is still reported.
+#[test]
+fn a_type_parameter_no_member_names_is_unused_outside_expression() {
+    let sharp = [("src/Demo/Box.sharp", "namespace Demo;\n\npublic final class Box<T>\n{\n}\n")];
+
+    assert_eq!(
+        each_file(worded, &sharp, &[]).concat(),
+        [
+            "3:20 unused-template-parameter Type parameter `T` is never used in class `Box`. | Type parameter `T` is defined on this class but never referenced | Remove `T` from `Box<…>`."
+        ]
+    );
+}
+
 /// Each implementer of an interface gives its type parameter a type argument, which reflection and `is Keyed<int>`
 /// read, so an interface's type parameter is used though no member names it.
 #[test]
