@@ -88,6 +88,7 @@ pub mod entity_type;
 pub mod function_call;
 pub mod method_call;
 pub mod pipe;
+pub mod query_lambda;
 pub mod static_method_call;
 
 fn record_external_method_call(

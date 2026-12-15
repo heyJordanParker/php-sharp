@@ -1261,11 +1261,19 @@ jobs:
   # action lays out bin/sharp, the engine, php-http, Composer and the standard library's code from what this run built, and
   # the container restores a hand-made project's packages with the bundled Composer, builds it with the install's sharp,
   # starts the install's php-http on it and requests /. release.yml lays the release's archive out with the same action.
-  # The Mac's check runs in MAC_TESTS, since a pull request's run has no Mac.
+  # The install travels as an archive, in the artifact archive-<architecture>, which BOOT_IMAGE unpacks and boots as
+  # release.yml's BOOT boots the release's. The Mac's check runs in MAC_TESTS, since a pull request's run has no Mac.
   ARCHIVE:
-    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS]
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    name: ARCHIVE (${{ matrix.architecture }})
+    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS, LIBRARY_CODE]
+    if: *checked
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, architecture: x86_64, sharp: sharp-Linux }
+          - { runner: ubuntu-24.04-arm, architecture: aarch64, sharp: sharp-linux-aarch64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
       actions: read
@@ -1298,16 +1306,18 @@ jobs:
           toolchain: ${{ needs.CHANGES.outputs.rust }}
       - name: Download and unpack the engine mago links
         run: |
-          sharp/bin/download-artifact mago-engine-linux-x86_64 "$RUNNER_TEMP"
+          sharp/bin/download-artifact mago-engine-linux-${{ matrix.architecture }} "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
-      - name: Download the test-run sharp MAGO_CHECKS built, with the standard library's code for its engine
+      - name: Download the test-run sharp the platform's job built, with the standard library's code for its engine
+        env:
+          SHARP_ARTIFACT: ${{ matrix.sharp }}
         run: |
-          sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/test-run"
-          chmod +x "$RUNNER_TEMP/test-run/sharp" "$RUNNER_TEMP/test-run/mago"
+          sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
+          chmod +x "$RUNNER_TEMP/test-run/sharp"
       - name: Build php-http against the engine
         working-directory: sapi/http
         run: |
-          engine="$GITHUB_WORKSPACE/sharp/build/linux-x86_64-engine"
+          engine="$GITHUB_WORKSPACE/sharp/build/linux-${{ matrix.architecture }}-engine"
           MAGO_ENGINE="$engine/install" cargo build --release --locked \
             --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
             --target-dir "$engine/sapi/http/target"
@@ -1320,6 +1330,18 @@ jobs:
           php: ${{ env.ENGINE_PHP }}
           php-http: ${{ env.PHP_HTTP }}
           folder: ${{ runner.temp }}/install
+      - name: Pack the install as an archive, for BOOT_IMAGE
+        run: |
+          mkdir "$RUNNER_TEMP/archive"
+          tar -czf "$RUNNER_TEMP/archive/install.tar.gz" -C "$RUNNER_TEMP" install
+      - name: Upload the archive for BOOT_IMAGE
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/archive/install.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Log in to ghcr.io
         env:
           TOKEN: ${{ github.token }}
@@ -1422,19 +1444,19 @@ jobs:
         with:
           end: true
   # .github/actions/boot-image runs in release.yml's BOOT on the published assets, and here on the image this run builds,
-  # on each platform, with that platform's test-run sharp, in every staging run and try dispatch, so CI_PASSED passes
+  # on each platform, with the archive ARCHIVE laid out for it, in every staging run and try dispatch, so CI_PASSED passes
   # only a tree whose install boots. A change to what the action runs, as the one that dropped the mago command from the
   # install, failed the BOOT of three release runs before it failed any check here.
   BOOT_IMAGE:
     name: BOOT_IMAGE (${{ matrix.architecture }})
-    needs: [CHANGES, MAGO_CHECKS, LIBRARY_CODE, IMAGE]
+    needs: [CHANGES, ARCHIVE, IMAGE]
     if: *staging
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { index: 0, runner: ubuntu-24.04, architecture: x86_64, sharp: sharp-Linux }
-          - { index: 1, runner: ubuntu-24.04-arm, architecture: aarch64, sharp: sharp-linux-aarch64 }
+          - { index: 0, runner: ubuntu-24.04, architecture: x86_64 }
+          - { index: 1, runner: ubuntu-24.04-arm, architecture: aarch64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
@@ -1472,23 +1494,22 @@ jobs:
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # IMAGE's platform at this index pushed the image by digest, and kept the digest as the name of a file in its
       # artifact, which release.yml's BOOT reads the same way.
-      - name: Download this platform's test-run sharp, and find the image this run built for it
+      - name: Download this platform's archive, and find the image this run built for it
         id: inputs
         env:
-          SHARP_ARTIFACT: ${{ matrix.sharp }}
+          ARCHITECTURE: ${{ matrix.architecture }}
           INDEX: ${{ matrix.index }}
         run: |
-          sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
-          chmod +x "$RUNNER_TEMP/test-run/sharp"
+          sharp/bin/download-artifact "archive-$ARCHITECTURE" "$RUNNER_TEMP/archive"
           sharp/bin/download-artifact "digest-runtime-$INDEX" "$RUNNER_TEMP/digest"
           digest=$(basename "$RUNNER_TEMP"/digest/*)
-          echo "sharp=$RUNNER_TEMP/test-run/sharp" >> "$GITHUB_OUTPUT"
+          echo "archive=$RUNNER_TEMP/archive/install.tar.gz" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
-      - name: Build an app image on this run's image with this head's sharp, request its page and stop it
+      - name: Build an app image on this run's image with this head's archive, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
           image: ${{ steps.inputs.outputs.image }}
-          sharp: ${{ steps.inputs.outputs.sharp }}
+          archive: ${{ steps.inputs.outputs.archive }}
       - *cancel-failed-run
       - *write-usage
   # The checks that keep the release pipeline on pinned code, which sharp/bin/check workflows runs: an action that is not
@@ -1778,7 +1799,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES, ARCHIVE' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue

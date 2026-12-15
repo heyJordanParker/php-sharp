@@ -773,9 +773,9 @@ jobs:
         if: env.VERSION
         run: |
           git worktree add --detach "$RUNNER_TEMP/release" "v$VERSION"
-          tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
-          (cd "$RUNNER_TEMP/release/sharp/composer" \
-            && "$RUNNER_TEMP/sharp-$VERSION-x86_64-unknown-linux-gnu/bin/sharp" --no-version-check build)
+          mkdir "$RUNNER_TEMP/release-install"
+          tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/release-install" --strip-components 1
+          (cd "$RUNNER_TEMP/release/sharp/composer" && "$RUNNER_TEMP/release-install/bin/sharp" --no-version-check build)
       # A release's tag here becomes the plugin release of the same version: the split plus a commit that adds the
       # release's docs/spec.md as spec.md, so a project reads the spec its version follows at
       # vendor/heyjordanparker/php-sharp-composer/spec.md, and the library the step above compiled, as the release's
@@ -905,14 +905,13 @@ jobs:
           path: ${{ runner.temp }}/digest
           run-id: ${{ steps.run.outputs.staging }}
           github-token: ${{ github.token }}
-      - name: Download the platform's sharp from the release's draft
-        id: sharp
+      - name: Download the platform's archive from the release's draft
+        id: archive
         env:
           TARGET: ${{ matrix.target }}
         run: |
           sharp/bin/network gh release download "v$VERSION" --pattern "sharp-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
-          echo "sharp=$RUNNER_TEMP/sharp-$VERSION-$TARGET/bin/sharp" >> "$GITHUB_OUTPUT"
+          echo "archive=$RUNNER_TEMP/sharp-$VERSION-$TARGET.tar.gz" >> "$GITHUB_OUTPUT"
           digest=$(basename "$RUNNER_TEMP"/digest/*)
           echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
@@ -921,11 +920,11 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      - name: Build an app image on the staging image with the release's sharp, request its page and stop it
+      - name: Build an app image on the staging image with the release's archive, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
-          image: ${{ steps.sharp.outputs.image }}
-          sharp: ${{ steps.sharp.outputs.sharp }}
+          image: ${{ steps.archive.outputs.image }}
+          archive: ${{ steps.archive.outputs.archive }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
