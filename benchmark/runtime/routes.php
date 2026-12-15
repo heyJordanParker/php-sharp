@@ -10,7 +10,7 @@ $count = (int) $count;
 $paths = '';
 $routes = '';
 for ($route = 0; $route < $count; $route++) {
-    $paths .= "    public static RoutePath<IdRoute> r$route => new RoutePath<IdRoute>(\"/r$route/{id}\");\n\n";
+    $paths .= "    public static RoutePath<IdRoute> r$route { get; } = new RoutePath<IdRoute>(\"/r$route/{id}\");\n\n";
     $routes .= "        routes.get(Paths.r$route, (HttpContext c, IdRoute route) => HttpResponse.text(\"$route\"));\n";
 }
 file_put_contents("$folder/IdRoute.sharp", <<<SHARP

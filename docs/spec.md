@@ -9515,9 +9515,9 @@ public struct OrderRoute
 
 public static class Paths
 {
-    public static RoutePath<OrderRoute> order => new RoutePath<OrderRoute>("/orders/{id}");
+    public static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
 
-    public static RoutePath<HealthRoute> health => new RoutePath<HealthRoute>("/health");
+    public static RoutePath<HealthRoute> health { get; } = new RoutePath<HealthRoute>("/health");
 }
 ```
 
