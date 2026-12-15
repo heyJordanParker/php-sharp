@@ -75,6 +75,8 @@ const MEMORY_GROWTH = 1.029;
 const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
+/** The package that held the compiler before a release shipped it as `bin/sharp`, which a release's project does not require. */
+const OLD_COMPILER = 'heyjordanparker/mago-sharp';
 /** What --project measures after its cold compile, in the order it measures them, and what --scenarios chooses from. */
 const SCENARIOS = ['no-change', 'edit', 'feedback'];
 
@@ -241,9 +243,15 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
     printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
-    install_this_library($project);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+    if (is_executable(dirname($mago) . '/mago')) {
+        install_this_library($project);
+        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+    } else {
+        bring_to_release($mago, $project, $environment);
+        remove_tree("{$project}/.sharp");
+        remove_tree("{$root}/cache");
+    }
 
     $started = microtime(true);
     $log = run_mago($mago, ['build'], $project, $environment);
@@ -290,6 +298,62 @@ function measure_project(string $mago, string $folder, string $root, array $scen
         'corpus_heartbeats' => $heartbeats,
         'instructions' => $instructions,
     ] + $measured;
+}
+
+/**
+ * Brings the working copy of the project to what the release `$mago` accepts, which ships its standard library compiled in
+ * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy, and each
+ * `.sharp` file the release's project shape refuses moves to the path its own refusal names, under `app/`, with its
+ * namespace kept, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files moved.
+ */
+function bring_to_release(string $mago, string $project, array $environment): void
+{
+    [, $printed] = output([$mago, '--version'], $project, (array) getenv());
+    $release = substr(trim($printed), strlen('sharp '));
+    $manifest = "{$project}/composer.json";
+    $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
+    foreach (['require', 'require-dev'] as $list) {
+        if (isset($required[$list][STANDARD_LIBRARY])) {
+            $required[$list][STANDARD_LIBRARY] = $release;
+        }
+        unset($required[$list][OLD_COMPILER]);
+    }
+    file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    run(['composer', 'update', STANDARD_LIBRARY, OLD_COMPILER, '--no-interaction', '--no-plugins', '--no-scripts', '--no-progress',
+        '--with-dependencies'], $project);
+
+    $moved = 0;
+    $paths = [];
+    $command = [$mago, '--no-version-check', '--colors', 'never', 'build'];
+    do {
+        [, $refusals] = output($command, $project, $environment + (array) getenv());
+        preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+)\.$/m', $refusals,
+            $matches, PREG_SET_ORDER);
+        foreach ($matches as [, $from, $to]) {
+            if (!is_dir(dirname("{$project}/{$to}"))) {
+                mkdir(dirname("{$project}/{$to}"), recursive: true);
+            }
+            rename("{$project}/{$from}", "{$project}/{$to}");
+            $moved++;
+            foreach (['autoload', 'autoload-dev'] as $list) {
+                foreach ($required[$list]['psr-4'] ?? [] as $path) {
+                    $folder = rtrim($path, '/') . '/';
+                    $rest = substr($from, strlen($folder));
+                    if (str_starts_with($from, $folder) && str_ends_with($to, $rest)) {
+                        $paths[$folder] ??= substr($to, 0, strlen($to) - strlen($rest));
+                    }
+                }
+            }
+        }
+    } while ($matches !== []);
+    foreach (['autoload', 'autoload-dev'] as $list) {
+        foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
+            $required[$list]['psr-4'][$namespace] = $paths[rtrim($path, '/') . '/'] ?? $path;
+        }
+    }
+    file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
+    printf("project shape of release %s: %d files moved\n", $release, $moved);
 }
 
 /**
