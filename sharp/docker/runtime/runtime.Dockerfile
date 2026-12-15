@@ -316,6 +316,7 @@ COPY --from=extension-build /extensions/ /
 # and links its lib/libphp.a. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
 # one the repository's rust-toolchain.toml pins, which rustup installs as the engine's step does. The stage
 # starts from the engine stage, so it builds while the PHP source is copied and archived and the extensions stage builds.
+# libsqlite3-dev holds the libsqlite3.so the link of ext/sharp's SQLite driver names, which base's libsqlite3-0 lacks.
 FROM engine AS http
 
 COPY sapi/http /usr/src/php-sharp/sapi/http
@@ -326,7 +327,7 @@ COPY rust-toolchain.toml /usr/src/php-sharp/rust-toolchain.toml
 WORKDIR /usr/src/php-sharp/sapi/http
 RUN set -eux; \
 	apt-get update; \
-	apt-get install -y --no-install-recommends rustup; \
+	apt-get install -y --no-install-recommends libsqlite3-dev rustup; \
 	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' ../../rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt; \
 	MAGO_ENGINE=/usr/local cargo build --release --locked \
 		--config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'; \
