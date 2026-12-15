@@ -241,8 +241,8 @@ jobs:
             # starts only when a pull request master holds since the newest public release has a ## Changelog entry:
             # sharp/bin/release-notes prints the same for them as for none, its empty case, when none has. v0.8.57
             # held only #1114, which has none, and its Mac build held the next batch's MAC_TESTS 32.4 minutes (#1125).
-            # The batch above may have left HEAD on its merges, and sharp/bin/check --release reads HEAD's version
-            # and pull requests. A tip with no version releases nothing, as sharp/bin/check explains.
+            # sharp/bin/check --release reads HEAD's version and pull requests. A tip with no version releases nothing,
+            # as sharp/bin/check explains.
             # The run's checkout fetched master once, when it started, so a tip that landed since is fetched first.
             git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master"
             git checkout --quiet --detach "$master"
@@ -422,6 +422,11 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # GitHub runs this workflow from master, so every script it calls must be master's, as the ones above were: the
+          # merges build in a worktree of their own, with no files checked out, and the workspace stays on master. The
+          # batch's merge held a queue-try whose verbs queue.yml's master didn't call, and the run that landed it failed
+          # on its usage line (#2805).
+          batch_tree="$RUNNER_TEMP/batch"
           batch=()
           while IFS=$'\t' read -r number head owner branch title; do
             if [[ -n $only && " $only " != *" $number "* ]]; then
@@ -444,20 +449,20 @@ jobs:
               leaves_out "#$number's head moved past $head, the commit its checks passed on, so it waits for its new checks."
               continue
             fi
-            if ((${#batch[@]} == 0)); then
-              git checkout --quiet --detach "$master"
+            if [[ ! -d $batch_tree ]]; then
+              git worktree add --quiet --no-checkout --detach "$batch_tree" "$master"
             fi
             # merge-tree exits 0 with the merged tree and 1 with a conflict, and any other exit is git's own failure.
             status=0
-            tree=$(git merge-tree --write-tree --merge-base="$base" HEAD "$head") || status=$?
+            tree=$(git -C "$batch_tree" merge-tree --write-tree --merge-base="$base" HEAD "$head") || status=$?
             # Each merge names the version it releases at in its message's Version trailer, which image.yml builds the
             # staging run's images with and sharp/bin/check --release reads, so the images a staging run built are the
             # release's (#1454): sharp/bin/next-version's, the newest version master's history holds plus one (#2611).
             if ((status == 0)); then
-              version=$(sharp/bin/next-version "$title")
-              merged=$(git commit-tree "$tree" -p HEAD -p "$head" \
+              version=$(cd "$batch_tree" && "$GITHUB_WORKSPACE/sharp/bin/next-version" "$title")
+              merged=$(git -C "$batch_tree" commit-tree "$tree" -p HEAD -p "$head" \
                 -m "Merge pull request #$number from $owner/$branch" -m "$title" -m "Version: $version")
-              git checkout --quiet --detach "$merged"
+              git -C "$batch_tree" update-ref --no-deref HEAD "$merged"
               batch+=("$number")
               continue
             fi
@@ -478,6 +483,6 @@ jobs:
             release 1
             exit 0
           fi
-          git push --force origin HEAD:refs/heads/staging
-          echo "staging is $(git rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
+          git -C "$batch_tree" push --force origin HEAD:refs/heads/staging
+          echo "staging is $(git -C "$batch_tree" rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
           release 2
