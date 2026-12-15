@@ -20,7 +20,7 @@ $files = [
     'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
     'app/Paid.sharp' => "namespace Demo;\n\npublic event Paid(int orderId);\n",
-    'app/Payer.sharp' => "namespace Demo;\n\npublic class Payer\n{\n    public void pay() { emit new Paid(1); }\n}\n",
+    'app/Payer.sharp' => "namespace Demo;\n\npublic class Payer\n{\n    public async void pay() { await emit new Paid(1); }\n}\n",
 ];
 $root = compile_project('abi-emit', $files + standard_library('vendor/heyjordanparker/php-sharp-composer'));
 overwrite($root, 'app/Payer.sharpc', 8, "\x28\xdb\x0d\xf4\x4c\x54\xe7\xd6\x69\xe2\x78\x75\x6c\x26\x62\x11");

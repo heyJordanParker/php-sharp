@@ -2158,15 +2158,18 @@ public class Web
 {
     public Web(private Files files, private Environment environment) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
         const folder = this.environment.variable("TENANTS") ?? ".";
-        Tenants.run(new Tenant(`${folder}/job.test.sqlite`), () => {
-            emit new Hit(1);
+        await Tenants.run(new Tenant(`${folder}/job.test.sqlite`), this.hit);
+        context.response.write(`job hits: ${await this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    }
 
-            return 0;
-        });
-        context.response.write(`job hits: ${this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    private async int hit()
+    {
+        await emit new Hit(1);
+
+        return 0;
     }
 }
 "#;
@@ -2183,12 +2186,12 @@ internal class HitCounter
 {
     public HitCounter(private Database database, private Files files, private Environment environment) {}
 
-    internal void count(Hit hit) on Hit
+    internal async void count(Hit hit) on Hit
     {
-        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
-        this.database.execute("INSERT INTO hits (n) VALUES (1)");
-        const hits = this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
-        this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
+        await this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        await this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        const hits = await this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
+        await this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
     }
 }
 "#;

@@ -31,7 +31,7 @@ for ($run = 0; $run < 2; $run++) {
 }
 
 try {
-    Sharp\Internal\emit;
+    Sharp\Internal\emit(7, 'Sharp\Dispatcher');
 } catch (TypeError $error) {
     echo $error->getMessage(), "\n";
 }

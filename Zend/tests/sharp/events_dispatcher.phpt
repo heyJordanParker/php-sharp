@@ -24,7 +24,7 @@ $root = container_project('events-dispatcher', [
         {
             public static List<string> seen { get; set; } = [];
 
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 Recorder.seen.add(`${listeners.count()} listeners`);
             }
@@ -76,9 +76,9 @@ $root = container_project('events-dispatcher', [
 
         public class Payer
         {
-            public void pay(int orderId) { emit new Paid(orderId); }
+            public async void pay(int orderId) { await emit new Paid(orderId); }
 
-            public void ignore(int orderId) { emit new Unheard(orderId); }
+            public async void ignore(int orderId) { await emit new Unheard(orderId); }
         }
         SHARP,
     'app/Testing/Later.sharp' => <<<'SHARP'
@@ -88,9 +88,9 @@ $root = container_project('events-dispatcher', [
 
         public class Later : Dispatcher
         {
-            public static List<Function<void()>> pending { get; set; } = [];
+            public static List<Function<Async<void>()>> pending { get; set; } = [];
 
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 for (const listener of listeners)
                 {
@@ -98,11 +98,11 @@ $root = container_project('events-dispatcher', [
                 }
             }
 
-            public static void flush()
+            public static async void flush()
             {
                 for (const run of Later.pending)
                 {
-                    run();
+                    await run();
                 }
                 Later.pending = [];
             }
@@ -116,14 +116,14 @@ $root = container_project('events-dispatcher', [
 
         public class Retrying : Dispatcher
         {
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 for (const listener of listeners)
                 {
                     try {
-                        listener(emitted);
+                        await listener(emitted);
                     } catch (RuntimeException failure) {
-                        listener(emitted);
+                        await listener(emitted);
                     }
                 }
             }
@@ -140,7 +140,7 @@ $root = container_project('events-dispatcher', [
 
         public class Biller
         {
-            public void bill(int invoiceId) { emit new Invoiced(invoiceId); }
+            public async void bill(int invoiceId) { await emit new Invoiced(invoiceId); }
         }
         SHARP,
 ]);
@@ -159,18 +159,18 @@ function heard(string $case, Closure $raise): void
     echo $case, ': ', implode(', ', App\Events\Hears::$log) ?: 'nothing ran', '; recorded: ', implode(', ', App\Recorder::$seen) ?: 'nothing', "\n";
 }
 
-heard('an app class emits', fn () => (new App\Events\Payer())->pay(1));
-heard('the recorder sees an event no listener hears', fn () => (new App\Events\Payer())->ignore(2));
+heard('an app class emits', fn () => Sharp\Internal\drive((new App\Events\Payer())->pay(1)));
+heard('the recorder sees an event no listener hears', fn () => Sharp\Internal\drive((new App\Events\Payer())->ignore(2)));
 heard('plain PHP emits', fn () => Sharp\Internal\drive(Sharp\Internal\emit(new App\Events\Paid(3), 'Sharp\Dispatcher')));
-heard('a PHP# package in vendor/ emits', fn () => (new Acme\Billing\Biller())->bill(4));
+heard('a PHP# package in vendor/ emits', fn () => Sharp\Internal\drive((new Acme\Billing\Biller())->bill(4)));
 
 Sharp\Internal\testModule('Tests\LaterTest', [['app', 'Sharp\Dispatcher', null, 'singleton', 'App\Testing\Later']]);
 Sharp\Internal\startTest('Tests\LaterTest');
 heard('a test module binds a dispatcher that runs them later', function (): void {
-    (new App\Events\Payer())->pay(5);
-    (new Acme\Billing\Biller())->bill(6);
+    Sharp\Internal\drive((new App\Events\Payer())->pay(5));
+    Sharp\Internal\drive((new Acme\Billing\Biller())->bill(6));
     echo 'before the flush: ', implode(', ', App\Events\Hears::$log) ?: 'nothing ran', "\n";
-    App\Testing\Later::flush();
+    Sharp\Internal\drive(App\Testing\Later::flush());
 });
 Sharp\Internal\endTest();
 
@@ -182,7 +182,7 @@ heard('a test module of any namespace binds one that retries a listener once', f
 });
 Sharp\Internal\endTest();
 
-heard('after the tests, the recorder again', fn () => (new Acme\Billing\Biller())->bill(8));
+heard('after the tests, the recorder again', fn () => Sharp\Internal\drive((new Acme\Billing\Biller())->bill(8)));
 remove_project($root);
 ?>
 --EXPECT--

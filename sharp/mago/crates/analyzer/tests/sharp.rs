@@ -15796,14 +15796,14 @@ fn an_interface_declares_no_static_member_a_type_parameter_reaches_through_its_t
     };
     assert_eq!(
         refused("static string make();"),
-        ["5:5 semantics: An interface method takes no modifier but `override`: every interface method is public."]
+        ["5:5 semantics: An interface method takes no modifier but `override` and `async`: every interface method is public."]
     );
     assert_eq!(refused("static string tag { get; }"), ["5:12 parse: Unexpected `string`"]);
     assert_eq!(
         refused("required Labeled();"),
         [
             "5:14 semantics: An interface method needs a return type in PHP#.",
-            "5:5 semantics: An interface method takes no modifier but `override`: every interface method is public.",
+            "5:5 semantics: An interface method takes no modifier but `override` and `async`: every interface method is public.",
         ]
     );
     assert_eq!(
@@ -21010,13 +21010,13 @@ fn an_extern_namespace_line_reaches_excimer() {
     assert_eq!(refusals(sampler, &[stubs]), Vec::<String>::new());
 }
 
-/// Spec section 23: a root name the standard library's files reach, as `PDO` and `strlen`, stays the error a name nothing
+/// Spec section 23: a root name the standard library's files reach, as `DateTimeImmutable` and `strlen`, stays the error a name nothing
 /// declares gets, in the line that names it and in a use through the namespace of a line that names a name beside it.
 #[test]
 fn an_extern_namespace_line_refuses_a_name_the_standard_library_uses() {
     let wrong = (
         "app/Stubs/Wrong.sharp",
-        "namespace App.Stubs;\n\nextern namespace Db for PDO;\nextern namespace Text for strlen;\n",
+        "namespace App.Stubs;\n\nextern namespace Db for DateTimeImmutable;\nextern namespace Text for strlen;\n",
     );
     let stubs = ("app/Stubs/Distance.sharp", "namespace App.Stubs;\n\nextern namespace Std for levenshtein;\n");
     let distance = (
@@ -21029,7 +21029,7 @@ fn an_extern_namespace_line_refuses_a_name_the_standard_library_uses() {
         )
     };
 
-    assert_eq!(refusals(wrong, &[]), [missing("3:25", "PDO"), missing("4:27", "strlen")]);
+    assert_eq!(refusals(wrong, &[]), [missing("3:25", "DateTimeImmutable"), missing("4:27", "strlen")]);
     assert_eq!(
         refusals(distance, &[stubs]),
         [
@@ -26623,7 +26623,7 @@ fn emit_takes_an_event() {
     let money = ("app/Shop/Money.sharp", "namespace App.Shop;\n\npublic class Money\n{\n}\n");
     let raiser = (
         "app/Shop/Raiser.sharp",
-        "namespace App.Shop;\n\nimport Queue.JobFailed;\nimport Queue.Ledger;\n\nextern event JobFailed uses none;\nextern Ledger uses none;\n\npublic class Raiser\n{\n    public void raise(OrderPaid paid, JobFailed failed, OrderEvent family, Money amount, Ledger ledger, int count, Missing missing)\n    {\n        emit new OrderPaid(1);\n        emit paid;\n        emit failed;\n        emit family;\n        emit amount;\n        emit ledger;\n        emit count;\n        emit null;\n        emit new Missing(3);\n        emit missing;\n    }\n\n    public void choose(OrderPaid? maybe, OrderPaid|Money mixed, OrderPaid|OrderRefunded either, Spot spot)\n    {\n        emit maybe;\n        emit mixed;\n        emit either;\n        emit spot;\n    }\n}\n",
+        "namespace App.Shop;\n\nimport Queue.JobFailed;\nimport Queue.Ledger;\n\nextern event JobFailed uses none;\nextern Ledger uses none;\n\npublic class Raiser\n{\n    public async void raise(OrderPaid paid, JobFailed failed, OrderEvent family, Money amount, Ledger ledger, int count, Missing missing)\n    {\n        await emit new OrderPaid(1);\n        await emit paid;\n        await emit failed;\n        await emit family;\n        await emit amount;\n        await emit ledger;\n        await emit count;\n        await emit null;\n        await emit new Missing(3);\n        await emit missing;\n    }\n\n    public async void choose(OrderPaid? maybe, OrderPaid|Money mixed, OrderPaid|OrderRefunded either, Spot spot)\n    {\n        await emit maybe;\n        await emit mixed;\n        await emit either;\n        await emit spot;\n    }\n}\n",
     );
     let spot = (
         "app/Shop/Spot.sharp",
@@ -26639,7 +26639,7 @@ fn emit_takes_an_event() {
     );
     let noticed = (
         "app/Shop/Noticed.sharp",
-        "namespace App.Shop;\n\nimport Queue.Notice;\n\npublic class Noticed\n{\n    public void raise(Notice notice)\n    {\n        emit notice;\n    }\n}\n",
+        "namespace App.Shop;\n\nimport Queue.Notice;\n\npublic class Noticed\n{\n    public async void raise(Notice notice)\n    {\n        await emit notice;\n    }\n}\n",
     );
     let note = "An event is a class that `event` declares, or a plain PHP class that `extern event` marks.";
 
@@ -26653,21 +26653,21 @@ fn emit_takes_an_event() {
     );
     assert_eq!(
         worded(noticed, &[failed, notice, DISPATCHER]),
-        [format!("9:14 invalid-event `emit` takes an event, and `Notice` is not one. | Emitted here. | {note}")]
+        [format!("9:20 invalid-event `emit` takes an event, and `Notice` is not one. | Emitted here. | {note}")]
     );
     assert_eq!(
         worded(raiser, &[order_event, order_paid, refunded, failed, money, spot, DISPATCHER]),
         [
-            "11:116 non-existent-class-like Cannot find type `App.Shop.Missing`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it.".to_owned(),
-            format!("16:14 invalid-event `emit` takes an event, and `OrderEvent` is not one. | Emitted here. | {note}"),
-            format!("17:14 invalid-event `emit` takes an event, and `Money` is not one. | Emitted here. | {note}"),
-            format!("18:14 invalid-event `emit` takes an event, and `Ledger` is not one. | Emitted here. | {note}"),
-            format!("19:14 invalid-event `emit` takes an event, and `int` is not one. | Emitted here. | {note}"),
-            format!("20:14 invalid-event `emit` takes an event, and `null` is not one. | Emitted here. | {note}"),
-            "21:18 non-existent-class-like Cannot find type `App.Shop.Missing`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it.".to_owned(),
-            format!("27:14 invalid-event `emit` takes an event, and `OrderPaid?` is not one. | Emitted here. | {note}"),
-            format!("28:14 invalid-event `emit` takes an event, and `Money|OrderPaid` is not one. | Emitted here. | {note}"),
-            format!("30:14 invalid-event `emit` takes an event, and `Spot` is not one. | Emitted here. | {note}"),
+            "11:122 non-existent-class-like Cannot find type `App.Shop.Missing`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it.".to_owned(),
+            format!("16:20 invalid-event `emit` takes an event, and `OrderEvent` is not one. | Emitted here. | {note}"),
+            format!("17:20 invalid-event `emit` takes an event, and `Money` is not one. | Emitted here. | {note}"),
+            format!("18:20 invalid-event `emit` takes an event, and `Ledger` is not one. | Emitted here. | {note}"),
+            format!("19:20 invalid-event `emit` takes an event, and `int` is not one. | Emitted here. | {note}"),
+            format!("20:20 invalid-event `emit` takes an event, and `null` is not one. | Emitted here. | {note}"),
+            "21:24 non-existent-class-like Cannot find type `App.Shop.Missing`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it.".to_owned(),
+            format!("27:20 invalid-event `emit` takes an event, and `OrderPaid?` is not one. | Emitted here. | {note}"),
+            format!("28:20 invalid-event `emit` takes an event, and `Money|OrderPaid` is not one. | Emitted here. | {note}"),
+            format!("30:20 invalid-event `emit` takes an event, and `Spot` is not one. | Emitted here. | {note}"),
         ]
     );
 }
@@ -26821,17 +26821,17 @@ fn code_without_a_body_allows_emit_with_uses_events() {
     let [order_event, order_paid] = ORDER_EVENTS;
     let implementation = (
         "app/Shop/StoreCheckout.sharp",
-        "namespace App.Shop;\n\npublic class StoreCheckout : Checkout\n{\n    public void complete(int orderId) { emit new OrderPaid(orderId); }\n}\n",
+        "namespace App.Shop;\n\npublic class StoreCheckout : Checkout\n{\n    public async void complete(int orderId) { await emit new OrderPaid(orderId); }\n}\n",
     );
 
     for (declaration, allowed) in [
-        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    void complete(int orderId) uses Events;\n}\n", true),
+        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId) uses Events;\n}\n", true),
         (
-            "namespace App.Shop;\n\npublic abstract class Checkout\n{\n    public abstract void complete(int orderId) uses Events;\n}\n",
+            "namespace App.Shop;\n\npublic abstract class Checkout\n{\n    public abstract async void complete(int orderId) uses Events;\n}\n",
             true,
         ),
-        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    void complete(int orderId);\n}\n", false),
-        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    void complete(int orderId) uses Mail;\n}\n", false),
+        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId);\n}\n", false),
+        ("namespace App.Shop;\n\npublic interface Checkout\n{\n    async void complete(int orderId) uses Mail;\n}\n", false),
     ] {
         let issues =
             effect_issues(&[implementation, ("app/Shop/Checkout.sharp", declaration), order_event, order_paid]);
@@ -26840,7 +26840,7 @@ fn code_without_a_body_allows_emit_with_uses_events() {
         } else {
             assert!(
                 issues.len() == 1
-                    && issues[0].starts_with("app/Shop/StoreCheckout.sharp:5:41 incompatible-effects:")
+                    && issues[0].starts_with("app/Shop/StoreCheckout.sharp:5:47 incompatible-effects:")
                     && issues[0].contains("`Events`"),
                 "{declaration}: {issues:?}"
             );

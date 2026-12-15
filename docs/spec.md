@@ -3420,10 +3420,10 @@ public class Order
 {
     public Order(public int id { get; }, public Money total { get; }) { }
 
-    public void markPaid()
+    public async void markPaid()
     {
         …
-        emit new OrderPaid(this.id, this.total);                      // runs every listener for OrderPaid
+        await emit new OrderPaid(this.id, this.total);                // runs every listener for OrderPaid
     }
 }
 ```
@@ -3478,7 +3478,7 @@ namespace App.Imports;
 public event RowImported(int row);
 ```
 
-**Emitting:** `emit` raises an event. Any code may raise any event type:
+**Emitting:** `emit` raises an event. Any code may raise any event type. `emit` gives an `Async<void>` that runs the event's listeners, as a call of `Http` or `Database` gives one, since the emitting method can't know whether a listener elsewhere is `async`. So `emit` is always awaited, `await emit new OrderPaid(…);`, and a method that emits is `async`. An `emit` without `await` is the `async-not-awaited` error, whose fix writes the `await`:
 
 <!-- example emit-forms: statements
 public event OrderPaid(int orderId, Money amount);
@@ -3486,7 +3486,7 @@ Order order = new Order();
 Money total = new Money(500, "USD");
 -->
 ```csharp
-emit new OrderPaid(order.id, total);             // runs every listener for OrderPaid
+await emit new OrderPaid(order.id, total);       // runs every listener for OrderPaid
 ```
 
 **`new Order.Paid(…)` always calls `Order`'s named constructor `Paid`** (section 9.1). `.` in code is always member access, and a class can't share its full name with a namespace (section 23), so a type `App.Order.Paid` can't exist beside the class `App.Order`. The named constructor is the only reading.
@@ -3515,7 +3515,7 @@ import Illuminate.Queue.Events.JobFailed;
 extern event JobFailed uses Database;            // an event, and a call into JobFailed has the effect Database
 ```
 
-**Listening:** a trailing `on` clause after a method's parameters lists the events the method listens to, for as long as the app runs. The method takes zero parameters, or one parameter whose type every listed event shares. It takes no other parameter, and no parameter is implicit. PHP# creates a new object for every event and passes its constructor's services from the module of its namespace. A listener's class needs no binding.
+**Listening:** a trailing `on` clause after a method's parameters lists the events the method listens to, for as long as the app runs. The method takes zero parameters, or one parameter whose type every listed event shares. It takes no other parameter, and no parameter is implicit. PHP# creates a new object for every event and passes its constructor's services from the module of its namespace. A listener's class needs no binding. An `on` method may be `async`, so `public async void count(Hit hit) on Hit` awaits `Database` as any `async` method does, and a listener that isn't `async` is awaited as a call that completes at once.
 
 <!-- example listeners
 import Illuminate.Queue.Events.JobFailed;
@@ -3580,7 +3580,7 @@ import App.DatabaseEntity;
 
 public class Invoice : DatabaseEntity
 {
-    public void save() { emit new Saved<Invoice>(this); }           // runs the listeners for Saved<Invoice> and for EntityEvent
+    public async void save() { await emit new Saved<Invoice>(this); }  // runs the listeners for Saved<Invoice> and for EntityEvent
 }
 ```
 
@@ -3612,7 +3612,7 @@ public class Tracker<T : DatabaseEntity>
 }
 ```
 
-**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends:
+**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends. Its listener is a lambda, which can't await (section 34), so it runs to its end when the dispatcher calls it:
 
 <!-- example scoped-listener: members
 public class ProgressBar { public void advance() { } }
@@ -3635,7 +3635,7 @@ public class ImportScreen
 
 **Effects:** `emit` has the effect `Events` (section 29), so a method that emits shows `Events` among its effects, and code without a body allows it with `uses Events`.
 
-**Timing:** the default dispatcher runs listeners immediately, before `emit` returns. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. An `emit` inside a `Database.transaction` reaches the dispatcher once the transaction commits, and never when it rolls back (section 29).
+**Timing:** the default dispatcher, `ImmediateDispatcher`, awaits each listener in order, before `await emit` returns. `Dispatcher.dispatch` is `async`, and its listeners are a `List<Function<Async<void>(Any)>>`, so a dispatcher awaits each one it runs. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. Inside a `Database.transaction`, `await emit` returns at once: the event reaches the dispatcher once the transaction commits, and never when it rolls back, and `transaction` awaits its listeners before it returns (section 29).
 
 **Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload, so two workers that enqueue one payload at once store one row: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ValueError`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
 
@@ -8939,7 +8939,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
 
-**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `emit` in the body waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
+**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
 
 <!-- example database-transaction -->
 ```csharp
@@ -8968,7 +8968,7 @@ public class Stock
     {
         const left = (await this.database.scalar("SELECT count FROM stock WHERE sku = ?", [sku])) as int ?? 0;
         await this.database.execute("UPDATE stock SET count = ? WHERE sku = ?", [left - 1, sku]);
-        emit new Reserved(sku);                                     // its listeners run once the transaction commits
+        await emit new Reserved(sku);                               // its listeners run once the transaction commits
 
         return left - 1;
     }
@@ -9426,7 +9426,7 @@ namespace App;
 
 public interface Checkout
 {
-    void complete(Order order) uses Events;                                            // implementations may emit, nothing else
+    async void complete(Order order) uses Events;                                      // implementations may emit, nothing else
 }
 ```
 
@@ -9437,7 +9437,7 @@ namespace App;
 
 public class StoreCheckout : Checkout
 {
-    public void complete(Order order) { emit new OrderPaid(order.id, order.total); }    // fits: emit has the effect Events
+    public async void complete(Order order) { await emit new OrderPaid(order.id, order.total); }  // fits: emit has the effect Events
 }
 ```
 

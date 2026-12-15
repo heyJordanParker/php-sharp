@@ -50,7 +50,7 @@ $root = container_project('database-transaction', [
             private async int hold(string sku, bool fails)
             {
                 const changed = await this.database.execute("UPDATE stock SET count = count - 1 WHERE sku = ?", [sku]);
-                emit new Reserved(sku);
+                await emit new Reserved(sku);
                 Hears.log.add(`body ${sku}`);
                 if (fails) {
                     throw new RuntimeException(`no courier for ${sku}`);
@@ -71,7 +71,7 @@ $root = container_project('database-transaction', [
 
         public class Recorder : Dispatcher
         {
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 Hears.hear(emitted is Reserved reserved ? `dispatched ${reserved.sku}` : "dispatched another event");
             }

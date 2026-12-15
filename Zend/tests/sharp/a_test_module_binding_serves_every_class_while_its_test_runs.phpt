@@ -26,9 +26,9 @@ namespace App.Orders;
 
 public class Placer
 {
-    public void place(string path)
+    public async void place(string path)
     {
-        emit new Placed(path);
+        await emit new Placed(path);
     }
 }
 SHARP,
@@ -51,9 +51,9 @@ public class ArchiveTest : TestCase
 {
     public ArchiveTest(private FakeConsole fake) { }
 
-    public string placing(string path)
+    public async string placing(string path)
     {
-        new Placer().place(path);
+        await new Placer().place(path);
 
         return this.fake.written.count() == 0 ? "nothing" : this.fake.written[0];
     }
@@ -65,7 +65,7 @@ require "$root/tests/Feature/Orders/ArchiveTest.sharp";
 $path = "archived";
 $test = new Tests\Feature\Orders\ArchiveTest('placing');
 $test->__sharpStartTest();
-echo 'the fake console holds: ', $test->placing($path), "\n";
+echo 'the fake console holds: ', Sharp\Internal\drive($test->placing($path)), "\n";
 $test->__sharpEndTest();
 ?>
 --EXPECT--
