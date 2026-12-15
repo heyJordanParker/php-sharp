@@ -20,8 +20,8 @@ var_dump(Sharp\Internal\drive($ledger->skus('sku')), Sharp\Internal\drive($ledge
 var_dump(Sharp\Internal\drive($database->scalar('SELECT SUM(cents) FROM orders')), Sharp\Internal\drive($database->scalar('SELECT sku FROM orders WHERE id = 9')));
 
 try {
-    Sharp\Internal\drive($database->transaction(function () use ($database): Generator {
-        yield from $database->execute('DELETE FROM orders');
+    Sharp\Internal\drive($database->transaction(function () use ($database): never {
+        $database->execute('DELETE FROM orders');
         throw new LogicException('stop');
     }));
 } catch (LogicException $e) {

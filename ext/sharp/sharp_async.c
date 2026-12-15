@@ -106,6 +106,15 @@ ZEND_TLS sharp_deadline *sharp_blocked_top;
 
 static bool sharp_deadline_blocked(const sharp_deadline *frame);
 
+/* The generator of the chain each blocked call blocks, which ran the plain PHP that made the call, the innermost
+ * first: a `scoped` value that chain holds, as `Database.transaction`'s open transaction, holds in the blocked call. */
+typedef struct sharp_blocking {
+	struct sharp_blocking *outer;
+	zend_generator *generator;
+} sharp_blocking;
+
+ZEND_TLS sharp_blocking *sharp_blockings;
+
 /* Stops the chain at this `await` when a frame of it, which no blocked call blocks now, ended during a blocked call:
  * the stop unwinds as the end of its `timeout` does, and the frame gives `Err`. */
 static bool sharp_async_stop_pending(void)
@@ -373,7 +382,16 @@ ZEND_API void sharp_async_plain_call(zval *async)
 	}
 	sharp_deadline *outer_blocked = sharp_blocked_top;
 	sharp_blocked_top = sharp_deadlines;
+	sharp_blocking blocking = { .outer = sharp_blockings, .generator = NULL };
+	for (zend_execute_data *frame = EG(current_execute_data); frame != NULL; frame = frame->prev_execute_data) {
+		if (frame->func && ZEND_USER_CODE(frame->func->type) && (frame->func->common.fn_flags & ZEND_ACC_GENERATOR)) {
+			blocking.generator = (zend_generator *) frame->return_value;
+			break;
+		}
+	}
+	sharp_blockings = &blocking;
 	sharp_async_drive(&call, async);
+	sharp_blockings = blocking.outer;
 	zend_hrtime_t now = zend_hrtime();
 	for (sharp_deadline *frame = sharp_blocked_top; frame != NULL; frame = frame->outer) {
 		if (frame->at != 0 && !frame->expired && frame->at <= now) {
@@ -637,6 +655,11 @@ ZEND_FUNCTION(Sharp_Internal_scopeValue)
 		RETURN_NULL();
 	}
 	zval *found = sharp_scope_find((zend_generator *) caller->return_value, key, 0);
+	for (sharp_blocking *blocking = sharp_blockings; found == NULL && blocking != NULL; blocking = blocking->outer) {
+		if (blocking->generator != NULL) {
+			found = sharp_scope_find(blocking->generator, key, 0);
+		}
+	}
 	if (found == NULL) {
 		RETURN_NULL();
 	}

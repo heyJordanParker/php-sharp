@@ -3914,11 +3914,25 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// form, as [`Self::result_hint`] writes a result plain PHP gets: `\Sharp\Map|array`, `\Sharp\Set|array` and
     /// `\Sharp\Bytes|string`. [`Self::collection_parameters`] turns the PHP array into the object, and the engine's
     /// check wraps the PHP string.
+    /// An `Async<T>` parameter gets none, spec section 34: plain PHP's call of an `async` member runs to its end, so
+    /// plain PHP passes the result, which the engine's `await` takes as an `Async` that has ended.
     fn parameter_hint(&mut self, hint: &Hint) -> u32 {
         match without_readonly(hint) {
             Hint::Never(_) => self.hint(hint),
+            hint if self.is_async_hint(hint) => NULL,
             _ => self.result_hint(hint, true),
         }
+    }
+
+    /// Whether `hint` is `Async<T>` or `Async<T>?`.
+    fn is_async_hint(&self, hint: &Hint) -> bool {
+        let r#type = self.hint_type(hint);
+
+        r#type.types.iter().filter(|atomic| !matches!(atomic, TAtomic::Null)).all(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(TNamedObject { name, .. }))
+            | TAtomic::Reference(TReference::Symbol { name, .. }) => name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async"),
+            _ => false,
+        }) && r#type.types.iter().any(|atomic| !matches!(atomic, TAtomic::Null))
     }
 
     /// `if ($a === null || $b === null) { return $a === $b; }` over the two parameters of `operator ==`, on the line of

@@ -110,9 +110,9 @@ heard('a transaction inside a body', fn () => Sharp\Internal\drive($stock->reser
 echo 'count: ', $count(), "\n";
 
 $tries = 0;
-heard('a body a conflict refused once', fn () => Sharp\Internal\drive($database->transaction(function () use (&$tries, $database): Generator {
+heard('a body a conflict refused once', fn () => Sharp\Internal\drive($database->transaction(function () use (&$tries, $database): int {
     $tries++;
-    yield from $database->execute("UPDATE stock SET count = count - 1 WHERE sku = 'tea'");
+    $database->execute("UPDATE stock SET count = count - 1 WHERE sku = 'tea'");
     Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher'));
     if ($tries === 1) {
         throw new Conflict('could not serialize access due to read/write dependencies among transactions');
@@ -124,16 +124,15 @@ echo 'count: ', $count(), "\n";
 
 $tries = 0;
 heard('a body every run conflicts', function () use (&$tries, $database): int {
-    return Sharp\Internal\drive($database->transaction(function () use (&$tries): Generator {
+    return Sharp\Internal\drive($database->transaction(function () use (&$tries): never {
         $tries++;
-        yield from [];
         Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher'));
         throw new Conflict('could not serialize access due to concurrent update');
     }));
 });
 echo 'runs: ', $tries, ', previous: ', get_class((function () use ($database) {
     try {
-        Sharp\Internal\drive($database->transaction(function () { throw new Conflict('again'); yield from []; }));
+        Sharp\Internal\drive($database->transaction(function (): never { throw new Conflict('again'); }));
     } catch (RuntimeException $e) {
         return $e->getPrevious();
     }

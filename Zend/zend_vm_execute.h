@@ -2382,7 +2382,13 @@ fcall_end:
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_GENERATOR_CREATE_SPEC_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	zval *return_value = EX(return_value);
+	/* Spec section 34: plain PHP's call of an `async` PHP# member runs to its end, its result used or not. */
+	zval unused;
 
+	if (UNEXPECTED(!return_value) && sharp_async_called_from_plain_php(EX(func), EX(prev_execute_data))) {
+		ZVAL_UNDEF(&unused);
+		return_value = &unused;
+	}
 	if (EXPECTED(return_value)) {
 		USE_OPLINE
 		zend_generator *generator;
@@ -2412,7 +2418,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_GENERATOR_CRE
 		memcpy(gen_execute_data, execute_data, used_stack);
 
 		/* Save execution context in generator object. */
-		generator = (zend_generator *) Z_OBJ_P(EX(return_value));
+		generator = (zend_generator *) Z_OBJ_P(return_value);
 		generator->func = gen_execute_data->func;
 		generator->execute_data = gen_execute_data;
 		generator->frozen_call_stack = NULL;
@@ -2441,6 +2447,9 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_FUNC_CCONV ZEND_GENERATOR_CRE
 		/* Spec section 34: plain PHP's call of an `async` PHP# member runs the call to its end and gets its result. */
 		if (UNEXPECTED(sharp_async_called_from_plain_php(EX(func), EX(prev_execute_data)))) {
 			sharp_async_plain_call(return_value);
+			if (return_value == &unused) {
+				zval_ptr_dtor(&unused);
+			}
 		}
 		if (EXPECTED(!(call_info & (ZEND_CALL_TOP|ZEND_CALL_ALLOCATED)))) {
 			EG(vm_stack_top) = (zval*)execute_data;
@@ -60378,7 +60387,13 @@ fcall_end:
 static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_GENERATOR_CREATE_SPEC_TAILCALL_HANDLER(ZEND_OPCODE_HANDLER_ARGS)
 {
 	zval *return_value = EX(return_value);
+	/* Spec section 34: plain PHP's call of an `async` PHP# member runs to its end, its result used or not. */
+	zval unused;
 
+	if (UNEXPECTED(!return_value) && sharp_async_called_from_plain_php(EX(func), EX(prev_execute_data))) {
+		ZVAL_UNDEF(&unused);
+		return_value = &unused;
+	}
 	if (EXPECTED(return_value)) {
 		USE_OPLINE
 		zend_generator *generator;
@@ -60408,7 +60423,7 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_GENERATOR_CREATE_S
 		memcpy(gen_execute_data, execute_data, used_stack);
 
 		/* Save execution context in generator object. */
-		generator = (zend_generator *) Z_OBJ_P(EX(return_value));
+		generator = (zend_generator *) Z_OBJ_P(return_value);
 		generator->func = gen_execute_data->func;
 		generator->execute_data = gen_execute_data;
 		generator->frozen_call_stack = NULL;
@@ -60437,6 +60452,9 @@ static ZEND_OPCODE_HANDLER_RET ZEND_OPCODE_HANDLER_CCONV ZEND_GENERATOR_CREATE_S
 		/* Spec section 34: plain PHP's call of an `async` PHP# member runs the call to its end and gets its result. */
 		if (UNEXPECTED(sharp_async_called_from_plain_php(EX(func), EX(prev_execute_data)))) {
 			sharp_async_plain_call(return_value);
+			if (return_value == &unused) {
+				zval_ptr_dtor(&unused);
+			}
 		}
 		if (EXPECTED(!(call_info & (ZEND_CALL_TOP|ZEND_CALL_ALLOCATED)))) {
 			EG(vm_stack_top) = (zval*)execute_data;
