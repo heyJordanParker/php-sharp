@@ -881,7 +881,8 @@ def runtime():
         return ["", f"Runtime  NOT MEASURED: no release's php-http request counted (newest measured {measured.get('release', 'none')})"]
     return ["", f"Runtime of PHP#'s server on {measured['release']}, goal {read['goal']['server']}'s {goal} µs and {ram_goal}",
             f"  time per request  {measured['request_us']:.1f} µs  {measured['request_us'] / goal:.1f}x the goal",
-            "  RAM               not measured on a release"]
+            f"  RAM               {measured['ram_bytes'] / 1e6:,.1f} MB  {measured['ram_bytes'] / goal_ram:.1f}x the goal" if measured.get("ram_bytes") and goal_ram
+            else f"  RAM               NOT MEASURED on {measured['release']}: benchmark/runtime.sh prints no peak_rss_bytes"]
 
 
 def report(measured=None, lane_rows=None):
