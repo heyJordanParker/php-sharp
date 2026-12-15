@@ -75,6 +75,7 @@ use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
+use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -1193,6 +1194,18 @@ impl<'analysis> Types<'analysis> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The SQL of the lambda `arrow` that the method `method` takes as an `Expression<F>`, as the analysis typed it.
+    pub(crate) fn query_lambda<'arena>(
+        &self,
+        arrow: &'arena ArrowFunction<'arena>,
+        method: &str,
+    ) -> Option<mago_analyzer::query_lambda::Translation<'arena>> {
+        let type_of = |expression: &Expression<'arena>| self.artifacts.get_expression_type(expression).cloned();
+        let analyzed = self.artifacts.get_expression_type(arrow)?;
+
+        mago_analyzer::query_lambda::translate_lambda(self.codebase, &type_of, method, arrow, analyzed)?.ok()
     }
 
     /// The PHP# function or method the checker resolved `call` to.

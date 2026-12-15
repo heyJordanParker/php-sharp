@@ -147,6 +147,13 @@ pub const ENTITY_TABLE: &str = "Sharp\\Data\\Table";
 pub const ENTITY_KEY: &str = "Sharp\\Data\\Key";
 pub const ENTITY_PRIMARY_KEY: &str = "Sharp\\Data\\PrimaryKey";
 pub const ENTITY_FOREIGN_KEY: &str = "Sharp\\Data\\ForeignKey";
+pub const ENTITY_COLUMN: &str = "Sharp\\Data\\Column";
+
+/// The library's decimal number, which SQLite stores as text.
+pub const DECIMAL_CLASS: &str = "Sharp\\Decimal";
+
+/// The library class a lambda is compiled to SQL for: a parameter typed `Expression<F>` takes a lambda of type `F`.
+pub const EXPRESSION: &str = "Sharp\\Data\\Expression";
 
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///
