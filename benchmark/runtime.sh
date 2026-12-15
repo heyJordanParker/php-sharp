@@ -45,6 +45,10 @@
 # standard error and into `rises` when the count passes REQUEST_GROWTH times it, counted on the same platform: the
 # instructions a request retires differ between CPU models. Eleven counts of one engine on one machine ranged from
 # 834,864 to 840,897, 0.72% of their mean, and the bar is twice that move, as benchmark/speed.php's are.
+#
+# With --routes <n>, it serves benchmark/runtime/routes.php's front controller of <n> routes in place of Plaintext.sharp,
+# and each request reaches the last route, so `--routes 1040` against `--routes 1` counts what a large route table
+# costs a request (#2723).
 set -euo pipefail
 
 REQUEST_GROWTH=1.015
@@ -56,15 +60,17 @@ median_and_spread() {
 
 if [ "${1:-}" = --built ]; then
     shift
-    usage='usage: benchmark/runtime.sh --built <install> <mago> <oha> [--baseline <file>] [--write <file>]'
+    usage='usage: benchmark/runtime.sh --built <install> <mago> <oha> [--routes <n>] [--baseline <file>] [--write <file>]'
     install=${1:?$usage}
     mago=${2:?$usage}
     oha=${3:?$usage}
     shift 3
     baseline=
     write=
+    routes=
     while [ $# -gt 0 ]; do
         case $1 in
+            --routes) routes=${2:?$usage}; shift 2 ;;
             --baseline) baseline=${2:?$usage}; shift 2 ;;
             --write) write=${2:?$usage}; shift 2 ;;
             *) echo "$usage" >&2; exit 2 ;;
@@ -77,7 +83,16 @@ if [ "${1:-}" = --built ]; then
     platform=${platform:-$(uname -m)}
     commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
 
-    cp "$here/runtime/Plaintext.sharp" "$here/runtime/composer.json" "$work"
+    cp "$here/runtime/composer.json" "$work"
+    front=Plaintext.sharp
+    url=http://127.0.0.1:8080/
+    if [ -n "$routes" ]; then
+        php "$here/runtime/routes.php" "$work" "$routes"
+        front=Routes.sharp
+        url=http://127.0.0.1:8080/r$((routes - 1))/7
+    else
+        cp "$here/runtime/Plaintext.sharp" "$work"
+    fi
     (
         cd "$work"
         composer config --json repositories.library "{\"type\":\"path\",\"url\":\"$here/../sharp/composer\",\"options\":{\"symlink\":false}}"
@@ -93,18 +108,18 @@ if [ "${1:-}" = --built ]; then
     instructions() {
         local server
         taskset -c 0 valgrind --tool=callgrind --fair-sched=yes --separate-callers=12 --callgrind-out-file="$work/callgrind.out" \
-            "$install/bin/php-http" "$work/Plaintext.sharp" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
+            "$install/bin/php-http" "$work/$front" --listen 127.0.0.1:8080 >"$work/php-http.log" 2>&1 &
         server=$!
-        until taskset -c 1 "$oha" --no-tui -n 1 http://127.0.0.1:8080/ 2>"$work/oha.err" | grep -q '\[200\]'; do
+        until taskset -c 1 "$oha" --no-tui -n 1 "$url" 2>"$work/oha.err" | grep -q '\[200\]'; do
             if ! kill -0 "$server" 2>/dev/null; then
                 echo "php-http under valgrind ended before it answered 200:" >&2
                 cat "$work/php-http.log" "$work/oha.err" >&2
                 exit 1
             fi
         done
-        taskset -c 1 "$oha" --no-tui -n 199 -c 1 http://127.0.0.1:8080/ >/dev/null
+        taskset -c 1 "$oha" --no-tui -n 199 -c 1 "$url" >/dev/null
         callgrind_control --dump "$server" >/dev/null
-        taskset -c 1 "$oha" --no-tui -n 3000 -c 1 --output-format json http://127.0.0.1:8080/ >"$work/oha.json"
+        taskset -c 1 "$oha" --no-tui -n 3000 -c 1 --output-format json "$url" >"$work/oha.json"
         callgrind_control --dump "$server" >/dev/null
         # shellcheck disable=SC2016 # The program is PHP's, whose variables the shell must not expand.
         php -r '
