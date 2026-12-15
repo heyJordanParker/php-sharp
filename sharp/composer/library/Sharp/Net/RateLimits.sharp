@@ -33,14 +33,14 @@ public effect abstract class RateLimits
     // whole seconds, rounded up.
     public async HttpResponse limit(
         HttpContext context,
-        Function<Async<HttpResponse>(HttpContext)> next,
+        Function<HttpResponse(HttpContext)> next,
         string key,
         int permits,
         Duration window,
     ) {
         const wait = await this.take(key, permits, window);
         if (wait == null) {
-            return await next(context);
+            return next(context);
         }
         Map<string, Any?> details =
             [

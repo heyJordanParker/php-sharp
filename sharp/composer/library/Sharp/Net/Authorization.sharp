@@ -12,16 +12,16 @@ public final class Authorization
     // A route group's filter, called from a filter method of the app's own, as `this.authorization.requires(context, next,
     // this.admins)` is in `adminsOnly(context, next)`, which `routes.group("/admin", this.adminsOnly, …)` takes: answers
     // 401 to a request with no user, 403 to one whose user `policy` refuses, and runs `next` for the rest.
-    public async HttpResponse requires(
+    public HttpResponse requires(
         HttpContext context,
-        Function<Async<HttpResponse>(HttpContext)> next,
+        Function<HttpResponse(HttpContext)> next,
         Function<bool(string)> policy,
     ) {
         if (this.authentication.user(context) is not string user) {
             return HttpResponse.statusCode(401);
         }
 
-        return policy(user) ? await next(context) : HttpResponse.statusCode(403);
+        return policy(user) ? next(context) : HttpResponse.statusCode(403);
     }
 
     // Whether the request has a user that `policy` lets act on `resource`. A handler returns `HttpResponse.statusCode(403)`

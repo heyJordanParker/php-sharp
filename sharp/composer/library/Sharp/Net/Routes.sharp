@@ -24,8 +24,10 @@ public final class Routes
     private HttpContext context;
     private bool answered = false;
     private bool elsewhere = false;
+    private bool passed = false;
+    private int depth = 0;
+    private HttpResponse? captured = null;
     private string prefix = "";
-    private List<Function<Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>> filters = [];
     private string requestPath;
     private List<string> requestSegments;
     private int refused = 0;
@@ -37,21 +39,21 @@ public final class Routes
         this.requestSegments = this.requestPath.split("/");
     }
 
-    public Routes get<TRoute : Object>(RoutePath<TRoute> path, Function<Async<HttpResponse>(HttpContext, TRoute)> handler) =>
+    public Routes get<TRoute : Object>(RoutePath<TRoute> path, Function<HttpResponse(HttpContext, TRoute)> handler) =>
         this.route([HttpMethod.Get], path, handler);
 
-    public Routes post<TRoute : Object>(RoutePath<TRoute> path, Function<Async<HttpResponse>(HttpContext, TRoute)> handler) =>
+    public Routes post<TRoute : Object>(RoutePath<TRoute> path, Function<HttpResponse(HttpContext, TRoute)> handler) =>
         this.route([HttpMethod.Post], path, handler);
 
-    public Routes put<TRoute : Object>(RoutePath<TRoute> path, Function<Async<HttpResponse>(HttpContext, TRoute)> handler) =>
+    public Routes put<TRoute : Object>(RoutePath<TRoute> path, Function<HttpResponse(HttpContext, TRoute)> handler) =>
         this.route([HttpMethod.Put], path, handler);
 
-    public Routes patch<TRoute : Object>(RoutePath<TRoute> path, Function<Async<HttpResponse>(HttpContext, TRoute)> handler) =>
+    public Routes patch<TRoute : Object>(RoutePath<TRoute> path, Function<HttpResponse(HttpContext, TRoute)> handler) =>
         this.route([HttpMethod.Patch], path, handler);
 
     public Routes delete<TRoute : Object>(
         RoutePath<TRoute> path,
-        Function<Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<HttpResponse(HttpContext, TRoute)> handler,
     ) => this.route([HttpMethod.Delete], path, handler);
 
     // One route for each of `methods`, as `get` registers one for GET: the same path, handler and values, answered under
@@ -59,32 +61,32 @@ public final class Routes
     public Routes map<TRoute : Object>(
         List<HttpMethod> methods,
         RoutePath<TRoute> path,
-        Function<Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<HttpResponse(HttpContext, TRoute)> handler,
     ) => this.route(methods, path, handler);
 
     // Serves the MCP tools of `tools`, each of its methods marked `[McpTool]`, at `path`, spec section 29: a POST of one
     // JSON-RPC 2.0 message answers `initialize`, `tools/list` and `tools/call`, as the MCP's Streamable HTTP transport
     // does with no session. A tool's arguments that its struct can't read answer the error -32602 with their problems.
     public Routes mcp<TRoute : Object, TTools : Object>(RoutePath<TRoute> path, TTools tools) =>
-        this.route([HttpMethod.Post], path, (HttpContext context, TRoute route) => Routes.given(Mcp.answer(context, tools)));
+        this.route([HttpMethod.Post], path, (HttpContext context, TRoute route) => Mcp.answer(context, tools));
 
     // Answers the request with `handler`'s response when no route answered it, whatever its path and method, so it comes
     // last: it returns `void`, and no route can follow it.
-    public void fallback(Function<Async<HttpResponse>(HttpContext)> handler)
+    public void fallback(Function<HttpResponse(HttpContext)> handler)
     {
         if (!this.answered) {
             this.answered = true;
-            this.answer(handler);
+            this.deliver(handler(this.context));
         }
     }
 
-    // Maps the group's routes, each a whole path under `prefix`, when no route answered yet and the path starts with
-    // `prefix`, and puts `filter` around the one that matches. Its `next` runs the route, or gives the 404 or 405 of the
-    // group's path when none of its routes matched. A route whose pattern doesn't start with `prefix` throws
+    // Runs `filter` when no route answered yet and the path starts with `prefix`, and writes the response it returns.
+    // Its `next` maps the group's routes, each a whole path under `prefix`, and returns the response of the one that
+    // matched, or the 404 or 405 of the group's path. A route whose pattern doesn't start with `prefix` throws
     // `ValueError`. A filter that returns without calling `next` has answered the request.
     public Routes group(
         string prefix,
-        Function<Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)> filter,
+        Function<HttpResponse(HttpContext, Function<HttpResponse(HttpContext)>)> filter,
         Function<void(Routes)> map,
     ) {
         const outer = this.prefix;
@@ -93,15 +95,24 @@ public final class Routes
             this.refuse();
         }
         if (!this.answered && this.path().startsWith(inner)) {
-            const around = this.filters;
-            this.filters = [...around, filter];
-            this.prefix = inner;
-            map(this);
-            if (!this.answered) {
-                this.answer((HttpContext c) => Routes.given(HttpResponse.statusCode(this.elsewhere ? 405 : 404)));
+            this.passed = false;
+            this.deliver(filter(this.context, (HttpContext c) => {
+                this.passed = true;
+                this.prefix = inner;
+                const saved = this.captured;
+                this.captured = null;
+                this.depth++;
+                map(this);
+                this.depth--;
+                this.prefix = outer;
+                const response = this.captured ?? HttpResponse.statusCode(this.elsewhere ? 405 : 404);
+                this.captured = saved;
+
+                return response;
+            }));
+            if (!this.passed) {
+                this.answered = true;
             }
-            this.prefix = outer;
-            this.filters = around;
         }
 
         return this;
@@ -110,7 +121,7 @@ public final class Routes
     private Routes route<TRoute : Object>(
         List<HttpMethod> methods,
         RoutePath<TRoute> path,
-        Function<Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<HttpResponse(HttpContext, TRoute)> handler,
     ) {
         if (!path.pattern.startsWith(this.prefix)) {
             throw new ValueError(
@@ -133,16 +144,15 @@ public final class Routes
         this.answered = true;
         this.context.endpoint = path;
         if (this.forged()) {
-            this.answer((HttpContext c) => Routes.given(Routes.problem("The antiforgery token is missing or invalid.", null)));
+            this.deliver(Routes.problem("The antiforgery token is missing or invalid.", null));
 
             return this;
         }
         const route = Routes.read<TRoute>(this.withRequestValues(values));
         if (route is Result.Ok(TRoute value)) {
-            this.answer((HttpContext c) => handler(c, value));
+            this.deliver(handler(this.context, value));
         } else if (route is Result.Err(ParseError error)) {
-            const problem = Routes.problem("One or more validation errors occurred.", error.fields);
-            this.answer((HttpContext c) => Routes.given(problem));
+            this.deliver(Routes.problem("One or more validation errors occurred.", error.fields));
         }
 
         return this;
@@ -156,32 +166,32 @@ public final class Routes
         const status = this.elsewhere ? 405 : 404;
         if (this.refused != status) {
             this.refused = status;
-            this.context.write(HttpResponse.statusCode(status));
+            this.write(HttpResponse.statusCode(status));
         }
     }
 
-    // Records `handler` inside the filters of the groups around it, outermost first, as the route the host runs once
-    // `main` returns.
-    private void answer(Function<Async<HttpResponse>(HttpContext)> handler)
+    // A response inside a group's `next` goes back to the group's filter, and any other is written.
+    private void deliver(HttpResponse response)
     {
-        this.context.matched = Routes.around(this.filters, 0, handler);
-    }
-
-    private static Function<Async<HttpResponse>(HttpContext)> around(
-        List<Function<Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)>> filters,
-        int index,
-        Function<Async<HttpResponse>(HttpContext)> handler,
-    ) {
-        if (index == filters.count()) {
-            return handler;
+        if (this.depth > 0) {
+            this.captured = response;
+        } else {
+            this.write(response);
         }
-        const filter = filters[index];
-        const next = Routes.around(filters, index + 1, handler);
-
-        return (HttpContext c) => filter(c, next);
     }
 
-    private static async HttpResponse given(HttpResponse response) => response;
+    private void write(HttpResponse response)
+    {
+        this.context.response.status(response.status);
+        for (const [name, values] of response.headers) {
+            for (const value of values) {
+                this.context.response.header(name, value);
+            }
+        }
+        if (response.body.length() > 0) {
+            this.context.response.write(response.body.data);
+        }
+    }
 
     private string path() => this.requestPath;
 
