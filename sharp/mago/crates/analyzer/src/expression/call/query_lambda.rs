@@ -6,6 +6,7 @@ use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::union::TUnion;
+use mago_names::DB_SET;
 use mago_names::DECIMAL_CLASS;
 use mago_names::ENTITY_COLUMN;
 use mago_names::ENTITY_TABLE;
@@ -16,6 +17,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -62,11 +64,12 @@ pub struct Problem {
     pub message: String,
 }
 
-/// What the lambda's result is: `filter` takes a condition and `sortedBy` a column.
+/// What the lambda's result is: `filter` takes a condition, `sortedBy` a column and `include` a relation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Condition,
     Column,
+    Relation,
 }
 
 /// The SQL of one expression for SQLite, MySQL and PostgreSQL.
@@ -109,22 +112,40 @@ pub struct Translator<'codebase, 'arena> {
     pub entity: &'codebase ClassLikeMetadata,
     pub captures: Vec<&'arena Expression<'arena>>,
     pub decimals: Vec<String>,
+    pub mode: Mode,
 }
 
 impl<'arena> Translator<'_, 'arena> {
-    /// The lambda body as SQL: a condition for `Mode::Condition` and a column for `Mode::Column`.
+    /// The lambda body as SQL: a condition for `Mode::Condition` and a column for `Mode::Column`, and for
+    /// `Mode::Relation` the name of the relation it reads, which each database gets alike.
     ///
     /// # Errors
     ///
     /// The part of the lambda the database can't run, with the message that says what to write instead.
-    pub fn translate(mut self, body: &'arena Expression<'arena>, mode: Mode) -> Result<Translation<'arena>, Problem> {
-        let sql = match mode {
+    pub fn translate(mut self, body: &'arena Expression<'arena>) -> Result<Translation<'arena>, Problem> {
+        let sql = match self.mode {
             Mode::Condition => self.condition(body)?,
             Mode::Column => self.ordering(body)?,
+            Mode::Relation => self.relation(body)?,
         };
         let [sqlite, mysql, postgres] = sql.0;
 
         Ok(Translation { sqlite, mysql, postgres, captures: self.captures, decimals: self.decimals })
+    }
+
+    fn relation(&self, body: &'arena Expression<'arena>) -> Result<Sql, Problem> {
+        match self.operand(body)? {
+            Operand::Column(read) => Ok(Sql::same(&read.property)),
+            _ => Err(Problem {
+                span: body.span(),
+                message: format!(
+                    "`include` takes a relation. Pass `{} => {}.{}`.",
+                    self.variable_name(),
+                    self.variable_name(),
+                    self.example_relation()
+                ),
+            }),
+        }
     }
 
     fn ordering(&mut self, body: &'arena Expression<'arena>) -> Result<Sql, Problem> {
@@ -408,21 +429,27 @@ impl<'arena> Translator<'_, 'arena> {
         let union = metadata.type_metadata.as_ref().map(|declared| &declared.type_union);
         let bare = union.map(|union| if union.is_nullable() { union.to_non_nullable() } else { union.clone() });
         let named = bare.as_ref().and_then(|union| union.get_single_named_object());
-        let is_list_of_entities = bare.as_ref().is_some_and(|union| {
-            matches!(union.get_single(), TAtomic::Array(TArray::List(list))
-            if list.element_type.get_single_named_object().is_some_and(|element| {
-                codebase
-                    .get_class_like(element.name)
-                    .is_some_and(|class| class.has_attribute(codebase, word(ENTITY_TABLE)))
-            }))
-        });
-        let is_relation = is_list_of_entities
-            || named.is_some_and(|named| {
-                named.type_parameters.is_some()
-                    || codebase
-                        .get_class_like(named.name)
-                        .is_some_and(|class| class.has_attribute(codebase, word(ENTITY_TABLE)))
-            });
+        let is_relation = self.is_relation(bare.as_ref());
+        if self.mode == Mode::Relation {
+            if !is_relation {
+                return Err(Problem {
+                    span: expression.span(),
+                    message: format!(
+                        "`include` takes a relation: `{v}.{property}` is a column. Pass `{v} => {v}.{}`.",
+                        self.example_relation(),
+                        v = self.variable_name()
+                    ),
+                });
+            }
+
+            return Ok(Operand::Column(ColumnRead {
+                name: property.to_owned(),
+                property: property.to_owned(),
+                nullable: false,
+                is_decimal: false,
+                is_bool: false,
+            }));
+        }
         if is_relation {
             return Err(Problem {
                 span: expression.span(),
@@ -451,6 +478,38 @@ impl<'arena> Translator<'_, 'arena> {
                 .is_some_and(|named| codebase.class_key(named.name) == codebase.class_key(word(DECIMAL_CLASS))),
             is_bool: bare.as_ref().is_some_and(TUnion::is_bool),
         }))
+    }
+
+    /// Whether a property of type `bare` is a relation: an entity, or a list of them.
+    fn is_relation(&self, bare: Option<&TUnion>) -> bool {
+        let codebase = self.codebase;
+        let is_entity =
+            |name| codebase.get_class_like(name).is_some_and(|class| class.has_attribute(codebase, word(ENTITY_TABLE)));
+        let is_list_of_entities = bare.is_some_and(|union| {
+            matches!(union.get_single(), TAtomic::Array(TArray::List(list))
+            if list.element_type.get_single_named_object().is_some_and(|element| is_entity(element.name)))
+        });
+
+        is_list_of_entities
+            || bare
+                .and_then(TUnion::get_single_named_object)
+                .is_some_and(|named| named.type_parameters.is_some() || is_entity(named.name))
+    }
+
+    /// A relation of the entity, which a message gives as the example of what `include` takes.
+    fn example_relation(&self) -> String {
+        self.entity
+            .properties
+            .iter()
+            .filter(|(_, metadata)| !metadata.flags.is_static())
+            .filter(|(_, metadata)| {
+                let union = metadata.type_metadata.as_ref().map(|declared| &declared.type_union);
+                let bare = union.map(|union| if union.is_nullable() { union.to_non_nullable() } else { union.clone() });
+
+                self.is_relation(bare.as_ref())
+            })
+            .min_by_key(|(_, metadata)| metadata.span.map(|span| span.start.offset))
+            .map_or_else(|| "relation".to_owned(), |(name, _)| property_name(name))
     }
 
     fn capture(&mut self, expression: &'arena Expression<'arena>) -> usize {
@@ -649,10 +708,14 @@ pub fn translate_lambda<'arena>(
         entity,
         captures: Vec::new(),
         decimals: Vec::new(),
+        mode: match method {
+            "include" => Mode::Relation,
+            method if method.starts_with("sortedBy") => Mode::Column,
+            _ => Mode::Condition,
+        },
     };
-    let mode = if method.starts_with("sortedBy") { Mode::Column } else { Mode::Condition };
 
-    Some(translator.translate(arrow.expression, mode))
+    Some(translator.translate(arrow.expression))
 }
 
 /// The entity class a lambda takes and the name of its parameter, with its `$`.
@@ -669,4 +732,81 @@ fn lambda_entity<'codebase, 'arena>(
     let parameter = arrow.parameter_list.parameters.first()?.variable.name;
 
     Some((class, parameter))
+}
+
+/// A relation one `include` of a chain names.
+struct Included {
+    text: String,
+    is_list: bool,
+}
+
+/// Reports an `include` of a list on a query that already includes one: each list multiplies the rows.
+pub fn check_include_chain<'arena>(
+    context: &mut Context<'_, 'arena>,
+    artifacts: &AnalysisArtifacts,
+    object: &Expression<'arena>,
+    selector: &ClassLikeMemberSelector<'arena>,
+    arguments: &ArgumentList<'arena>,
+) {
+    if !is_include(selector)
+        || !artifacts
+            .get_expression_type(object)
+            .and_then(TUnion::get_single_named_object)
+            .is_some_and(|named| named.name.as_bytes().eq_ignore_ascii_case(DB_SET.as_bytes()))
+    {
+        return;
+    }
+    let Some(current) = included(artifacts, arguments) else {
+        return;
+    };
+    if !current.is_list {
+        return;
+    }
+    let mut receiver = object.unparenthesized();
+    while let Expression::Call(Call::Method(call)) = receiver {
+        if is_include(&call.method)
+            && let Some(earlier) = included(artifacts, &call.argument_list)
+            && earlier.is_list
+        {
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!(
+                    "This query already includes `{}`. Each list multiplies the rows: load `{}` with its own query.",
+                    earlier.text, current.text
+                ))
+                .with_annotation(Annotation::primary(arguments.span())),
+            );
+
+            return;
+        }
+        receiver = call.object.unparenthesized();
+    }
+}
+
+fn is_include(selector: &ClassLikeMemberSelector<'_>) -> bool {
+    matches!(selector, ClassLikeMemberSelector::Identifier(name) if name.value == b"include")
+}
+
+/// The relation the lambda of an `include` call reads, and whether it is a list.
+fn included(artifacts: &AnalysisArtifacts, arguments: &ArgumentList<'_>) -> Option<Included> {
+    let Argument::Positional(positional) = arguments.arguments.first()? else {
+        return None;
+    };
+    let Expression::ArrowFunction(arrow) = positional.value.unparenthesized() else {
+        return None;
+    };
+    let parameter = arrow.parameter_list.parameters.first()?.variable.name;
+    let parameter = String::from_utf8_lossy(parameter.strip_prefix(b"$").unwrap_or(parameter)).into_owned();
+    let body = arrow.expression.unparenthesized();
+    let Expression::Access(Access::Property(access)) = body else {
+        return None;
+    };
+    let ClassLikeMemberSelector::Identifier(property) = &access.property else {
+        return None;
+    };
+    let is_list = artifacts
+        .get_expression_type(body)
+        .is_some_and(|union| matches!(union.get_single(), TAtomic::Array(TArray::List(_))));
+
+    Some(Included { text: format!("{parameter}.{}", String::from_utf8_lossy(property.value)), is_list })
 }
