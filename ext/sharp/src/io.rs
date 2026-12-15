@@ -137,6 +137,7 @@ async fn run(
         b"sleep" => sleep(rest).await,
         b"files" => super::files::run(rest).await,
         b"mysql" => super::mysql::run(rest).await,
+        b"process" => super::process::run(rest).await,
         b"postgres" => super::postgres::run(rest).await,
         b"sqlite" => super::sqlite::run(rest).await,
         _ => Err(format!(

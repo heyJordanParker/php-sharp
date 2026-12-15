@@ -6,6 +6,7 @@ mod io;
 mod mysql;
 mod native;
 mod postgres;
+mod process;
 mod sqlite;
 
 pub use generation::OBJECTS;
