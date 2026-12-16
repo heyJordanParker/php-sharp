@@ -245,6 +245,8 @@ function measure_project(string $mago, string $folder, string $root, array $scen
     remove_tree("{$project}/.sharp");
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
     bring_to_release($mago, $project, $environment);
+    [, $formatted] = output([$mago, '--colors', 'never', 'format'], $project, $environment + (array) getenv());
+    printf("format: %s\n", trim($formatted));
     remove_tree("{$project}/.sharp");
     remove_tree("{$root}/cache");
 

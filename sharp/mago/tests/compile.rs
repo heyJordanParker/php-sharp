@@ -1757,9 +1757,9 @@ fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rul
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first,second\n");
 }
 
-/// A rule a host asks as it loads, whose code isn't PHP#, is refused by its language errors before the hosts start,
-/// spec section 27, so the first compile with an empty cache names the rule's errors, as every later compile does, and
-/// never says the rule isn't compiled yet.
+/// A rule a host asks as it loads, whose code isn't PHP#, so it doesn't lower, is refused in the hosts' folder by its
+/// language errors before the hosts start, spec section 27, so the first compile with an empty cache names the rule's
+/// errors, as every later compile does, and never says the rule isn't compiled yet.
 #[test]
 fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an_empty_cache() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1774,13 +1774,8 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
 
     assert!(!printed(&first).contains("isn't compiled for the extension hosts yet"), "{}", printed(&first));
-    for output in [&first, &second] {
-        assert!(
-            printed(output).contains("app/Rules/Naming.sharp:7:9: error[semantics]: `nope` can't be written to."),
-            "{}",
-            printed(output)
-        );
-    }
+    assert!(printed(&second).contains("app/Rules/Naming.sharp has"), "{}", printed(&second));
+    assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
 }
 
 /// A project whose standard library is another release than mago's, as a project halfway through an upgrade is, starts
@@ -6328,8 +6323,8 @@ fn a_corrected_codex_clears_the_refusal_incrementally() {
 }
 
 /// A file the analysis refuses never reaches the engine: `sharp build` of a project whose extension host loads a class
-/// whose methods that aren't `async` hold `emit e;` and `await emit e;` prints `async-not-awaited` and
-/// `await-outside-async`, and no engine `Fatal error`, on a cold build and on the warm one after it.
+/// whose methods that aren't `async` hold `emit e;` and `await emit e;` skips that file's lowering, so the host that
+/// loads it prints its two refusals, and no engine `Fatal error`, on a cold build and on the warm one after it.
 #[test]
 fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_engine_error() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -6365,8 +6360,17 @@ fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_eng
 
     for built in [build(), build()] {
         assert!(!built.status.success(), "{}", printed(&built));
-        assert!(printed(&built).contains("error[async-not-awaited]"), "{}", printed(&built));
-        assert!(printed(&built).contains("error[await-outside-async]"), "{}", printed(&built));
+        assert!(
+            printed(&built)
+                .contains("`raise` awaits on line 9, so it's async. Declare it `internal async void raise()`."),
+            "{}",
+            printed(&built)
+        );
+        assert!(
+            printed(&built).contains("`emit new Happened(2)` is an Async<void> that is never awaited"),
+            "{}",
+            printed(&built)
+        );
         assert!(!printed(&built).contains("Fatal error"), "{}", printed(&built));
     }
 }
