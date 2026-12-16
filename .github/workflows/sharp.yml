@@ -1497,7 +1497,8 @@ jobs:
             the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
-            RUSTFLAGS="$ASAN_RUSTFLAGS" CFLAGS="$ASAN_CFLAGS" LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt:print_suppressions=0 sharp/bin/test
+            RUSTFLAGS="$ASAN_RUSTFLAGS" CFLAGS="$ASAN_CFLAGS" ASAN_OPTIONS=fast_unwind_on_malloc=0:malloc_context_size=30 \
+            LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt:print_suppressions=0 sharp/bin/test
       - *upload-test-report
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for the failed nightly run

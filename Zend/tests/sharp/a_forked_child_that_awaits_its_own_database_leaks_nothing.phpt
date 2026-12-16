@@ -35,6 +35,9 @@ $status = proc_close($process);
 echo 'the parent counts ', $printed;
 echo 'exit status ', $status, "\n";
 echo substr_count($errors, 'LeakSanitizer: detected memory leaks'), " leak reports\n";
+if (str_contains($errors, 'LeakSanitizer: detected memory leaks')) {
+    echo $errors;
+}
 unlink("$base.php");
 unlink("$base.sqlite");
 ?>
