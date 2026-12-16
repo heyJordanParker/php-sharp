@@ -57,7 +57,7 @@ runs:
           sample='awk "/^MemTotal:/{total = \$2} /^MemAvailable:/{available = \$2} END{print total - available}" /proc/meminfo'
           top='ps -eo rss=,comm= --sort=-rss | head -n 5 | awk "{rss = \$1; sub(/^ *[0-9]+ +/, \"\"); gsub(/[ ,:]/, \"_\"); printf \"%s%s:%d\", separator, \$0, rss / 1024; separator = \",\"}"'
           # shellcheck disable=SC2016 # The sampler's shell expands its own variables.
-          bash -c 'peak=0; while kill -0 "$3" 2> /dev/null; do used=$(eval "$1"); if ((used > peak)); then peak=$used; echo "$peak" > "$2"; eval "$4" > "$5"; fi; sleep 1; done' \
+          bash -c 'peak=0; while kill -0 "$3" 2> /dev/null; do used=$(eval "$1"); if ((used > peak)); then peak=$used; echo "$peak" > "$2.new"; mv "$2.new" "$2"; eval "$4" > "$5.new"; mv "$5.new" "$5"; fi; sleep 1; done' \
             usage "$sample" "$state/peak-kib" "$pid" "$top" "$state/peak-top" > /dev/null 2>&1 < /dev/null &
         else
           # The job's processes as the kernel reports them, which the sampler and the end step both read: one python
@@ -112,15 +112,17 @@ runs:
                 return True
             except ProcessLookupError:
                 return False
+        def publish(path, text):
+            with open(path + ".new", "w") as file:
+                file.write(text)
+            os.replace(path + ".new", path)
         while lives(worker):
             footprints = [(usage.phys_footprint, pid) for pid, usage in job.usages(worker)]
             used = sum(footprint for footprint, pid in footprints) // 1024
             if used > peak:
                 peak = used
-                with open(sys.argv[1], "w") as file:
-                    file.write(f"{peak}\n")
-                with open(sys.argv[3], "w") as file:
-                    file.write(",".join(f"{job.name(pid)}:{footprint // 1048576}" for footprint, pid in sorted(footprints, reverse=True)[:5]))
+                publish(sys.argv[1], f"{peak}\n")
+                publish(sys.argv[3], ",".join(f"{job.name(pid)}:{footprint // 1048576}" for footprint, pid in sorted(footprints, reverse=True)[:5]))
             time.sleep(1)
         ' "$state/peak-kib" "$pid" "$state/peak-top" > /dev/null 2>&1 < /dev/null &
         fi
@@ -134,7 +136,12 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         state="$RUNNER_TEMP/usage"
-        kill "$(< "$state/sampler")"
+        sampler=$(< "$state/sampler")
+        kill "$sampler"
+        for _ in {1..50}; do
+          kill -0 "$sampler" 2> /dev/null || break
+          sleep 0.1
+        done
         if [[ $RUNNER_OS == Linux ]]; then
           read -r start_used start_stolen < "$state/cpu-start"
           read -r end_used end_stolen < <(awk '/^cpu /{print $2 + $3 + $4 + $7 + $8, $9}' /proc/stat)
