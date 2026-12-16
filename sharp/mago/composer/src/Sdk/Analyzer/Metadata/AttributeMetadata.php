@@ -6,7 +6,9 @@ namespace Mago\Sdk\Analyzer\Metadata;
 
 use Mago\Sdk\Exception\InvalidArgumentException;
 use Mago\Sdk\SourceLocation;
+use ReflectionClass;
 
+use function class_exists;
 use function in_array;
 
 /**
@@ -68,6 +70,11 @@ final class AttributeMetadata
      */
     public function newInstance(): object
     {
-        return new $this->name(...$this->getArguments());
+        $name = $this->name;
+        if (!class_exists($name)) {
+            throw new InvalidArgumentException("The attribute class `{$name}` does not exist.");
+        }
+
+        return (new ReflectionClass($name))->newInstance(...$this->getArguments());
     }
 }
