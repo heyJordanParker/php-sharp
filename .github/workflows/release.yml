@@ -296,8 +296,8 @@ jobs:
 
       # A Linux archive ships the sharp the staging run tested, with the standard library's code it wrote, which the
       # platform's runtime image holds too: the binary the tests ran is the one every user gets, as Continuous Delivery's
-      # "build once" asks (#2825). MAGO_CHECKS uploads the x86_64 one and LIBRARY_CODE the aarch64 one. The Mac has no
-      # staging build, so it builds its own.
+      # "build once" asks (#2825). MAGO_CHECKS packs the x86_64 one and LIBRARY_CODE the aarch64 one, stripped, in the tar
+      # the platform's runtime image copies its sharp from as it is. The Mac has no staging build, so it builds its own.
       - name: build
         if: runner.os == 'macOS'
         shell: bash
@@ -308,10 +308,15 @@ jobs:
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ runner.arch == 'ARM64' && 'sharp-linux-aarch64' || 'sharp-Linux' }}
+          name: library-code-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
           path: ${{ runner.temp }}/tested
           run-id: ${{ inputs.staging }}
           github-token: ${{ github.token }}
+
+      - name: Unpack the sharp and its library code
+        if: runner.os == 'Linux'
+        shell: bash
+        run: tar --zstd -xf "$RUNNER_TEMP/tested/library-code.tar.zst" -C "$RUNNER_TEMP/tested"
 
       - name: set binary name
         id: bin
@@ -319,7 +324,7 @@ jobs:
         run: |
           BIN_NAME="${{ needs.crate_metadata.outputs.bin-name }}"
           if [[ $RUNNER_OS == Linux ]]; then
-            BIN_PATH="$RUNNER_TEMP/tested/${BIN_NAME}"
+            BIN_PATH="$RUNNER_TEMP/tested/bin/${BIN_NAME}"
             chmod 755 "$BIN_PATH"
           else
             BIN_PATH="$CARGO_TARGET_DIR/${{ matrix.job.target }}/release/${BIN_NAME}"

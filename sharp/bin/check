@@ -718,6 +718,43 @@ release_ships_one_sharp() {
     fi
   done
 }
+# The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the staging jobs strip once
+# before the image and the release's archive both take it, so the two hold the same bytes (#2825).
+image_leaves_sharp_as_given() {
+  local folder="$TMPDIR/image-sharp" file
+  mkdir -p "$folder/bin" "$folder/usr/local/bin"
+  awk '
+    /^[[:space:]]+find \\$/ { finding = 1 }
+    finding && /^[[:space:]]+; \\$/ { print ";"; exit }
+    finding { print }
+  ' "$root/sharp/docker/runtime/runtime.Dockerfile" | sed "s|/usr/local|$folder/usr/local|g" > "$folder/strip.sh"
+  if [[ ! -s $folder/strip.sh ]]; then
+    echo "runtime.Dockerfile's engine stage has no find that strips the engine's executables." >&2
+    return 1
+  fi
+  if ! find "$folder" -perm /0111 -quit > /dev/null 2>&1; then
+    sed -i.bak "s|'/0111'|+0111|" "$folder/strip.sh"
+  fi
+  printf '#!/bin/sh\nfor file; do case $file in -*) ;; *) echo stripped >> "$file" ;; esac; done\n' > "$folder/bin/strip"
+  chmod 755 "$folder/bin/strip"
+  printf 'the tested sharp\n' > "$folder/usr/local/bin/sharp"
+  printf 'the engine\n' > "$folder/usr/local/bin/php"
+  chmod 755 "$folder/usr/local/bin/sharp" "$folder/usr/local/bin/php"
+  if ! (cd "$folder" && PATH="$folder/bin:$PATH" bash -e strip.sh > strip.log 2>&1); then
+    echo "runtime.Dockerfile's strip of the engine's executables failed, and printed:" >&2
+    tail -n 5 "$folder/strip.log" >&2
+    return 1
+  fi
+  if [[ $(< "$folder/usr/local/bin/sharp") != 'the tested sharp' ]]; then
+    echo "runtime.Dockerfile's engine stage changed the sharp the staging jobs strip, so the image's and the archive's differ." >&2
+    return 1
+  fi
+  file=$(< "$folder/usr/local/bin/php")
+  if [[ $file != *stripped* ]]; then
+    echo "runtime.Dockerfile's engine stage left the engine's php unstripped." >&2
+    return 1
+  fi
+}
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
 # whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
@@ -1475,6 +1512,7 @@ gate_workflows() {
   step closing_cancels_only_runs_created_before_the_close
   step release_failure_deletes_only_its_own_draft
   step release_ships_one_sharp
+  step image_leaves_sharp_as_given
   step land_master
   step next_version
   step network_retries
