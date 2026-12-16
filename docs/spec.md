@@ -3612,7 +3612,7 @@ public class Tracker<T : DatabaseEntity>
 }
 ```
 
-**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends. Its listener is a lambda, which can't await (section 34), so it runs to its end when the dispatcher calls it:
+**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends. Its listener is an `async` lambda, and `dispatch` awaits it as it awaits an `on` method, so it runs to its end when the dispatcher calls it:
 
 <!-- example scoped-listener: members
 public class ProgressBar { public void advance() { } }
@@ -10412,13 +10412,13 @@ public async HttpResponse later(string id)
 ```
 
 - **`await` runs its call to its end.** The request's thread sleeps while the call's I/O waits, as it sleeps inside any blocking call, and the call's I/O runs on threads apart from php-http's request threads. Calls awaited one after the other run one after the other.
-- **`await` stands only in an `async` method.** A method that awaits and isn't `async` is a compile error that names the method and writes its declaration, and a lambda can't await.
+- **`await` stands only in an `async` method.** A method that awaits and isn't `async` is a compile error that names the method and writes its declaration, and a lambda awaits when it is `async`.
 - **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `LogicException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
 - **An `Async<T>` that nothing awaits, passes on or returns never runs,** so it is a compile error, as is a value of the type `Async<T>` where its `T` is needed: it stands for a missing `await`.
 - **`--fix` writes the missing `await` and the missing `async`,** up a call chain, so a method that gives an `Async<T>` to its caller gets its caller declared `async` in the same run.
 - **`Http.get` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
 - **`Clock.sleep` is `async`, and `Clock.timeout(limit, call)` gives `Result<T, TimedOut>`.** The call stops at its next `await` once `limit` passes, its `finally` blocks and `dispose()` run, an `await` in them runs to its end, and `timeout` returns `Err(TimedOut)` after that. A call that ends by the limit gives `Ok`. `SystemClock` waits on the engine's timer, and `FakeClock` waits for nothing: a `sleep` that passes the limit of a `timeout` moves the clock to the limit and stops the call there.
-- **An `await` is refused where a caller can't wait,** each with the text that says what to write instead: in a constructor ("`Order`'s constructor awaits `this.db.query`. A constructor can't wait: load the value in an `async static Order load(…)` and pass it to the constructor."), in a property's `get` or `set` ("`Order.total` awaits in its `get`. A property can't wait: make it the async method `total()`."), in a lambda passed to a function or method of plain PHP ("this lambda awaits, and `usort` is plain PHP, which can't await it. Await the values before the call."), and in a method that implements an interface of plain PHP, `__toString` included ("`Money.__toString` implements plain PHP's `Stringable`, which plain PHP calls without waiting, so it can't await. Await the value before.").
+- **An `await` is refused where a caller can't wait,** each with the text that says what to write instead: in a constructor ("`Order`'s constructor awaits `this.db.query`. A constructor can't wait: load the value in an `async static Order load(…)` and pass it to the constructor."), and in a property's `get` or `set` ("`Order.total` awaits in its `get`. A property can't wait: make it the async method `total()`.").
 
 <!-- example async-errors: members
 private Http http = new FakeHttp([]);

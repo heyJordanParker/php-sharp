@@ -2562,6 +2562,9 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 for item in node.attribute_lists.iter() {
                     f(Node::AttributeList(item));
                 }
+                if let Some(r#async) = &node.r#async {
+                    f(Node::Keyword(r#async));
+                }
                 if let Some(r#static) = &node.r#static {
                     f(Node::Keyword(r#static));
                 }
@@ -2577,6 +2580,9 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
             Node::Closure(node) => {
                 for item in node.attribute_lists.iter() {
                     f(Node::AttributeList(item));
+                }
+                if let Some(r#async) = &node.r#async {
+                    f(Node::Keyword(r#async));
                 }
                 if let Some(function) = &node.function {
                     f(Node::Keyword(function));

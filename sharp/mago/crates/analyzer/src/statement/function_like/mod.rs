@@ -81,6 +81,7 @@ use mago_text_edit::TextEdit;
 
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
+use crate::async_call::async_of;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -162,6 +163,8 @@ pub fn resolve_closure_like_type(
     inferred_parameter_types: Option<&HashMap<usize, TUnion>>,
 ) -> TUnion {
     let function_identifier = FunctionLikeIdentifier::for_closure(context.source_file, closure_span);
+    let expected_result =
+        inner_artifacts.lambda_result.clone().filter(|result| !result.is_mixed() && !result.has_template_types());
 
     let mut signature = get_signature_of_function_like_metadata(
         &function_identifier,
@@ -229,6 +232,14 @@ pub fn resolve_closure_like_type(
                 signature.return_type = Some(Arc::new(get_void()));
             }
         }
+    }
+    // Spec section 34: an `async` lambda's call gives an `Async<T>` of what its body gives after its awaits. Where the
+    // function type it goes into names `T`, that `T`, which the body's values are checked against: `Async<T>` holds
+    // only its own `T`, and `Async<void>` drops the body's value, as a `void` function type does.
+    if function_metadata.is_async {
+        let given =
+            expected_result.unwrap_or_else(|| signature.return_type.as_deref().cloned().unwrap_or_else(get_mixed));
+        signature.return_type = Some(Arc::new(async_of(given)));
     }
 
     TUnion::from_atomic(TAtomic::Callable(TCallable::Signature(signature)))
@@ -534,6 +545,11 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
         artifacts.lambda_result = parent_artifacts
             .get_expected_type(&function_like_metadata.span)
             .and_then(|expected| closure_result_type(context, expected));
+        // Spec section 34: an `async` lambda's body gives the `T` of the `Async<T>` its call gives.
+        if function_like_metadata.is_async {
+            artifacts.lambda_result =
+                artifacts.lambda_result.and_then(|result| crate::async_call::async_value(context.codebase, &result));
+        }
     }
 
     report_undefined_bound_types(context, &function_like_metadata.template_types);

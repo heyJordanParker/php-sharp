@@ -23,5 +23,5 @@ public class Basket
         Basket.log.add(`heard ${e.sku}`);
     }
 
-    public static Listening watch() => Events.on<Placed>(e => Basket.log.add(`watched ${e.count}`));
+    public static Listening watch() => Events.on<Placed>(async e => Basket.log.add(`watched ${e.count}`));
 }

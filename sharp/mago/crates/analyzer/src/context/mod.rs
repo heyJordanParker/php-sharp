@@ -101,8 +101,8 @@ pub struct Context<'ctx, 'arena> {
     pub(crate) compound_async_origins: HashSet<Span>,
     /// Where each receiver whose `Async<T>` a fix awaits in parentheses starts.
     pub(crate) awaited_receiver_starts: HashSet<u32>,
-    /// The lambdas written as an argument of a function or method of plain PHP, by their spans, with the callee's name.
-    pub(crate) plain_php_lambdas: Vec<(Span, mago_word::Word)>,
+    /// Each local declared with a function type and a lambda, by its name: the type's span and the lambda's.
+    pub(crate) lambda_locals: mago_hash::HashMap<mago_word::Word, (Span, Span)>,
 }
 
 impl<'ctx, 'arena> Context<'ctx, 'arena> {
@@ -148,7 +148,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             async_read_origins: HashSet::default(),
             compound_async_origins: HashSet::default(),
             awaited_receiver_starts: HashSet::default(),
-            plain_php_lambdas: Vec::new(),
+            lambda_locals: mago_hash::HashMap::default(),
         }
     }
 

@@ -84,6 +84,7 @@ enum SharpName<'arena> {
 struct FunctionLikeParts<'arena> {
     pub attribute_lists: &'arena Sequence<'arena, AttributeList<'arena>>,
     pub modifiers: Option<&'arena Sequence<'arena, Modifier<'arena>>>,
+    pub async_keyword: Option<&'arena Keyword<'arena>>,
     pub static_keyword: Option<&'arena Keyword<'arena>>,
     pub fn_or_function: Option<&'arena Keyword<'arena>>,
     pub ampersand: Option<Span>,
@@ -104,6 +105,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         Self {
             attribute_lists: &closure.attribute_lists,
             modifiers: None,
+            async_keyword: closure.r#async.as_ref(),
             static_keyword: closure.r#static.as_ref(),
             fn_or_function: closure.function.as_ref(),
             ampersand: closure.ampersand,
@@ -124,6 +126,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         Self {
             attribute_lists: &function.attribute_lists,
             modifiers: None,
+            async_keyword: None,
             static_keyword: None,
             fn_or_function: Some(&function.function),
             ampersand: function.ampersand,
@@ -144,6 +147,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         Self {
             attribute_lists: &method.attribute_lists,
             modifiers: Some(&method.modifiers),
+            async_keyword: None,
             static_keyword: None,
             fn_or_function: method.function.as_ref(),
             ampersand: method.ampersand,
@@ -164,6 +168,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         Self {
             attribute_lists: &operator.attribute_lists,
             modifiers: Some(&operator.modifiers),
+            async_keyword: None,
             static_keyword: None,
             fn_or_function: None,
             ampersand: None,
@@ -184,6 +189,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         Self {
             attribute_lists: &constructor.attribute_lists,
             modifiers: Some(&constructor.modifiers),
+            async_keyword: None,
             static_keyword: None,
             fn_or_function: None,
             ampersand: None,
@@ -213,8 +219,8 @@ impl<'arena> FunctionLikeParts<'arena> {
 
         if let Some(modifiers) = self.modifiers {
             modifiers.first_span().unwrap_or(fn_or_function_span)
-        } else if let Some(static_kw) = self.static_keyword {
-            static_kw.span
+        } else if let Some(keyword) = self.async_keyword.or(self.static_keyword) {
+            keyword.span
         } else {
             fn_or_function_span
         }
@@ -287,6 +293,11 @@ impl<'arena> FunctionLikeParts<'arena> {
                 modifier_docs.push(Document::space());
                 signature.extend(modifier_docs);
             }
+        }
+
+        if let Some(async_keyword) = self.async_keyword {
+            signature.push(async_keyword.format(f));
+            signature.push(Document::space());
         }
 
         // Add static keyword (for closures)

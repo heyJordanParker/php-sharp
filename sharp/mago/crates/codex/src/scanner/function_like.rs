@@ -555,6 +555,7 @@ pub fn scan_closure<'arena>(
                 Some(parameter)
             }));
     collect_globals_into(&closure.body, &mut metadata.globals_accessed);
+    metadata.is_async = closure.r#async.is_some();
 
     metadata.attributes = scan_attribute_lists(&closure.attribute_lists, context, scope, classname);
 
@@ -632,6 +633,7 @@ pub fn scan_arrow_function<'arena>(
     scan_function_like_docblock(span, functionlike_id, &mut metadata, classname, context, scope);
 
     infer_assertions_from_expression_body(arrow_function.expression, &mut metadata, context);
+    metadata.is_async = arrow_function.r#async.is_some();
 
     metadata
 }
