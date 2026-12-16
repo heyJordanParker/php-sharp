@@ -213,7 +213,9 @@ publish_packages() {
             grep -F "package" "$log" >&2 || true
             problem="$package: a clean copy of this checkout didn't install it"
           else
-            first="$(grep -E '^ *Compiling [^ ]+ v[^ ]+$' "$log" | head -n 1 || true)"
+            # libsqlite3-sys finds the engine's SQLite through the checkout's own deps folder, and rusqlite builds on it, so a
+            # copy in a folder of its own builds both again, as every copy of the same folder builds neither.
+            first="$(grep -E '^ *Compiling [^ ]+ v[^ ]+$' "$log" | grep -vE '^ *Compiling (libsqlite3-sys|rusqlite) ' | head -n 1 || true)"
             [[ -z $first ]] || problem="$package: a clean copy of this checkout installed it and still compiled${first}"
           fi
           ;;
@@ -260,6 +262,25 @@ refuse_workspace_members() {
   chmod +x "$1"
 }
 
+# A unit cargo builds from a vendor folder holds that folder's absolute path, so a package of units built in one checkout
+# was stale in every other: a clean copy of the checkout, in a folder of its own, compiled `libc` and every other registry
+# crate again from an installed package (run 49787994397, #2940). So the engine's two vendor folders build from a copy at a
+# path that names their content, the same in every checkout and every run, which prints, with every file at one time,
+# since a copy written at its own time rebuilt every unit. A copy another build made stays, and a copy is written beside
+# it and moved into place, so two builds never read a half-written one.
+crates_vendor() {
+  local folder=$1 key copy
+  key="$(git -C "$root" ls-files -s -- "${folder#"$root"/}/vendor" | shasum -a 256 | cut -c1-16)"
+  copy="/tmp/sharp-vendor/$(basename "$folder")-$key"
+  if [[ ! -d $copy ]]; then
+    mkdir -p /tmp/sharp-vendor
+    temporaries+=("$copy.part.$$")
+    cp -R "$folder/vendor" "$copy.part.$$"
+    find "$copy.part.$$" -exec touch -h -t 200001010000 {} +
+    mv "$copy.part.$$" "$copy"
+  fi
+  printf '%s\n' "$copy"
+}
 # The third-party crates of the two cargo builds the engine's build makes outside sharp/mago's workspace, ext/sharp's
 # release library, which make builds, and php-http's tests, are a package each, as third_party_crates' packages hold the
 # workspace's: they compiled from source on every run, 330 registry crates in the engine step of run 49777528563 against
@@ -278,8 +299,8 @@ engine_crates() {
   # shellcheck disable=SC2016 # The variables are make's, which make expands.
   flags="$(make -s -C "$engine" -f Makefile -f - print-crate-flags <<< 'print-crate-flags: ; @echo $(CC) $(CFLAGS_CLEAN)')"
   recipe="$({
-      printf 'name=%s\nprofile=%s\nplatform=%s\nflags=%s\nRUSTFLAGS=%s\n' "$name" "$profile" "$upstream_target" "$flags" \
-        "${RUSTFLAGS:-}"
+      printf 'name=%s\nprofile=%s\nplatform=%s\nflags=%s\nRUSTFLAGS=%s\nvendor=%s\n' "$name" "$profile" "$upstream_target" \
+        "$flags" "${RUSTFLAGS:-}" "$(crates_vendor "$folder")"
       for path in "$folder/Cargo.toml" "$folder/Cargo.lock" "$root/rust-toolchain.toml"; do
         printf '%s\n' "${path#"$root"/}"
         cat "$path"
@@ -355,6 +376,8 @@ engine_crates() {
 # MAGO_ENGINE names an engine built elsewhere, as a CI job builds one with --engine first, which sharp links as it is.
 build_engine() {
   local program module object flag
+  export SHARP_VENDOR
+  SHARP_VENDOR="$(crates_vendor "$root/ext/sharp")"
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   if $debug; then
     engine="$root/sharp/build/$platform"
@@ -1285,7 +1308,7 @@ build_php_http() {
   mkdir -p "$engine/sapi/http"
   cargo_env=(env PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")")
   cargo_options=(--locked --config 'source.crates-io.replace-with="vendored-sources"'
-    --config 'source.vendored-sources.directory="vendor"' --target-dir "$engine/sapi/http/target")
+    --config "source.vendored-sources.directory=\"$(crates_vendor "$root/sapi/http")\"" --target-dir "$engine/sapi/http/target")
   # cargo test has no --keep-going, so the package's build is cargo build of the same targets, whose units are the
   # test's: with the member refused, --keep-going builds every unit that needs none of it, the dev-dependencies the
   # tests link included.
