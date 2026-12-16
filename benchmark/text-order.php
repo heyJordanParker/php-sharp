@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 // Writes sapi/http/text-order.txt: the functions php-http runs, request functions first and start-up-only functions after,
-// as the linker's --symbol-ordering-file reads them. Usage: php benchmark/text-order.php <start-up dump> <load dump>
-// <whole-run dump> > sapi/http/text-order.txt, the three callgrind files benchmark/text-order.sh leaves.
+// as the linker's --symbol-ordering-file reads them. A Rust symbol carries a hash that changes with the source, so the
+// list leaves Rust's out. Usage: php benchmark/text-order.php <start-up dump> <load dump>
+// <whole-run dump> <symbols> > sapi/http/text-order.txt, the three callgrind files benchmark/text-order.sh leaves and the
+// names php-http defines, one a line: a function of a shared library is no place in php-http.
 
 function ran(string $path): array
 {
@@ -49,10 +51,15 @@ function symbol(string $name): ?string
 {
     $name = preg_replace("/'\\d+$/", '', $name);
 
+    if (preg_match('/17h[0-9a-f]{16}E$|^_R/', $name) === 1) {
+        return null;
+    }
+
     return preg_match('/^[A-Za-z_$.][A-Za-z0-9_$.]*$/', $name) === 1 ? $name : null;
 }
 
-[, $startup, $load, $whole] = $argv;
+[, $startup, $load, $whole, $defined] = $argv;
+$defined = array_flip(file($defined, FILE_IGNORE_NEW_LINES));
 $request = ran($load);
 arsort($request);
 $later = ran($startup) + ran($whole);
@@ -60,7 +67,7 @@ $order = [];
 foreach ([array_keys($request), array_keys($later)] as $names) {
     foreach ($names as $name) {
         $symbol = symbol((string) $name);
-        if ($symbol !== null) {
+        if ($symbol !== null && isset($defined[$symbol])) {
             $order[$symbol] = true;
         }
     }

@@ -43,7 +43,7 @@ docker start -a "$server-compile" >&2
 docker cp -q "$server-compile:/app/." "$work/project"
 docker rm "$server-compile" >/dev/null
 
-printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends valgrind >/dev/null\n' "$image" |
+printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends valgrind binutils >/dev/null\n' "$image" |
     docker build -q -t "$server-valgrind" - >/dev/null
 oha() {
     docker run --rm --cpuset-cpus "$oha_cpus" --network "container:$server" "$server-oha" /oha --no-tui "$@" http://127.0.0.1:8080/
@@ -71,4 +71,7 @@ docker kill --signal TERM "$server" >/dev/null
 docker wait "$server" >/dev/null
 docker cp "$server:/tmp/." "$work/profile"
 
-php "$here/text-order.php" "$work/profile/cg.out.1" "$work/profile/cg.out.2" "$work/profile/cg.out" >"$here/../sapi/http/text-order.txt"
+docker run --rm --entrypoint nm "$server-valgrind" --defined-only /usr/local/libexec/sharp/php-http |
+    awk 'NF >= 3 { print $NF }' >"$work/symbols"
+php "$here/text-order.php" "$work/profile/cg.out.1" "$work/profile/cg.out.2" "$work/profile/cg.out" "$work/symbols" \
+    >"$here/../sapi/http/text-order.txt"

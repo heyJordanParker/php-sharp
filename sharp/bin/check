@@ -17,7 +17,7 @@ set -euo pipefail
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order]..." >&2
   echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
@@ -364,7 +364,7 @@ esac
 
 all=(seconds workflows spec-guard mago-checks linux upstream generated mago-tests plain-php speed)
 for gate in "$@"; do
-  if [[ " ${all[*]} " != *" $gate "* ]]; then
+  if [[ " ${all[*]} text-order " != *" $gate "* ]]; then
     usage
   fi
 done
@@ -1540,6 +1540,41 @@ build_mago_holds_one_copy_of_a_unit() {
     fi
   done
 }
+# Every symbol sapi/http/text-order.txt names exists in the php-http it orders (#2851). The linker places the functions the
+# list names and skips a name the binary lacks without a word, so a renamed function leaves its place in the list and
+# nothing fails. It prints each missing name. It reads the symbol table of the release php-http, which ARCHIVE builds.
+text_order() {
+  local binary=${1:?usage: text_order <php-http> [<list>]} list=${2:-$root/sapi/http/text-order.txt} missing
+  if ! missing="$(comm -23 <(sort -u "$list") <(nm --defined-only "$binary" | awk 'NF >= 3 { print $NF }' | sort -u))"; then
+    echo "nm could not read the symbols of $binary." >&2
+    return 1
+  fi
+  if [[ -n $missing ]]; then
+    echo "$list names symbols that $binary lacks:" >&2
+    echo "$missing" >&2
+    echo "Regenerate it with benchmark/text-order.sh." >&2
+    return 1
+  fi
+}
+text_order_fails_on_a_symbol_the_binary_lacks() {
+  local folder="$TMPDIR/text-order" output
+  mkdir -p "$folder"
+  printf 'int present(void) { return 0; }\nint main(void) { return present(); }\n' > "$folder/main.c"
+  cc -o "$folder/binary" "$folder/main.c"
+  printf 'present\nmain\n' > "$folder/matching"
+  printf 'present\nmade_up_symbol\nmain\n' > "$folder/stale"
+  text_order "$folder/binary" "$folder/matching"
+  if output="$(text_order "$folder/binary" "$folder/stale" 2>&1)"; then
+    echo "text_order passed a list that names made_up_symbol, which the binary lacks." >&2
+    return 1
+  fi
+  if [[ $output != *made_up_symbol* || $output != *benchmark/text-order.sh* || $output == *present* ]]; then
+    echo "text_order printed:" >&2
+    echo "$output" >&2
+    return 1
+  fi
+}
+
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -1571,6 +1606,7 @@ gate_workflows() {
   step relocation
   step build_mago_keeps_one_crates_package
   step build_mago_holds_one_copy_of_a_unit
+  step text_order_fails_on_a_symbol_the_binary_lacks
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
@@ -2022,6 +2058,11 @@ speed() {
 }
 gate_speed() {
   step speed
+}
+
+# TEXT_ORDER on the php-http that PHP_HTTP names, which ARCHIVE builds, so it is no gate of a run with no arguments.
+gate_text_order() {
+  step text_order "${PHP_HTTP:?PHP_HTTP names the php-http to check}"
 }
 
 # Sets clock_now to the epoch seconds now and clock_cpu to the CPU milliseconds this shell and the processes it waited

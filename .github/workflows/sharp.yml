@@ -1391,6 +1391,9 @@ jobs:
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
           echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+      # The linker skips a name of sapi/http/text-order.txt that php-http lacks without a word, so the check names each.
+      - name: Check that php-http holds every symbol its order file names
+        run: sharp/bin/check text-order
       - name: Lay out the install
         uses: ./.github/actions/archive
         with:
