@@ -22,6 +22,7 @@ impl<'arena> Parser<'_, 'arena> {
     ) -> Result<&'arena Expression<'arena>, ParseError<'arena>> {
         let arrow_function = ArrowFunction {
             attribute_lists: attributes,
+            r#async: None,
             r#static: self.maybe_expect_keyword(T!["static"])?,
             r#fn: Some(self.expect_php_keyword(T!["fn"])?),
             ampersand: if self.stream.is_at(T!["&"])? { Some(self.stream.eat_span(T!["&"])?) } else { None },
@@ -47,6 +48,10 @@ impl<'arena> Parser<'_, 'arena> {
             return Ok(false);
         }
 
+        if self.is_at_async_lambda()? {
+            return Ok(true);
+        }
+
         Ok(match self.stream.peek_kind(0)? {
             Some(T!["true" | "false" | "null"]) => false,
             Some(kind) if kind.is_identifier_maybe_reserved() => self.stream.peek_kind(1)? == Some(T!["=>"]),
@@ -54,6 +59,33 @@ impl<'arena> Parser<'_, 'arena> {
             Some(T!["["]) => self.is_at_attributed_lambda()?,
             _ => false,
         })
+    }
+
+    /// Whether an `async` lambda starts here, spec section 34: the word `async`, then a parenthesized list or a bare
+    /// name, then `=>`. A lambda whose lone parameter is named `async` has `=>` right after the word.
+    fn is_at_async_lambda(&self) -> Result<bool, ParseError<'arena>> {
+        let mut tokens = self.stream.peek_tokens();
+        if !tokens.next().transpose()?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"async") {
+            return Ok(false);
+        }
+        match tokens.next().transpose()?.map(|token| token.kind) {
+            Some(T!["("]) => {}
+            Some(kind) if kind.is_identifier_maybe_reserved() => {
+                return Ok(tokens.next().transpose()?.is_some_and(|token| token.kind == T!["=>"]));
+            }
+            _ => return Ok(false),
+        }
+        let mut depth = 1usize;
+        while depth > 0 {
+            match tokens.next().transpose()?.map(|token| token.kind) {
+                Some(T!["("]) => depth += 1,
+                Some(T![")"]) => depth -= 1,
+                Some(_) => {}
+                None => return Ok(false),
+            }
+        }
+
+        Ok(tokens.next().transpose()?.is_some_and(|token| token.kind == T!["=>"]))
     }
 
     /// Whether the `[…]` groups that start here are a lambda's attributes: the last is followed by a parenthesized list
@@ -114,6 +146,7 @@ impl<'arena> Parser<'_, 'arena> {
     /// no parentheses, so its list's parentheses are empty spans at its start and end.
     pub(crate) fn parse_lambda(&mut self) -> Result<&'arena Expression<'arena>, ParseError<'arena>> {
         let attribute_lists = self.parse_attribute_list_sequence()?;
+        let r#async = if self.is_at_async_lambda()? { Some(self.expect_any_keyword()?) } else { None };
         let parameter_list = if self.stream.is_at(T!["("])? {
             self.parse_lambda_parameter_list()?
         } else {
@@ -145,6 +178,7 @@ impl<'arena> Parser<'_, 'arena> {
         Ok(self.arena.alloc(if self.stream.is_at(T!["{"])? {
             Expression::Closure(Closure {
                 attribute_lists,
+                r#async,
                 r#static: None,
                 function: None,
                 ampersand: None,
@@ -157,6 +191,7 @@ impl<'arena> Parser<'_, 'arena> {
         } else {
             Expression::ArrowFunction(ArrowFunction {
                 attribute_lists,
+                r#async,
                 r#static: None,
                 r#fn: None,
                 ampersand: None,

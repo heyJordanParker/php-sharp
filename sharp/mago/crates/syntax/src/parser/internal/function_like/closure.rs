@@ -18,6 +18,7 @@ impl<'arena> Parser<'_, 'arena> {
     ) -> Result<&'arena Expression<'arena>, ParseError<'arena>> {
         let closure = Closure {
             attribute_lists: attributes,
+            r#async: None,
             r#static: self.maybe_expect_keyword(T!["static"])?,
             function: Some(self.expect_php_keyword(T!["function"])?),
             ampersand: if self.stream.is_at(T!["&"])? { Some(self.stream.eat_span(T!["&"])?) } else { None },

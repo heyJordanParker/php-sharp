@@ -20260,13 +20260,13 @@ static void sharp_listener_call(sharp_listener *listener, zval *event, zval *ret
 
 	if (listener->scoped) {
 		sharp_listening *listening = zend_hash_index_find_ptr(&SHARP_G(scoped_listeners), listener->scoped);
-		zval function, result;
+		zval function;
 
 		if (listening) {
-			/* The listener may stop itself as it runs, so the call holds its function. */
+			/* The listener may stop itself as it runs, so the call holds its function. An `async` listener's call
+			 * gives the generator the dispatcher awaits. */
 			ZVAL_COPY(&function, &listening->function);
-			call_user_function(NULL, NULL, &function, &result, 1, event);
-			zval_ptr_dtor(&result);
+			call_user_function(NULL, NULL, &function, return_value, 1, event);
 			zval_ptr_dtor(&function);
 		}
 		sharp_listener_result(return_value);

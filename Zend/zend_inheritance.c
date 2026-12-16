@@ -31,6 +31,7 @@
 #include "zend_attributes.h"
 #include "zend_constants.h"
 #include "zend_observer.h"
+#include "ext/sharp/php_sharp.h"
 
 ZEND_API zend_class_entry* (*zend_inheritance_cache_get)(zend_class_entry *ce, zend_class_entry *parent, zend_class_entry **traits_and_interfaces) = NULL;
 ZEND_API zend_class_entry* (*zend_inheritance_cache_add)(zend_class_entry *ce, zend_class_entry *proto, zend_class_entry *parent, zend_class_entry **traits_and_interfaces, HashTable *dependencies) = NULL;
@@ -888,6 +889,16 @@ static inheritance_status zend_do_perform_implementation_check(
 			if (status == INHERITANCE_SUCCESS) {
 				return INHERITANCE_WARNING;
 			}
+			return status;
+		}
+
+		/* PHP#, spec section 34: an `async` method of a .sharp class, a generator function whose result is Generator, may
+		 * implement or override a plain PHP method of any result, since plain PHP's every call of it runs it to its end
+		 * and gives its result. The analyzer checks that result against the parent's before lowering. */
+		if ((fe->common.fn_flags & ZEND_ACC_GENERATOR) && sharp_function_is_sharp(fe)
+				&& !sharp_function_is_sharp(proto)
+				&& ZEND_TYPE_HAS_NAME(fe->common.arg_info[-1].type)
+				&& zend_string_equals_literal_ci(ZEND_TYPE_NAME(fe->common.arg_info[-1].type), "Generator")) {
 			return status;
 		}
 
