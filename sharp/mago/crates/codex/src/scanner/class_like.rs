@@ -893,6 +893,10 @@ fn scan_class_like<'arena>(
                 class_like_metadata.flags |= MetadataFlags::EFFECT_CLASS;
             }
 
+            class_like_metadata.is_synchronized = modifiers.is_some_and(|modifiers| {
+                modifiers.iter().any(|modifier| matches!(modifier, Modifier::Synchronized(_)))
+            });
+
             codebase.symbols.add_class_like(name, SymbolKind::Class, sharp);
 
             if let Some(extended_class) = extends.and_then(|e| e.types.first()) {
@@ -2516,6 +2520,8 @@ fn create_static_method(
         globals_accessed: WordSet::default(),
         has_docblock: false,
         is_async: false,
+        kept_result: None,
+        writes_this: false,
         flags: MetadataFlags::POPULATED,
         version_constraint: crate::metadata::version_constraint::VersionConstraint::unconstrained(),
     }

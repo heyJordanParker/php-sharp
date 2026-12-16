@@ -526,6 +526,9 @@ struct Lowering<'lowering, 'arena> {
     types: &'lowering Types<'lowering>,
     /// The full name of the class-like being lowered, as PHP writes it: a case's class while its members are lowered.
     class: &'lowering [u8],
+    /// Whether the class being lowered is `synchronized`, spec section 34: each `async` method of it runs inside its
+    /// object's monitor.
+    synchronized: bool,
     /// The full dotted name of the method or property being lowered, which `Position.current()` gives as its `function`.
     function: Vec<u8>,
     nodes: Vec<sharp_node>,
@@ -630,6 +633,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             names,
             types,
             class: b"",
+            synchronized: false,
             function: Vec::new(),
             nodes: Vec::new(),
             children: Vec::new(),
@@ -1023,6 +1027,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// `Set` parameter comes just before the constructor.
     fn class(&mut self, class: &Class) -> u32 {
         self.class = self.names.get(&class.name);
+        self.synchronized = class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Synchronized(_)));
         self.enter(class.name.value);
         self.filled = self.types.filled_class(word(self.class));
         let (parent, interfaces, parent_name) = match &class.inheritance {
@@ -1138,6 +1143,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// `\Sharp\Struct`, and hashes a `Map` key or a `Set` element by its fields only for one that does.
     fn r#struct(&mut self, r#struct: &Struct) -> u32 {
         self.class = self.names.get(&r#struct.name);
+        self.synchronized = false;
         self.enter(r#struct.name.value);
         let mut members = self.class_members(
             &r#struct.members,
@@ -2397,6 +2403,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// operators are in the trait `defaults` lowers.
     fn interface(&mut self, interface: &Interface) -> u32 {
         self.class = self.names.get(&interface.name);
+        self.synchronized = false;
         let mut members = Vec::new();
         for member in &interface.members {
             members.push(match member {
@@ -2440,6 +2447,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// [`Self::iteration`] writes it. An interface without any of them has no trait.
     fn defaults(&mut self, interface: &Interface) -> Option<u32> {
         self.class = self.names.get(&interface.name);
+        self.synchronized = false;
         let mut members = Vec::new();
         let interface_name = word(self.class);
         for member in &interface.members {
@@ -3169,6 +3177,15 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     .map(|return_type| self.types.declared_type(&return_type.hint).clone());
                 self.plain_result = self.types.plain_result(word(self.class), word(php_method_name(method))).cloned();
                 let body = self.method_body(&method.body, method.returns_value(), statements);
+                let body = if body != NULL
+                    && self.synchronized
+                    && method.modifiers.contains_async()
+                    && !method.modifiers.contains_static()
+                {
+                    self.monitored(body, method.name.span)
+                } else {
+                    body
+                };
                 self.returns = None;
                 self.plain_result = None;
 
@@ -3285,6 +3302,29 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
     /// A method's statement list: `statements`, then its block's statements, or its expression body, which it returns
     /// when it `returns_value`. An abstract method without `statements` has none.
+    /// Spec section 34: the body of an `async` method of a `synchronized` class runs between the request to enter its
+    /// object and the request to leave it, which a `finally` makes even when the call throws or stops:
+    /// `yield [3, $this]; try { body } finally { yield [4, $this]; }`.
+    fn monitored(&mut self, body: u32, span: Span) -> u32 {
+        let line = self.line(span);
+        let request = |this: &mut Self, kind: i64| {
+            let kind = this.zval(line, sharp_value::SHARP_LONG, |node| node.long_value = kind);
+            let object = this.variable(span, b"this");
+            let elements: Vec<u32> =
+                [kind, object].iter().map(|part| this.node(SHARP_AST_ARRAY_ELEM, 0, line, &[*part, NULL])).collect();
+            let request = this.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &elements);
+
+            this.node(SHARP_AST_YIELD, 0, line, &[request, NULL])
+        };
+        let enter = request(self, 3);
+        let leave = request(self, 4);
+        let finally = self.node(SHARP_AST_STMT_LIST, 0, line, &[leave]);
+        let catches = self.node(SHARP_AST_CATCH_LIST, 0, line, &[]);
+        let guarded = self.node(SHARP_AST_TRY, 0, line, &[body, catches, finally]);
+
+        self.node(SHARP_AST_STMT_LIST, 0, line, &[enter, guarded])
+    }
+
     fn method_body(&mut self, body: &MethodBody, returns_value: bool, mut statements: Vec<u32>) -> u32 {
         match body {
             MethodBody::Concrete(block) => {
@@ -9393,6 +9433,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             // form a slot the inlined call fills.
             let slots = self.types.call_slots(function, call);
             let suspends = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\suspend");
+            let forks = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\fork");
+            let times_out = function.as_bytes().eq_ignore_ascii_case(b"Sharp\\Internal\\timeout");
             let function = self.string(ZEND_NAME_FQ, line, function.as_bytes());
 
             let (parameters, callee) = (self.types.call_parameters(expression), self.types.sharp_callee(expression));
@@ -9416,6 +9458,18 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 if suspends {
                     let first = this.nodes[arguments as usize].first_child as usize;
                     let request = this.children[first];
+
+                    return this.node(SHARP_AST_YIELD, 0, line, &[request, NULL]);
+                }
+                // The driver serves a fork as `[1, atMost, [calls]]` and a timeout as `[2, call, nanoseconds]`.
+                if forks || times_out {
+                    let first = this.nodes[arguments as usize].first_child as usize;
+                    let kind =
+                        this.zval(line, sharp_value::SHARP_LONG, |node| node.long_value = if forks { 1 } else { 2 });
+                    let parts = [kind, this.children[first], this.children[first + 1]];
+                    let elements: Vec<u32> =
+                        parts.iter().map(|part| this.node(SHARP_AST_ARRAY_ELEM, 0, line, &[*part, NULL])).collect();
+                    let request = this.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &elements);
 
                     return this.node(SHARP_AST_YIELD, 0, line, &[request, NULL]);
                 }
@@ -11330,6 +11384,7 @@ fn modifier_flags(modifiers: &Sequence<Modifier>) -> u32 {
             | Modifier::ProtectedSet(_)
             | Modifier::PrivateSet(_)
             | Modifier::Effect(_)
+            | Modifier::Synchronized(_)
             | Modifier::Ref(_) => unreachable!("check_slice refuses the modifier `{modifier}`"),
         };
     }
@@ -11371,7 +11426,7 @@ fn class_flags(modifiers: &Sequence<Modifier>) -> u32 {
     let mut flags = 0;
     for modifier in modifiers {
         flags |= match modifier {
-            Modifier::Public(_) | Modifier::Internal(_) | Modifier::Effect(_) => 0,
+            Modifier::Public(_) | Modifier::Internal(_) | Modifier::Effect(_) | Modifier::Synchronized(_) => 0,
             Modifier::Abstract(_) => ZEND_ACC_EXPLICIT_ABSTRACT_CLASS,
             Modifier::Final(_) | Modifier::Static(_) => ZEND_ACC_FINAL,
             Modifier::Protected(_)

@@ -95,6 +95,10 @@ pub struct ClassLikeMetadata {
     /// for a PHP# class-like, and the populator for one that inherits it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub exact_names: bool,
+    /// Whether the class is PHP#'s `synchronized`, spec section 34: each call from outside its call chain waits for the
+    /// running call to end.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub is_synchronized: bool,
     /// The key of each method the class-like declares, as `exact_names` says.
     pub methods: WordSet,
     pub pseudo_methods: WordSet,
@@ -282,6 +286,7 @@ impl ClassLikeMetadata {
             span,
             name_span,
             exact_names: flags.is_sharp(),
+            is_synchronized: false,
             methods: WordSet::default(),
             pseudo_methods: WordSet::default(),
             static_pseudo_methods: WordSet::default(),

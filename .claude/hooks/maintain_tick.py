@@ -173,9 +173,9 @@ def reviews():
 
 
 def shipped_open():
-    """Each open issue whose pull request merged and that no lane line names: one titled build, test, ci or docs closes
-    at its merge, since no user runs it, and any other once a published release carries it. On 12-08 #2093 sat open
-    1.6 h after v0.13.200 shipped it (retro 23:0xZ, finding 8, the 17:3xZ retro's finding 7 again). A release carries a
+    """Each open issue whose pull request merged and that no lane holds as `#<issue>@<HH:MM>`, the stamp loop.md section
+    6 names a queued or dispatched brief by: one titled build, test, ci or docs closes at its merge, since no user runs
+    it, and any other once a published release carries it. On 12-08 #2093 sat open 1.6 h after v0.13.200 shipped it (retro 23:0xZ, finding 8, the 17:3xZ retro's finding 7 again). A release carries a
     merge only when its tag holds the merge commit: on 12-14 #2758 merged before v0.16.18 published, from a commit
     before the merge, and the tick called #2732 shipped in a release without it."""
     try:
@@ -190,11 +190,15 @@ def shipped_open():
                                    capture_output=True, text=True, timeout=20).stdout.split())
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"SHIPPED, ACT FIRST: the merged pull requests couldn't be read: {error}.\n\n"
+    # A bare number held nothing: from 12-14 to 12-16 #2636, #2637 and #2718 sat open up to 43 h after their ci pull
+    # requests landed, named only in the speed line's parked list, and #2805 in a note of its merged PR #2809, until a
+    # builder pulled each and found it done (retro 02:47Z, finding 3).
     lanes_text = "\n".join(line for line in open(STATE, encoding="utf-8") if line.startswith("- ")) if os.path.exists(STATE) else ""
+    held = set(re.findall(r"#(\d+)@\d\d:\d\d", lanes_text))
     landed, shipped = [], []
     for pr in merged:
         found = re.fullmatch(r"(?:issue|blocking)/(\d+)", pr["headRefName"])
-        if not found or found[1] not in still or re.search(rf"#{found[1]}\b", lanes_text):
+        if not found or found[1] not in still or found[1] in held:
             continue
         if re.match(r"(build|test|ci|docs)\b", pr["title"]):
             landed.append(f"#{found[1]}")

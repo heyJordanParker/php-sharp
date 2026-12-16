@@ -46,6 +46,8 @@ pub enum Modifier<'arena> {
     Internal(Keyword<'arena>),
     /// PHP#'s `effect`, which marks a class whose objects carry an effect, spec section 29.
     Effect(Keyword<'arena>),
+    /// PHP#'s `synchronized`, which marks a class whose calls run one at a time, spec section 34.
+    Synchronized(Keyword<'arena>),
     /// PHP#'s `ref`, which marks an extension's receiver that its members change in place, as C# 14's does, spec
     /// section 26.
     Ref(Keyword<'arena>),
@@ -74,6 +76,7 @@ impl<'arena> Modifier<'arena> {
             Modifier::Async(k) => k,
             Modifier::Internal(k) => k,
             Modifier::Effect(k) => k,
+            Modifier::Synchronized(k) => k,
             Modifier::Ref(k) => k,
         }
     }
@@ -187,6 +190,7 @@ impl HasSpan for Modifier<'_> {
             | Modifier::Async(value)
             | Modifier::Internal(value)
             | Modifier::Effect(value)
+            | Modifier::Synchronized(value)
             | Modifier::Ref(value) => value.span(),
         }
     }

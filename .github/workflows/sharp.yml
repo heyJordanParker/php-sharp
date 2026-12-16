@@ -93,6 +93,7 @@ jobs:
           # folders sharp/baseline/seconds names sources in, and finds each .phpt and .sh file it lists.
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/baseline/
             /sharp/docker/
@@ -200,6 +201,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/baseline/
             /sharp/docker/run
@@ -421,6 +423,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -467,6 +470,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/runtime/configure-options
             /sharp/engine-deps/curl-8.11.1.tar.xz
@@ -557,6 +561,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /.gitignore
             /sharp/.gitignore
@@ -657,6 +662,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /.gitignore
             /sharp/.gitignore
@@ -772,6 +778,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/mago/
             /sharp/composer/
@@ -840,6 +847,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/run
             /sharp/docker/Dockerfile
@@ -945,10 +953,13 @@ jobs:
     # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES, and the Redis the Redis stores' tests read from SHARP_TEST_REDIS: a
     # service container runs beside the job on the runner and publishes its port there, which a sharp/docker/run
     # container on Docker's default bridge reaches at the bridge's gateway, 172.17.0.1, where `localhost` is the
-    # container's own.
+    # container's own. Each is base-images.yml's ghcr.io copy, pinned by digest, so no run pulls from Docker Hub.
     services:
       mysql:
-        image: mysql:8.4
+        image: ghcr.io/heyjordanparker/mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           MYSQL_ROOT_PASSWORD: sharp
           MYSQL_DATABASE: sharp
@@ -960,7 +971,10 @@ jobs:
           --health-timeout 5s
           --health-retries 20
       postgres:
-        image: postgres:17-alpine
+        image: ghcr.io/heyjordanparker/postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: sharp
           POSTGRES_DB: sharp
@@ -972,7 +986,10 @@ jobs:
           --health-timeout 5s
           --health-retries 20
       redis:
-        image: redis:7
+        image: ghcr.io/heyjordanparker/redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 6379:6379
         options: >-
@@ -1058,6 +1075,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/baseline/
             /sharp/docker/run
@@ -1219,6 +1237,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/run
             /sharp/docker/Dockerfile
@@ -1523,6 +1542,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/composer/
             /sharp/harness/
@@ -1586,6 +1606,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /.github/workflows/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/
             /sharp/mago/Cargo.toml
@@ -1778,6 +1799,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1950,6 +1972,7 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /rust-toolchain.toml
             /sharp/bin/
       - name: Open an issue when the landed runs cost more than the ones before them
         env:

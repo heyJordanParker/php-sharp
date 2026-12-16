@@ -61,6 +61,7 @@ pub fn check_parameter_list(
                 | Modifier::Async(_)
                 | Modifier::Internal(_)
                 | Modifier::Effect(_)
+                | Modifier::Synchronized(_)
                 | Modifier::Ref(_) => {}
                 Modifier::Static(keyword) | Modifier::Final(keyword) | Modifier::Abstract(keyword) => {
                     let kw = BytesDisplay(keyword.value);

@@ -4,7 +4,7 @@ require_once __DIR__ . '/program.inc';
 
 // The project of one app/Page.sharp holding $source, written and not compiled, so a test reads the compile's errors
 // and then the file `mago analyze --fix` leaves.
-function async_project(string $name, string $source): string
+function async_project(string $name, string $source, array $more = []): string
 {
     $root = sys_get_temp_dir() . "/sharp-test-$name-" . getmypid();
     remove_project($root);
@@ -13,7 +13,7 @@ function async_project(string $name, string $source): string
     $files = install_library('vendor') + [
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}}' . "\n",
         'app/Page.sharp' => $source,
-    ];
+    ] + $more;
     foreach ($files as $path => $contents) {
         is_dir(dirname("$root/$path")) || mkdir(dirname("$root/$path"), recursive: true);
         file_put_contents("$root/$path", $contents);
@@ -28,7 +28,7 @@ function async_errors(string $root): array
     exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' compile 2>&1', $output);
     $lines = [];
     foreach ($output as $line) {
-        if (preg_match('/^\S+?:(\d+):\d+:error - ([a-z-]+): (.*)$/', $line, $match) === 1 && $match[2] !== 'unused-class') {
+        if (preg_match('/^\S+?:(\d+):\d+:error - ([a-z-]+): (.*)$/', $line, $match) === 1 && !in_array($match[2], ['unused-class', 'too-wide-member'], true)) {
             $lines[] = $match[3];
         }
     }

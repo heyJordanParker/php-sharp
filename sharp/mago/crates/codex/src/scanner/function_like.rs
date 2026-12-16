@@ -114,6 +114,11 @@ pub fn scan_method<'arena>(
     let mut metadata = FunctionLikeMetadata::new(FunctionLikeKind::Method, lookup_name, display_name, span, flags);
     metadata.version_constraint = verdict.constraint;
     metadata.is_async = method.modifiers.contains_async();
+    if context.program.dialect.is_sharp() {
+        let keeps = super::kept_result::keeps(method.body, context);
+        metadata.kept_result = keeps.kept_result;
+        metadata.writes_this = keeps.writes_this;
+    }
     metadata.attributes =
         scan_attribute_lists(method.attribute_lists, context, scope, Some(class_like_metadata.original_name));
 
