@@ -286,7 +286,8 @@ pub struct Configuration {
 
 impl Configuration {
     /// Reads the project's `composer.json` and applies the environment and the command line over it, then
-    /// normalizes the result. A `mago.toml` that holds a setting is refused, naming where the setting moved.
+    /// normalizes the result. A project that still holds a `mago.toml` is read with its settings in their
+    /// `composer.json` places, and its `[source]` paths, includes and excludes as written.
     ///
     /// `cli_overrides` holds the command-line flags. `--allow-unsupported-php-version` and `--no-version-check` only
     /// ever turn their setting on, and `--no-extensions` turns every extension host off after its settings are
@@ -296,6 +297,7 @@ impl Configuration {
 
         let mut configuration = Configuration::from_workspace(workspace_dir.clone());
         let mut manifest = read_manifest(&workspace_dir)?;
+        let mut source = None;
         if let Some(table) = read_mago_toml(&workspace_dir)? {
             if table.contains_key("php-version")
                 && let Some(require) = manifest.get_mut("require").and_then(Value::as_object_mut)
@@ -306,8 +308,24 @@ impl Configuration {
                 configuration.threads = usize::try_from(threads).unwrap_or(configuration.threads);
             }
             manifest = moved_manifest(&workspace_dir, &table, manifest)?.0;
+            source = table.get("source").cloned();
         }
         configuration.read_composer_json(&workspace_dir, &manifest)?;
+        if let Some(source) = source {
+            let list = |key: &str| -> Vec<String> {
+                source
+                    .get(key)
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            };
+            configuration.source.paths = list("paths");
+            configuration.source.includes = list("includes");
+            configuration.source.excludes = list("excludes");
+        }
 
         configuration.apply_env_overrides(&environment)?;
 
