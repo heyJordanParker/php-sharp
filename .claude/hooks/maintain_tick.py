@@ -683,9 +683,13 @@ def speed_entries(measured):
     entries = records.open_entries().split("\n## ")
     speed =[entry for entry in entries if entry.startswith("Speed: ")]
     headings = ["## " + entry.split("\n", 1)[0] for entry in speed]
-    # A speed design is checked against the ledger of experiments first, so none is tried twice (loop.md section 2).
+    # A speed design is checked against the ledger of experiments first, so none is tried twice (loop.md section 2). A
+    # record past the Board's message limit keeps its older boxes in intake-archive.md under the same heading, so the
+    # search is read there too.
+    searched = {section.split("\n", 1)[0] for section in records.entries().split("\n## ")
+                if "benchmark/experiments" in section}
     unsearched = [entry.split("\n", 1)[0] for entry in speed
-                  if "- [x] design:" in entry and "benchmark/experiments" not in entry]
+                  if "- [x] design:" in entry and entry.split("\n", 1)[0] not in searched]
     missing = [
         name for name in SPEED_TARGETS
         if re.search(rf"^  {re.escape(name)}: .* x\d", measured, re.M)
