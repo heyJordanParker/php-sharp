@@ -23,92 +23,67 @@ struct Runtime {
     /// Made by the first `http` call, since its native roots load the system's frameworks, which a child that
     /// `pcntl_fork` made of a process with threads can't load on macOS.
     client: std::sync::OnceLock<Result<http::HttpClient, String>>,
-    /// What ends the I/O thread's runtime, and the thread to wait for, both taken by `stop`.
-    stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    thread: Mutex<Option<thread::JoinHandle<()>>>,
+    /// What ends the I/O thread's runtime.
+    stop: tokio::sync::oneshot::Sender<()>,
+    thread: thread::JoinHandle<()>,
 }
 
-/// The runtime a process started.
-struct Started {
-    process: u32,
-    runtime: Result<Runtime, String>,
-}
-
-/// The runtime of this process, by the process that started it: a child `pcntl_fork` makes holds no I/O thread, so it
-/// starts its own, and keeps its parent's in `INHERITED`, since it can't stop that one and must not lose it.
-static RUNTIME: Mutex<Option<&'static Started>> = Mutex::new(None);
-static INHERITED: Mutex<Vec<&'static Started>> = Mutex::new(Vec::new());
+/// The runtime of this process, started by its first call and stopped by `stop`, so no fork copies the I/O thread's
+/// memory into a child that has no such thread.
+static RUNTIME: Mutex<Option<&'static Result<Runtime, String>>> = Mutex::new(None);
 
 fn runtime() -> Result<&'static Runtime, &'static str> {
-    let process = std::process::id();
+    static HANDLERS: std::sync::Once = std::sync::Once::new();
+    HANDLERS.call_once(|| unsafe {
+        libc::atexit(stop_at_exit);
+        libc::pthread_atfork(Some(stop_before_fork), None, None);
+    });
     let mut held = RUNTIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let started = match *held {
-        Some(started) if started.process == process => started,
-        inherited => {
-            if let Some(inherited) = inherited {
-                INHERITED
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(inherited);
-            }
-            let started: &'static Started = Box::leak(Box::new(Started {
-                process,
-                runtime: start(),
-            }));
-            // Every end of the process runs it: a script's end, a fatal error, and a forked child's exit.
-            unsafe { libc::atexit(stop_at_exit) };
-            *held = Some(started);
-            started
-        }
-    };
+    let started = *held.get_or_insert_with(|| Box::leak(Box::new(start())));
 
-    started.runtime.as_ref().map_err(String::as_str)
+    started.as_ref().map_err(String::as_str)
 }
 
-/// Stops the I/O thread this process started, so every call it still runs ends before the process does.
+/// Every end of the process runs it: a script's end, a fatal error, and a forked child's exit.
 extern "C" fn stop_at_exit() {
-    let held = *RUNTIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(Started {
-        process,
-        runtime: Ok(runtime),
-        ..
-    }) = held
-        && *process == std::process::id()
-    {
-        runtime.stop();
+    stop();
+}
+
+/// A fork from a thread outside the runtime stops it first, and the next call starts it again in each process. A fork
+/// on the runtime's own threads, each named `sharp-io`, as a process driver's, leaves it running.
+extern "C" fn stop_before_fork() {
+    if thread::current().name() != Some("sharp-io") {
+        stop();
     }
 }
 
-impl Runtime {
-    fn stop(&self) {
-        let stop = self
-            .stop
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(stop) = stop {
-            let _ = stop.send(());
-        }
-        let thread = self
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(thread) = thread {
-            let _ = thread.join();
-        }
+/// Ends the I/O thread and every blocking thread its runtime started, after each call still pending answers that it
+/// stopped, then frees the runtime.
+fn stop() {
+    let held = RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let Some(started) = held else {
+        return;
+    };
+    // SAFETY: `runtime` leaked this box, and `RUNTIME` held its one reference, now taken: every call that borrowed it
+    // ran on the runtime, which ended with its thread.
+    let started = unsafe { Box::from_raw(std::ptr::from_ref(started).cast_mut()) };
+    if let Ok(runtime) = *started {
+        let _ = runtime.stop.send(());
+        let _ = runtime.thread.join();
     }
 }
 
 /// Builds the runtime on the calling thread, then hands it to its own I/O thread, so no thread waits for another to
-/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread. The thread drops every
-/// call still pending once `stop` ends it, and waits for none.
+/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread. Once `stop` ends it,
+/// the thread drops the runtime, which drops every pending call and waits for its blocking threads to end.
 fn start() -> Result<Runtime, String> {
     let runtime = Builder::new_current_thread()
+        .thread_name("sharp-io")
         .enable_io()
         .enable_time()
         .build()
@@ -119,15 +94,15 @@ fn start() -> Result<Runtime, String> {
         .name("sharp-io".to_owned())
         .spawn(move || {
             let _ = runtime.block_on(stopped);
-            runtime.shutdown_background();
+            drop(runtime);
         })
         .map_err(|error| error.to_string())?;
 
     Ok(Runtime {
         handle,
         client: std::sync::OnceLock::new(),
-        stop: Mutex::new(Some(stop)),
-        thread: Mutex::new(Some(thread)),
+        stop,
+        thread,
     })
 }
 
@@ -174,6 +149,27 @@ impl Exchange {
             unsafe {
                 libc::close(end);
             }
+        }
+    }
+}
+
+/// Answers the exchange that a stopped runtime dropped before its call answered, so the request thread waiting on its
+/// pipe ends.
+struct Unanswered(Arc<Exchange>);
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        let unanswered = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write_end
+            .is_some();
+        if unanswered {
+            self.0.finish(Err(
+                "the I/O thread stopped before the call answered".to_owned()
+            ));
         }
     }
 }
@@ -256,6 +252,7 @@ pub unsafe extern "C" fn sharp_io_start(
         let call = runtime.handle.spawn(run(&runtime.client, payload));
         let abort = call.abort_handle();
         runtime.handle.spawn(async move {
+            let unanswered = Unanswered(Arc::clone(&task));
             let answer = match call.await {
                 Ok(answer) => answer,
                 Err(stopped) if stopped.is_panic() => {
@@ -273,6 +270,7 @@ pub unsafe extern "C" fn sharp_io_start(
                 Err(_) => return,
             };
             task.finish(answer);
+            drop(unanswered);
         });
 
         Ok(abort)
