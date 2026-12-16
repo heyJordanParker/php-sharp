@@ -151,6 +151,8 @@ publish_package() {
 # with MAGO_DEPS_PUBLISH unset, so it publishes and verifies nothing. That folder decides which cargo configurations
 # the crates' package name hashes, so a copy run from its root named another package than sharp/bin/check's run from
 # sharp/mago, and the clean copy didn't install the package the run built.
+# It runs without the SQLITE3 variables this run exported, as a run of its own starts without them: libsqlite3-sys reads
+# them, so a copy that inherited them built it again.
 # The packages are published only when that build installs each from its file and builds none of what it holds: no
 # library from its archive, no object of Zend, main, TSRM, sapi or an ext folder but ext/sharp's, and no third-party
 # crate. Otherwise the run fails, naming the package and the first file the build made. The copy goes either way.
@@ -172,7 +174,7 @@ publish_packages() {
     cp "$file" "$clean/${file#"$root"/}"
     shift 3
   done
-  if ! (cd "$clean${PWD#"$root"}" && env -u MAGO_DEPS_PUBLISH GITHUB_REPOSITORY="$repository" \
+  if ! (cd "$clean${PWD#"$root"}" && env -u MAGO_DEPS_PUBLISH -u SQLITE3_LIB_DIR -u SQLITE3_INCLUDE_DIR GITHUB_REPOSITORY="$repository" \
     "$clean/sharp/bin/build-mago" ${args[@]+"${args[@]}"}) > "$log" 2>&1; then
     tail -n 40 "$log" >&2
     problem="a clean copy of this checkout fails to build with ${files[0]} and the packages built with it"
