@@ -257,7 +257,7 @@ class HostOutage(unittest.TestCase):
                 self.assertEqual(maintain_tick.needs_host("- laws: agent a php-sharp-builder | next: #1@15:12"), waits)
                 refused = False
                 try:
-                    gate["require_work"]("1", "15:12")
+                    gate["require_work"]("1")
                 except gate["Refused"]:
                     refused = True
                 self.assertEqual(refused, waits)
@@ -468,29 +468,37 @@ class SpeedLane(unittest.TestCase):
                     self.assertTrue(refused, (builder, issue))
 
 
-class CmodDispatch(unittest.TestCase):
-    def test_a_builder_is_dispatched_by_cmod_mail_and_never_by_send_message(self):
-        # 12-11: cmod's SendMessage route returned a string, every SendMessage failed, and the gate, counting only
-        # SendMessage, refused every shell command for 30 minutes.
-        event = {"session_id": "s", "tool_name": "SendMessage",
-                 "tool_input": {"to": "PHP# laws lane builder", "message": "/implement #7@01:11"}}
+class BoardHandOff(unittest.TestCase):
+    def reason(self, event: dict, home: str) -> str:
         out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                             timeout=60).stdout
-        self.assertIn("cmod sessions send", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
+                             timeout=60, env={**os.environ, "HOME": home, "SHARP_LOOP": home, "SHARP_HOST": "host",
+                                              "SHARP_FROZEN": home}).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
 
-    def test_a_dispatch_stamped_by_a_shell_variable_is_refused_for_the_variable(self):
-        # 12-15 19:44Z, 20:29Z and 21:11Z: `/implement #2863@$t` was refused with "post the ruling as a Brief update"
-        # after the same command had posted it, and each dispatch went again (retro 22:47Z, finding 4).
+    def test_a_builder_gets_its_work_in_the_board_thread_and_never_by_mail(self):
+        # 12-16: the language owner made the Board PHP#'s tracker, so a builder gets its thread as Linear delegates an
+        # issue, and mail and SendMessage carry no work.
         with tempfile.TemporaryDirectory() as home:
             Path(home, "state.md").write_text("- engine: agent 54c8503a php-sharp-builder | now: #2863@21:11\n")
-            event = {"session_id": "s", "tool_name": "Bash",
-                     "tool_input": {"command": 'cmod sessions send 54c8503a "/implement #2863@$t"'}}
-            out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
-                                 timeout=60, env={**os.environ, "HOME": home, "SHARP_LOOP": home,
-                                                  "SHARP_HOST": "host", "SHARP_FROZEN": home}).stdout
-        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("`@$t` is a shell variable", reason)
-        self.assertNotIn("Post the ruling", reason)
+            for event in ({"session_id": "s", "tool_name": "SendMessage",
+                           "tool_input": {"to": "PHP# laws lane builder", "message": "/implement #7@01:11"}},
+                          {"session_id": "s", "tool_name": "Bash",
+                           "tool_input": {"command": 'cmod sessions send 54c8503a "/implement #2863@21:11"'}}):
+                self.assertIn("cmod board label <thread> wake=", self.reason(event, home))
+
+    def test_a_post_on_an_issue_with_a_thread_goes_to_the_thread(self):
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, "board-sync.json").write_text(json.dumps({"t-1": {"issue": 2863, "revision": 1, "replies": []}}))
+            event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "gh issue comment 2863 --body x"}}
+            self.assertIn("cmod board reply t-1", self.reason(event, home))
+
+    def test_a_thread_post_is_checked_as_its_issues_comment(self):
+        gate = loaded_gate()
+        gate["issue_in"] = lambda thread: "2863" if thread == "t-1" else None
+        seen = []
+        gate["check"] = lambda event, verb, issue, text: seen.append((verb, issue, text))
+        gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-1 'Brief update: x'"}})
+        self.assertEqual(seen, [("comment", "2863", "Brief update: x")])
 
 
 class OwnNumbers(unittest.TestCase):
@@ -552,12 +560,10 @@ class Dispatches(unittest.TestCase):
                              input=json.dumps(event), capture_output=True, text=True, timeout=60).stdout
         return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
 
-    def test_an_implement_call_that_answers_already_loaded_gets_each_issues_read(self):
+    def test_an_implement_call_that_answers_already_loaded_gets_its_thread_read(self):
         # 12-09 11:18Z: the laws builder read "already loaded" as the whole answer and never read #2126's brief (retro
         # 13:2xZ, finding 5).
-        told = self.context("implement", "#2126@15:12 #1935@15:16")
-        self.assertIn("`gh issue view 2126 --repo heyJordanParker/php-sharp --comments`, whose newest comment is from 15:12", told)
-        self.assertIn("`gh issue view 1935 --repo heyJordanParker/php-sharp --comments`, whose newest comment is from 15:16", told)
+        self.assertIn("`cmod board read <the thread id the /implement post came in>`", self.context("implement", ""))
 
     def test_another_skill_call_gets_nothing(self):
         self.assertEqual(self.context("tdd", "#2126@15:12"), "")
@@ -639,28 +645,27 @@ def loaded_gate() -> dict:
 
 
 class Dispatches(unittest.TestCase):
-    def refused(self, gate: dict, comments: list, stamp: str) -> bool:
+    def refused(self, gate: dict, comments: list) -> bool:
         gate["issue_of"] = lambda issue: {"comments": comments}
         try:
-            gate["require_work"]("1", stamp)
+            gate["require_work"]("1")
         except gate["Refused"]:
             return True
         return False
 
-    def test_an_issue_whose_builder_reported_last_dispatches_at_the_reports_time(self):
+    def test_an_issue_whose_builder_reported_last_is_handed_on_its_brief(self):
         # 12-15 03:54Z: #2724's newest comment was its builder's report, the dispatch was refused, and the engine lane
         # never got #2726's update and sat idle from 04:08Z to 04:38Z (retro 06:47Z, finding 3).
         gate = loaded_gate()
         gate["HOST_DOWN"] = Path("/nonexistent")
         brief = {"createdAt": "2026-12-15T03:31:00Z", "body": f"{LINE}\n\n## Agent Brief\n\n- [ ] the phpt test passes"}
         report = {"createdAt": "2026-12-15T03:53:00Z", "body": "> *Built by the engine lane builder.*\n\nMCP is next."}
-        self.assertFalse(self.refused(gate, [brief, report], "03:53"))
-        self.assertTrue(self.refused(gate, [brief, report], "03:31"))
+        self.assertFalse(self.refused(gate, [brief, report]))
 
     def test_an_issue_with_no_brief_of_mine_is_refused(self):
         gate = loaded_gate()
         report = {"createdAt": "2026-12-15T03:53:00Z", "body": "> *Built by the engine lane builder.*\n\nMCP is next."}
-        self.assertTrue(self.refused(gate, [report], "03:53"))
+        self.assertTrue(self.refused(gate, [report]))
 
 
 class ReviewFailures(unittest.TestCase):
