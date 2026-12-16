@@ -166,6 +166,7 @@ fn calculate_modifier_signature(modifiers: &Sequence<'_, Modifier<'_>>) -> u32 {
             Modifier::Ref(_) => 1 << 17,
             Modifier::Late(_) => 1 << 18,
             Modifier::Async(_) => 1 << 19,
+            Modifier::Synchronized(_) => 1 << 20,
         };
     }
     sig

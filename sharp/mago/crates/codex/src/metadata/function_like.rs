@@ -198,6 +198,14 @@ pub struct FunctionLikeMetadata {
     /// allowed in it.
     pub is_async: bool,
 
+    /// The field of `this` the PHP# method returns an object from, spec section 34: the object it returns is one it keeps,
+    /// which a caller must not change after an `await`.
+    pub kept_result: Option<Word>,
+
+    /// Whether the PHP# method assigns a field of `this`, or a part of one, spec section 34: a call of it changes its
+    /// object.
+    pub writes_this: bool,
+
     pub flags: MetadataFlags,
 
     /// PHP version range in which this function-like is available, derived
@@ -274,6 +282,8 @@ impl FunctionLikeMetadata {
             globals_accessed: WordSet::default(),
             has_docblock: false,
             is_async: false,
+            kept_result: None,
+            writes_this: false,
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),
         }

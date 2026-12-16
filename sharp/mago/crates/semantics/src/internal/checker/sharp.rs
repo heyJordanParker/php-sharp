@@ -883,7 +883,8 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
                 | Modifier::Final(_)
                 | Modifier::Static(_)
                 | Modifier::Internal(_)
-                | Modifier::Effect(_),
+                | Modifier::Effect(_)
+                | Modifier::Synchronized(_),
             ),
             Class,
         ) => Some(Class),
@@ -1081,10 +1082,11 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
             None
         }
         // Spec section 22: a sub-interface's body replaces its parent's default body with `override`.
-        (Node::Modifier(Modifier::Override(_)), Signature) => None,
+        // Spec section 34: an interface method that waits is `async`, as `Dispatcher.dispatch` is.
+        (Node::Modifier(Modifier::Override(_) | Modifier::Async(_)), Signature) => None,
         (Node::Modifier(modifier), Signature) => {
             context.report(
-                Issue::error("An interface method takes no modifier but `override`: every interface method is public.")
+                Issue::error("An interface method takes no modifier but `override` and `async`: every interface method is public.")
                     .with_annotation(Annotation::primary(modifier.span()).with_message("Remove this modifier.")),
             );
 
@@ -1477,9 +1479,10 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
             None
         }
         // `Class<void>` is the type of `typeof(void)`, a class value as any other, spec section 25, though no local is
-        // `void`.
+        // `void`. `Async<void>` is the type of a call of an `async void` method, spec section 34, as of `await emit`'s
+        // listeners in section 15.
         (Node::GenericHint(generic), FieldOrProperty | ClassConstant | Method | Signature | Parameter | Body)
-            if generic.name.value == b"Class" && matches!(generic.type_arguments.arguments.as_slice(), [Hint::Void(_)]) =>
+            if (generic.name.value == b"Class" || generic.name.value == b"Async") && matches!(generic.type_arguments.arguments.as_slice(), [Hint::Void(_)]) =>
         {
             None
         }
@@ -3179,7 +3182,11 @@ fn check_static_class(class: &Class, context: &mut Context<'_, '_, '_>) {
     };
 
     for modifier in &class.modifiers {
-        if let Modifier::Abstract(keyword) | Modifier::Final(keyword) | Modifier::Effect(keyword) = modifier {
+        if let Modifier::Abstract(keyword)
+        | Modifier::Final(keyword)
+        | Modifier::Effect(keyword)
+        | Modifier::Synchronized(keyword) = modifier
+        {
             report(
                 format!("A static class takes only `public` and `static`: remove `{}`.", BytesDisplay(keyword.value)),
                 keyword.span,

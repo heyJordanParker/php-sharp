@@ -20,7 +20,7 @@ public final class Migrations
 
     // Applies the pending migrations up to the target, writing "Applied <id>." for each, and reverts the applied ones after
     // it, writing "Reverted <id>." for each.
-    public ExitCode migrate(MigrateOptions options)
+    public async ExitCode migrate(MigrateOptions options)
     {
         List<string> ids = [];
         for (const migration of this.all) {
@@ -31,7 +31,7 @@ public final class Migrations
             }
             ids.add(migration.id);
         }
-        this.database.execute(
+        await this.database.execute(
             "CREATE TABLE IF NOT EXISTS sharp_migrations (id VARCHAR(255) PRIMARY KEY, applied_at VARCHAR(32) NOT NULL)",
         );
         const target = options.target;
@@ -42,7 +42,7 @@ public final class Migrations
         }
         const last = target is string stop ? ids.indexOf(stop) ?? 0 : this.all.count() - 1;
         List<string> applied = [];
-        for (const row of this.database.query("SELECT id FROM sharp_migrations")) {
+        for (const row of await this.database.query("SELECT id FROM sharp_migrations")) {
             applied.add(row.get("id") as string ?? "");
         }
         let position = this.all.count() - 1;
@@ -53,7 +53,7 @@ public final class Migrations
                 continue;
             }
             try {
-                this.database.transaction(() => this.revert(migration));
+                await this.database.transaction(() => this.revert(migration));
             } catch (Throwable failure) {
                 this.console.writeError(`${failure.getMessage()}\n`);
 
@@ -69,7 +69,7 @@ public final class Migrations
                 continue;
             }
             try {
-                this.database.transaction(() => this.apply(migration));
+                await this.database.transaction(() => this.apply(migration));
             } catch (Throwable failure) {
                 this.console.writeError(`${failure.getMessage()}\n`);
 
@@ -82,24 +82,24 @@ public final class Migrations
     }
 
     // Writes what `migration.up` records and the row that records the migration.
-    private int apply(Migration migration)
+    private async int apply(Migration migration)
     {
         const schema = new MigrationBuilder();
         migration.up(schema);
-        new SchemaWriter(this.database).run(schema.operations);
+        await new SchemaWriter(this.database).run(schema.operations);
 
-        return this.database.execute("INSERT INTO sharp_migrations (id, applied_at) VALUES (?, CURRENT_TIMESTAMP)", [
+        return await this.database.execute("INSERT INTO sharp_migrations (id, applied_at) VALUES (?, CURRENT_TIMESTAMP)", [
             migration.id,
         ]);
     }
 
     // Writes what `migration.down` records and deletes the row that records the migration.
-    private int revert(Migration migration)
+    private async int revert(Migration migration)
     {
         const schema = new MigrationBuilder();
         migration.down(schema);
-        new SchemaWriter(this.database).run(schema.operations);
+        await new SchemaWriter(this.database).run(schema.operations);
 
-        return this.database.execute("DELETE FROM sharp_migrations WHERE id = ?", [migration.id]);
+        return await this.database.execute("DELETE FROM sharp_migrations WHERE id = ?", [migration.id]);
     }
 }

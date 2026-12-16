@@ -200,7 +200,7 @@ impl<'arena> Parser<'_, 'arena> {
                 return Ok(next.is_some_and(|next| {
                     next.kind.is_modifier()
                         || matches!(next.kind, T!["class" | "interface" | "enum"])
-                        || matches!(next.value, b"struct" | b"sealed" | b"effect" | b"internal")
+                        || matches!(next.value, b"struct" | b"sealed" | b"effect" | b"synchronized" | b"internal")
                         || self.miscased_keyword(next).is_some_and(|next| {
                             is_modifier_word(next) || matches!(next, "class" | "interface" | "enum" | "struct")
                         })

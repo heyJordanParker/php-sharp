@@ -2,7 +2,6 @@ namespace Demo;
 
 import Illuminate.Support.Arr;
 import Lib.Probe;
-import Sharp.IO.Files;
 
 public class Import
 {
@@ -11,9 +10,9 @@ public class Import
         private Row latest,
     ) {}
 
-    public static Iterable<List<string>> rows(Files files, string path)
+    public static Iterable<List<string>> rows(List<string>? read, string path)
     {
-        const lines = files.readLines(path) ?? throw new RuntimeException(`${path} does not exist`);
+        const lines = read ?? throw new RuntimeException(`${path} does not exist`);
         for (const text of lines) {
             if (text.isNotEmpty()) {
                 yield text.split(",");

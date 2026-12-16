@@ -29,4 +29,6 @@ xxhash-rust = { workspace = true }
 tempfile = { workspace = true }
 
 [dependencies]
+# Its build script names the engine archive mago links, which this crate's build script hashes into the ID.
+mago-engine = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }

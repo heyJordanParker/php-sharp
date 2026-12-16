@@ -382,6 +382,7 @@ final class AnalyzerCodeModuleGenerator
         'async-awaited-twice',
         'async-needs-await',
         'async-not-awaited',
+        'async-shared-state',
         'project-shape',
         'invalid-law',
         'interface-law-implementer',

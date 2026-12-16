@@ -7,6 +7,7 @@ pcntl
 database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -46,9 +47,10 @@ $root = container_project('jobs-continuations', [
 // A clock whose sleep ends the worker: the worker sleeps only when no job is due.
 final class IdleClock extends Sharp\Testing\FakeClock
 {
-    public function sleep(Sharp\Time\Duration $duration): void
+    public function sleep(Sharp\Time\Duration $duration): Generator
     {
         throw new RuntimeException('the worker found no job due');
+        yield;
     }
 }
 
@@ -56,7 +58,7 @@ function drain(Sharp\Jobs\Jobs $jobs): string
 {
     App\Chain\Log::$lines = [];
     try {
-        $jobs->work(new Sharp\Jobs\WorkOptions());
+        Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions()));
     } catch (RuntimeException $e) {
     }
 
@@ -68,9 +70,9 @@ function chain(): array
     $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
     install_tables($database, jobs: true, locks: false);
     $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-    $a = $jobs->enqueue(new App\Chain\A());
-    $b = $jobs->continueWith(new App\Chain\B(), $a);
-    $jobs->continueWith(new App\Chain\C(), $b);
+    $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
+    $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
+    Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $b));
 
     return [$database, $jobs];
 }
@@ -81,7 +83,7 @@ echo 'chain: ', drain($jobs), "\n";
 App\Chain\Log::$failB = true;
 [$database, $jobs] = chain();
 echo 'B throws: ', drain($jobs), "\n";
-foreach ($database->query('SELECT event, state FROM sharp_jobs ORDER BY id') as $row) {
+foreach (Sharp\Internal\drive($database->query('SELECT event, state FROM sharp_jobs ORDER BY id')) as $row) {
     echo "  {$row['event']} {$row['state']}\n";
 }
 App\Chain\Log::$failB = false;
@@ -89,41 +91,42 @@ App\Chain\Log::$failB = false;
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 install_tables($database, jobs: true, locks: false);
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-$a = $jobs->enqueue(new App\Chain\A());
+$a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
 echo 'A alone: ', drain($jobs), "\n";
-$jobs->continueWith(new App\Chain\C(), $a);
-echo 'after A succeeded, C is ', $database->scalar('SELECT state FROM sharp_jobs'), ': ', drain($jobs), "\n";
+Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $a));
+echo 'after A succeeded, C is ', Sharp\Internal\drive($database->scalar('SELECT state FROM sharp_jobs')), ': ', drain($jobs), "\n";
 
 // The same chain on PostgreSQL and MySQL when the environment names them as "connection|user|password".
 $connections = [];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $connections['postgres'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 $agree = ['A B C, and with B failing, A and C awaiting'];
 foreach ($connections as $provider => $connect) {
-    $connect()->execute('DROP TABLE IF EXISTS sharp_jobs');
-    $connect()->execute('DROP TABLE IF EXISTS sharp_scheduled');
+    Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_jobs'));
+    Sharp\Internal\drive($connect()->execute('DROP TABLE IF EXISTS sharp_scheduled'));
     install_tables($connect(), jobs: true, locks: false);
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-    $a = $jobs->enqueue(new App\Chain\A());
-    $b = $jobs->continueWith(new App\Chain\B(), $a);
-    $jobs->continueWith(new App\Chain\C(), $b);
+    $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
+    $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
+    Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $b));
     $ran = drain($jobs);
     App\Chain\Log::$failB = true;
-    $connect()->execute('DROP TABLE sharp_jobs');
-    $connect()->execute('DROP TABLE sharp_scheduled');
+    Sharp\Internal\drive($connect()->execute('DROP TABLE sharp_jobs'));
+    Sharp\Internal\drive($connect()->execute('DROP TABLE sharp_scheduled'));
     install_tables($connect(), jobs: true, locks: false);
     $jobs = new Sharp\Jobs\Jobs($connect(), new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-    $a = $jobs->enqueue(new App\Chain\A());
-    $b = $jobs->continueWith(new App\Chain\B(), $a);
-    $jobs->continueWith(new App\Chain\C(), $b);
+    $a = Sharp\Internal\drive($jobs->enqueue(new App\Chain\A()));
+    $b = Sharp\Internal\drive($jobs->continueWith(new App\Chain\B(), $a));
+    Sharp\Internal\drive($jobs->continueWith(new App\Chain\C(), $b));
     $failed = drain($jobs);
-    $agree[] = "$ran, and with B failing, $failed and C {$connect()->scalar("SELECT state FROM sharp_jobs WHERE event = 'App.Chain.C'")}";
+    $stateOfC = Sharp\Internal\drive($connect()->scalar("SELECT state FROM sharp_jobs WHERE event = 'App.Chain.C'"));
+    $agree[] = "$ran, and with B failing, $failed and C $stateOfC";
     App\Chain\Log::$failB = false;
 }
 echo 'every database: ', implode(' | ', array_unique(str_replace(['A B C, and with B failing, A and C awaiting'], 'same', $agree))), "\n";

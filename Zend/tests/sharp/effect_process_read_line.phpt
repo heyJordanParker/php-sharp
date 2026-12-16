@@ -7,16 +7,16 @@ require __DIR__ . '/vendor/autoload.php';
 $process = new Sharp\System\SystemProcess();
 
 $cat = $process->start('cat');
-$cat->writeInput("one\n");
-var_dump($cat->readOutputLine());
-$cat->writeInput("two\n");
-var_dump($cat->readOutputLine());
-$cat->closeInput();
-var_dump($cat->readOutputLine(), $cat->wait());
+Sharp\Internal\drive($cat->writeInput("one\n"));
+var_dump(Sharp\Internal\drive($cat->readOutputLine()));
+Sharp\Internal\drive($cat->writeInput("two\n"));
+var_dump(Sharp\Internal\drive($cat->readOutputLine()));
+Sharp\Internal\drive($cat->closeInput());
+var_dump(Sharp\Internal\drive($cat->readOutputLine()), Sharp\Internal\drive($cat->wait()));
 
 // 1 MB fills the output pipe many times over, so the program ends only while its output is read.
 $large = $process->start('sh', ['-c', 'head -c 1048576 /dev/zero']);
-var_dump(strlen($large->readOutput()), $large->wait());
+var_dump(strlen(Sharp\Internal\drive($large->readOutput())), Sharp\Internal\drive($large->wait()));
 ?>
 --EXPECT--
 string(3) "one"

@@ -1071,6 +1071,99 @@ fn an_async_handler_awaits_an_https_call_through_php_http() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "profile ada"));
 }
 
+/// Spec section 34: a dashboard handler that awaits three upstream calls of 300 ms through `Async.parallel` answers in
+/// under 400 ms, since the three run at once, and gives each call's result at its own place.
+#[test]
+fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
+    let upstream = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                    public class Web\n{\n    public Web(private Clock clock) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+                    await this.clock.sleep(Duration.ofMilliseconds(300));\n        context.response.write(context.request.url);\n    }\n}\n";
+    let upstream_project = https_project("parallel-upstream", "");
+    upstream_project.write("app/Web.sharp", upstream);
+    upstream_project.compile();
+    let upstream = Server::serving(&upstream_project.root.join("app/Web.sharp"), &[]);
+    let port = upstream.address.rsplit(':').next().expect("the upstream's port");
+    let index = format!(
+        "namespace App;\n\nimport Sharp.Net.Http;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
+         public Web(private Http http) {{}}\n\n    public async void main(HttpContext context)\n    {{\n        \
+         const results = await Async.parallel(\n            this.fetch(\"/users\"),\n            \
+         this.fetch(\"/orders\"),\n            this.fetch(\"/stock\")\n        );\n        \
+         context.response.write(`${{results[0]}} ${{results[1]}} ${{results[2]}}`);\n    }}\n\n    \
+         private async string fetch(string path)\n    {{\n        \
+         const response = await this.http.get(`https://localhost:{port}${{path}}`);\n\n        \
+         return response.body.toText();\n    }}\n}}\n"
+    );
+    let project = Project::new("parallel-front", &[("app/Web.sharp", &index)]);
+    project.compile();
+    let certificate = upstream_project.root.join("certs/site.pem");
+    let certificate = certificate.to_str().expect("the certificate's path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("SSL_CERT_FILE", certificate)]);
+
+    let started = Instant::now();
+    let reply = server.get("/", &[]);
+    let elapsed = started.elapsed();
+
+    let upstream = format!("https://localhost:{port}");
+    assert_eq!((reply.status, reply.body), (200, format!("{upstream}/users {upstream}/orders {upstream}/stock")));
+    assert!(elapsed < Duration::from_millis(400), "three 300 ms calls took {elapsed:?}");
+}
+
+/// Spec section 34: a `synchronized` page cache that hands each URL its own `synchronized` slot fetches two URLs at once,
+/// in under 400 ms for two 300 ms calls, and fetches a URL asked twice once, as the second call waits for the first's turn
+/// and reads its page.
+#[test]
+fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
+    let upstream = "namespace App;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                    public class Web\n{\n    public Web(private Clock clock, private Console console) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+                    this.console.writeLine(`hit ${context.request.url}`);\n        await this.clock.sleep(Duration.ofMilliseconds(300));\n        \
+                    context.response.write(context.request.url);\n    }\n}\n";
+    let upstream_project = https_project("cache-upstream", "");
+    upstream_project.write("app/Web.sharp", upstream);
+    upstream_project.compile();
+    let upstream = Server::serving(&upstream_project.root.join("app/Web.sharp"), &[]);
+    let port = upstream.address.rsplit(':').next().expect("the upstream's port");
+    let front = format!(
+        "namespace App;\n\nimport Sharp.Net.Http;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
+         public Web(private Http http) {{}}\n\n    public async void main(HttpContext context)\n    {{\n        \
+         const cache = new PageCache(this.http);\n        const pages = await Async.parallel(\n            \
+         cache.slot(\"https://localhost:{port}/a\").get(),\n            cache.slot(\"https://localhost:{port}/b\").get(),\n            \
+         cache.slot(\"https://localhost:{port}/a\").get()\n        );\n        \
+         context.response.write(`${{pages[0]}} ${{pages[1]}} ${{pages[2]}}`);\n    }}\n}}\n"
+    );
+    let cache = "namespace App;\n\nimport Sharp.Net.Http;\n\ninternal synchronized final class PageCache\n{\n    \
+                 private Map<string, PageSlot> slots = [:];\n\n    public PageCache(private Http http) {}\n\n    \
+                 internal PageSlot slot(string url)\n    {\n        if (this.slots.get(url) is PageSlot known) {\n            \
+                 return known;\n        }\n        const created = new PageSlot(this.http, url);\n        \
+                 this.slots.set(url, created);\n\n        return created;\n    }\n}\n";
+    let slot = "namespace App;\n\nimport Sharp.Net.Http;\n\ninternal synchronized final class PageSlot\n{\n    \
+                private string? page = null;\n\n    public PageSlot(private Http http, private string url) {}\n\n    \
+                internal async string get()\n    {\n        if (this.page is string known) {\n            return known;\n        }\n        \
+                const fetched = (await this.http.get(this.url)).body.toText();\n        this.page = fetched;\n\n        \
+                return fetched;\n    }\n}\n";
+    let project = Project::new(
+        "cache-front",
+        &[("app/Web.sharp", &front), ("app/PageCache.sharp", cache), ("app/PageSlot.sharp", slot)],
+    );
+    project.compile();
+    let certificate = upstream_project.root.join("certs/site.pem");
+    let certificate = certificate.to_str().expect("the certificate's path");
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[("SSL_CERT_FILE", certificate)]);
+
+    let started = Instant::now();
+    let reply = server.get("/", &[]);
+    let elapsed = started.elapsed();
+
+    let site = format!("https://localhost:{port}");
+    let fetched = |path: &str| {
+        let written = upstream.stderr.lock().expect("the stderr buffer").clone();
+        written.lines().filter(|line| *line == format!("hit {site}{path}")).count()
+    };
+    assert_eq!((reply.status, reply.body), (200, format!("{site}/a {site}/b {site}/a")));
+    assert!(elapsed < Duration::from_millis(400), "two 300 ms calls took {elapsed:?}");
+    let hits = within_two_seconds(|| (fetched("/a"), fetched("/b")), |hits| hits.0 >= 1 && hits.1 >= 1);
+    assert_eq!(hits, (1, 1));
+}
+
 /// Spec section 29: a request that runs a plain PHP file through `PhpGlobals.include` ends its worker's PHP request after
 /// it answers, so the next request on that worker declares the file's class again, as PHP-FPM's every request does.
 #[test]
@@ -2079,7 +2172,7 @@ fn an_uncaught_throw_is_logged_through_the_apps_logger() {
     assert!(!stderr.contains("Uncaught"), "{stderr}");
 }
 
-/// A module that binds a `Logger` which writes `reported: <message>` to the file `REPORTS` names.
+/// A module that binds a `Logger` which writes `reported: <message>` to the standard error.
 const REPORTING_MODULE: &str = r#"namespace App;
 
 import Sharp.Logging.Logger;
@@ -2092,13 +2185,12 @@ module
 
 const REPORTER: &str = r#"namespace App;
 
-import Sharp.IO.Files;
+import Sharp.IO.Console;
 import Sharp.Logging.Logger;
-import Sharp.System.Environment;
 
 public effect class Reporter : Logger
 {
-    public Reporter(private Files files, private Environment environment) {}
+    public Reporter(private Console console) {}
 
     public override void trace(string message, Map<string, Any> fields = [:]) {}
 
@@ -2110,7 +2202,7 @@ public effect class Reporter : Logger
 
     public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
     {
-        this.files.append(this.environment.variable("REPORTS") ?? "reports", `reported: ${message}\n`);
+        this.console.writeError(`reported: ${message}\n`);
     }
 
     public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
@@ -2121,17 +2213,17 @@ public effect class Reporter : Logger
 fn an_app_binding_of_the_logger_gets_the_throw_and_none_for_a_request_that_succeeds() {
     let project =
         throwing_project("bound-logger", &[("app/Module.sharp", REPORTING_MODULE), ("app/Reporter.sharp", REPORTER)]);
-    let reports = project.root.join("reports");
-    let server =
-        Server::serving(&project.root.join("app/Web.sharp"), &[("REPORTS", reports.to_str().expect("a path"))]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let fine = server.get("/", &[]);
+    assert_eq!((fine.status, fine.body.as_str()), (200, "fine"));
     let thrown = server.get("/throw", &[]);
 
-    assert_eq!((fine.status, fine.body.as_str()), (200, "fine"));
     assert_eq!(thrown.status, 500);
-    let reports = std::fs::read_to_string(reports).unwrap_or_default();
-    assert_eq!(reports, "reported: An unhandled exception has occurred while executing the request.\n");
+    let reported = "reported: An unhandled exception has occurred while executing the request.";
+    assert!(server.writes_to_stderr(reported), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let stderr = server.stderr.lock().expect("the stderr buffer");
+    assert_eq!(stderr.matches("reported: ").count(), 1, "{stderr}");
 }
 
 /// A module whose `Logger` throws from `error`.
@@ -2223,15 +2315,18 @@ public class Web
 {
     public Web(private Files files, private Environment environment) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
         const folder = this.environment.variable("TENANTS") ?? ".";
-        Tenants.run(new Tenant(`${folder}/job.test.sqlite`), () => {
-            emit new Hit(1);
+        await Tenants.run(new Tenant(`${folder}/job.test.sqlite`), this.hit);
+        context.response.write(`job hits: ${await this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    }
 
-            return 0;
-        });
-        context.response.write(`job hits: ${this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    private async int hit()
+    {
+        await emit new Hit(1);
+
+        return 0;
     }
 }
 "#;
@@ -2248,12 +2343,12 @@ internal class HitCounter
 {
     public HitCounter(private Database database, private Files files, private Environment environment) {}
 
-    internal void count(Hit hit) on Hit
+    internal async void count(Hit hit) on Hit
     {
-        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
-        this.database.execute("INSERT INTO hits (n) VALUES (1)");
-        const hits = this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
-        this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
+        await this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        await this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        const hits = await this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
+        await this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
     }
 }
 "#;
@@ -2448,11 +2543,11 @@ public class Web
 {
     public Web(private Database database) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
-        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
-        this.database.execute("INSERT INTO hits (n) VALUES (1)");
-        context.response.write(`hits: ${this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
+        await this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        await this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        context.response.write(`hits: ${await this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
     }
 }
 "#;

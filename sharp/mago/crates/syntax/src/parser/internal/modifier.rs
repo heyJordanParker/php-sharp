@@ -14,21 +14,40 @@ impl<'arena> Parser<'_, 'arena> {
         self.dialect.is_sharp() && token.kind == T![Identifier] && token.value == b"internal"
     }
 
+    /// Whether a member starts here with spec section 34's `async`, as an interface's member does, which has no
+    /// visibility before it: `async void dispatch(…);`. A word before `(`, `)`, `,`, `=` or `;` is a name.
+    pub(crate) fn is_at_async_member(&mut self) -> Result<bool, ParseError<'arena>> {
+        Ok(self.dialect.is_sharp()
+            && self.stream.lookahead(0)?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"async")
+            && !matches!(self.stream.peek_kind(1)?, Some(T!["(" | ")" | "," | "=" | ";"])))
+    }
+
     /// Whether the token `offset` ahead is spec section 29's `effect`: the word `effect` among a class's modifiers, so
     /// the modifiers after it end at `class`, as in `public effect abstract class Store`. Everywhere else `effect` is a
     /// name, as a parameter's, a local's or a property's.
     pub(crate) fn is_effect(&self, offset: usize) -> Result<bool, ParseError<'arena>> {
+        self.is_class_modifier_word(offset, b"effect")
+    }
+
+    /// Whether the token `offset` ahead is spec section 34's `synchronized`, written among a class's modifiers as
+    /// `effect` is.
+    pub(crate) fn is_synchronized(&self, offset: usize) -> Result<bool, ParseError<'arena>> {
+        self.is_class_modifier_word(offset, b"synchronized")
+    }
+
+    fn is_class_modifier_word(&self, offset: usize, word: &[u8]) -> Result<bool, ParseError<'arena>> {
         if !self.dialect.is_sharp() {
             return Ok(false);
         }
         let mut tokens = self.stream.peek_tokens().skip(offset);
-        if !tokens.next().transpose()?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"effect") {
+        if !tokens.next().transpose()?.is_some_and(|token| token.kind == T![Identifier] && token.value == word) {
             return Ok(false);
         }
         while let Some(token) = tokens.next().transpose()? {
             match token.kind {
                 T!["class"] => return Ok(true),
                 kind if kind.is_modifier() => {}
+                T![Identifier] if matches!(token.value, b"effect" | b"synchronized") => {}
                 _ => return Ok(false),
             }
         }
@@ -142,6 +161,7 @@ impl<'arena> Parser<'_, 'arena> {
                 Modifier::Internal(internal)
             }
             Some(T![Identifier]) if self.is_effect(0)? => Modifier::Effect(self.expect_any_keyword()?),
+            Some(T![Identifier]) if self.is_synchronized(0)? => Modifier::Synchronized(self.expect_any_keyword()?),
             // A class lives in one file, so C#'s `partial` fails as a typo does, and the declaration parses on without
             // it.
             Some(T![Identifier]) if self.is_at_partial()? => {

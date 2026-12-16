@@ -4,7 +4,7 @@
 
 /// The class-likes declared directly in `Sharp`: each public one of the standard library, and each one of the
 /// prelude. Sorted.
-pub(crate) const SHARP_CLASSES: [&str; 50] = [
+pub(crate) const SHARP_CLASSES: [&str; 51] = [
     "Sharp\\Async",
     "Sharp\\AttributeData",
     "Sharp\\Behavior",
@@ -18,6 +18,7 @@ pub(crate) const SHARP_CLASSES: [&str; 50] = [
     "Sharp\\Constructor",
     "Sharp\\Container",
     "Sharp\\ContainerError",
+    "Sharp\\DeadlockError",
     "Sharp\\Decimal",
     "Sharp\\Dispatcher",
     "Sharp\\Disposable",
@@ -138,7 +139,7 @@ pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 21] = [
     "ArithmeticError",
     "Attribute",
     "DateTimeImmutable",
@@ -150,9 +151,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
     "LogicException",
     "OutOfBoundsException",
     "OutOfRangeException",
-    "PDO",
     "PDOException",
-    "PDOStatement",
     "ReflectionClass",
     "ReflectionFunction",
     "ReflectionProperty",
@@ -166,7 +165,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 23] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 170] = [
     "abs",
     "acos",
     "addcslashes",
@@ -190,7 +189,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "chdir",
     "chr",
     "class_uses",
-    "copy",
     "cos",
     "count",
     "crc32",
@@ -205,11 +203,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "fclose",
     "feof",
     "fgets",
-    "file_exists",
-    "file_get_contents",
-    "file_put_contents",
-    "filemtime",
-    "filesize",
     "filter_var",
     "floatval",
     "floor",
@@ -241,6 +234,8 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "in_array",
     "inet_ntop",
     "inet_pton",
+    "ini_get_all",
+    "intdiv",
     "intval",
     "is_dir",
     "is_file",
@@ -255,7 +250,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "log",
     "log10",
     "ltrim",
-    "mail",
     "max",
     "mb_chr",
     "mb_convert_case",
@@ -275,7 +269,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "mb_trim",
     "mb_ucfirst",
     "min",
-    "mkdir",
     "msgfmt_format_message",
     "normalizer_normalize",
     "number_format",
@@ -302,12 +295,9 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "random_bytes",
     "rawurldecode",
     "rawurlencode",
-    "rename",
     "rewind",
-    "rmdir",
     "round",
     "rtrim",
-    "scandir",
     "serialize",
     "sin",
     "spl_object_id",
@@ -336,12 +326,10 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
     "substr",
     "sys_get_temp_dir",
     "tan",
-    "tempnam",
     "time",
     "timezone_identifiers_list",
     "tmpfile",
     "trim",
-    "unlink",
     "unpack",
     "unserialize",
     "urldecode",
@@ -352,8 +340,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 181] = [
 
 /// The constants of PHP's root namespace the standard library's files read as `global.NAME`, which no `extern
 /// namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 28] = [
-    "FILE_APPEND",
+pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 27] = [
     "FILTER_FLAG_HOSTNAME",
     "FILTER_NULL_ON_FAILURE",
     "FILTER_VALIDATE_BOOLEAN",
@@ -385,10 +372,11 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 28] = [
 
 /// The standard effects, spec section 29: each `effect abstract` class of the standard library, which a bare name in
 /// `uses` names by default, as a bare name of `Sharp` names its class. Sorted.
-pub(crate) const STANDARD_EFFECTS: [&str; 18] = [
+pub(crate) const STANDARD_EFFECTS: [&str; 19] = [
     "Sharp\\Data\\Cache",
     "Sharp\\Data\\Database",
     "Sharp\\Data\\Locks",
+    "Sharp\\Data\\PostgresDatabase",
     "Sharp\\IO\\Console",
     "Sharp\\IO\\Files",
     "Sharp\\Interop\\PhpGlobals",

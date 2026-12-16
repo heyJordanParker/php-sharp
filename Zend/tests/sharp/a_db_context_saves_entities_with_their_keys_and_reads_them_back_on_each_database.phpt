@@ -6,6 +6,7 @@ pdo_sqlite
 database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 
 $root = container_project('db-context', [
@@ -151,11 +152,11 @@ use Sharp\Time\Instant;
 
 $connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $connections['pgsql'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 $tables = [
@@ -181,10 +182,10 @@ $reports = [];
 foreach ($connections as $driver => $connect) {
     $database = $connect();
     foreach (['post_tags', 'posts', 'users'] as $table) {
-        $database->execute("DROP TABLE IF EXISTS $table");
+        Sharp\Internal\drive($database->execute("DROP TABLE IF EXISTS $table"));
     }
     foreach ($tables[$driver] as $statement) {
-        $database->execute($statement);
+        Sharp\Internal\drive($database->execute($statement));
     }
     $lines = [];
 
@@ -222,7 +223,7 @@ foreach ($connections as $driver => $connect) {
     } catch (Sharp\Data\SaveChangesError $e) {
         $lines[] = $e->getMessage();
     }
-    $lines[] = 'rows after the refused save: ' . $database->scalar('SELECT count(*) FROM users') . ' users, ' . $database->scalar('SELECT count(*) FROM posts') . ' posts';
+    $lines[] = 'rows after the refused save: ' . Sharp\Internal\drive($database->scalar('SELECT count(*) FROM users')) . ' users, ' . Sharp\Internal\drive($database->scalar('SELECT count(*) FROM posts')) . ' posts';
 
     $tags = new App\Data\AppData($database);
     $tags->postTags->add(new App\Data\PostTag(1, 1));
@@ -233,14 +234,14 @@ foreach ($connections as $driver => $connect) {
 
     $stale = new App\Data\AppData($database);
     $gone = BlockOn::run($stale->users->toList())[0];
-    $database->execute('DELETE FROM users');
+    Sharp\Internal\drive($database->execute('DELETE FROM users'));
     $stale->posts->add($seed->post('Orphan', $gone));
     try {
         BlockOn::run($stale->saveChanges());
     } catch (Sharp\Data\SaveChangesError $e) {
         $lines[] = $e->getMessage();
     }
-    $lines[] = 'rows after: ' . $database->scalar('SELECT count(*) FROM users') . ' users, ' . $database->scalar('SELECT count(*) FROM posts') . ' posts';
+    $lines[] = 'rows after: ' . Sharp\Internal\drive($database->scalar('SELECT count(*) FROM users')) . ' users, ' . Sharp\Internal\drive($database->scalar('SELECT count(*) FROM posts')) . ' posts';
     $reports[$driver] = $lines;
 }
 foreach (reset($reports) as $line) {

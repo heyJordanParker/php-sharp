@@ -328,7 +328,7 @@ RUN set -eux; \
 	apt-get update; \
 	apt-get install -y --no-install-recommends rustup; \
 	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' ../../rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt; \
-	MAGO_ENGINE=/usr/local cargo build --release --locked \
+	MAGO_ENGINE=/usr/local SQLITE3_LIB_DIR=/usr/local/lib SQLITE3_INCLUDE_DIR=/usr/local/include cargo build --release --locked \
 		--config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'; \
 	install -m 0755 target/release/php-http /usr/local/libexec/sharp/php-http; \
 	/usr/local/libexec/sharp/php-http --help

@@ -17,7 +17,7 @@ function asking(array $headers): HttpRequest
 }
 
 $files = new SystemFiles();
-$localizer = Localizer::read($files, __DIR__ . '/Localized/lang', ['en', 'fr'], 'en');
+$localizer = Sharp\Internal\drive(Localizer::read($files, __DIR__ . '/Localized/lang', ['en', 'fr'], 'en'));
 
 echo $localizer->culture(asking(['Accept-Language' => 'de-DE, fr;q=0.9'])), "\n";
 echo $localizer->culture(asking(['accept-language' => 'fr'])), "\n";
@@ -43,7 +43,7 @@ try {
 }
 
 try {
-    Localizer::read($files, __DIR__ . '/Localized/lang', ['en', 'de'], 'en');
+    Sharp\Internal\drive(Localizer::read($files, __DIR__ . '/Localized/lang', ['en', 'de'], 'en'));
 } catch (RuntimeException $e) {
     echo get_class($e), ': ', str_replace(__DIR__, '%s', $e->getMessage()), "\n";
 }

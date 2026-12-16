@@ -24,11 +24,11 @@ public effect class SystemLocks : Locks
 
     // Takes the lock when no row holds it, or when the row that does has expired: the delete drops an expired row, and the
     // insert, which skips a name that exists, gives the rows it added, 1 for the one run that inserts the name.
-    protected override bool take(string name, string owner, Duration holdFor)
+    protected override async bool take(string name, string owner, Duration holdFor)
     {
         const now = this.clock.now().epochSeconds;
         try {
-            this.database.execute("DELETE FROM sharp_locks WHERE name = ? AND expires_at <= ?", [name, now]);
+            await this.database.execute("DELETE FROM sharp_locks WHERE name = ? AND expires_at <= ?", [name, now]);
         } catch (PDOException failure) {
             throw SystemLocks.explained(failure);
         }
@@ -39,12 +39,12 @@ public effect class SystemLocks : Locks
                     ? "IGNORE"
                     : "OR IGNORE"} INTO sharp_locks (name, owner, expires_at) VALUES (?, ?, ?)`;
 
-        return this.database.execute(insert, [name, owner, now + holdFor.seconds]) == 1;
+        return await this.database.execute(insert, [name, owner, now + holdFor.seconds]) == 1;
     }
 
-    protected override void release(string name, string owner)
+    protected override async void release(string name, string owner)
     {
-        this.database.execute("DELETE FROM sharp_locks WHERE name = ? AND owner = ?", [name, owner]);
+        await this.database.execute("DELETE FROM sharp_locks WHERE name = ? AND owner = ?", [name, owner]);
     }
 
     // Records the table `sharp_locks` in `schema`, which `Migrations` writes in the types of the app's database. An app

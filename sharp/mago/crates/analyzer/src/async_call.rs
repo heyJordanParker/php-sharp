@@ -11,18 +11,21 @@ use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::union::TUnion;
+use mago_names::MIGRATION;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::UnaryPrefix;
 use mago_text_edit::TextEdit;
+use mago_word::Word;
 use mago_word::word;
 
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::utils::expression::get_direct_variable_id;
+use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_type;
 
 const ASYNC: &str = "Sharp\\Async";
@@ -74,12 +77,28 @@ pub(crate) fn analyze_await<'ctx, 'arena>(
         return operand_type.clone();
     };
 
+    let awaited = text(context, unary.operand.span());
     match block_context.scope.get_function_like() {
         Some(function) if function.is_async => {}
-        Some(function) if function.kind == FunctionLikeKind::Method => {
-            report_await_outside_async(context, unary, function);
+        Some(function)
+            if function.kind == FunctionLikeKind::Method
+                && function.method_metadata.as_ref().is_some_and(|method| method.is_constructor) =>
+        {
+            report_await_in_constructor(context, unary, block_context, &awaited);
         }
-        _ => report_await_in_lambda(context, unary),
+        Some(function) if function.kind == FunctionLikeKind::Method => {
+            match plain_php_interface(context, block_context, function) {
+                Some(interface) => report_await_in_plain_php_method(context, unary, block_context, function, interface),
+                None => report_await_outside_async(context, unary.span(), function),
+            }
+        }
+        None if block_context.scope.get_property_hook().is_some() => {
+            report_await_in_property(context, unary, block_context);
+        }
+        _ => match plain_php_callee(context, unary) {
+            Some(callee) => report_await_in_plain_php_lambda(context, unary, callee),
+            None => report_await_in_lambda(context, unary),
+        },
     }
     report_second_await(context, block_context, unary);
 
@@ -101,20 +120,119 @@ fn report_await_of_a_value(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_
     });
 }
 
-fn report_await_outside_async(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, method: &FunctionLikeMetadata) {
-    let line = context.source_file.line_number(unary.span().start.offset) + 1;
+/// Reports the `await`, or the `await emit`, at `span` in `method`, which isn't async, with the fix that declares it
+/// `async`.
+pub(crate) fn report_await_outside_async(context: &mut Context<'_, '_>, span: Span, method: &FunctionLikeMetadata) {
+    let line = context.source_file.line_number(span.start.offset) + 1;
     let name = method.original_name;
     let Some((declaration, insert_at)) = async_declaration(context, method) else {
         return;
     };
     let issue = Issue::error(format!("`{name}` awaits on line {line}, so it's async. Declare it `{declaration}`."))
-        .with_annotation(
-            Annotation::primary(unary.span()).with_message("This `await` is in a method that isn't async."),
-        );
+        .with_annotation(Annotation::primary(span).with_message("This `await` is in a method that isn't async."));
 
     context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
         edits.push(TextEdit::insert(insert_at, "async "));
     });
+}
+
+fn class_name(context: &Context<'_, '_>, block_context: &BlockContext<'_>) -> String {
+    block_context
+        .scope
+        .get_class_like()
+        .map(|class| {
+            display_class_like_name(context, class.original_name)
+                .as_str_lossy()
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+fn report_await_in_constructor(
+    context: &mut Context<'_, '_>,
+    unary: &UnaryPrefix<'_>,
+    block_context: &BlockContext<'_>,
+    awaited: &str,
+) {
+    let class = class_name(context, block_context);
+    let call = awaited.strip_suffix(')').and_then(|call| call.split('(').next()).unwrap_or(awaited);
+    let issue = Issue::error(format!(
+        "`{class}`'s constructor awaits `{call}`. A constructor can't wait: load the value in an `async static {class} load(…)` and pass it to the constructor."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a constructor."));
+
+    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+}
+
+fn report_await_in_property(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, block_context: &BlockContext<'_>) {
+    let class = class_name(context, block_context);
+    let Some((property, hook)) = block_context.scope.get_property_hook() else {
+        return;
+    };
+    let property = property.as_str().unwrap_or_default().trim_start_matches('$');
+    let accessor = if hook.name.as_bytes().eq_ignore_ascii_case(b"set") { "set" } else { "get" };
+    let issue = Issue::error(format!(
+        "`{class}.{property}` awaits in its `{accessor}`. A property can't wait: make it the async method `{property}()`."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a property."));
+
+    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+}
+
+fn report_await_in_plain_php_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, callee: Word) {
+    let issue = Issue::error(format!(
+        "this lambda awaits, and `{callee}` is plain PHP, which can't await it. Await the values before the call."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a lambda of plain PHP."));
+
+    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+}
+
+fn report_await_in_plain_php_method(
+    context: &mut Context<'_, '_>,
+    unary: &UnaryPrefix<'_>,
+    block_context: &BlockContext<'_>,
+    method: &FunctionLikeMetadata,
+    interface: Word,
+) {
+    let class = class_name(context, block_context);
+    let name = method.original_name;
+    let interface = display_class_like_name(context, interface);
+    let issue = Issue::error(format!(
+        "`{class}.{name}` implements plain PHP's `{interface}`, which plain PHP calls without waiting, so it can't await. Await the value before."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a method plain PHP calls."));
+
+    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+}
+
+/// The interface of plain PHP that `method`'s class implements and that declares a method of its name.
+fn plain_php_interface(
+    context: &Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    method: &FunctionLikeMetadata,
+) -> Option<Word> {
+    let class = block_context.scope.get_class_like()?;
+    class.all_parent_interfaces.iter().find_map(|name| {
+        let interface = context.codebase.get_class_like(*name)?;
+
+        (!interface.flags.is_sharp() && interface.methods.contains(&method.name)).then_some(interface.original_name)
+    })
+}
+
+/// The plain PHP function or method a lambda around `unary` is written as an argument of.
+fn plain_php_callee(context: &Context<'_, '_>, unary: &UnaryPrefix<'_>) -> Option<Word> {
+    context
+        .plain_php_lambdas
+        .iter()
+        .filter(|(lambda, _)| {
+            lambda.start.offset <= unary.span().start.offset && unary.span().end.offset <= lambda.end.offset
+        })
+        .min_by_key(|(lambda, _)| lambda.end.offset - lambda.start.offset)
+        .map(|(_, callee)| *callee)
 }
 
 fn report_await_in_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>) {
@@ -176,6 +294,29 @@ fn async_declaration(context: &Context<'_, '_>, method: &FunctionLikeMetadata) -
     let after = String::from_utf8_lossy(contents.get(at..end)?);
 
     Some((format!("{}async {after}", before.trim_start()), returned.start.offset))
+}
+
+/// Whether the statement is in the `up` of a migration written before `up` took a `MigrationBuilder`, whose `Database`
+/// parameter the migration's own fix replaces: its `database.execute(x)` becomes `schema.sql(x)`, which takes no `await`.
+pub(crate) fn in_old_migration_up(context: &Context<'_, '_>, block_context: &BlockContext<'_>) -> bool {
+    let Some(function) = block_context.scope.get_function_like() else {
+        return false;
+    };
+    let Some(class) = block_context.scope.get_class_like() else {
+        return false;
+    };
+    if function.kind != FunctionLikeKind::Method
+        || function.original_name.as_str_lossy() != "up"
+        || !context.codebase.class_extends(class.name, word(MIGRATION))
+    {
+        return false;
+    }
+    function.parameters.first().is_some_and(|parameter| {
+        let written = text(context, parameter.span);
+        let written = written.trim_start();
+
+        written.starts_with("Database ") || written.starts_with("Sharp.Data.Database ")
+    })
 }
 
 fn text(context: &Context<'_, '_>, span: Span) -> String {

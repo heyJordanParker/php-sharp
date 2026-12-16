@@ -5,7 +5,7 @@ PHP# Dns gives the addresses the system resolver finds for a host, each an IpAdd
 require __DIR__ . '/vendor/autoload.php';
 
 $dns = new Sharp\Net\SystemDns();
-$addresses = $dns->addresses('localhost');
+$addresses = Sharp\Internal\drive($dns->addresses('localhost'));
 var_dump($addresses !== [] && array_filter($addresses, fn ($address) => !$address instanceof Sharp\Net\IpAddress) === []);
 $local = array_map(fn (Sharp\Net\IpAddress $address) => $address->toString(), $addresses);
 var_dump(in_array('127.0.0.1', $local, true) || in_array('::1', $local, true));
@@ -13,14 +13,14 @@ var_dump($local === array_values(array_unique($local)));
 
 // RFC 6761 reserves `.invalid`, so no resolver finds it, online or offline.
 try {
-    $dns->addresses('nothing.invalid');
+    Sharp\Internal\drive($dns->addresses('nothing.invalid'));
 } catch (RuntimeException $e) {
     echo $e::class, ': ', str_starts_with($e->getMessage(), 'Dns.addresses: "nothing.invalid" cannot be resolved: ') ? 'names the host and the failure' : $e->getMessage(), "\n";
 }
 
 foreach (['not a host', '', 'shop..example.com'] as $host) {
     try {
-        $dns->addresses($host);
+        Sharp\Internal\drive($dns->addresses($host));
     } catch (ValueError $e) {
         echo $e::class, ': ', $e->getMessage(), "\n";
     }

@@ -2728,6 +2728,7 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 Modifier::Async(node) => Node::Keyword(node),
                 Modifier::Internal(node) => Node::Keyword(node),
                 Modifier::Effect(node) => Node::Keyword(node),
+                Modifier::Synchronized(node) => Node::Keyword(node),
                 Modifier::Ref(node) => Node::Keyword(node),
             }),
             Node::Namespace(node) => {
@@ -2919,6 +2920,9 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 f(Node::Terminator(&node.terminator));
             }
             Node::Emit(node) => {
+                if let Some(r#await) = &node.r#await {
+                    f(Node::Keyword(r#await));
+                }
                 f(Node::Keyword(&node.emit));
                 f(Node::Expression(node.value));
                 f(Node::Terminator(&node.terminator));

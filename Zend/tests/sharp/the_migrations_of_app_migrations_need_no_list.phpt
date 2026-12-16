@@ -37,7 +37,7 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
         {
             public Commands(private Migrations migrations) { }
 
-            public ExitCode main() => this.migrations.migrate(new MigrateOptions());
+            public async ExitCode main() => await this.migrations.migrate(new MigrateOptions());
         }
         SHARP,
     'app/Migrations/M20261213000002_AddTotal.sharp' => <<<'SHARP'
@@ -84,7 +84,7 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
 container_load($root);
 
 $container = new Sharp\Container();
-echo $container->get('App\Commands')->main()->code, "\n";
+echo Sharp\Internal\drive($container->get('App\Commands')->main())->code, "\n";
 remove_project($root);
 ?>
 --EXPECT--

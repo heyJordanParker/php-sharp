@@ -258,6 +258,7 @@ pub fn check_method<'ast, 'arena>(
             | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
+            | Modifier::Synchronized(_)
             | Modifier::Ref(_) => {}
             Modifier::Extern(_) => is_extern = true,
         }

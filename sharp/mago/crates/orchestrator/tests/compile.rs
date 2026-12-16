@@ -1166,7 +1166,7 @@ fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch
 /// no dispatcher, which only a project without the standard library is, is code the bridge doesn't survive.
 #[test]
 fn a_library_file_whose_lowering_panics_fails_the_library_forms_with_the_internal_compiler_error() {
-    let menu = "namespace Sharp;\n\npublic class Menu\n{\n    public static void names()\n    {\n        emit new Menu();\n    }\n}\n";
+    let menu = "namespace Sharp;\n\npublic class Menu\n{\n    public static async void names()\n    {\n        await emit new Menu();\n    }\n}\n";
     let database =
         project(&[(TEXT_PATH, TEXT), ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Menu.sharp", menu)]);
     let mut service = analyzed(&database);

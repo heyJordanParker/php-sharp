@@ -39,10 +39,10 @@ $root = container_project('events-listener-throws', [
         {
             public static List<string> after { get; set; } = [];
 
-            public void pay(int orderId)
+            public async void pay(int orderId)
             {
                 try {
-                    emit new Paid(orderId);
+                    await emit new Paid(orderId);
                     Payer.after.add("emit returned");
                 } catch (RuntimeException failure) {
                     Payer.after.add(`caught: ${failure.getMessage()}`);
@@ -52,19 +52,19 @@ $root = container_project('events-listener-throws', [
         SHARP,
 ]);
 
-(new App\Thrown\Payer())->pay(1);
+Sharp\Internal\drive((new App\Thrown\Payer())->pay(1));
 echo implode(', ', App\Thrown\Hears::$log), '; ', implode(', ', App\Thrown\Payer::$after), "\n";
 
 App\Thrown\Hears::$log = [];
 App\Thrown\Payer::$after = [];
 App\Thrown\Hears::$failing = false;
-(new App\Thrown\Payer())->pay(2);
+Sharp\Internal\drive((new App\Thrown\Payer())->pay(2));
 echo implode(', ', App\Thrown\Hears::$log), '; ', implode(', ', App\Thrown\Payer::$after), "\n";
 
 App\Thrown\Hears::$log = [];
 App\Thrown\Hears::$failing = true;
 try {
-    Sharp\Internal\emit(new App\Thrown\Paid(3), 'Sharp\Dispatcher');
+    Sharp\Internal\drive(Sharp\Internal\emit(new App\Thrown\Paid(3), 'Sharp\Dispatcher'));
 } catch (RuntimeException $failure) {
     echo 'plain PHP caught: ', $failure->getMessage(), '; ', implode(', ', App\Thrown\Hears::$log), "\n";
 }

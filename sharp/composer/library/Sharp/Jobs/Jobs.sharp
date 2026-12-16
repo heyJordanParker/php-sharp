@@ -36,7 +36,7 @@ extern Internal.emit uses Events;
 // `work` enqueues once at each due time of its cron expression, whichever worker reaches the time first. The tables are
 // made by `Jobs.install`, which an app calls from one of its migrations, so `Jobs` runs no DDL and an app whose runtime
 // database role holds no `CREATE` right can use it. It reaches PostgreSQL, MySQL and SQLite, each through its own statements.
-public final class Jobs
+public synchronized final class Jobs
 {
     // How many times a job runs before it stays failed.
     public const int ATTEMPTS = 10;
@@ -58,11 +58,11 @@ public final class Jobs
 
     // Stores `job`, an event, to run its listeners in a worker once `at` has passed, or as soon as one takes it, and
     // gives its id. Inside a `Database.transaction` the row commits or rolls back with the caller's work.
-    public JobId enqueue([TakesEvent] Any job, Instant? at = null)
+    public async JobId enqueue([TakesEvent] Any job, Instant? at = null)
     {
         const now = this.clock.now();
         try {
-            return this.store(
+            return await this.store(
                 job as Object ?? throw new ValueError("Jobs.enqueue: the job is no event"),
                 at ?? now,
                 now,
@@ -76,12 +76,12 @@ public final class Jobs
     // `awaiting` while `after` is pending, running or failed, and `queued` when `after` has succeeded already, which
     // deletes its row. A worker that finishes `after` queues each of its awaiting rows, so a chain stops at its first
     // job that fails.
-    public JobId continueWith([TakesEvent] Any job, JobId after)
+    public async JobId continueWith([TakesEvent] Any job, JobId after)
     {
         const now = this.clock.now();
         const stored = job as Object ?? throw new ValueError("Jobs.continueWith: the job is no event");
         try {
-            return new JobId(this.database.transaction(() => this.storeContinuation(stored, after, now)));
+            return new JobId(await this.database.transaction(() => this.storeContinuation(stored, after, now)));
         } catch (PDOException failure) {
             throw Jobs.explained(failure);
         }
@@ -90,15 +90,15 @@ public final class Jobs
     // Stores the row of `job` that follows `after`, in the lock on the row of `after`: a worker that deletes the row
     // of a job it finished waits for this transaction, and queues the row this one stores, and this transaction waits
     // for the worker, and finds no row of `after`, so the row it stores is queued. SQLite has one write lock.
-    private int storeContinuation(Object job, JobId after, Instant now)
+    private async int storeContinuation(Object job, JobId after, Instant now)
     {
         const type = Class.of(job);
         const locked = this.database is SystemSqliteDatabase ? "" : " FOR UPDATE";
-        const state = this.database.queryFirst(`SELECT id FROM sharp_jobs WHERE id = ?${locked}`, [
+        const state = await this.database.queryFirst(`SELECT id FROM sharp_jobs WHERE id = ?${locked}`, [
                 after.value,
             ]) is null ? "queued" : "awaiting";
 
-        return this.insert("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state, parent_id) VALUES (?, ?, ?, 0, ?, ?)", [
+        return await this.insert("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state, parent_id) VALUES (?, ?, ?, 0, ?, ?)", [
             type.name(),
             Json.encode(type.encode(job)),
             now.epochSeconds,
@@ -108,27 +108,27 @@ public final class Jobs
     }
 
     // Runs the `INSERT` `sql` and gives the id of the row it stored, 0 when it stored none.
-    private int insert(string sql, List<Any?> parameters)
+    private async int insert(string sql, List<Any?> parameters)
     {
         if (this.database is SystemMySqlDatabase) {
-            if (this.database.execute(sql, parameters) == 0) {
+            if (await this.database.execute(sql, parameters) == 0) {
                 return 0;
             }
 
-            return global.intval(this.database.scalar("SELECT LAST_INSERT_ID()"));
+            return global.intval(await this.database.scalar("SELECT LAST_INSERT_ID()"));
         }
 
-        return global.intval(this.database.queryFirst(`${sql} RETURNING id`, parameters)?.get("id"));
+        return global.intval((await this.database.queryFirst(`${sql} RETURNING id`, parameters))?.get("id"));
     }
 
     // Stores the row of the event `job`, due at `at`, at the time `now`.
-    private JobId store(Object job, Instant at, Instant now)
+    private async JobId store(Object job, Instant at, Instant now)
     {
         const type = Class.of(job);
         const payload = Json.encode(type.encode(job));
         const uniqueFor = this.policy(type)[2];
         if (uniqueFor is null) {
-            return new JobId(this.insert("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state) VALUES (?, ?, ?, 0, 'queued')", [
+            return new JobId(await this.insert("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state) VALUES (?, ?, ?, 0, 'queued')", [
                 type.name(),
                 payload,
                 at.epochSeconds,
@@ -136,11 +136,11 @@ public final class Jobs
         }
         const key = global.hash("sha256", `${type.name()}|${payload}`);
         if (this.database is SystemMySqlDatabase) {
-            if (this.database.scalar("SELECT GET_LOCK(?, 30)", [key]) != 1) {
+            if (await this.database.scalar("SELECT GET_LOCK(?, 30)", [key]) != 1) {
                 throw new RuntimeException(`Jobs.enqueue: the lock of ${type.name()} was not taken in 30 seconds`);
             }
             try {
-                return new JobId(this.database.transaction(() => this.storeUnique(
+                return new JobId(await this.database.transaction(() => this.storeUnique(
                     key,
                     type.name(),
                     payload,
@@ -149,11 +149,11 @@ public final class Jobs
                     uniqueFor,
                 )));
             } finally {
-                this.database.scalar("SELECT RELEASE_LOCK(?)", [key]);
+                await this.database.scalar("SELECT RELEASE_LOCK(?)", [key]);
             }
         }
 
-        return new JobId(this.database.transaction(() => this.storeUnique(
+        return new JobId(await this.database.transaction(() => this.storeUnique(
             key,
             type.name(),
             payload,
@@ -168,20 +168,22 @@ public final class Jobs
     // lock, held until the transaction ends. MySQL's `GET_LOCK` is taken around the transaction, and SQLite takes its
     // one write lock at the statement that reads the row and inserts, so no other connection inserts between them. It
     // gives the id of the row it stored, or of the row that kept it from storing one.
-    private int storeUnique(string key, string eventName, string payload, Instant at, Instant now, int uniqueFor)
+    private async int storeUnique(string key, string eventName, string payload, Instant at, Instant now, int uniqueFor)
     {
         if (this.database is PostgresDatabase) {
-            this.database.scalar("SELECT pg_advisory_xact_lock(?)", [global.hexdec(global.substr(key, 0, 15))]);
+            await this.database.scalar("SELECT pg_advisory_xact_lock(?)", [global.hexdec(global.substr(key, 0, 15))]);
         }
         const from = this.database is SystemMySqlDatabase ? " FROM DUAL" : "";
         const pending = "event = ? AND payload = ? AND state IN ('queued', 'running') AND run_at > ?";
         const id =
-            this.insert(
+            await this.insert(
                 `INSERT INTO sharp_jobs (event, payload, run_at, attempts, state) SELECT ?, ?, ?, 0, 'queued'${from} WHERE NOT EXISTS (SELECT 1 FROM sharp_jobs WHERE ${pending})`,
                 [eventName, payload, at.epochSeconds, eventName, payload, now.epochSeconds - uniqueFor],
             );
 
-        return id != 0 ? id : global.intval(this.database.scalar(`SELECT MIN(id) FROM sharp_jobs WHERE ${pending}`, [
+        return id != 0
+            ? id
+            : global.intval(await this.database.scalar(`SELECT MIN(id) FROM sharp_jobs WHERE ${pending}`, [
                 eventName,
                 payload,
                 now.epochSeconds - uniqueFor,
@@ -222,16 +224,16 @@ public final class Jobs
     }
 
     // Runs due jobs until SIGTERM, then returns once the job in hand has finished.
-    public ExitCode work(WorkOptions options)
+    public async ExitCode work(WorkOptions options)
     {
         try {
-            return this.loop(options);
+            return await this.loop(options);
         } catch (PDOException failure) {
             throw Jobs.explained(failure);
         }
     }
 
-    private ExitCode loop(WorkOptions options)
+    private async ExitCode loop(WorkOptions options)
     {
         this.stopping = false;
         if (this.started is null) {
@@ -240,11 +242,11 @@ public final class Jobs
         global.pcntl_async_signals(true);
         global.pcntl_signal(global.SIGTERM, this.stop);
         while (!this.stopping) {
-            this.enqueueDue();
-            if (this.take() is Map<string, Any?> row) {
-                this.run(row);
+            await this.enqueueDue();
+            if (await this.take() is Map<string, Any?> row) {
+                await this.run(row);
             } else {
-                this.clock.sleep(Duration.ofSeconds(1));
+                await this.clock.sleep(Duration.ofSeconds(1));
             }
         }
 
@@ -260,34 +262,34 @@ public final class Jobs
     // Each due time is claimed by its row in `sharp_scheduled`, whose primary key lets one worker insert it, so the job
     // is enqueued once however many workers reach the time. A claim deletes the schedule's earlier rows, so the table
     // keeps one row a schedule, its last claimed due time.
-    private void enqueueDue()
+    private async void enqueueDue()
     {
         const now = this.clock.now();
         for (const [name, schedule] of this.schedules) {
             const cron = schedule[1];
             const zone = schedule[2];
-            let cursor = this.lastDue(name) ?? this.started ?? now;
+            let cursor = await this.lastDue(name) ?? this.started ?? now;
             Instant? due = null;
             while (cron.next(cursor, zone) is Instant at && at <= now) {
                 due = at;
                 cursor = at;
             }
             if (due is Instant latest) {
-                this.database.transaction(() => this.claim(name, schedule[0], latest, now));
+                await this.database.transaction(() => this.claim(name, schedule[0], latest, now));
             }
         }
     }
 
     // The latest due time of the schedule `name` that was claimed, null when it has none.
-    private Instant? lastDue(string name) =>
-        this.database.scalar("SELECT MAX(due_at) FROM sharp_scheduled WHERE name = ?", [name]) is int seconds
+    private async Instant? lastDue(string name) =>
+        await this.database.scalar("SELECT MAX(due_at) FROM sharp_scheduled WHERE name = ?", [name]) is int seconds
             ? new Instant(seconds)
             : null;
 
     // Claims the due time `at` of the schedule `name` and enqueues its job when this call claimed it. The insert skips
     // a key that exists, and gives the rows it added: 1 for the one worker that inserts the key, which then deletes the
     // schedule's earlier due times in the same transaction.
-    private bool claim(string name, Object job, Instant at, Instant now)
+    private async bool claim(string name, Object job, Instant at, Instant now)
     {
         const insert =
             this.database is PostgresDatabase
@@ -295,46 +297,49 @@ public final class Jobs
                 : `INSERT ${this.database is SystemMySqlDatabase
                     ? "IGNORE"
                     : "OR IGNORE"} INTO sharp_scheduled (name, due_at) VALUES (?, ?)`;
-        if (this.database.execute(insert, [name, at.epochSeconds]) != 1) {
+        if (await this.database.execute(insert, [name, at.epochSeconds]) != 1) {
             return false;
         }
-        this.database.execute("DELETE FROM sharp_scheduled WHERE name = ? AND due_at < ?", [name, at.epochSeconds]);
-        this.store(job, at, now);
+        await this.database.execute("DELETE FROM sharp_scheduled WHERE name = ? AND due_at < ?", [
+            name,
+            at.epochSeconds,
+        ]);
+        await this.store(job, at, now);
 
         return true;
     }
 
     // Takes the oldest due row: a queued row whose time has passed, or a running row nobody has finished in `LEASE`
     // seconds. It marks the row running, counts the attempt and gives the row's `id`, `event`, `payload` and `attempts`.
-    private Map<string, Any?>? take()
+    private async Map<string, Any?>? take()
     {
         const now = this.clock.now().epochSeconds;
         const due = "((state = 'queued' AND run_at <= ?) OR (state = 'running' AND taken_at <= ?))";
         const parameters = [now, now - Jobs.LEASE];
         const returning = " RETURNING id, event, payload, attempts";
         if (this.database is SystemMySqlDatabase) {
-            return this.database.transaction(() => this.takeInMySql(now, due, parameters));
+            return await this.database.transaction(() => this.takeInMySql(now, due, parameters));
         }
         const locked = this.database is PostgresDatabase ? " FOR UPDATE SKIP LOCKED" : "";
 
-        return this.database.queryFirst(
+        return await this.database.queryFirst(
             `UPDATE sharp_jobs SET state = 'running', taken_at = ${now}, attempts = attempts + 1 WHERE id = (SELECT id FROM sharp_jobs WHERE ${due} ORDER BY run_at LIMIT 1${locked})${returning}`,
             parameters,
         );
     }
 
     // MySQL has no `UPDATE … RETURNING`, so it selects the row it locks, then updates it by its id.
-    private Map<string, Any?>? takeInMySql(int now, string due, List<Any?> parameters)
+    private async Map<string, Any?>? takeInMySql(int now, string due, List<Any?> parameters)
     {
         const row =
-            this.database.queryFirst(
+            await this.database.queryFirst(
                 `SELECT id, event, payload, attempts + 1 AS attempts FROM sharp_jobs WHERE ${due} ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED`,
                 parameters,
             );
         if (row is null) {
             return null;
         }
-        this.database.execute("UPDATE sharp_jobs SET state = 'running', taken_at = ?, attempts = attempts + 1 WHERE id = ?", [
+        await this.database.execute("UPDATE sharp_jobs SET state = 'running', taken_at = ?, attempts = attempts + 1 WHERE id = ?", [
             now,
             row.get("id"),
         ]);
@@ -342,7 +347,7 @@ public final class Jobs
         return row;
     }
 
-    private void run(Map<string, Any?> row)
+    private async void run(Map<string, Any?> row)
     {
         const id = row.get("id") as int ?? 0;
         const attempts = row.get("attempts") as int ?? 0;
@@ -350,7 +355,7 @@ public final class Jobs
         const policy = this.policy(this.eventClass(eventName));
         const failure = this.attempt(eventName, row.get("payload") as string ?? "");
         if (failure is null) {
-            this.database.transaction(() => this.finish(id));
+            await this.database.transaction(() => this.finish(id));
 
             return;
         }
@@ -359,7 +364,7 @@ public final class Jobs
             `Jobs: ${eventName} (job ${id}) failed attempt ${attempts} of ${policy[0]}: ${error}\n`,
         );
         if (attempts >= policy[0]) {
-            this.database.execute("UPDATE sharp_jobs SET state = 'failed', error = ? WHERE id = ?", [error, id]);
+            await this.database.execute("UPDATE sharp_jobs SET state = 'failed', error = ? WHERE id = ?", [error, id]);
 
             return;
         }
@@ -368,7 +373,7 @@ public final class Jobs
             delays.count() > 0
                 ? delays[Math.min(attempts, delays.count()) - 1]
                 : attempts * attempts * attempts * attempts + 15 + this.random.nextInt(0, 31) * (attempts + 1);
-        this.database.execute("UPDATE sharp_jobs SET state = 'queued', run_at = ?, error = ? WHERE id = ?", [
+        await this.database.execute("UPDATE sharp_jobs SET state = 'queued', run_at = ?, error = ? WHERE id = ?", [
             this.clock.now().epochSeconds + delay,
             error,
             id,
@@ -376,10 +381,10 @@ public final class Jobs
     }
 
     // Deletes the row of the job `id`, which succeeded, and queues the rows that wait for it, in one transaction.
-    private void finish(int id)
+    private async void finish(int id)
     {
-        this.database.execute("DELETE FROM sharp_jobs WHERE id = ?", [id]);
-        this.database.execute("UPDATE sharp_jobs SET state = 'queued' WHERE parent_id = ? AND state = 'awaiting'", [
+        await this.database.execute("DELETE FROM sharp_jobs WHERE id = ?", [id]);
+        await this.database.execute("UPDATE sharp_jobs SET state = 'queued' WHERE parent_id = ? AND state = 'awaiting'", [
             id,
         ]);
     }
@@ -390,7 +395,8 @@ public final class Jobs
     {
         try {
             const built = this.build(eventName, payload);
-            Scope.run(() => Internal.emit(built, "Sharp\\Dispatcher"));
+            // The scope holds the listeners' scoped services, so they run to their end inside it.
+            Scope.run(() => Internal.drive(Internal.emit(built, "Sharp\\Dispatcher")));
 
             return null;
         } catch (Throwable thrown) {

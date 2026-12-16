@@ -37,20 +37,29 @@ $root = container_project('database-transaction', [
         {
             public Stock(private Database database) { }
 
-            public int reserve(string sku, bool fails)
-                => this.database.transaction(() => {
-                    const changed = this.database.execute("UPDATE stock SET count = count - 1 WHERE sku = ?", [sku]);
-                    emit new Reserved(sku);
-                    Hears.log.add(`body ${sku}`);
-                    if (fails) {
-                        throw new RuntimeException(`no courier for ${sku}`);
-                    }
+            public async int reserve(string sku, bool fails)
+            {
+                return await this.database.transaction(() => this.hold(sku, fails));
+            }
 
-                    return changed;
-                });
+            public async int reserveTwice(string sku)
+            {
+                return await this.database.transaction(() => this.both(sku));
+            }
 
-            public int reserveTwice(string sku)
-                => this.database.transaction(() => this.reserve(sku, false) + this.reserve(sku, false));
+            private async int hold(string sku, bool fails)
+            {
+                const changed = await this.database.execute("UPDATE stock SET count = count - 1 WHERE sku = ?", [sku]);
+                await emit new Reserved(sku);
+                Hears.log.add(`body ${sku}`);
+                if (fails) {
+                    throw new RuntimeException(`no courier for ${sku}`);
+                }
+
+                return changed;
+            }
+
+            private async int both(string sku) => await this.reserve(sku, false) + await this.reserve(sku, false);
         }
         SHARP,
     'app/Testing/Recorder.sharp' => <<<'SHARP'
@@ -62,7 +71,7 @@ $root = container_project('database-transaction', [
 
         public class Recorder : Dispatcher
         {
-            public void dispatch(Any emitted, List<Function<void(Any)>> listeners)
+            public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)
             {
                 Hears.hear(emitted is Reserved reserved ? `dispatched ${reserved.sku}` : "dispatched another event");
             }
@@ -77,10 +86,10 @@ final class Conflict extends PDOException
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
-$database->execute('CREATE TABLE stock (sku TEXT PRIMARY KEY, count INTEGER)');
-$database->execute("INSERT INTO stock (sku, count) VALUES ('tea', 10)");
+Sharp\Internal\drive($database->execute('CREATE TABLE stock (sku TEXT PRIMARY KEY, count INTEGER)'));
+Sharp\Internal\drive($database->execute("INSERT INTO stock (sku, count) VALUES ('tea', 10)"));
 $stock = new App\Shop\Stock($database);
-$count = fn (): int => $database->scalar("SELECT count FROM stock WHERE sku = 'tea'");
+$count = fn (): int => Sharp\Internal\drive($database->scalar("SELECT count FROM stock WHERE sku = 'tea'"));
 
 function heard(string $case, Closure $run): void
 {
@@ -93,48 +102,48 @@ function heard(string $case, Closure $run): void
     echo $case, ': ', $result, '; ', implode(', ', App\Shop\Hears::$log) ?: 'nothing heard', "\n";
 }
 
-heard('a body that returns', fn () => $stock->reserve('tea', false));
+heard('a body that returns', fn () => Sharp\Internal\drive($stock->reserve('tea', false)));
 echo 'count: ', $count(), "\n";
-heard('a body that throws', fn () => $stock->reserve('tea', true));
+heard('a body that throws', fn () => Sharp\Internal\drive($stock->reserve('tea', true)));
 echo 'count: ', $count(), "\n";
-heard('a transaction inside a body', fn () => $stock->reserveTwice('tea'));
+heard('a transaction inside a body', fn () => Sharp\Internal\drive($stock->reserveTwice('tea')));
 echo 'count: ', $count(), "\n";
 
 $tries = 0;
-heard('a body a conflict refused once', fn () => $database->transaction(function () use (&$tries, $database): int {
+heard('a body a conflict refused once', fn () => Sharp\Internal\drive($database->transaction(function () use (&$tries, $database): int {
     $tries++;
     $database->execute("UPDATE stock SET count = count - 1 WHERE sku = 'tea'");
-    Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher');
+    Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher'));
     if ($tries === 1) {
         throw new Conflict('could not serialize access due to read/write dependencies among transactions');
     }
 
     return $tries;
-}));
+})));
 echo 'count: ', $count(), "\n";
 
 $tries = 0;
 heard('a body every run conflicts', function () use (&$tries, $database): int {
-    return $database->transaction(function () use (&$tries): int {
+    return Sharp\Internal\drive($database->transaction(function () use (&$tries): never {
         $tries++;
-        Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher');
+        Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved("try $tries"), 'Sharp\Dispatcher'));
         throw new Conflict('could not serialize access due to concurrent update');
-    });
+    }));
 });
 echo 'runs: ', $tries, ', previous: ', get_class((function () use ($database) {
     try {
-        $database->transaction(fn () => throw new Conflict('again'));
+        Sharp\Internal\drive($database->transaction(function (): never { throw new Conflict('again'); }));
     } catch (RuntimeException $e) {
         return $e->getPrevious();
     }
 })()), "\n";
 
-heard('an emit outside a transaction', fn () => Sharp\Internal\emit(new App\Shop\Reserved('now'), 'Sharp\Dispatcher'));
+heard('an emit outside a transaction', fn () => Sharp\Internal\drive(Sharp\Internal\emit(new App\Shop\Reserved('now'), 'Sharp\Dispatcher')));
 
 Sharp\Internal\testModule('Tests\RecorderTest', [['app', 'Sharp\Dispatcher', null, 'singleton', 'App\Testing\Recorder']]);
 Sharp\Internal\startTest('Tests\RecorderTest');
-heard("the app's dispatcher, a body that returns", fn () => $stock->reserve('tea', false));
-heard("the app's dispatcher, a body that throws", fn () => $stock->reserve('tea', true));
+heard("the app's dispatcher, a body that returns", fn () => Sharp\Internal\drive($stock->reserve('tea', false)));
+heard("the app's dispatcher, a body that throws", fn () => Sharp\Internal\drive($stock->reserve('tea', true)));
 Sharp\Internal\endTest();
 echo 'count: ', $count(), "\n";
 remove_project($root);

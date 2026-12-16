@@ -82,7 +82,7 @@ final class Listener
 {
     private function __construct() {}
 
-    private function hear(object $event): void {}
+    private function hear(object $event): \Generator {}
 }
 
 /**
@@ -274,9 +274,15 @@ function closeGroup(): void {}
 
 function callEndpoint(object $context, int $depth, \Closure $next): \Generator {}
 
-function claim(\Generator $async): \Generator {}
+function claim(mixed $async): \Generator {}
 
-function drive(\Generator $async): mixed {}
+function drive(mixed $async): mixed {}
+
+function expire(int $levels): void {}
+
+function scoped(string $key, mixed $value, \Generator $call): \Generator {}
+
+function scopeValue(string $key): mixed {}
 
 function request(string $request): string {}
 
@@ -284,11 +290,11 @@ function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}
 
-function emit(object $event, string $dispatcher): void {}
+function emit(object $event, string $dispatcher): \Generator {}
 
 function holdEmits(): void {}
 
-function releaseEmits(): void {}
+function releaseEmits(): \Generator {}
 
 function dropEmits(): void {}
 

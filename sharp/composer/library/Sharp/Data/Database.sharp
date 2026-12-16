@@ -1,10 +1,13 @@
 namespace Sharp.Data;
 
+import Sharp.Async;
 import Sharp.Internal;
 
 extern Internal.holdEmits uses none;
 extern Internal.releaseEmits uses Events;
 extern Internal.dropEmits uses none;
+extern Internal.scoped uses none;
+extern Internal.scopeValue uses none;
 
 // A SQL database. A row is a `Map<string, Any?>`, which a struct's `parse` turns into a typed value. A module binds the
 // provider of its database, `SystemPostgresDatabase`, `SystemMySqlDatabase` or `SystemSqliteDatabase`, and a test
@@ -14,48 +17,50 @@ public effect abstract class Database
     // How many times `transaction` runs a body that conflicts with another transaction before it throws.
     public const int ATTEMPTS = 5;
 
-    private bool open = false;
-
     // Every row.
-    public abstract List<Map<string, Any?>> query(string sql, List<Any?> parameters = []);
+    public abstract async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []);
 
     // The first row, null when there are none.
-    public abstract Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []);
+    public abstract async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []);
 
     // The first column of the first row, null when there are none.
-    public abstract Any? scalar(string sql, List<Any?> parameters = []);
+    public abstract async Any? scalar(string sql, List<Any?> parameters = []);
 
     // The number of rows a change affected.
-    public abstract int execute(string sql, List<Any?> parameters = []);
+    public abstract async int execute(string sql, List<Any?> parameters = []);
 
     // Runs `body` in one serializable transaction, which commits when it returns and rolls back when it throws. When
     // the database refuses the transaction because another one changed what it read, the whole body runs again, up to
     // `ATTEMPTS` times. Each `emit` of the body reaches the app's dispatcher once the transaction commits, and never
     // when it rolls back, and an exception a listener throws then leaves `transaction` with the transaction committed.
-    // A `transaction` inside a body runs in the open one.
-    public T transaction<T>(Function<T() uses Database, Events> body)
+    // A `transaction` inside the call chain of a body runs in the open one, and a call another chain makes does not.
+    // A body that `Clock.timeout` stops rolls back, and the rollback runs to its end before `timeout` returns.
+    public async T transaction<T>(Function<Async<T>() uses Database, Events> body)
     {
-        if (this.open) {
-            return body();
+        const key = `transaction.${global.spl_object_id(this)}`;
+        if (Internal.scopeValue(key) != null) {
+            return await body();
         }
         for (int attempt = 1;; attempt += 1) {
-            this.begin();
-            this.open = true;
+            await this.begin();
             Internal.holdEmits();
+            bool committed = false;
+            bool settled = false;
             try {
-                const result = body();
-                this.commit();
-                this.open = false;
-                Internal.releaseEmits();
+                const result = await Internal.scoped(key, true, body());
+                await this.commit();
+                committed = true;
+                settled = true;
+                await Internal.releaseEmits();
 
                 return result;
             } catch (Throwable failure) {
-                if (!this.open) {
+                if (committed) {
                     throw failure;
                 }
-                this.open = false;
+                settled = true;
                 Internal.dropEmits();
-                this.rollback();
+                await this.rollback();
                 if (!this.conflicted(failure)) {
                     throw failure;
                 }
@@ -66,6 +71,11 @@ public effect abstract class Database
                         failure,
                     );
                 }
+            } finally {
+                if (!settled) {
+                    Internal.dropEmits();
+                    await this.rollback();
+                }
             }
         }
     }
@@ -74,7 +84,7 @@ public effect abstract class Database
     // count: `index` counts from 1, and an `index` or `size` below 1 throws `ValueError`. The page's `LIMIT` and `OFFSET`
     // are written into the SQL, since MySQL refuses them bound, and `parameters` stay bound for the page and the count.
     // It runs the page's `query`, then the count's `scalar`.
-    public Page<Map<string, Any?>> page(string sql, List<Any?> parameters, int index, int size)
+    public async Page<Map<string, Any?>> page(string sql, List<Any?> parameters, int index, int size)
     {
         if (index < 1) {
             throw new ValueError(`Database.page: the index is ${index}, and it counts from 1`);
@@ -82,8 +92,8 @@ public effect abstract class Database
         if (size < 1) {
             throw new ValueError(`Database.page: the size is ${size}, and it must be 1 or more`);
         }
-        const items = this.query(`${sql} LIMIT ${size} OFFSET ${(index - 1) * size}`, parameters);
-        const total = this.scalar(`SELECT count(*) FROM (${sql}) AS page`, parameters);
+        const items = await this.query(`${sql} LIMIT ${size} OFFSET ${(index - 1) * size}`, parameters);
+        const total = await this.scalar(`SELECT count(*) FROM (${sql}) AS page`, parameters);
         if (total is int count) {
             return new Page<Map<string, Any?>>(items, index, size, count);
         }
@@ -92,11 +102,11 @@ public effect abstract class Database
     }
 
     // Begins a serializable transaction.
-    protected abstract void begin();
+    protected abstract async void begin();
 
-    protected abstract void commit();
+    protected abstract async void commit();
 
-    protected abstract void rollback();
+    protected abstract async void rollback();
 
     // Whether the database refused the transaction because another one changed what it read, so running it again may
     // succeed.

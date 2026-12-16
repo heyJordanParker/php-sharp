@@ -6,8 +6,8 @@ public class Order
 
     public int amountOf(OrderPaid paid) => paid.amount;
 
-    public void settle(int orderId)
+    public async void settle(int orderId)
     {
-        emit new OrderPaid(orderId);
+        await emit new OrderPaid(orderId);
     }
 }

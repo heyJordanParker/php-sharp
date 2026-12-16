@@ -76,9 +76,10 @@ $root = container_project('jobs-worker', [
 // A clock whose sleep ends the worker: the worker sleeps only when no job is due.
 final class IdleClock extends Sharp\Testing\FakeClock
 {
-    public function sleep(Sharp\Time\Duration $duration): void
+    public function sleep(Sharp\Time\Duration $duration): Generator
     {
         throw new RuntimeException('the worker found no job due');
+        yield;
     }
 }
 
@@ -86,18 +87,18 @@ $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 install_tables($database, jobs: true, locks: false);
 $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
 
-$jobs->enqueue(new App\Billing\InvoiceDue(7, 'overdue'));
-$jobs->enqueue(new App\Billing\InvoiceDue(8, 'paid'));
-echo 'stored: ', $database->scalar('SELECT COUNT(*) FROM sharp_jobs'), "\n";
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(7, 'overdue')));
+Sharp\Internal\drive($jobs->enqueue(new App\Billing\InvoiceDue(8, 'paid')));
+echo 'stored: ', Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM sharp_jobs')), "\n";
 echo 'listeners before the worker: ', count(App\Billing\Log::$lines), "\n";
 
 try {
-    $jobs->work(new Sharp\Jobs\WorkOptions());
+    Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions()));
 } catch (RuntimeException $e) {
     echo $e->getMessage(), "\n";
 }
 echo implode("\n", App\Billing\Log::$lines), "\n";
-echo 'stored after: ', $database->scalar('SELECT COUNT(*) FROM sharp_jobs'), "\n";
+echo 'stored after: ', Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM sharp_jobs')), "\n";
 remove_project($root);
 ?>
 --EXPECT--

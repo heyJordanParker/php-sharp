@@ -53,6 +53,10 @@ jobs:
           - library/debian:trixie-slim
           - moby/buildkit:v0.34.1
           - docker/buildkit-syft-scanner:1.12.0
+          # The database and Redis servers sharp.yml's LINUX runs as services, which it pulls by digest.
+          - library/mysql:8.4
+          - library/postgres:17-alpine
+          - library/redis:7
     steps:
       # Each source serves Docker Hub's image under the same index digest, so the first that answers gives
       # the same copy. ECR Public answered "Data limit exceeded" to this job on 2026-10-16, five times in a
