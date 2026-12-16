@@ -881,13 +881,12 @@ impl AnalyzeCommand {
         scope: Option<&WorkspaceMatcher>,
     ) -> Result<Vec<FileId>, Error> {
         let codes = CHAIN_CODES.map(|code| code.to_string());
-        let ignore_set = self.compile_ignore_set(configuration);
         let processor = self.baseline_reporting.get_processor(
             color_choice,
             None,
             BaselineVariant::default(),
             configuration.editor_url.clone(),
-            configuration.analyzer.minimum_fail_level,
+            Level::Error,
             self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );
@@ -900,9 +899,6 @@ impl AnalyzeCommand {
                 .cloned()
                 .collect();
             let database = server.database_mut();
-            chain.filter_out_ignored(&ignore_set, |file_id| {
-                database.get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
-            });
             if let Some(scope) = scope {
                 chain = fixes_only_in(scope, database, chain);
             }

@@ -2006,14 +2006,10 @@ fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
     let root = directory.path();
     write(
         root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
-    );
-    write(
-        root,
         "composer.json",
         "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
     );
+    sharp_settings(root, r#"{"extension-hosts": {"rules": {"file": "app/Mago/worker.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
     let build = || {
         process::output(
@@ -6163,11 +6159,7 @@ fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_eng
             ("app/Mago/worker.php", &host),
         ]);
         let root = directory.path();
-        write(
-            root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
-        );
+        sharp_settings(root, r#"{"extension-hosts": {"rules": {"file": "app/Mago/worker.php"}}}"#);
         let cache = tempfile::tempdir().unwrap();
         let build = || {
             process::output(
@@ -6206,11 +6198,7 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
         ("app/Mago/worker.php", &host),
     ]);
     let root = directory.path();
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"rules": {"file": "app/Mago/worker.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
     let sharp = |command: &str| {
         process::output(
