@@ -676,6 +676,47 @@ release_failure_deletes_only_its_own_draft() {
     fi
   done
 }
+# A workflow whose `defaults.run.working-directory` is a subfolder runs each step of a job there unless the job or the step names
+# its own, so a step that runs `sharp/bin/network` from the repository's root fails with "No such file or directory": release
+# run 49715835694's failure job left its draft and opened no issue (#2884). A fixture job that inherits the subfolder and runs
+# `sharp/bin/network` must be found, and no job of the repository's workflows may be.
+workflow_steps_run_scripts_from_the_root() {
+  local folder="$TMPDIR/workflow-working-directory" found
+  mkdir -p "$folder"
+  printf '%s\n' 'defaults:' '  run:' '    working-directory: sub' 'jobs:' '  JOB:' '    steps:' '      - name: Retry' '        run: |' \
+    '          sharp/bin/network gh release view v1' > "$folder/fixture.yml"
+  found="$(steps_that_inherit_a_subfolder "$folder/fixture.yml")"
+  if [[ -z $found ]]; then
+    echo "A job that inherits the workflow's working-directory and runs sharp/bin/network wasn't found." >&2
+    return 1
+  fi
+  found="$(cd "$root" && steps_that_inherit_a_subfolder .github/workflows/*.yml)"
+  if [[ -n $found ]]; then
+    echo "A step runs a script of the repository from the working-directory its workflow's defaults set, where the script isn't (set the job's defaults.run.working-directory or the step's working-directory):" >&2
+    echo "$found" >&2
+    return 1
+  fi
+}
+steps_that_inherit_a_subfolder() {
+  awk '
+    function flush() {
+      if (use != "" && !job_default && !step_directory && top != "" && top != ".") print file ":" use ": " text
+      use = ""
+    }
+    FNR == 1 { flush(); file = FILENAME; top = ""; in_defaults = 0; in_run = 0; job_default = 0; step_directory = 0 }
+    /^defaults:/ { in_defaults = 1; next }
+    in_defaults && /^    working-directory:/ { top = $2; next }
+    /^[a-z]/ { in_defaults = 0 }
+    /^  [A-Za-z_][A-Za-z0-9_-]*:[ ]*$/ { flush(); job_default = 0; in_run = 0; next }
+    /^    defaults:/ { job_default = 1 }
+    /^      - / { flush(); step_directory = 0; in_run = 0 }
+    /^ +working-directory:/ { step_directory = 1 }
+    NF && match($0, /[^ ]/) <= 9 { in_run = 0 }
+    /^ +(- )?run:/ { in_run = 1 }
+    in_run && /sharp\/bin\// && use == "" { use = FNR; text = $0; sub(/^ +/, "", text) }
+    END { flush() }
+  ' "$@"
+}
 # release.yml's BOOT stops a release whose archive's sharp and runtime image's sharp differ, before PUBLISH makes it
 # public (#2825). The step runs on an archive and a docker that reports the image's file: one binary passes, and two
 # binaries fail naming both sha256s.
@@ -1511,6 +1552,7 @@ gate_workflows() {
   step release_takes_its_staging_run_as_input
   step closing_cancels_only_runs_created_before_the_close
   step release_failure_deletes_only_its_own_draft
+  step workflow_steps_run_scripts_from_the_root
   step release_ships_one_sharp
   step image_leaves_sharp_as_given
   step land_master
