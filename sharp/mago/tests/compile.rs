@@ -2044,7 +2044,8 @@ fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
         .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
         .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
     let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.Words.first();\n}\n";
-    let words = "namespace App.Words;\n\npublic static class Words\n{\n    public static string first() => \"first\";\n}\n";
+    let words =
+        "namespace App.Words;\n\npublic static class Words\n{\n    public static string first() => \"first\";\n}\n";
     let directory = library_project(&[
         ("app/Mago/Naming.sharp", naming),
         ("app/Mago/worker.php", &host),
