@@ -701,6 +701,43 @@ class ReadyBoxes(unittest.TestCase):
         self.assertEqual(gate["missing_boxes"](f"CI: a queue run fails\n- [x] verified: `sed -n 1,2p x`\n{others}"), [])
 
 
+    def test_a_defects_root_cause_is_its_builders_first_criterion(self):
+        # 12-16: the root cause boxes of #2703 and #2884 named causes the builders' runs disproved (retro 06:47Z).
+        gate = loaded_gate()
+        boxes = "".join(f"- [x] {key}: `sharp build` printed it\n" for key in gate["REQUIRED"] if key != "root cause")
+        for heading, missing in (("Bug: v0.16.107 can't build a project", []),
+                                 ("CI: a failed release leaves its draft", []),
+                                 ("Server: a tenant per host", ["root cause"])):
+            self.assertEqual(gate["missing_boxes"](f"{heading}\n{boxes}"), missing, heading)
+
+
+class FrozenBuilds(unittest.TestCase):
+    def test_a_head_whose_brief_asks_for_a_frozen_build_is_reviewed_only_on_its_quoted_run(self):
+        # 12-15: S2 (#2703, PR #2734) passed REVIEW at 23:13Z and 01:02Z with "The frozen project compiles" unrun, and
+        # v0.16.107 shipped a build that refused the frozen project (retro 12-16 06:47Z, finding 1).
+        gate = loaded_gate()
+        head = "e8c61ec013c954e37f2c93baeadb54028eabf9b3"
+        build = {"body": f"{LINE}\n\n## Agent Brief\n\n4. The frozen project compiles, and its tests pass.\n"}
+        count = {"body": f"{LINE}\n\n## Agent Brief\n\n1. The edit on the frozen project stays within 5% of master.\n"}
+        deferred = (f"- [x] diff {head[:11]} (PR #2734): `benchmark/speed.php` reads the new key; its frozen-project "
+                    "compile waits for the project's choice")
+        quoted = (f"- [x] diff {head[:11]} (PR #2734): `php benchmark/speed.php mago --project \"$SHARP_FROZEN\"` "
+                  "printed 0 errors")
+
+        class Done:
+            stdout = "issue/2703\n"
+
+        gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done())})
+        for comments, box, refused in (([build], deferred, True), ([build], quoted, False), ([count], deferred, False)):
+            gate["issue_of"] = lambda issue, comments=comments: {"comments": comments}
+            gate["entry_for"] = lambda issue, box=box: f"## S2\n- [x] issue: #2703\n{box}\n"
+            try:
+                gate["require_frozen_build"](head)
+                self.assertFalse(refused, box)
+            except gate["Refused"]:
+                self.assertTrue(refused, box)
+
+
 class LogStamps(unittest.TestCase):
     def refused(self, command: str) -> bool:
         gate = loaded_gate()

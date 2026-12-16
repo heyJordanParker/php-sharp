@@ -461,31 +461,6 @@ queue_lost_runner() {
     fi
   done
 }
-# The try dispatches the queue's next batch waits for, on runs a fake gh answers: runs 1001 and 1002 have not ended, so the
-# queue waits for both, and once every run ended it waits for none (#2772).
-queue_waits_for_a_running_try_dispatch() {
-  local fixtures="$root/sharp/bin/fixtures/queue-try" printed
-  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log" \
-    | tr '\n' ' ')" || {
-    echo "sharp/bin/queue-try failed on the saved runs:" >&2
-    cat "$TMPDIR/queue-try.log" >&2
-    return 1
-  }
-  if [[ $printed != "1001 1002 " ]]; then
-    echo "sharp/bin/queue-try printed '$printed' for the saved runs, where runs 1001 and 1002 have not ended." >&2
-    return 1
-  fi
-  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_RUNS="$fixtures/ended.json" \
-    sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log")" || {
-    echo "sharp/bin/queue-try failed on the ended runs:" >&2
-    cat "$TMPDIR/queue-try.log" >&2
-    return 1
-  }
-  if [[ -n $printed ]]; then
-    echo "sharp/bin/queue-try printed '$printed' for runs that all ended." >&2
-    return 1
-  fi
-}
 # A try dispatch held while a staging run is going, on a fake gh: held run 1003 is dispatched again once staging's run ended, and
 # not while it goes, so no try's MAC_TESTS queues ahead of staging's (#2772).
 queue_dispatches_a_held_try_only_after_staging_ends() {
@@ -507,6 +482,56 @@ queue_dispatches_a_held_try_only_after_staging_ends() {
       return 1
     fi
   done
+}
+# A step that opens an issue for a red run files for a run on master or staging: a push, a schedule or a run of master's ref. ASAN's
+# step filed #2914 for a workflow_dispatch of a builder's branch, which is a try run whose result stays on the run and its pull
+# request (#2772). A fixture step with only a workflow_dispatch job condition must be found, and no step of the repository's
+# workflows may be.
+red_master_issue_files_only_for_master_runs() {
+  local folder="$TMPDIR/red-master-issue" found
+  mkdir -p "$folder"
+  printf '%s\n' 'jobs:' '  JOB:' "    if: github.event_name == 'workflow_dispatch'" '    steps:' '      - name: Open an issue' '        if: failure()' \
+    '        uses: ./.github/actions/red-master-issue' > "$folder/fixture.yml"
+  found="$(steps_that_file_for_any_run "$folder/fixture.yml")"
+  if [[ -z $found ]]; then
+    echo "A step that opens an issue under a workflow_dispatch job condition and failure() wasn't found." >&2
+    return 1
+  fi
+  found="$(cd "$root" && steps_that_file_for_any_run .github/workflows/*.yml)"
+  if [[ -n $found ]]; then
+    echo "A step opens an issue for a run of any ref, where a run of a builder's branch files nothing (add github.ref == 'refs/heads/master', or a push or a schedule, to its job's or its own if):" >&2
+    echo "$found" >&2
+    return 1
+  fi
+}
+steps_that_file_for_any_run() {
+  awk '
+    function resolve(value, name) {
+      if (value ~ /^&/) { name = value; sub(/^&/, "", name); sub(/ .*/, "", name); sub(/^&[^ ]+ /, "", value); named[name] = value }
+      else if (value ~ /^[*]/) { name = value; sub(/^[*]/, "", name); value = named[name] }
+      return value
+    }
+    function flush() {
+      if (filing && (job_if " " step_if) !~ /github[.]ref|github[.]event_name == .push.|github[.]event_name == .schedule./) print file ":" filing
+      if (anchor != "") { named[anchor] = step_if; if (filing) files[anchor] = 1 }
+      filing = 0; step_if = ""; anchor = ""
+    }
+    FNR == 1 { flush(); file = FILENAME; job_if = "" }
+    /^  [A-Za-z_][A-Za-z0-9_-]*:[ ]*$/ { flush(); job_if = ""; next }
+    /^    if: / { value = $0; sub(/^    if: */, "", value); job_if = resolve(value); next }
+    /^      - / {
+      flush()
+      if ($0 ~ /^      - [*]/) {
+        value = $0; sub(/^      - /, "", value); step_if = resolve(value)
+        name = value; sub(/^[*]/, "", name); if (files[name]) filing = FNR
+        next
+      }
+      if ($0 ~ /^      - &/) { anchor = $0; sub(/^      - &/, "", anchor); sub(/ .*/, "", anchor) }
+    }
+    /^        if: / { value = $0; sub(/^        if: */, "", value); step_if = resolve(value); next }
+    /uses: [.]\/[.]github\/actions\/red-master-issue/ { filing = FNR }
+    END { flush() }
+  ' "$@"
 }
 # Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
 # turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
@@ -572,7 +597,7 @@ release_takes_its_staging_run_as_input() {
 # master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
 # script's usage line (#2805).
 queue_batch_runs_master_scripts() {
-  local fixtures="$root/sharp/bin/fixtures/queue-batch" folder="$TMPDIR/queue-batch" base head step
+  local fixtures="$root/sharp/bin/fixtures/queue-batch" folder="$TMPDIR/queue-batch" base head step started
   mkdir -p "$folder/runner" "$folder/seed/sharp/bin"
   cp "$root/sharp/bin/network" "$root/sharp/bin/next-version" "$root/sharp/bin/queue-try" "$folder/seed/sharp/bin/"
   git init -q "$folder/seed"
@@ -595,12 +620,13 @@ queue_batch_runs_master_scripts() {
     running { sub(/^          /, ""); print }
   ' "$root/.github/workflows/queue.yml" > "$folder/step.sh"
   step="$folder/step.sh"
+  : > "$folder/output"
   if [[ ! -s $step ]]; then
     echo "queue_batch_runs_master_scripts: .github/workflows/queue.yml has no step that merges the ready pull requests." >&2
     return 1
   fi
   if ! (cd "$folder/workspace" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository GITHUB_WORKSPACE="$folder/workspace" \
-    GITHUB_STEP_SUMMARY="$folder/summary" RUNNER_TEMP="$folder/runner" GH_TOKEN=check QUEUE_BATCH_HEAD="$head" QUEUE_BATCH_BASE="$base" \
+    GITHUB_STEP_SUMMARY="$folder/summary" GITHUB_OUTPUT="$folder/output" RUNNER_TEMP="$folder/runner" GH_TOKEN=check QUEUE_BATCH_HEAD="$head" QUEUE_BATCH_BASE="$base" \
     bash -eo pipefail "$step" > "$folder/step.log" 2>&1); then
     echo "queue_batch_runs_master_scripts: queue.yml's merge step failed with master's sharp/bin and a pull request that changes sharp/bin/network, and printed:" >&2
     tail -n 12 "$folder/step.log" >&2
@@ -609,6 +635,27 @@ queue_batch_runs_master_scripts() {
   if ! git -C "$folder/origin.git" rev-parse -q --verify refs/heads/staging > /dev/null; then
     echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed no staging, and printed:" >&2
     tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  started="$(sed -n 's/^started=//p' "$folder/output")"
+  if [[ $started != true ]]; then
+    echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed staging and reported started='$started', not true." >&2
+    return 1
+  fi
+  : > "$folder/dispatched"
+  (cd "$root" && PATH="$root/sharp/bin/fixtures/queue-try/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_DISPATCHED="$folder/dispatched" \
+    QUEUE_TRY_STAGING="$root/sharp/bin/fixtures/queue-try/staging-ended.json" BATCH_STARTED="$started" \
+    sharp/bin/queue-try again > "$folder/try.log" 2>&1) || {
+    echo "queue_batch_runs_master_scripts: sharp/bin/queue-try again failed after the batch started, and printed:" >&2
+    tail -n 12 "$folder/try.log" >&2
+    return 1
+  }
+  if [[ -s $folder/dispatched ]]; then
+    echo "queue_batch_runs_master_scripts: a batch started and queue-try dispatched '$(tr '\n' ' ' < "$folder/dispatched")', where an approved merge builds before any try." >&2
+    return 1
+  fi
+  if ! grep -qF 'BATCH_STARTED: ${{ needs.BATCH.outputs.started }}' "$root/.github/workflows/queue.yml"; then
+    echo "queue_batch_runs_master_scripts: queue.yml's TRY doesn't give queue-try again the batch's started output." >&2
     return 1
   fi
 }
@@ -676,6 +723,47 @@ release_failure_deletes_only_its_own_draft() {
     fi
   done
 }
+# A workflow whose `defaults.run.working-directory` is a subfolder runs each step of a job there unless the job or the step names
+# its own, so a step that runs `sharp/bin/network` from the repository's root fails with "No such file or directory": release
+# run 49715835694's failure job left its draft and opened no issue (#2884). A fixture job that inherits the subfolder and runs
+# `sharp/bin/network` must be found, and no job of the repository's workflows may be.
+workflow_steps_run_scripts_from_the_root() {
+  local folder="$TMPDIR/workflow-working-directory" found
+  mkdir -p "$folder"
+  printf '%s\n' 'defaults:' '  run:' '    working-directory: sub' 'jobs:' '  JOB:' '    steps:' '      - name: Retry' '        run: |' \
+    '          sharp/bin/network gh release view v1' > "$folder/fixture.yml"
+  found="$(steps_that_inherit_a_subfolder "$folder/fixture.yml")"
+  if [[ -z $found ]]; then
+    echo "A job that inherits the workflow's working-directory and runs sharp/bin/network wasn't found." >&2
+    return 1
+  fi
+  found="$(cd "$root" && steps_that_inherit_a_subfolder .github/workflows/*.yml)"
+  if [[ -n $found ]]; then
+    echo "A step runs a script of the repository from the working-directory its workflow's defaults set, where the script isn't (set the job's defaults.run.working-directory or the step's working-directory):" >&2
+    echo "$found" >&2
+    return 1
+  fi
+}
+steps_that_inherit_a_subfolder() {
+  awk '
+    function flush() {
+      if (use != "" && !job_default && !step_directory && top != "" && top != ".") print file ":" use ": " text
+      use = ""
+    }
+    FNR == 1 { flush(); file = FILENAME; top = ""; in_defaults = 0; in_run = 0; job_default = 0; step_directory = 0 }
+    /^defaults:/ { in_defaults = 1; next }
+    in_defaults && /^    working-directory:/ { top = $2; next }
+    /^[a-z]/ { in_defaults = 0 }
+    /^  [A-Za-z_][A-Za-z0-9_-]*:[ ]*$/ { flush(); job_default = 0; in_run = 0; next }
+    /^    defaults:/ { job_default = 1 }
+    /^      - / { flush(); step_directory = 0; in_run = 0 }
+    /^ +working-directory:/ { step_directory = 1 }
+    NF && match($0, /[^ ]/) <= 9 { in_run = 0 }
+    /^ +(- )?run:/ { in_run = 1 }
+    in_run && /sharp\/bin\// && use == "" { use = FNR; text = $0; sub(/^ +/, "", text) }
+    END { flush() }
+  ' "$@"
+}
 # release.yml's BOOT stops a release whose archive's sharp and runtime image's sharp differ, before PUBLISH makes it
 # public (#2825). The step runs on an archive and a docker that reports the image's file: one binary passes, and two
 # binaries fail naming both sha256s.
@@ -717,6 +805,43 @@ release_ships_one_sharp() {
       return 1
     fi
   done
+}
+# The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the staging jobs strip once
+# before the image and the release's archive both take it, so the two hold the same bytes (#2825).
+image_leaves_sharp_as_given() {
+  local folder="$TMPDIR/image-sharp" file
+  mkdir -p "$folder/bin" "$folder/usr/local/bin"
+  awk '
+    /^[[:space:]]+find \\$/ { finding = 1 }
+    finding && /^[[:space:]]+; \\$/ { print ";"; exit }
+    finding { print }
+  ' "$root/sharp/docker/runtime/runtime.Dockerfile" | sed "s|/usr/local|$folder/usr/local|g" > "$folder/strip.sh"
+  if [[ ! -s $folder/strip.sh ]]; then
+    echo "runtime.Dockerfile's engine stage has no find that strips the engine's executables." >&2
+    return 1
+  fi
+  if ! find "$folder" -perm /0111 -quit > /dev/null 2>&1; then
+    sed -i.bak "s|'/0111'|+0111|" "$folder/strip.sh"
+  fi
+  printf '#!/bin/sh\nfor file; do case $file in -*) ;; *) echo stripped >> "$file" ;; esac; done\n' > "$folder/bin/strip"
+  chmod 755 "$folder/bin/strip"
+  printf 'the tested sharp\n' > "$folder/usr/local/bin/sharp"
+  printf 'the engine\n' > "$folder/usr/local/bin/php"
+  chmod 755 "$folder/usr/local/bin/sharp" "$folder/usr/local/bin/php"
+  if ! (cd "$folder" && PATH="$folder/bin:$PATH" bash -e strip.sh > strip.log 2>&1); then
+    echo "runtime.Dockerfile's strip of the engine's executables failed, and printed:" >&2
+    tail -n 5 "$folder/strip.log" >&2
+    return 1
+  fi
+  if [[ $(< "$folder/usr/local/bin/sharp") != 'the tested sharp' ]]; then
+    echo "runtime.Dockerfile's engine stage changed the sharp the staging jobs strip, so the image's and the archive's differ." >&2
+    return 1
+  fi
+  file=$(< "$folder/usr/local/bin/php")
+  if [[ $file != *stripped* ]]; then
+    echo "runtime.Dockerfile's engine stage left the engine's php unstripped." >&2
+    return 1
+  fi
 }
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
@@ -1462,19 +1587,33 @@ build_mago_holds_one_copy_of_a_unit() {
     fi
   done
 }
+# speed.php's --project edits the file --edit names and nothing else, so a run without it stops before measuring (#2852).
+speed_project_needs_edit() {
+  local folder="$TMPDIR/speed-project-needs-edit" printed status=0
+  mkdir -p "$folder/project"
+  printed="$(php "$root/benchmark/speed.php" /bin/sh --project "$folder/project" 2>&1)" || status=$?
+  if [[ $status != 2 || $printed != "--project needs --edit <path>, the file each round edits" ]]; then
+    echo "speed_project_needs_edit: benchmark/speed.php --project without --edit exited $status and printed:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
-  step queue_waits_for_a_running_try_dispatch
+  step speed_project_needs_edit
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
   step release_takes_its_staging_run_as_input
   step closing_cancels_only_runs_created_before_the_close
   step release_failure_deletes_only_its_own_draft
+  step workflow_steps_run_scripts_from_the_root
   step release_ships_one_sharp
+  step red_master_issue_files_only_for_master_runs
+  step image_leaves_sharp_as_given
   step land_master
   step next_version
   step network_retries

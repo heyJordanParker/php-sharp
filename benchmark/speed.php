@@ -9,7 +9,7 @@ declare(strict_types=1);
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
- * Usage: php benchmark/speed.php <sharp> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]
+ * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]
  *
  * <sharp> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
@@ -38,9 +38,9 @@ declare(strict_types=1);
  * a release compiles the one it ships. A cold `compile` on every thread, as the generated projects' cold compiles run,
  * gives each law's heartbeats and their sum: on the frozen project, eight threads against one moved 22 of 792 laws by
  * 1 thousand heartbeats and the sum by 0.0009%, inside LAW_HEARTBEAT_NOISE and CORPUS_GROWTH, and cut the laws phase
- * from 118.8 s to 37.5 s (#1909). A no-change `compile` and an `analyze` after a newline is appended to the first
- * .sharp file under app/, by sorted path, run on one thread, so no scheduling changes their work, and give the
- * instructions they retire. The edit's run also gives its user plus
+ * from 118.8 s to 37.5 s (#1909). A no-change `compile` and an `analyze` after a newline is appended to the file --edit
+ * names, by its path in the project, so a project's reshape can't change which file a target measures, run on one
+ * thread, so no scheduling changes their work, and give the instructions they retire. The edit's run also gives its user plus
  * system CPU-seconds and its peak memory footprint, from the same `/usr/bin/time -l` on macOS, which --write writes as
  * cpu_s and peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project
  * wrote, by the thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
@@ -85,17 +85,22 @@ $mago = array_shift($arguments);
 $options = [];
 while ($arguments !== []) {
     $option = array_shift($arguments);
-    if (!in_array($option, ['--project', '--baseline', '--write', '--scenarios'], true) || $arguments === []) {
+    if (!in_array($option, ['--project', '--edit', '--baseline', '--write', '--scenarios'], true) || $arguments === []) {
         $mago = null;
         break;
     }
     $options[$option] = array_shift($arguments);
 }
+if ($mago !== null && isset($options['--project']) && !isset($options['--edit'])) {
+    fwrite(STDERR, "--project needs --edit <path>, the file each round edits\n");
+    exit(2);
+}
 $scenarios = isset($options['--scenarios']) ? explode(',', $options['--scenarios']) : SCENARIOS;
 if ($mago === null || !is_executable($mago) || (isset($options['--project']) && !is_dir($options['--project']))
+    || (isset($options['--edit']) && !isset($options['--project']))
     || (isset($options['--scenarios'])
         && (!isset($options['--project']) || isset($options['--write']) || array_diff($scenarios, SCENARIOS) !== []))) {
-    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> [--scenarios <list>]] [--baseline <file>] [--write <file>]\n"
+    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]\n"
         . "<list> is a comma-separated choice of " . implode(', ', SCENARIOS) . ", which only --project takes and --write refuses.\n");
     exit(2);
 }
@@ -110,7 +115,7 @@ foreach ([SIGTERM, SIGINT] as $signal) {
     pcntl_signal($signal, static fn () => exit(128 + $signal));
 }
 $measured = isset($options['--project'])
-    ? measure_project($mago, $options['--project'], $root, $scenarios)
+    ? measure_project($mago, $options['--project'], $options['--edit'], $root, $scenarios)
     : measure_generated($mago, $root);
 
 $rises = isset($options['--baseline'])
@@ -235,7 +240,7 @@ function measure_generated(string $mago, string $root): array
  *
  * @param list<string> $scenarios
  */
-function measure_project(string $mago, string $folder, string $root, array $scenarios): array
+function measure_project(string $mago, string $folder, string $edit, string $root, array $scenarios): array
 {
     $project = working_copy($folder);
     mkdir($root);
@@ -263,7 +268,11 @@ function measure_project(string $mago, string $folder, string $root, array $scen
 
     $instructions = ['platform' => PHP_OS_FAMILY . '-' . php_uname('m')];
     $measured = [];
-    $sharp = null;
+    $sharp = "{$project}/{$edit}";
+    if (!is_file($sharp)) {
+        fwrite(STDERR, "{$folder} holds no {$edit} to edit, once brought to this release's shape.\n");
+        exit(1);
+    }
     if (in_array('no-change', $scenarios, true)) {
         $started = microtime(true);
         $unchanged = counted($mago, ['--threads', '1', 'build'], $project, 'no-change', $environment);
@@ -271,7 +280,6 @@ function measure_project(string $mago, string $folder, string $root, array $scen
         $instructions['no_change'] = $unchanged['instructions'];
     }
     if (in_array('edit', $scenarios, true)) {
-        $sharp ??= first_sharp("{$project}/app");
         file_put_contents($sharp, "\n", FILE_APPEND);
         $started = microtime(true);
         $edit = counted($mago, ['--threads', '1', 'build'], $project, 'edit', HEAP_STATS + $environment);
@@ -284,7 +292,6 @@ function measure_project(string $mago, string $folder, string $root, array $scen
         $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
     }
     if (in_array('feedback', $scenarios, true)) {
-        $sharp ??= first_sharp("{$project}/app");
         $measured['wall_s'] = feedback($mago, $sharp, $project, $environment);
     }
 
@@ -502,26 +509,6 @@ function remove_tree(string $path): void
         $entry->isDir() && !$entry->isLink() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
     }
     rmdir($path);
-}
-
-/** The first .sharp file under `$folder` by sorted path, which --project's edit appends a newline to. */
-function first_sharp(string $folder): string
-{
-    $files = [];
-    if (is_dir($folder)) {
-        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS)) as $file) {
-            if ($file->isFile() && $file->getExtension() === 'sharp') {
-                $files[] = $file->getPathname();
-            }
-        }
-    }
-    if ($files === []) {
-        fwrite(STDERR, "{$folder} holds no .sharp file to edit.\n");
-        exit(1);
-    }
-    sort($files, SORT_STRING);
-
-    return $files[0];
 }
 
 /**
