@@ -459,16 +459,19 @@ def require_shipped_close(event: dict, body: str) -> None:
 
 
 def require_speed_lane(builder: str, batch: str) -> None:
-    """Refuses a `Speed:` issue to the engine or laws lane, since the speed lane owns every speed target (loop.md
+    """Refuses a speed issue to the engine or laws lane, since the speed lane owns every speed target (loop.md
     section 6): on 12-16 the engine built #2852, the edit's rise, from 04:12Z, and at 10:27Z took its next cut while
-    concurrency slice 3, due 12:00Z, held a criterion nothing blocked (retro 12-16 10:47Z, finding 1)."""
+    concurrency slice 3, due 12:00Z, held a criterion nothing blocked (retro 12-16 10:47Z, finding 1). An entry is a
+    speed entry by its `Speed:` heading or by its `source: SPEED` line, which the orchestrator can't retitle: at 11:40Z
+    #2946, SPEED's rise on #2937's wider host, went to the laws lane under a `CI:` heading (retro 12-16 15:00Z)."""
     lane = re.search(rf"(?m)^- (\w+): agent {builder}\b", STATE.read_text()) if STATE.is_file() else None
     if not lane or lane.group(1) == "speed":
         return
     for issue in re.findall(r"#(\d+)@", batch):
-        headings = [section.split("\n", 1)[0] for section in (entry_for(issue) or "").split("\n## ")]
-        if headings[0] and all(heading.startswith("Speed:") for heading in headings):
-            deny(f"#{issue}'s intake entry is a `Speed:` entry, which only the speed lane builds (loop.md section 6). "
+        sections = [section for section in (entry_for(issue) or "").split("\n## ") if section]
+        if sections and all(section.startswith("Speed:") or re.search(r"(?m)^source: SPEED\b", section)
+                            for section in sections):
+            deny(f"#{issue}'s intake entry is a speed entry, which only the speed lane builds (loop.md section 6). "
                  f"Put it in the speed lane's `next:`, and give the {lane.group(1)} lane its goal item or bug.")
 
 

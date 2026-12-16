@@ -366,6 +366,10 @@ enum RefusedFile {
     Errors(IssueCollection, Vec<Word>),
     /// A law that is not proved, which holds while the file's key does and no law that reaches it is checked again.
     Laws(Box<CompiledFile>, IssueCollection),
+    /// The lowering's refusal of a file no error refuses, with each class-like the file declares and the hash of its
+    /// source, which holds while the file's source and the project's shared reads are the ones it was made from and the
+    /// next analysis leaves the file as it was.
+    Lowering(IssueCollection, Vec<Word>, [u8; 16]),
 }
 
 /// A law file's last law check: the refusals of its laws, and the files those laws reached, which the check holds over
@@ -679,6 +683,7 @@ impl CompiledFiles {
         let refused = self.refused.iter().map(|(name, refused)| match refused {
             RefusedFile::Errors(_, classes) => (name, classes.as_slice()),
             RefusedFile::Laws(file, _) => (name, file.classes.as_slice()),
+            RefusedFile::Lowering(_, classes, _) => (name, classes.as_slice()),
         });
 
         accepted.chain(refused).flat_map(|(name, classes)| classes.iter().map(move |class| (*class, name.as_slice())))
@@ -693,7 +698,7 @@ impl CompiledFiles {
     /// Forgets each refusal of a law, as a compile whose laws' check ended a law on what no record holds keeps them, so
     /// the next compile checks those laws again.
     pub fn forget_law_refusals(&mut self) {
-        self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(..)));
+        self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(..) | RefusedFile::Lowering(..)));
     }
 
     /// Forgets each of `files`, its compiled file and its refusal, as a compile into the folder that wrote them since
@@ -1747,6 +1752,13 @@ impl IncrementalAnalysisService {
                     && !errors.contains_key(&file.id)
                     && (!computes || self.current_key(file, record, reads, forms, effects) == record.key)
             }
+            RefusedFile::Lowering(_, _, source) => {
+                !file.is_standard_library
+                    && !errors.contains_key(&file.id)
+                    && *source == file.source_hash()
+                    && !self.analyzed_files.contains(&file.id)
+                    && reads.shared() == last.key_inputs.shared
+            }
         };
 
         if !holds {
@@ -2050,6 +2062,9 @@ impl IncrementalAnalysisService {
                         RefusedFile::Laws(record, issues) => {
                             refused_with(file, issues.clone(), RefusedFile::Laws(record, issues))
                         }
+                        RefusedFile::Lowering(issues, classes, source) => {
+                            refused_with(file, issues.clone(), RefusedFile::Lowering(issues, classes, source))
+                        }
                     });
                 }
                 let declarations_hash = read_by_declarations.get(&file.id).copied().unwrap_or_default();
@@ -2105,7 +2120,11 @@ impl IncrementalAnalysisService {
                     match &lowerings[lowered[&file.id]].0 {
                         Ok(lowered) => lowered,
                         Err(issues) if errors.get(&file.id).is_none() => {
-                            return Ok((file, Compilation::Refused(issues.clone()), None));
+                            return Ok(refused_with(
+                                file,
+                                issues.clone(),
+                                RefusedFile::Lowering(issues.clone(), self.declared_classes(file), file.source_hash()),
+                            ));
                         }
                         Err(issues) => {
                             return Ok(refused_with(
