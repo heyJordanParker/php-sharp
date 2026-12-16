@@ -410,7 +410,11 @@ jobs:
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       # php-http, the server an app runs in, built in release against the engine the build links, as the runtime image's
-      # build stage builds it (sharp/docker/runtime/runtime.Dockerfile).
+      # build stage builds it (sharp/docker/runtime/runtime.Dockerfile). Its build.rs links a Linux build with its
+      # architecture's sapi/http/text-order-<architecture>.txt through lld, since GNU ld cannot read it, so a Linux runner has lld.
+      - name: Install lld
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends lld
       - name: Build php-http against the engine
         shell: bash
         working-directory: ${{ github.workspace }}/sapi/http
