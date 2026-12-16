@@ -1280,15 +1280,19 @@ export SQLITE3_LIB_DIR="${MAGO_ENGINE:-$install}/lib" SQLITE3_INCLUDE_DIR="${MAG
 #     --platform aarch64-unknown-linux-gnu --versioned-dirs vendor
 build_php_http() {
   local http_cargo built tests units
-  local -a cargo_test
+  local -a cargo_env cargo_options
   http_cargo="$(cd "$root/sapi/http" && rustup which cargo)"
   mkdir -p "$engine/sapi/http"
-  cargo_test=(env PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")"
-    "$http_cargo" test --no-run --locked
-    --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'
-    --target-dir "$engine/sapi/http/target")
-  engine_crates php-http "$root/sapi/http" "$engine/sapi/http/target" debug php-http "${cargo_test[@]}"
-  built="$(cd "$root/sapi/http" && "$record" "cargo build of php-http" -- "${cargo_test[@]}" --message-format json-render-diagnostics)"
+  cargo_env=(env PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")")
+  cargo_options=(--locked --config 'source.crates-io.replace-with="vendored-sources"'
+    --config 'source.vendored-sources.directory="vendor"' --target-dir "$engine/sapi/http/target")
+  # cargo test has no --keep-going, so the package's build is cargo build of the same targets, whose units are the
+  # test's: with the member refused, --keep-going builds every unit that needs none of it, the dev-dependencies the
+  # tests link included.
+  engine_crates php-http "$root/sapi/http" "$engine/sapi/http/target" debug php-http \
+    "${cargo_env[@]}" "$http_cargo" build --all-targets --keep-going "${cargo_options[@]}"
+  built="$(cd "$root/sapi/http" && "$record" "cargo build of php-http" -- "${cargo_env[@]}" "$http_cargo" test --no-run \
+    "${cargo_options[@]}" --message-format json-render-diagnostics)"
   tests="$(grep -o '"executable":"[^"]*/deps/http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
   units="$(grep -o '"executable":"[^"]*/deps/php_http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
   if [[ -z $tests || -z $units ]]; then
