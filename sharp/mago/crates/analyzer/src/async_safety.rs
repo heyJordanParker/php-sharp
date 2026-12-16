@@ -41,6 +41,7 @@ use mago_syntax::cst::UnaryPostfix;
 use mago_syntax::cst::UnaryPrefix;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::walker::MutWalker;
+use mago_text_edit::TextEdit;
 use mago_word::Word;
 
 use crate::artifacts::AnalysisArtifacts;
@@ -331,15 +332,28 @@ impl<'ctx, 'arena> Safety<'ctx, 'arena> {
         }
         self.changed.push(span.start.offset);
         let class = object_display(self.codebase, self.class.name);
-        self.findings.push((
-            IssueCode::AsyncSharedState,
-            Issue::error(format!(
-                "`{}` changes `{key}` after an `await` on line {await_line}, so another call can run in between.",
-                self.method_name
-            ))
-            .with_annotation(Annotation::primary(span).with_message("Changed here."))
-            .with_help(format!("Declare `{class}` synchronized.")),
-        ));
+        let mut issue = Issue::error(format!(
+            "`{}` changes `{key}` after an `await` on line {await_line}, so another call can run in between.",
+            self.method_name
+        ))
+        .with_annotation(Annotation::primary(span).with_message("Changed here."))
+        .with_help(format!("Declare `{class}` synchronized."));
+        if let Some(keyword) = self.class_keyword() {
+            issue = issue.with_file_edits(self.lines.id, vec![TextEdit::insert(keyword, "synchronized ")]);
+        }
+        self.findings.push((IssueCode::AsyncSharedState, issue));
+    }
+
+    /// The offset of the `class` keyword that declares this method's class, when the class is declared in this file.
+    fn class_keyword(&self) -> Option<u32> {
+        let name = self.class.name_span?;
+        if self.class.span.file_id != self.lines.id || name.file_id != self.lines.id {
+            return None;
+        }
+        let header = self.source.get(self.class.span.start.offset as usize..name.start.offset as usize)?;
+        let at = header.windows(5).rposition(|word| word == b"class")?;
+
+        Some(self.class.span.start.offset + at as u32)
     }
 
     /// A change, written `written` at `span`, of the object the local `name` holds, when a field keeps that object.
