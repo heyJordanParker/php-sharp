@@ -1996,6 +1996,11 @@ composer_install() {
     "config": { "allow-plugins": { "heyjordanparker/php-sharp-composer": true } }
 }
 JSON
+  cat > mago.toml << 'TOML'
+[source]
+paths = ["src"]
+extensions = ["sharp"]
+TOML
   cat > src/App/Counter.sharp << 'SHARP'
 namespace App;
 
