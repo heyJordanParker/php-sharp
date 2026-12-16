@@ -103,6 +103,15 @@ jobs:
         run: |
           sharp/bin/download-artifact "library-code-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/library-code.tar.zst" -C "sharp/build/linux-$(uname -m)-engine/install"
+      # The php-http ARCHIVE built for the platform, which the image takes as it is, as it takes that sharp: the install
+      # folder's libexec/sharp holds it beside php, and the Dockerfile's engine stage leaves it unstripped, so the
+      # archive's and the image's php-http are one binary. The image compiles no Rust.
+      - name: Download the php-http the image ships
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sharp/bin/download-artifact "php-http-linux-$(uname -m)" "$RUNNER_TEMP/php-http"
+          install -D -m 755 "$RUNNER_TEMP/php-http/php-http" "sharp/build/linux-$(uname -m)-engine/install/libexec/sharp/php-http"
       # The Dockerfile's base stage, the one layer of every Debian package the images run with, has no input but the
       # Dockerfile's text and the platform, so it is the image pushed under a hash of those two. A hash with no image
       # yet builds and pushes it here, with the extensions build's arguments, and each job after it takes the image from

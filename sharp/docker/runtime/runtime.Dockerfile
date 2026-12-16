@@ -4,9 +4,10 @@
 #
 # docker-library/php 8.5/trixie/zts at f6048b5f6e3c2202ee082665a4ccc0d90de291a3, with the engine sharp/bin/build-mago
 # --engine builds, which a CI job puts in the context under sharp/build/linux-<arch>-engine/install and this image
-# compiles no PHP from, then a build stage that compiles php-http, PHP#'s server in sapi/http, against that engine, and a
-# runtime stage that runs it. In a container the app listens on plain HTTP on 8080, and a proxy in front
-# of it terminates TLS and compresses, as an app's container behind a load balancer does (#1533).
+# compiles no PHP from, and php-http, PHP#'s server in sapi/http, which the job builds against that engine and puts in
+# the same install folder, so the image compiles no Rust either, then a runtime stage that runs it. In a container the
+# app listens on plain HTTP on 8080, and a proxy in front of it terminates TLS and compresses, as an app's container
+# behind a load balancer does (#1533).
 #
 
 # The images are pinned by their digests, and .github/workflows/base-images.yml moves the digests on a branch that an
@@ -201,8 +202,8 @@ RUN set -eux; \
 # PHP#: the engine, which sharp/bin/build-mago --engine built as it ships, installed for /usr/local, whose /usr/local
 # tree the images copy as one layer above every fixed one. The engine is the context's: a CI job downloads its
 # platform's into sharp/build, and each file but bin/sharp, which the staging jobs strip once for the release's archive
-# too, is stripped in the copy's own layer. It is a stage of its own so php-http,
-# which reads nothing but the engine, builds beside the PHP source's copy and archive, not after them.
+# too, and libexec/sharp/php-http, which its job builds and the archive ships as built, is stripped in the copy's own
+# layer.
 FROM base AS engine
 
 RUN --mount=type=bind,source=sharp/build,target=/engine \
@@ -214,6 +215,7 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 		-type f \
 		-perm '/0111' \
 		! -path /usr/local/bin/sharp \
+		! -path /usr/local/libexec/sharp/php-http \
 		-exec sh -euxc ' \
 			strip --strip-all "$@" || : \
 		' -- '{}' + \
@@ -314,27 +316,6 @@ FROM scratch AS extensions
 
 COPY --from=extension-build /extensions/ /
 
-# php-http, built in release against the engine stage's engine: its build.rs reads MAGO_ENGINE's bin/php-config
-# and links its lib/libphp.a. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
-# one the repository's rust-toolchain.toml pins, which rustup installs as the engine's step does. The stage
-# starts from the engine stage, so it builds while the PHP source is copied and archived and the extensions stage builds.
-FROM engine AS http
-
-COPY sapi/http /usr/src/php-sharp/sapi/http
-COPY ext/sharp /usr/src/php-sharp/ext/sharp
-COPY sharp/mago/Cargo.toml /usr/src/php-sharp/sharp/mago/Cargo.toml
-COPY sharp/mago/crates/objects /usr/src/php-sharp/sharp/mago/crates/objects
-COPY rust-toolchain.toml /usr/src/php-sharp/rust-toolchain.toml
-WORKDIR /usr/src/php-sharp/sapi/http
-RUN set -eux; \
-	apt-get update; \
-	apt-get install -y --no-install-recommends lld rustup; \
-	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' ../../rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt; \
-	MAGO_ENGINE=/usr/local SQLITE3_LIB_DIR=/usr/local/lib SQLITE3_INCLUDE_DIR=/usr/local/include cargo build --release --locked \
-		--config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'; \
-	install -m 0755 target/release/php-http /usr/local/libexec/sharp/php-http; \
-	/usr/local/libexec/sharp/php-http --help
-
 # PHP#: the fixed files above base, each a layer of its own: the docker-php scripts, install-php-extensions, and the
 # folders stage's folders. A copy into a folder that exists keeps the folder's mode, so a project's image that copies the
 # -dev image's Lean with COPY --from=…-dev /var/cache/mago /var/cache/mago gets a folder www-data writes in, where COPY
@@ -366,7 +347,6 @@ FROM fixed AS runner
 COPY --link --from=source /usr/src/php.tar.xz /usr/src/
 COPY --link --from=php-build /usr/local/ /usr/local/
 COPY --link --from=extensions /common/files/ /
-COPY --link --from=http /usr/local/libexec/sharp/php-http /usr/local/libexec/sharp/php-http
 RUN /usr/local/libexec/sharp/php-http --help && \
 	sharp --version && \
 	php --ri sharp
@@ -428,7 +408,6 @@ COPY --link --from=source /usr/src/php.tar.xz /usr/src/
 COPY --link --from=php-build /usr/local/ /usr/local/
 COPY --link --from=extensions /common/files/ /
 COPY --link --from=extensions /dev/files/ /
-COPY --link --from=http /usr/local/libexec/sharp/php-http /usr/local/libexec/sharp/php-http
 RUN /usr/local/libexec/sharp/php-http --help && \
 	sharp --version && \
 	php --ri sharp

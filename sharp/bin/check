@@ -764,50 +764,55 @@ steps_that_inherit_a_subfolder() {
     END { flush() }
   ' "$@"
 }
-# release.yml's BOOT stops a release whose archive's sharp and runtime image's sharp differ, before PUBLISH makes it
-# public (#2825). The step runs on an archive and a docker that reports the image's file: one binary passes, and two
-# binaries fail naming both sha256s.
+# release.yml's BOOT stops a release whose archive's sharp and php-http and runtime image's differ, before PUBLISH makes
+# it public (#2825). The step runs on an archive and a docker that reports the image's file: one binary passes, and two
+# binaries fail naming both sha256s, for each of the two files.
 release_ships_one_sharp() {
-  local folder="$TMPDIR/release-one-sharp" image archived
-  mkdir -p "$folder/bin" "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/bin"
+  local folder="$TMPDIR/release-one-sharp" image archived file
+  mkdir -p "$folder/bin" "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/bin" "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/libexec/sharp"
   awk '
-    /^      - name: The archive.s sharp is the image.s$/ { found = 1; next }
+    /^      - name: The archive.s sharp and php-http are the image.s$/ { found = 1; next }
     found && /^        run: [|]$/ { running = 1; next }
     running && /^      - / { exit }
     running { sub(/^          /, ""); print }
   ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
   if [[ ! -s $folder/step.sh ]]; then
-    echo "release.yml's BOOT has no step that compares the archive's sharp with the image's." >&2
+    echo "release.yml's BOOT has no step that compares the archive's sharp and php-http with the image's." >&2
     return 1
   fi
   printf 'the tested sharp\n' > "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/bin/sharp"
+  printf 'the tested php-http\n' > "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/libexec/sharp/php-http"
   tar -czf "$folder/archive.tar.gz" -C "$folder/package" sharp-1.2.3-x86_64-unknown-linux-gnu
-  # docker run --rm --entrypoint sha256sum <image> <file> prints the sha256 of $IMAGE_SHARP, the image's sharp.
-  printf '#!/bin/sh\nsha256sum "$IMAGE_SHARP" | sed "s|  .*|  /usr/local/bin/sharp|"\n' > "$folder/bin/docker"
+  # docker run --rm --entrypoint sha256sum <image> <file> prints the sha256 of $IMAGE_SHARP or $IMAGE_PHP_HTTP, the image's file.
+  printf '#!/bin/sh\nfor file; do :; done\ncase $file in */php-http) file=$IMAGE_PHP_HTTP ;; *) file=$IMAGE_SHARP ;; esac\nsha256sum "$file" | sed "s|  .*|  image|"\n' > "$folder/bin/docker"
   chmod 755 "$folder/bin/docker"
-  for image in 'the tested sharp' 'a second build'; do
-    printf '%s\n' "$image" > "$folder/image-sharp"
+  for image in 'both the tested' 'a second sharp' 'a second php-http'; do
+    printf '%s\n' "$([[ $image == 'a second sharp' ]] && echo 'a second build' || echo 'the tested sharp')" > "$folder/image-sharp"
+    printf '%s\n' "$([[ $image == 'a second php-http' ]] && echo 'a second build' || echo 'the tested php-http')" > "$folder/image-php-http"
     rm -rf "$folder/temp" && mkdir -p "$folder/temp"
     if (PATH="$folder/bin:$PATH" RUNNER_TEMP="$folder/temp" ARCHIVE="$folder/archive.tar.gz" IMAGE=image \
-      IMAGE_SHARP="$folder/image-sharp" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+      IMAGE_SHARP="$folder/image-sharp" IMAGE_PHP_HTTP="$folder/image-php-http" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
       archived=passed
     else
       archived=failed
     fi
-    if [[ $image == 'the tested sharp' && $archived != passed ]]; then
-      echo "release.yml's BOOT refused an archive and an image that hold one sharp, and printed:" >&2
+    if [[ $image == 'both the tested' && $archived != passed ]]; then
+      echo "release.yml's BOOT refused an archive and an image that hold one sharp and one php-http, and printed:" >&2
       tail -n 5 "$folder/step.log" >&2
       return 1
     fi
-    if [[ $image == 'a second build' && ( $archived != failed || $(< "$folder/step.log") != *"::error::The archive's sharp has the sha256"* ) ]]; then
-      echo "release.yml's BOOT passed an archive and an image whose sharp differ, and printed:" >&2
+    file=bin/sharp
+    [[ $image == 'a second php-http' ]] && file=libexec/sharp/php-http
+    if [[ $image != 'both the tested' && ( $archived != failed || $(< "$folder/step.log") != *"::error::The archive's $file has the sha256"* ) ]]; then
+      echo "release.yml's BOOT passed an archive and an image whose $file differ, and printed:" >&2
       tail -n 5 "$folder/step.log" >&2
       return 1
     fi
   done
 }
 # The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the staging jobs strip once
-# before the image and the release's archive both take it, so the two hold the same bytes (#2825).
+# before the image and the release's archive both take it, and libexec/sharp/php-http, which the archive's job builds, so the
+# two hold the same bytes (#2825).
 image_leaves_sharp_as_given() {
   local folder="$TMPDIR/image-sharp" file
   mkdir -p "$folder/bin" "$folder/usr/local/bin"
@@ -827,7 +832,9 @@ image_leaves_sharp_as_given() {
   chmod 755 "$folder/bin/strip"
   printf 'the tested sharp\n' > "$folder/usr/local/bin/sharp"
   printf 'the engine\n' > "$folder/usr/local/bin/php"
-  chmod 755 "$folder/usr/local/bin/sharp" "$folder/usr/local/bin/php"
+  mkdir -p "$folder/usr/local/libexec/sharp"
+  printf 'the archive php-http\n' > "$folder/usr/local/libexec/sharp/php-http"
+  chmod 755 "$folder/usr/local/bin/sharp" "$folder/usr/local/bin/php" "$folder/usr/local/libexec/sharp/php-http"
   if ! (cd "$folder" && PATH="$folder/bin:$PATH" bash -e strip.sh > strip.log 2>&1); then
     echo "runtime.Dockerfile's strip of the engine's executables failed, and printed:" >&2
     tail -n 5 "$folder/strip.log" >&2
@@ -835,6 +842,10 @@ image_leaves_sharp_as_given() {
   fi
   if [[ $(< "$folder/usr/local/bin/sharp") != 'the tested sharp' ]]; then
     echo "runtime.Dockerfile's engine stage changed the sharp the staging jobs strip, so the image's and the archive's differ." >&2
+    return 1
+  fi
+  if [[ $(< "$folder/usr/local/libexec/sharp/php-http") != 'the archive php-http' ]]; then
+    echo "runtime.Dockerfile's engine stage changed the php-http the archive's job builds, so the image's and the archive's differ." >&2
     return 1
   fi
   file=$(< "$folder/usr/local/bin/php")

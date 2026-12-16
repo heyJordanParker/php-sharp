@@ -6610,6 +6610,74 @@ fn format_keeps_a_public_lambda_parameter_of_a_library_package() {
     );
 }
 
+/// One `sharp format` that makes a method `async` awaits each use of its call: a tuple it unpacks, an argument, a
+/// template's value and a returned call, so the project then compiles.
+#[test]
+fn format_awaits_each_use_of_a_method_it_makes_async() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal [int first, int second] pair() => [await this.load(), 2];\n\n    internal int unpacked()\n    {\n        const [first, second] = this.pair();\n\n        return first + second;\n    }\n\n    internal int passed() => this.twice(this.count());\n\n    internal string shown() => `count ${this.count()}`;\n\n    internal int returned()\n    {\n        return this.count();\n    }\n\n    internal string shownStored()\n    {\n        const counted = this.count();\n\n        return `count ${counted}`;\n    }\n\n    internal bool compared()\n    {\n        const counted = this.count();\n        const doubled = this.twice(counted);\n\n        Function<int()> later = () => this.twice(counted);\n\n        return doubled > later();\n    }\n\n    internal int stored()\n    {\n        const counted = this.count();\n\n        return this.twice(counted) + counted;\n    }\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
+/// A method whose lambda calls a method `sharp format` makes `async` stays plain: only its lambda becomes `async`, and
+/// the method's declared return becomes the lambda's new type, so the project then compiles.
+#[test]
+fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal Function<int()> later() => () => this.twice(this.count());\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("MAGO_LOG", "info")
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = format!("{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+    assert!(
+        upgraded.contains("internal Function<Async<int>()> later() => async () => this.twice(await this.count());"),
+        "{shown}"
+    );
+    assert!(compiled.status.success(), "{shown}");
+}
+
+/// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
+/// the error names both ways to await its calls: all at once with `Async.parallel`, or one at a time in a loop.
+#[test]
+fn format_names_both_fixes_for_a_call_in_a_list_lambda() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal async int total(List<int> ids) => this.sum(ids.map((int id) => this.price(id)));\n\n    private int sum(List<int> prices) => prices.count();\n\n    private async int price(int id) => id;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+
+    let compiled = compile(root);
+
+    let shown = printed(&compiled);
+    assert!(shown.contains("Await its calls all at once with `await Async.parallel(...ids.map("), "{shown}");
+    assert!(
+        shown.contains("or one at a time in a loop: `List<int> results = []; for (const call of ids.map("),
+        "{shown}"
+    );
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is

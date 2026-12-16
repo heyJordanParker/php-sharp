@@ -5,6 +5,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::function_like::FunctionLikeKind;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::combine_union_types;
@@ -320,6 +321,7 @@ pub(crate) fn text(context: &Context<'_, '_>, span: Span) -> String {
 }
 
 /// The method an `Async<T>` expression is written in, as the errors about it name it.
+#[derive(Clone)]
 pub(crate) enum Within {
     /// A method, whether it is `async`, and its declaration with `async` written and where `async` goes.
     Method { name: String, is_async: bool, declaration: Option<(String, u32)> },
@@ -328,6 +330,7 @@ pub(crate) enum Within {
 }
 
 /// An expression of the type `Async<T>`, by its span, which an error at that span explains as the missing `await`.
+#[derive(Clone)]
 pub(crate) struct AsyncRead {
     pub(crate) origin: Span,
     pub(crate) call: String,
@@ -335,6 +338,32 @@ pub(crate) struct AsyncRead {
     pub(crate) value: String,
     pub(crate) within: Within,
     pub(crate) from_variable: bool,
+    /// The read is another span's, as a template part's is its value's, so a count of reads counts it once.
+    pub(crate) alias: bool,
+}
+
+/// A `List<Async<T>>` read where a value is needed, as a `List` method's lambda that calls an async method gives one.
+pub(crate) struct AsyncListRead {
+    pub(crate) list: String,
+    pub(crate) value: String,
+}
+
+/// The `T` of `list` when it is a `List<Async<T>>`.
+fn listed_async_value(codebase: &CodebaseMetadata, list: &TUnion) -> Option<TUnion> {
+    let [TAtomic::Array(TArray::List(list))] = list.types.as_ref() else {
+        return None;
+    };
+
+    async_value(codebase, &list.element_type)
+}
+
+/// The error for `read`, a `List<Async<T>>` where {position} needs a `List<T>`, naming both ways to await its calls.
+fn needed_list_await(read: &AsyncListRead, position: &str) -> String {
+    let AsyncListRead { list, value } = read;
+
+    format!(
+        "`{list}` is a List<Async<{value}>>, and {position} needs the List<{value}>. Await its calls all at once with `await Async.parallel(...{list})`, or one at a time in a loop: `List<{value}> results = []; for (const call of {list}) {{ results.add(await call); }}`."
+    )
 }
 
 /// A local that holds an `Async<T>` a call made, which an error at the local names if nothing reads it.
@@ -359,9 +388,15 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     if !context.dialect.is_sharp() {
         return;
     }
-    let Some(value) =
-        artifacts.get_expression_type(expression).and_then(|awaited| async_value(context.codebase, awaited))
-    else {
+    let Some(read_type) = artifacts.get_expression_type(expression) else {
+        return;
+    };
+    let Some(value) = async_value(context.codebase, read_type) else {
+        if let Some(element) = listed_async_value(context.codebase, read_type) {
+            let read = AsyncListRead { list: text(context, expression.span()), value: display_type(context, &element) };
+            context.async_list_reads.insert(expression.span(), read);
+        }
+
         return;
     };
     let variable = get_direct_variable_id(expression, context.resolved_names);
@@ -379,6 +414,7 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
         value: display_type(context, &value),
         within: within(context, block_context),
         from_variable: variable.is_some(),
+        alias: false,
     };
     context.async_reads.insert(expression.span(), read);
 }
@@ -528,7 +564,8 @@ fn callee_name(call: &str) -> &str {
     head.rsplit(['.', ':']).next().unwrap_or(head)
 }
 
-const MISMATCH_CODES: [&str; 8] = [
+const MISMATCH_CODES: [&str; 9] = [
+    "invalid-destructuring-source",
     "invalid-argument",
     "possibly-invalid-argument",
     "invalid-return-statement",
@@ -546,6 +583,8 @@ fn position_of(code: &str) -> &'static str {
         "this `return`"
     } else if code.contains("assignment") {
         "this assignment"
+    } else if code.contains("destructuring") {
+        "this unpacking"
     } else {
         "this operand"
     }
@@ -556,15 +595,16 @@ fn position_of(code: &str) -> &'static str {
 pub(crate) fn explain_async_issues(
     issues: mago_reporting::IssueCollection,
     reads: &mago_hash::HashMap<Span, AsyncRead>,
+    list_reads: &mago_hash::HashMap<Span, AsyncListRead>,
     stored: &[AsyncStored],
     read_origins: &mago_hash::HashSet<Span>,
     file: mago_database::file::FileId,
 ) -> mago_reporting::IssueCollection {
-    if reads.is_empty() && stored.is_empty() {
+    if reads.is_empty() && list_reads.is_empty() && stored.is_empty() {
         return issues;
     }
     let mut total: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
-    for read in reads.values().filter(|read| read.from_variable) {
+    for read in reads.values().filter(|read| read.from_variable && !read.alias) {
         *total.entry(read.origin).or_default() += 1;
     }
     let mut explained: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
@@ -586,6 +626,13 @@ pub(crate) fn explain_async_issues(
             .filter(|_| is_mismatch(&issue))
             .and_then(|span| reads.get(&span).map(|read| (span, read)));
         let Some((span, read)) = read else {
+            if is_mismatch(&issue)
+                && let Some(listed) = issue.primary_span().and_then(|span| list_reads.get(&span))
+            {
+                issue.message = needed_list_await(listed, position_of(issue.code.as_deref().unwrap_or_default()));
+                issue.notes.clear();
+                issue.help = None;
+            }
             result.push(issue);
             continue;
         };
@@ -682,6 +729,7 @@ pub(crate) fn check_receiver<'ctx, 'arena>(
         value: display_type(context, &value),
         within: within(context, block_context),
         from_variable: origin.is_some(),
+        alias: false,
     };
     let member = format!("`.{}`", text(context, selector));
     // The receiver a receiver of this one starts with is awaited by that one's fix first, since both would open their
