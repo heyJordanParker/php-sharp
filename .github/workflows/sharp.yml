@@ -1382,7 +1382,7 @@ jobs:
         run: |
           sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
           chmod +x "$RUNNER_TEMP/test-run/sharp"
-      # php-http links with sapi/http/text-order.txt, which GNU ld, the aarch64 runner's linker, cannot read, so the link takes
+      # php-http links with its architecture's sapi/http/text-order-<architecture>.txt, which GNU ld, the aarch64 runner's linker, cannot read, so the link takes
       # the toolchain's lld, as the sharp/docker image's does.
       - name: Build php-http against the engine
         working-directory: sapi/http
@@ -1396,7 +1396,7 @@ jobs:
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
           echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
-      # The linker skips a name of sapi/http/text-order.txt that php-http lacks without a word, so the check names each.
+      # The link fails on a name of the architecture's order file that php-http lacks, and the check names each.
       - name: Check that php-http holds every symbol its order file names
         run: sharp/bin/check text-order
       - name: Lay out the install
