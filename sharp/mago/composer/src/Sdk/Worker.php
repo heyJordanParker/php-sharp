@@ -511,7 +511,7 @@ final class Worker
     {
         if (!function_exists('Mago\\Engine\\ask')) {
             throw new ProtocolException(
-                'A worker runs inside mago: name its file as an extension host\'s `file` in mago.toml, and run mago.',
+                'A worker runs inside mago: name its file as an extension host\'s `file` in composer.json\'s extra.sharp.extension-hosts, and run mago.',
             );
         }
 

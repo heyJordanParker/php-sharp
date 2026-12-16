@@ -40,7 +40,6 @@ function program_project(string $name, string $vendor, array $files = []): strin
 
     return compile_project($name, array_replace(install_library($vendor) + [
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}' . $config . "}\n",
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"$vendor\"]\n",
         'app/Console/Import.sharp' => IMPORT,
     ], $files));
 }

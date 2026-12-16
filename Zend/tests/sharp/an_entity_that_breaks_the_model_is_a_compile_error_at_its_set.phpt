@@ -49,7 +49,6 @@ $files = $model('NoTable', '', '[Key] public late int id { get; private set; }')
     ];
 try {
     compile_project('entity-errors', CONTAINER_APP + $files + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

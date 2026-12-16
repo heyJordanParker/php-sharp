@@ -1,29 +1,8 @@
 //! Project-version pin parsing and compatibility checking.
 //!
-//! A project can pin the mago binary it expects to run against by setting
-//! `version = "1"`, `version = "1.19"`, or `version = "1.19.3"` in its
-//! `mago.toml`. This module parses those pin strings and compares them to
-//! the running binary's version so that [`crate::run`] can warn on drift and
-//! hard-fail on a major mismatch.
-//!
-//! # Invariants (**do not break**)
-//!
-//! The `version` field's location (top-level of `mago.toml`) and type
-//! (string) are a load-bearing compatibility contract. A future mago 2.x
-//! must be able to pick it up from a mago 1.x config via a permissive
-//! top-level TOML pass and reject it with "this config is pinned to mago 1"
-//! *before* hitting its own strict schema parser. That means:
-//!
-//! - the field must always live at the top level of the config,
-//! - the field must always be a string,
-//! - the pin grammar must always remain "major" / "major.minor" / "major.minor.patch".
-//!
-//! No `[metadata] version = ...`, no renaming, no upgrading to an object.
-//! Ever.
-
-use schemars::JsonSchema;
-use serde::Deserialize;
-use serde::Serialize;
+//! A project pins the PHP# release it builds with in its `composer.lock`, as the version of
+//! `heyjordanparker/php-sharp-composer`. This module reads that pin, parses release pins, and
+//! compares them to the running binary's version.
 
 /// Outcome of comparing a project version pin against the installed binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,45 +17,7 @@ pub enum VersionCheck {
     MajorDrift,
 }
 
-/// The smallest version-pin drift that aborts the run.
-///
-/// Major drift is always fatal regardless of this setting; it only widens the
-/// failure to also cover minor or (with `Patch`) patch drift. Configured via
-/// `version-drift-fail-level` in `mago.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum VersionDriftFailLevel {
-    /// Fail only on a major-version drift. This is the default and matches
-    /// mago's long-standing behavior.
-    #[default]
-    Major,
-    /// Fail on a minor-version drift, as well as on major drift. Patch drift
-    /// still only warns.
-    Minor,
-    /// Fail on any drift, down to the patch version.
-    Patch,
-}
-
-impl VersionCheck {
-    /// Whether this drift outcome should abort the run, given the configured
-    /// failure threshold.
-    ///
-    /// Major drift is always fatal. Minor drift is fatal at the `Minor` or
-    /// `Patch` threshold; patch drift only at `Patch`.
-    #[must_use]
-    pub fn is_fatal(self, fail_level: VersionDriftFailLevel) -> bool {
-        match self {
-            VersionCheck::Match => false,
-            VersionCheck::MajorDrift => true,
-            VersionCheck::MinorDrift => {
-                matches!(fail_level, VersionDriftFailLevel::Minor | VersionDriftFailLevel::Patch)
-            }
-            VersionCheck::PatchDrift => matches!(fail_level, VersionDriftFailLevel::Patch),
-        }
-    }
-}
-
-/// A parsed `version = "..."` pin from `mago.toml`.
+/// A parsed release pin, as `0.14` or `0.14.1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VersionPin {
     major: u64,
@@ -225,17 +166,17 @@ pub enum VersionPinParseError {
 impl std::fmt::Display for VersionPinParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyPin => f.write_str("`version` pin in mago.toml must not be empty"),
+            Self::EmptyPin => f.write_str("the pin must not be empty"),
             Self::InvalidPinComponent { pin, component } => {
                 write!(
                     f,
-                    "Invalid `version` pin `{pin}` in mago.toml: `{component}` is not a valid version component (expected a non-negative integer)"
+                    "Invalid pin `{pin}`: `{component}` is not a valid version component (expected a non-negative integer)"
                 )
             }
             Self::TooManyPinComponents(pin) => {
                 write!(
                     f,
-                    "Invalid `version` pin `{pin}` in mago.toml: must be `<major>`, `<major>.<minor>`, or `<major>.<minor>.<patch>` (at most three components)"
+                    "Invalid pin `{pin}`: must be `<major>`, `<major>.<minor>`, or `<major>.<minor>.<patch>` (at most three components)"
                 )
             }
             Self::InvalidInstalledVersion(version) => {
@@ -358,7 +299,6 @@ mod tests {
     fn zero_minor_pin_warns_under_the_next_minor() {
         let check = VersionPin::parse("0.2").unwrap().check("0.3.0").unwrap();
         assert_eq!(check, VersionCheck::MinorDrift);
-        assert!(!check.is_fatal(VersionDriftFailLevel::default()));
     }
 
     #[test]
@@ -397,38 +337,6 @@ mod tests {
         let pin = VersionPin::parse("1.19").unwrap();
         assert_eq!(pin.check("1.19.0-rc1").unwrap(), VersionCheck::Match);
         assert_eq!(pin.check("1.19.0+build.42").unwrap(), VersionCheck::Match);
-    }
-
-    #[test]
-    fn default_fail_level_is_major() {
-        assert_eq!(VersionDriftFailLevel::default(), VersionDriftFailLevel::Major);
-    }
-
-    #[test]
-    fn match_is_never_fatal() {
-        assert!(!VersionCheck::Match.is_fatal(VersionDriftFailLevel::Major));
-        assert!(!VersionCheck::Match.is_fatal(VersionDriftFailLevel::Patch));
-    }
-
-    #[test]
-    fn major_drift_is_fatal_at_every_level() {
-        assert!(VersionCheck::MajorDrift.is_fatal(VersionDriftFailLevel::Major));
-        assert!(VersionCheck::MajorDrift.is_fatal(VersionDriftFailLevel::Minor));
-        assert!(VersionCheck::MajorDrift.is_fatal(VersionDriftFailLevel::Patch));
-    }
-
-    #[test]
-    fn minor_drift_is_fatal_from_the_minor_level() {
-        assert!(!VersionCheck::MinorDrift.is_fatal(VersionDriftFailLevel::Major));
-        assert!(VersionCheck::MinorDrift.is_fatal(VersionDriftFailLevel::Minor));
-        assert!(VersionCheck::MinorDrift.is_fatal(VersionDriftFailLevel::Patch));
-    }
-
-    #[test]
-    fn patch_drift_is_fatal_only_at_the_patch_level() {
-        assert!(!VersionCheck::PatchDrift.is_fatal(VersionDriftFailLevel::Major));
-        assert!(!VersionCheck::PatchDrift.is_fatal(VersionDriftFailLevel::Minor));
-        assert!(VersionCheck::PatchDrift.is_fatal(VersionDriftFailLevel::Patch));
     }
 
     const LOCK: &str = r#"{"packages":[{"name":"psr/log","version":"3.0.0"},{"name":"heyjordanparker/php-sharp-composer","version":"v0.14.1"}],"packages-dev":[]}"#;

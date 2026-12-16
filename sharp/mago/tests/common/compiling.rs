@@ -26,7 +26,6 @@ pub const LIBRARY: &str = "{\"type\": \"library\"}\n";
 pub fn project(order: &str, money: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", LIBRARY);
     write(root, "composer.lock", "{}\n");
     write(root, "app/Order.sharp", order);
@@ -39,6 +38,17 @@ pub fn write(root: &Path, name: &str, contents: &str) {
     let path = root.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, contents).unwrap();
+}
+
+/// Sets `extra.sharp` of `root`'s `composer.json` to `sharp`, the PHP# settings, keeping the file's other keys, or
+/// writes the file with that key alone.
+pub fn sharp_settings(root: &Path, sharp: &str) {
+    let path = root.join("composer.json");
+    let mut manifest: serde_json::Value = std::fs::read(&path)
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    manifest["extra"]["sharp"] = serde_json::from_str(sharp).unwrap();
+    write(root, "composer.json", &manifest.to_string());
 }
 
 /// `mago compile` in `root`, which prints its issues in the medium format wherever it runs: mago would pick another
@@ -61,7 +71,12 @@ pub fn compile(root: &Path) -> Output {
 /// Compiles the standard library's package at `package`, its `library/` folder, as PHP# compiles the library at its
 /// release, so a project that installs it there reads its compiled files and codex.
 pub fn release_library(package: &Path) {
-    write(package, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"library\"]\n");
+    let path = package.join("composer.json");
+    let mut manifest: serde_json::Value = std::fs::read(&path)
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+        .unwrap_or_else(|_| serde_json::json!({"name": "heyjordanparker/php-sharp-composer"}));
+    manifest["autoload"] = serde_json::json!({"classmap": ["library/"]});
+    write(package, "composer.json", &manifest.to_string());
     compile_succeeds(package);
 }
 
@@ -219,7 +234,6 @@ pub fn source_lean_files(root: &Path) -> Vec<PathBuf> {
 pub fn lawful_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(
         root,
         "composer.json",

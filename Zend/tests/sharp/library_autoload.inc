@@ -103,7 +103,7 @@ namespace {
     copy("$root/sharp/composer/autoload.php", "$package/autoload.php");
     copy("$root/sharp/composer/require-engine.php", "$package/require-engine.php");
     file_put_contents("$package/composer.json", '{"name": "heyjordanparker/php-sharp-composer"}');
-    file_put_contents("$project/composer.json", '{"type": "library"}' . "\n");
+    file_put_contents("$project/composer.json", '{"type": "library", "autoload": {"classmap": ["src/"]}}' . "\n");
     if ($native === 'engine') {
         copy("$root/sharp/composer/native.php", "$package/native.php");
     } else {
@@ -115,7 +115,6 @@ namespace {
     file_put_contents("$project/src/App/Timed.sharp", "namespace App;\n\npublic interface Timed\n{\n    string now() => \"default noon\";\n}\n");
     file_put_contents("$project/src/App/Ticking.sharp", "namespace App;\n\npublic interface Ticking\n{\n    string now();\n}\n");
     file_put_contents("$project/src/App/Stamp.sharp", "namespace App;\n\nimport Attribute;\n\n[Attribute] public class Stamp\n{\n    public string now() => \"stamped\";\n}\n");
-    file_put_contents("$project/mago.toml", "[source]\npaths = [\"src\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\"]\n");
     $uncompiled = ($argv[5] ?? null) === 'uncompiled';
     if ($uncompiled) {
         file_put_contents("$project/src/App/Greeting.sharp", "namespace App;\n\npublic class Greeting\n{\n    public Greeting(private string text) { }\n\n    public string now() => this.text;\n}\n");

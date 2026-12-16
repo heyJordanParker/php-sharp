@@ -13,8 +13,11 @@ const SCRIPT: &str = "<?php\n\nfunction helper(): int\n{\n    return 1;\n}\n";
 /// A project at `root` with `src/` the PSR-4 folder of `Generated\`, holding `files`, each a path under `src/` and its
 /// code.
 fn project(root: &Path, files: &[(&str, &str)]) {
-    std::fs::write(root.join("mago.toml"), "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n").unwrap();
-    std::fs::write(root.join("composer.json"), r#"{"autoload": {"psr-4": {"Generated\\": "src/"}}}"#).unwrap();
+    std::fs::write(
+        root.join("composer.json"),
+        r#"{"require": {"php": "^8.5"}, "autoload": {"psr-4": {"Generated\\": "src/"}}}"#,
+    )
+    .unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     for (path, code) in files {
         std::fs::write(root.join("src").join(path), code).unwrap();

@@ -7,7 +7,7 @@ namespace Demo;
 use Demo\Wallets\WalletExtensions;
 use Lib\Wallet;
 
-require __DIR__ . '/harness/Wallet.inc';
+require __DIR__ . '/harness/Wallet.php';
 require __DIR__ . '/vendor/autoload.php';
 
 // Each run repeats, so the JIT variants compile the calls before the second run.

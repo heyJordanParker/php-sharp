@@ -10,7 +10,6 @@ require __DIR__ . '/project.inc';
 function container_project(string $name, array $files = []): string
 {
     $root = compile_project($name, CONTAINER_APP + $files + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\", \"tests\", \"phpunit\"]\nincludes = [\"vendor\"]\n",
         'phpunit/Framework/TestCase.sharp' => "namespace PHPUnit.Framework;\n\npublic abstract class TestCase\n{\n    public TestCase(public string name { get; }) { }\n}\n",
         'phpunit/Runner/Extension/Extension.sharp' => "namespace PHPUnit.Runner.Extension;\n\nimport Sharp.IO.Console;\n\npublic interface Extension\n{\n    void bootstrap() uses Console;\n}\n",
     ]);

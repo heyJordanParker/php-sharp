@@ -19,7 +19,6 @@ try {
             public async List<User> aColumn() => await this.data.users.include(user => user.email).toList();
         }
         SHARP) + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

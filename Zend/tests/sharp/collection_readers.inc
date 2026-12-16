@@ -1,4 +1,4 @@
-<?php require_once __DIR__ . '/harness/Reach.inc';
+<?php require_once __DIR__ . '/harness/Reach.php';
 
 use Demo\Carton;
 use Demo\Crossings;

@@ -6,8 +6,10 @@ namespace Mago\Sdk\Analyzer\Metadata;
 
 use Mago\Sdk\Exception\InvalidArgumentException;
 use Mago\Sdk\SourceLocation;
+use ReflectionClass;
 
 use function array_key_exists;
+use function class_exists;
 use function constant;
 
 /**
@@ -40,12 +42,25 @@ final class ConstantExpression
             ConstantExpressionKind::ClassConstant => constant("{$this->value}::{$this->constant}"),
             ConstantExpressionKind::Constant => constant((string) $this->value),
             ConstantExpressionKind::Array_ => $this->evaluateArray(),
-            ConstantExpressionKind::New_ => new ((string) $this->value)(...self::evaluateArguments($this->arguments)),
+            ConstantExpressionKind::New_ => $this->evaluateNew(),
             // The host's issue carries `location`, which Mago prints as `file:line`.
             ConstantExpressionKind::Unsupported => throw new InvalidArgumentException(
                 'The expression is not a constant expression Mago evaluates.',
             ),
         };
+    }
+
+    /**
+     * Instantiates the class the expression names with its evaluated arguments, as PHP's `new` does.
+     */
+    private function evaluateNew(): object
+    {
+        $name = (string) $this->value;
+        if (!class_exists($name)) {
+            throw new InvalidArgumentException("The class `{$name}` does not exist.");
+        }
+
+        return (new ReflectionClass($name))->newInstance(...self::evaluateArguments($this->arguments));
     }
 
     /**

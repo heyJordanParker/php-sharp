@@ -178,7 +178,7 @@ A default body in a generic interface reads the class's type arguments (decision
   - `DEFAULTS_TRAIT_SHORT_NAME` in a new `crates/syntax/src/utils/interface.rs`
 
   The Slice ports the populator, analyzer, semantics and `defaults` code onto master's files, and its tests. It leaves out the `{ get; set; }` part (properties owns it) and the computed-property default bodies (not in the spec). It puts the trait's name in the codex, beside the trait the codex registers, so it adds no file to `syntax`. That branch never made a class use the trait, never registered it for `mago analyze`, and never autoloaded it.
-- **php-sharp `feat/slice-traits`, commit `8a8c4298ce` (unmerged).** Engine linking of header traits in `zend_inheritance.c`, `zend_opcode.c` and opcache's persist code. Master's bridge now writes `extends` and `implements` itself, so the Slice takes none of that code. It takes the tests: `class_header_trait.phpt` and the preload and inheritance-cache rows, rewritten for `use`. Its `harness/Model.inc` becomes `harness/Traits.inc`, because master's `Zend/tests/sharp/harness/Model.inc` is the property override fixture.
+- **php-sharp `feat/slice-traits`, commit `8a8c4298ce` (unmerged).** Engine linking of header traits in `zend_inheritance.c`, `zend_opcode.c` and opcache's persist code. Master's bridge now writes `extends` and `implements` itself, so the Slice takes none of that code. It takes the tests: `class_header_trait.phpt` and the preload and inheritance-cache rows, rewritten for `use`. Its `harness/Model.php` becomes `harness/Traits.php`, because master's `Zend/tests/sharp/harness/Model.php` is the property override fixture.
 - **#102, `feat/slice-generics` (open, about to merge).** `type_test_of`, the engine's type test, `sharp_type_accepts` and `sharp_object_is` are the path decision 6 extends.
 - **mago-sharp #168, `fix/fingerprint-headers` (merged), and #124 (merged).** A compiled file lists the file of every symbol it reads as an input, so an edit that turns a header trait into an interface makes the PHP# file stale. The Slice adds a test of that, and no mechanism.
 - **Sealed:** `sealed interface` is section 20.1, and section 22 has no `sealed` rule.
@@ -236,7 +236,7 @@ ext/sharp/sharp.c                     <- #102's sharp_object_is matches a trait 
 sharp/composer/autoload.php           <- X\Defaults loads with X
 sharp/baseline/spec/§22/              <- both entries removed
 Zend/tests/sharp/                     <- added: Inheritance.sharp and its .inc twin, inheritance_*.phpt;
-                                         class_header_trait.phpt and harness/Traits.inc after feat/slice-traits;
+                                         class_header_trait.phpt and harness/Traits.php after feat/slice-traits;
                                          a row in opcodes.phpt
 ```
 

@@ -93,16 +93,7 @@ fn test_lint_stdin_input_uses_path_in_output() {
     let workspace = temp_dir.path();
 
     std::fs::create_dir(workspace.join("src")).unwrap();
-    std::fs::write(
-        workspace.join("mago.toml"),
-        r#"
-php-version = "8.4"
-[source]
-paths = ["src"]
-[linter]
-"#,
-    )
-    .unwrap();
+    std::fs::write(workspace.join("composer.json"), r#"{"autoload": {"classmap": ["src/"]}}"#).unwrap();
     std::fs::write(workspace.join("src").join("example.php"), "<?php\n").unwrap();
 
     // PHP that triggers at least one lint issue, so the report contains the file path.
@@ -130,16 +121,7 @@ fn test_analyze_stdin_input_normalizes_dot_slash_path() {
     let workspace = temp_dir.path();
 
     std::fs::create_dir(workspace.join("src")).unwrap();
-    std::fs::write(
-        workspace.join("mago.toml"),
-        r#"
-php-version = "8.4"
-[source]
-paths = ["src"]
-[analyzer]
-"#,
-    )
-    .unwrap();
+    std::fs::write(workspace.join("composer.json"), r#"{"autoload": {"classmap": ["src/"]}}"#).unwrap();
     std::fs::write(workspace.join("src").join("example.php"), "<?php\n").unwrap();
 
     let php = r#"<?php
@@ -176,12 +158,7 @@ fn test_analyze_stdin_input_baseline_filters_same_as_file() {
     let workspace = temp_dir.path();
 
     std::fs::create_dir(workspace.join("src")).unwrap();
-    let mago_toml = r#"
-php-version = "8.4"
-[source]
-paths = ["src"]
-"#;
-    std::fs::write(workspace.join("mago.toml"), mago_toml).unwrap();
+    std::fs::write(workspace.join("composer.json"), r#"{"autoload": {"classmap": ["src/"]}}"#).unwrap();
 
     // PHP that triggers exactly two analyzer issues (so we can baseline them).
     let php_two_issues = r#"<?php
@@ -270,8 +247,11 @@ fn stdin_input_reports_the_error_its_content_causes_in_a_reader() {
 
     std::fs::create_dir_all(workspace.join("src/Alpha")).unwrap();
     std::fs::create_dir_all(workspace.join("src/Beta")).unwrap();
-    std::fs::write(workspace.join("composer.json"), "{\"type\": \"library\"}\n").unwrap();
-    std::fs::write(workspace.join("mago.toml"), "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n").unwrap();
+    std::fs::write(
+        workspace.join("composer.json"),
+        r#"{"type": "library", "require": {"php": "^8.5"}, "autoload": {"classmap": ["src/"]}}"#,
+    )
+    .unwrap();
     std::fs::write(
         workspace.join("src/Alpha/First.sharp"),
         "namespace Repro.Alpha;\n\nimport Repro.Beta.Second;\n\npublic final class First\n{\n    public string name() => new Second().name();\n}\n",
@@ -326,8 +306,11 @@ fn a_stdin_check_writes_nothing_of_its_content() {
 
     std::fs::create_dir_all(workspace.join("src/Alpha")).unwrap();
     std::fs::create_dir_all(workspace.join("src/Beta")).unwrap();
-    std::fs::write(workspace.join("composer.json"), "{\"type\": \"library\"}\n").unwrap();
-    std::fs::write(workspace.join("mago.toml"), "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n").unwrap();
+    std::fs::write(
+        workspace.join("composer.json"),
+        r#"{"type": "library", "require": {"php": "^8.5"}, "autoload": {"classmap": ["src/"]}}"#,
+    )
+    .unwrap();
     std::fs::write(
         workspace.join("src/Alpha/First.sharp"),
         "namespace Repro.Alpha;\n\nimport Repro.Beta.Second;\n\npublic final class First\n{\n    public string name() => new Second().name();\n}\n",

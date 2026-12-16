@@ -1,7 +1,7 @@
 <?php
 
-require __DIR__ . '/harness/Snapshot.inc';
-require __DIR__ . '/harness/Sleeper.inc';
+require __DIR__ . '/harness/Snapshot.php';
+require __DIR__ . '/harness/Sleeper.php';
 require __DIR__ . '/vendor/autoload.php';
 
 function arguments(object $object): array

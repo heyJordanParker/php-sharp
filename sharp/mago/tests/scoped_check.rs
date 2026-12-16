@@ -20,20 +20,17 @@ const FIRST: &str = "<?php\n\n// route: /home\nfunction first(): int { return 't
 
 const SECOND: &str = "<?php\n\n// route: /home\nfunction second(): int { return 2; }\n";
 
-const SOURCE_PATHS: &str = "[source]\npaths = [\"src\"]\n\n";
-
-fn workspace(repository: &Path, source: &str) -> tempfile::TempDir {
+fn workspace(repository: &Path) -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary workspace");
     let worker = repository.join("composer/tests/Sdk/Fixtures/analyzer-server-worker.php");
     std::fs::create_dir_all(directory.path().join("src")).expect("src directory");
     std::fs::write(
-        directory.path().join("mago.toml"),
-        format!(
-            "php-version = \"8.4\"\n\n{source}[extension-hosts.proof]\nfile = {:?}\n",
-            worker.display().to_string()
-        ),
+        directory.path().join("composer.json"),
+        serde_json::json!({"autoload": {"classmap": ["src/"]},
+            "extra": {"sharp": {"extension-hosts": {"proof": {"file": worker.display().to_string()}}}}})
+        .to_string(),
     )
-    .expect("mago.toml");
+    .expect("composer.json");
     std::fs::write(directory.path().join("src/First.php"), FIRST).expect("first file");
     std::fs::write(directory.path().join("src/Second.php"), SECOND).expect("second file");
     directory
@@ -99,11 +96,11 @@ fn reports_the_duplicate_route_in(issues: &[Value], file: &str) -> bool {
     issues.iter().any(|issue| issue["code"] == "server-proof/duplicate-route" && primary_file(issue) == Some(file))
 }
 
-fn the_named_check_is_the_whole_check(source: &str) {
+fn the_named_check_is_the_whole_check() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
-    let directory = workspace(repository, source);
+    let directory = workspace(repository);
 
     let whole = issues(&analyze(directory.path(), &[]));
     let scoped_output = analyze(directory.path(), &["src/Second.php"]);
@@ -128,12 +125,7 @@ fn the_named_check_is_the_whole_check(source: &str) {
 
 #[test]
 fn a_named_check_reports_every_issue_the_whole_check_reports() {
-    the_named_check_is_the_whole_check(SOURCE_PATHS);
-}
-
-#[test]
-fn a_project_with_no_source_paths_is_checked_whole_around_the_named_file() {
-    the_named_check_is_the_whole_check("");
+    the_named_check_is_the_whole_check();
 }
 
 #[test]
@@ -141,7 +133,7 @@ fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
-    let directory = workspace(repository, SOURCE_PATHS);
+    let directory = workspace(repository);
     for arguments in [&["init", "--quiet"][..], &["add", "src/Second.php"][..]] {
         assert!(
             process::status(Command::new("git").args(arguments).current_dir(directory.path())).expect("git").success()
@@ -166,7 +158,7 @@ fn a_substituted_file_is_checked_in_place_of_the_file_it_replaces() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
-    let directory = workspace(repository, SOURCE_PATHS);
+    let directory = workspace(repository);
     let mutated = directory.path().join("tmp/Second.php");
     std::fs::create_dir_all(directory.path().join("tmp")).expect("tmp directory");
     std::fs::write(&mutated, SECOND.replace("return 2;", "return 'mutated';")).expect("mutated file");
@@ -187,22 +179,18 @@ fn a_substituted_file_is_checked_in_place_of_the_file_it_replaces() {
     );
 }
 
-/// The plain PHP class `App\Box` of a project whose `composer.json` maps `App` to `app/`, and `drafts/`, which the
-/// project's `mago.toml` excludes.
+/// The plain PHP class `App\Box` of a project whose `composer.json` maps `App` to `app/`, and `drafts/`, which its
+/// `autoload.exclude-from-classmap` leaves out.
 fn namespaced_project() -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary project");
     std::fs::create_dir_all(directory.path().join("app")).expect("src directory");
     std::fs::create_dir_all(directory.path().join("drafts")).expect("drafts directory");
     std::fs::write(
         directory.path().join("composer.json"),
-        "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+        r#"{"name": "acme/shop", "type": "project", "autoload": {"psr-4": {"App\\": "app/"}, "classmap": ["drafts/"],
+            "exclude-from-classmap": ["drafts"]}}"#,
     )
     .expect("composer.json");
-    std::fs::write(
-        directory.path().join("mago.toml"),
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"drafts\"]\nexcludes = [\"drafts\"]\n",
-    )
-    .expect("mago.toml");
     std::fs::write(directory.path().join("app/Box.php"), "<?php\n\nnamespace App;\n\nfinal class Box\n{\n}\n")
         .expect("Box.php");
 
@@ -278,10 +266,10 @@ fn host_workspace(host: &str) -> tempfile::TempDir {
     std::fs::create_dir_all(directory.path().join("src")).expect("src directory");
     std::fs::create_dir_all(directory.path().join("tools")).expect("tools directory");
     std::fs::write(
-        directory.path().join("mago.toml"),
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
+        directory.path().join("composer.json"),
+        r#"{"autoload": {"classmap": ["src/"]}, "extra": {"sharp": {"extension-hosts": {"acme": {"file": "tools/host.php"}}}}}"#,
     )
-    .expect("mago.toml");
+    .expect("composer.json");
     std::fs::write(directory.path().join("src/Total.php"), "<?php\n\nfunction total(): int { return 1; }\n")
         .expect("the source file");
     std::fs::write(directory.path().join("tools/host.php"), format!("<?php\n\n{host}\n")).expect("the host's file");

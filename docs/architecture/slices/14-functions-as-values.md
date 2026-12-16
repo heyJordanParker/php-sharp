@@ -323,7 +323,7 @@ team-lead approves these. Everything not here is tactical.
 
 - **New engine test files:** the folder `Zend/tests/sharp/FunctionValues/` with `FunctionValues.sharp`, `FunctionShelf.sharp` and `Shouting.sharp`, and `function_values.inc`, `function_values.phpt`, `function_values_preload.inc` and `function_values_preload.phpt`.
 - **No new issue code.** Gap 3 reuses `name-already-in-use`, Gap 4 reuses `missing-parameter-type`, Q3's refusals reuse `invalid-argument`, `invalid-property-default-value`, `invalid-local-assignment-value` and, for a `void` type's value, `invalid-return-statement`, Q10's refusal reuses `invalid-property-access`, the code the same read gets on master, and the semantics refusals carry no code, as every semantics refusal.
-- **No new node, type, engine function or library class.** One new harness file, `Zend/tests/sharp/harness/Callbacks.inc`: a plain PHP class that takes callbacks with no docblock and reads their parameters by reflection.
+- **No new node, type, engine function or library class.** One new harness file, `Zend/tests/sharp/harness/Callbacks.php`: a plain PHP class that takes callbacks with no docblock and reads their parameters by reflection.
 - **The spec:** under section 14.1, one line and its example, and the `function-fit` example of the parameter count and `void`. Under section 14.3, the method value kinds with Q5's copy and Q10's refusal with two examples, and the `by-reference-functions` example. The wording of lines 1550 and 1616, and section 29's `global.usort(list, f)` becomes `global.array_filter(list, f)`, since `usort` is no function value.
 
 # The tests

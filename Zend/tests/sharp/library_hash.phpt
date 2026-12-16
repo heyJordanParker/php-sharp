@@ -23,7 +23,6 @@ $library = 'vendor/heyjordanparker/php-sharp-composer';
 $name = 'library-hash-removed';
 try {
     remove_project(compile_project($name, standard_library($library) + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
         // A dev version names no release, so mago compiles against it.
         'vendor/composer/installed.json' => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',

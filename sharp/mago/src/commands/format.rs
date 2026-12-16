@@ -15,7 +15,7 @@
 //!
 //! # Configuration
 //!
-//! Formatting style is configured in `mago.toml` under the `[formatter]` section:
+//! Formatting runs one style, with no settings:
 //!
 //! - **print-width**: Maximum line length
 //! - **tab-width**: Number of spaces per indentation level
@@ -114,7 +114,7 @@ pub struct FormatCommand {
     /// When provided alongside `--stdin-input`, the formatter treats the
     /// piped content as if it lived at this path. The path is used to:
     ///
-    /// - Honor `source.excludes` and `formatter.excludes` from `mago.toml`.
+    /// - Honor `autoload.exclude-from-classmap` from `composer.json`.
     ///   If the path matches an exclude pattern, the input is written back
     ///   to STDOUT unchanged.
     /// - Improve diagnostic messages by referencing the real filepath.
@@ -180,7 +180,7 @@ impl FormatCommand {
         }
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.formatter.excludes.iter());
+        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         if !self.path.is_empty() {
             orchestrator.set_source_paths(self.path.iter().map(|p| p.to_string_lossy().to_string()));
         }
@@ -324,7 +324,7 @@ impl FormatCommand {
         let workspace = &configuration.source.workspace;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.formatter.excludes.iter());
+        orchestrator.add_exclude_patterns(configuration.host_files.iter());
 
         let database = orchestrator.load_database(workspace, false, None, None)?;
 

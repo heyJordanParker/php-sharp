@@ -3,7 +3,7 @@ PHP# attributes on a class, its members and their parameters read through Reflec
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 
 /** Every attribute of `$class`, its members and their parameters, one per line, as Reflection reads it. */
 function describe(string $class): string

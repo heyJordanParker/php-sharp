@@ -89,7 +89,6 @@ foreach ($cases as $name => $main) {
             'app/Paths.sharp' => $paths,
             'app/OrderRoute.sharp' => "namespace App;\n\npublic struct OrderRoute\n{\n    public OrderRoute(\n        public int id { get; },\n    ) {}\n}\n",
             'app/AdminRoute.sharp' => "namespace App;\n\npublic struct AdminRoute\n{\n    public AdminRoute() {}\n}\n",
-            'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         ] + ($name === 'route-handler-a-parameter' ? ['app/Crud.sharp' => $crud] : []));
         echo "compiled\n";
     } catch (RuntimeException $e) {

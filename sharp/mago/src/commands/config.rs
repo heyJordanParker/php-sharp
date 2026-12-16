@@ -10,9 +10,8 @@
 //!
 //! 1. **Command-line arguments** (highest precedence)
 //! 2. **Environment variables** (prefixed with `MAGO_`)
-//! 3. **Project config** (`./mago.toml`)
-//! 4. **Global config** (`~/.config/mago/config.toml`)
-//! 5. **Built-in defaults** (lowest precedence)
+//! 3. **Project config** (`./composer.json`)
+//! 4. **Built-in defaults** (lowest precedence)
 //!
 //! # Output Format
 //!
@@ -35,10 +34,7 @@ use schemars::schema_for;
 use mago_reporting::baseline::Baseline;
 
 use crate::config::Configuration;
-use crate::config::analyzer::AnalyzerConfiguration;
 use crate::config::extension::ExtensionHostConfiguration;
-use crate::config::formatter::FormatterConfiguration;
-use crate::config::linter::LinterConfiguration;
 use crate::config::parser::ParserConfiguration;
 use crate::config::source::SourceConfiguration;
 use crate::consts::CURRENT_DIR;
@@ -53,9 +49,6 @@ use crate::error::Error;
 enum ConfigSection {
     Source,
     ExtensionHosts,
-    Linter,
-    Formatter,
-    Analyzer,
     Parser,
     Baseline,
 }
@@ -63,7 +56,7 @@ enum ConfigSection {
 /// Display the final, merged configuration that Mago is using.
 ///
 /// This command is useful for debugging your setup. It prints the fully resolved
-/// configuration, showing the combined result of your `mago.toml` file, any
+/// configuration, showing the combined result of your `composer.json`, any
 /// environment variables, and the built-in default values.
 #[derive(Parser, Debug)]
 #[command(
@@ -73,8 +66,7 @@ enum ConfigSection {
                   This command is invaluable for debugging your setup. It shows you the\n\
                   complete configuration that results from combining:\n\
                   • Built-in default values\n\
-                  • Global configuration from ~/.mago.toml or $XDG_CONFIG_HOME/mago.toml\n\
-                  • Project configuration from ./mago.toml\n\
+                  • Project configuration from ./composer.json\n\
                   • Environment variables (MAGO_*)\n\
                   • Command-line overrides\n\n\
                   Use --show to focus on a specific section, or --default to see\n\
@@ -147,18 +139,6 @@ impl ConfigCommand {
                         let schema = schema_for!(std::collections::BTreeMap<String, ExtensionHostConfiguration>);
                         serde_json::to_string_pretty(&schema)?
                     }
-                    ConfigSection::Linter => {
-                        let schema = schema_for!(LinterConfiguration);
-                        serde_json::to_string_pretty(&schema)?
-                    }
-                    ConfigSection::Formatter => {
-                        let schema = schema_for!(FormatterConfiguration);
-                        serde_json::to_string_pretty(&schema)?
-                    }
-                    ConfigSection::Analyzer => {
-                        let schema = schema_for!(AnalyzerConfiguration);
-                        serde_json::to_string_pretty(&schema)?
-                    }
                     ConfigSection::Parser => {
                         let schema = schema_for!(ParserConfiguration);
                         serde_json::to_string_pretty(&schema)?
@@ -191,27 +171,6 @@ impl ConfigCommand {
                             )?
                         } else {
                             serde_json::to_value(&configuration.extension_hosts)?
-                        }
-                    }
-                    ConfigSection::Linter => {
-                        if self.default {
-                            serde_json::to_value(LinterConfiguration::default())?
-                        } else {
-                            serde_json::to_value(&configuration.linter)?
-                        }
-                    }
-                    ConfigSection::Formatter => {
-                        if self.default {
-                            serde_json::to_value(FormatterConfiguration::default())?
-                        } else {
-                            serde_json::to_value(&configuration.formatter)?
-                        }
-                    }
-                    ConfigSection::Analyzer => {
-                        if self.default {
-                            serde_json::to_value(AnalyzerConfiguration::default())?
-                        } else {
-                            serde_json::to_value(&configuration.analyzer)?
                         }
                     }
                     ConfigSection::Parser => {

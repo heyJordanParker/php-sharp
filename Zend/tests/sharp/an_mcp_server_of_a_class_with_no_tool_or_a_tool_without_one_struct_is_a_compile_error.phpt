@@ -55,7 +55,6 @@ foreach ($cases as $name => $tools) {
             'app/McpRoute.sharp' => $route,
             'app/Module.sharp' => $module,
             'app/Tools.sharp' => $tools,
-            'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         ]);
         echo "compiled\n";
     } catch (RuntimeException $e) {

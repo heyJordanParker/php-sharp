@@ -2,7 +2,7 @@
 PHP# reads a plain PHP class's property by its name, and its method of that name where the code takes a function the property's type does not fit
 --FILE--
 <?php
-require __DIR__ . '/harness/Gadget.inc';
+require __DIR__ . '/harness/Gadget.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $labels = new SharedNames\Labels();

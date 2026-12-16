@@ -73,7 +73,6 @@ foreach ($cases as $name => $main) {
             'app/Web.sharp' => $web($main),
             'app/Paths.sharp' => $paths,
             'app/PageRoute.sharp' => "namespace App;\n\npublic struct PageRoute\n{\n    public PageRoute(\n        public string slug { get; },\n    ) {}\n}\n",
-            'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         ]);
         echo "compiled\n";
     } catch (RuntimeException $e) {

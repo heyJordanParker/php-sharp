@@ -41,8 +41,7 @@ pub enum InspectionGrouping {
 pub struct InspectBaselineCommand {
     /// Path to the baseline file to inspect.
     ///
-    /// When omitted, the baseline configured in `mago.toml` is used - but only when a single one
-    /// is configured. If several sections configure different baselines, pass the path explicitly.
+    /// The baseline file's path.
     #[arg(value_name = "BASELINE")]
     pub baseline: Option<PathBuf>,
 

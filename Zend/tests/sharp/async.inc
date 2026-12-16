@@ -12,7 +12,6 @@ function async_project(string $name, string $source, array $more = []): string
     $root = realpath($root);
     $files = install_library('vendor') + [
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}}' . "\n",
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         'app/Page.sharp' => $source,
     ] + $more;
     foreach ($files as $path => $contents) {

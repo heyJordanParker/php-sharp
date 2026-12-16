@@ -2,7 +2,7 @@
 parse and createInstance through a class value never run a plain PHP constructor that has an effect, parse builds no plain PHP class, and parse through a Class<Object> returns its Result
 --FILE--
 <?php
-require __DIR__ . '/harness/Connections.inc';
+require __DIR__ . '/harness/Connections.php';
 require __DIR__ . '/vendor/autoload.php';
 
 function attempt(string $name, Closure $run): void
