@@ -63,7 +63,9 @@ use crate::commands::sharp::SharpArguments;
 use crate::commands::sharp::SharpCommand;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
+use crate::config::move_mago_toml;
 use crate::config::process_environment;
+use crate::consts::CURRENT_DIR;
 use crate::utils::configure_colors;
 use crate::utils::logger::initialize_logger;
 
@@ -304,6 +306,13 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         command,
         ..
     } = arguments;
+
+    // `sharp format` moves a project's `mago.toml` into its `composer.json` once, before it reads the settings.
+    if let SharpCommand::Format(_) = &command {
+        for line in move_mago_toml(workspace.as_deref().unwrap_or(&CURRENT_DIR))? {
+            eprintln!("{line}");
+        }
+    }
 
     let config_load_start = trace_enabled.then(Instant::now);
     let configuration = match Configuration::load(

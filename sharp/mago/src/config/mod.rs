@@ -987,16 +987,22 @@ fn lowest_php_version(constraint: &str) -> Option<PHPVersion> {
     format!("{major}.{minor}").parse().ok()
 }
 
-/// The line `sharp` refuses a `mago.toml` that holds `content` with: where its first setting moved in `composer.json`,
-/// or, for a rule setting, that every rule runs. A file that holds no setting has none.
+/// The line `sharp` refuses a `mago.toml` that holds `content` with, for its first setting, or none for a file that
+/// holds no setting.
 fn mago_toml_refusal(content: &str) -> Option<String> {
     let table: toml::Table = content.parse().unwrap_or_default();
     let (name, value) = table.iter().next()?;
 
-    Some(match name.as_str() {
+    Some(format!("{} Run sharp format to move it.", setting_line(name, value)))
+}
+
+/// Where the `mago.toml` setting `name`, whose value is `value`, moves, or why it has no place in `composer.json`.
+fn setting_line(name: &str, value: &toml::Value) -> String {
+    match name {
         "server" => "Move [server] to composer.json's extra.sharp.server.".to_owned(),
         "extension-hosts" => "Move extension-hosts to composer.json's extra.sharp.extension-hosts.".to_owned(),
         "php-version" => "Move php-version to composer.json's require.php.".to_owned(),
+        "source" => "Move source to composer.json's autoload.psr-4.".to_owned(),
         "version" | "version-drift-fail-level" => {
             "PHP# reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer.".to_owned()
         }
@@ -1008,10 +1014,94 @@ fn mago_toml_refusal(content: &str) -> Option<String> {
         "no-version-check" => "Set no-version-check with --no-version-check or MAGO_NO_VERSION_CHECK.".to_owned(),
         "stack-size" => "Set stack-size with MAGO_STACK_SIZE.".to_owned(),
         "editor-url" => "Set editor-url with MAGO_EDITOR_URL.".to_owned(),
-        "source" => "Move source to composer.json's autoload.psr-4.".to_owned(),
         _ if value.get("excludes").is_some() => {
             "Move excludes to composer.json's autoload.exclude-from-classmap.".to_owned()
         }
         name => format!("PHP# has no {name} setting: every rule runs."),
-    })
+    }
+}
+
+/// Moves the `mago.toml` in `workspace` into its `composer.json`, as `sharp format` does once: `php-version` to
+/// `require.php`, unless that names one, `[source]`'s paths to `autoload.classmap` and its excludes to
+/// `autoload.exclude-from-classmap`, and `[server]` and `extension-hosts` to `extra.sharp`, then deletes `mago.toml`.
+/// Gives a line for each setting it dropped, naming it, and none when the project has no `mago.toml`.
+///
+/// # Errors
+///
+/// Returns the error of reading or parsing either file, of writing `composer.json`, or of deleting `mago.toml`.
+pub fn move_mago_toml(workspace: &Path) -> Result<Vec<String>, Error> {
+    let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
+    let Ok(content) = std::fs::read_to_string(&file) else {
+        return Ok(Vec::new());
+    };
+    let table: toml::Table =
+        content.parse().map_err(|e| Error::ParseConfigFile { path: file.clone(), source: Box::new(e) })?;
+    let manifest_path = workspace.join("composer.json");
+    let mut manifest: Value = match std::fs::read(&manifest_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::ParsingComposerJson)?,
+        Err(_) => Value::Object(serde_json::Map::new()),
+    };
+    let json = |value: &toml::Value| serde_json::to_value(value).map_err(Error::Json);
+    let mut dropped = Vec::new();
+    for (name, value) in &table {
+        match name.as_str() {
+            "php-version" => {
+                if manifest.pointer("/require/php").is_none() {
+                    manifest["require"]["php"] = Value::String(format!("^{}", value.as_str().unwrap_or_default()));
+                }
+            }
+            "server" | "extension-hosts" => manifest["extra"]["sharp"][name.as_str()] = json(value)?,
+            "source" => {
+                for (key, entries) in value.as_table().into_iter().flatten() {
+                    let paths: Vec<&str> =
+                        entries.as_array().into_iter().flatten().filter_map(toml::Value::as_str).collect();
+                    match key.as_str() {
+                        "paths" => {
+                            for path in paths {
+                                if path.contains('*') {
+                                    dropped.push(format!(
+                                        "Dropped the glob {path} from mago.toml's source paths. List its files in composer.json's autoload.classmap."
+                                    ));
+                                    continue;
+                                }
+                                let entry = if workspace.join(path).is_dir() {
+                                    format!("{}/", path.trim_end_matches('/'))
+                                } else {
+                                    path.to_owned()
+                                };
+                                push_unique(&mut manifest["autoload"]["classmap"], entry);
+                            }
+                        }
+                        "excludes" => {
+                            for path in paths {
+                                push_unique(&mut manifest["autoload"]["exclude-from-classmap"], path.to_owned());
+                            }
+                        }
+                        "includes" if paths.iter().all(|path| *path == "vendor") => {}
+                        key => dropped.push(format!(
+                            "Dropped source.{key} from mago.toml. Code from outside the project comes through Composer's vendor folder."
+                        )),
+                    }
+                }
+            }
+            name => dropped.push(format!("Dropped {name} from mago.toml. {}", setting_line(name, value))),
+        }
+    }
+    std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n")
+        .map_err(Error::ReadingComposerJson)?;
+    std::fs::remove_file(&file).map_err(|e| Error::ReadConfigFile { path: file, source: e })?;
+
+    Ok(dropped)
+}
+
+/// Appends `entry` to the array `list`, which it makes when `list` holds none, unless the array holds it.
+fn push_unique(list: &mut Value, entry: String) {
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    if let Some(entries) = list.as_array_mut()
+        && !entries.iter().any(|held| held.as_str() == Some(&entry))
+    {
+        entries.push(Value::String(entry));
+    }
 }

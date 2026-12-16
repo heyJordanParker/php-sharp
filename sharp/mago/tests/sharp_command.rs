@@ -312,7 +312,7 @@ fn build_refuses_a_mago_toml_naming_where_its_setting_moved() {
         ("threads = 4\n", "Set threads with --threads or MAGO_THREADS."),
     ] {
         let (code, printed) = build_with_mago_toml(toml);
-        let line = format!("error: mago.toml is no longer read. {line}");
+        let line = format!("error: mago.toml is no longer read. {line} Run sharp format to move it.");
 
         assert_eq!(code, Some(1), "{toml}: {printed}");
         assert!(printed.contains(&line), "{toml}: {printed}");

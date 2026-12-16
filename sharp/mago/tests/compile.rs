@@ -6220,6 +6220,55 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
 }
 
+/// `sharp format` moves a project's `mago.toml` into its `composer.json` once: `php-version` to `require.php`, the source
+/// paths to `autoload`, and the extension hosts to `extra.sharp`, then deletes `mago.toml`, and prints a line for each
+/// setting it drops, `threads`, which is a flag, and the linter's, since every rule runs. The build after it reads the
+/// moved settings.
+#[test]
+fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\nthreads = 4\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/host.php\"\n\n[linter]\nexcludes = [\"app\"]\n",
+    );
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+
+    assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
+    assert!(printed(&refused).contains("Run sharp format to move it."), "{}", printed(&refused));
+    assert!(formatted.status.success(), "{}", printed(&formatted));
+    assert!(!root.join("mago.toml").exists(), "{}", printed(&formatted));
+    assert!(
+        printed(&formatted).contains("Dropped threads from mago.toml. Set threads with --threads or MAGO_THREADS."),
+        "{}",
+        printed(&formatted)
+    );
+    assert!(printed(&formatted).contains("Dropped linter from mago.toml."), "{}", printed(&formatted));
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    assert_eq!(manifest.pointer("/require/php").and_then(|php| php.as_str()), Some("^8.4"), "{manifest}");
+    assert!(manifest.pointer("/autoload/classmap").is_some_and(|paths| paths.to_string().contains("app/")), "{manifest}");
+    assert_eq!(
+        manifest.pointer("/extra/sharp/extension-hosts/rules/file").and_then(|file| file.as_str()),
+        Some("tools/host.php"),
+        "{manifest}"
+    );
+    assert!(sharp("build").status.success(), "{}", printed(&sharp("build")));
+}
+
 /// `sharp format` makes a whole caller chain `async` at once: a five-level chain whose last method `emit`s, each level
 /// calling the one below and none `async`, is upgraded by one `sharp format`, every level `async` and every call
 /// awaited, in one pass of fixes, not one pass per level.

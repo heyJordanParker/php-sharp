@@ -312,11 +312,11 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
  * Brings the working copy of the project to what `$mago` accepts. A release ships its standard library compiled in
  * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy. A build of this
  * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
- * local build is counted as CI counts a release. Either way Composer updates the library with the old compiler, so a
+ * local build is counted as CI counts a release. `sharp format` moves the copy's `mago.toml` into its `composer.json`. Either way Composer updates the library with the old compiler, so a
  * lock that pins another library than the project requires never stops the update, and takes the old compiler out, each `.sharp` file
  * the project shape refuses moves to the path its own refusal names, under `app/`, with its namespace kept, each
  * extension host's folder of code the shape refuses moves whole where its refusal names, with the host's `file` in
- * `mago.toml` and a PSR-4 entry of its namespace, a host's code whose namespace is outside the app's moves the same way
+ * `composer.json`'s `extra.sharp.extension-hosts` and a PSR-4 entry of its namespace, a host's code whose namespace is outside the app's moves the same way
  * with the namespace renamed where its refusal says, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files and
  * folders moved.
  */
@@ -339,6 +339,12 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     if ($local) {
         install_this_library($project);
         run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+    }
+
+    if (is_file("{$project}/mago.toml")) {
+        output([$mago, '--no-version-check', '--colors', 'never', 'format', '--verify-no-changes'], $project,
+            $environment + (array) getenv());
+        $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
     }
 
     $moved = 0;
@@ -366,7 +372,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
             . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?),'
-            . ' and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m', $refusals, $hosts, PREG_SET_ORDER);
+            . ' and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m', $refusals, $hosts, PREG_SET_ORDER);
         foreach ($hosts as [, $from, $to, $folders, $file]) {
             if (!is_dir("{$project}/{$from}")) {
                 continue;
@@ -386,13 +392,11 @@ function bring_to_release(string $mago, string $project, array $environment): vo
                     }
                 }
             }
-            $old = $from . substr($file, strlen($to));
-            file_put_contents("{$project}/mago.toml",
-                str_replace("\"{$old}\"", "\"{$file}\"", file_get_contents("{$project}/mago.toml")));
+            move_host_file($required, $manifest, $from . substr($file, strlen($to)), $file);
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
             . ' to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?), rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
-            . ' \(([^)]*)\))?, and set `file = "([^"]+)"` under `\[extension-hosts\]` in mago\.toml\.$/m',
+            . ' \(([^)]*)\))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
             $refusals, $renames, PREG_SET_ORDER);
         foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $file]) {
             if (!is_dir("{$project}/{$from}")) {
@@ -418,9 +422,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             foreach (array_unique($files) as $path) {
                 file_put_contents("{$project}/{$path}", strtr(file_get_contents("{$project}/{$path}"), $forms));
             }
-            $old = $from . substr($file, strlen($to));
-            file_put_contents("{$project}/mago.toml",
-                str_replace("\"{$old}\"", "\"{$file}\"", file_get_contents("{$project}/mago.toml")));
+            move_host_file($required, $manifest, $from . substr($file, strlen($to)), $file);
         }
     } while ($matches !== [] || $hosts !== [] || $renames !== []);
     foreach (['autoload', 'autoload-dev'] as $list) {
@@ -431,6 +433,20 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
     printf("project shape of release %s: %d files moved\n", $release, $moved);
+}
+
+/**
+ * Points each extension host of `$required`, the copy's `composer.json` at `$manifest`, whose `file` is `$old` at `$new`,
+ * and writes the manifest, so the next build loads the host from where it moved.
+ */
+function move_host_file(array &$required, string $manifest, string $old, string $new): void
+{
+    foreach ($required['extra']['sharp']['extension-hosts'] ?? [] as $name => $host) {
+        if (($host['file'] ?? null) === $old) {
+            $required['extra']['sharp']['extension-hosts'][$name]['file'] = $new;
+        }
+    }
+    file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 }
 
 /**
