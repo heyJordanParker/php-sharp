@@ -18,13 +18,13 @@ use mago_span::Span;
 /// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
 /// `app_namespace` is the namespace whose folder is `app/`, as the project's PSR-4 entry for it says: under it, a
 /// folder's namespace is its path, so the host's folder moves to the folder of the namespace its code declares.
-/// `listed` holds each file path `composer.json`'s autoload names, with the key that names it: a refused file it names
-/// gets that entry's change beside its move, since `composer dump-autoload` fails on an entry naming a moved file.
+/// `autoload` holds what `composer.json`'s autoload names: a refused file or host folder its classmap or files list
+/// names gets that entry's edit beside its move, since `composer dump-autoload` fails on an entry naming a moved file.
 pub(crate) fn files_outside_the_shape(
     database: &impl DatabaseReader,
     hosts: &[String],
     app_namespace: Option<&str>,
-    listed: &[(String, String)],
+    autoload: &Autoload,
 ) -> Vec<Issue> {
     let mut outside: Vec<_> = database
         .files()
@@ -47,7 +47,7 @@ pub(crate) fn files_outside_the_shape(
                     let namespace = folder_namespace(relative, file.contents());
                     match (app_namespace, namespace.as_deref()) {
                         (Some(root), Some(namespace)) if !is_inside(namespace, root) => {
-                            renamed_host_code(database, &outside, listed, name, folder, host_file, namespace, root)
+                            renamed_host_code(database, &outside, autoload, name, folder, host_file, namespace, root)
                         }
                         _ => {
                             let moved = app_namespace
@@ -57,14 +57,16 @@ pub(crate) fn files_outside_the_shape(
                             format!(
                                 "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
                                 folder_renames(&outside, folder),
-                                entry_change(listed, &format!("{folder}/"), &format!("app/{moved}/")),
+                                entry_change(autoload, &format!("{folder}/"), &format!("app/{moved}/")),
                             )
                         }
                     }
                 }
                 None => {
                     let moved = format!("app/{}", beside_app(name));
-                    let change = entry_change(listed, name, &moved).replacen(", change", ", and change", 1);
+                    let change = entry_change(autoload, name, &moved)
+                        .replacen(", change", ", and change", 1)
+                        .replacen(", delete", ", and delete", 1);
 
                     format!("`{name}` is outside app/ and tests/. Move it to {moved}{change}.")
                 }
@@ -79,15 +81,33 @@ pub(crate) fn files_outside_the_shape(
         .collect()
 }
 
-/// The change of the entry of `composer.json`'s autoload, among `listed`, that names `from`, written with or without its
-/// trailing slash, to `to`, as `, change `from` to `to` in composer.json's autoload.classmap`, or nothing when no entry
-/// names it.
-fn entry_change(listed: &[(String, String)], from: &str, to: &str) -> String {
-    listed
-        .iter()
-        .find(|(path, _)| path.trim_end_matches('/') == from.trim_end_matches('/'))
-        .map(|(path, key)| format!(", change `{path}` to `{to}` in composer.json's {key}"))
-        .unwrap_or_default()
+/// What `composer.json`'s autoload names: each path its `classmap` and `files` lists hold, with the key that holds it,
+/// as `autoload.classmap`, and each folder its `psr-4` maps.
+#[derive(Debug, Default)]
+pub(crate) struct Autoload {
+    pub(crate) listed: Vec<(String, String)>,
+    pub(crate) psr4_folders: Vec<String>,
+}
+
+/// The edit of the entry of `autoload` that names `from`, written with or without its trailing slash, once its file moves
+/// to `to`: deleted when a PSR-4 folder holds `to`, since PSR-4 then loads it, and changed to `to` otherwise, as
+/// `, change `from` to `to` in composer.json's autoload.classmap`. Nothing when no entry names `from`.
+fn entry_change(autoload: &Autoload, from: &str, to: &str) -> String {
+    let Some((path, key)) =
+        autoload.listed.iter().find(|(path, _)| path.trim_end_matches('/') == from.trim_end_matches('/'))
+    else {
+        return String::new();
+    };
+    let loaded = autoload.psr4_folders.iter().any(|folder| {
+        let folder = folder.trim_end_matches('/');
+        !folder.is_empty() && to.starts_with(&format!("{folder}/"))
+    });
+
+    if loaded {
+        format!(", delete `{path}` from composer.json's {key}")
+    } else {
+        format!(", change `{path}` to `{to}` in composer.json's {key}")
+    }
 }
 
 /// The path under `app/` that `path` moves to: the path past its first folder.
@@ -126,7 +146,7 @@ fn inside_folder(namespace: &str, root: &str) -> Option<String> {
 fn renamed_host_code(
     database: &impl DatabaseReader,
     outside: &[(String, Arc<File>)],
-    listed: &[(String, String)],
+    autoload: &Autoload,
     name: &str,
     folder: &str,
     host_file: &str,
@@ -168,7 +188,7 @@ fn renamed_host_code(
     format!(
         "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
         folder_renames(outside, folder),
-        entry_change(listed, &format!("{folder}/"), &format!("app/{moved}/")),
+        entry_change(autoload, &format!("{folder}/"), &format!("app/{moved}/")),
     )
 }
 

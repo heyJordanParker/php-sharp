@@ -3851,7 +3851,18 @@ fn outside_the_shape<'a>(
                 .map(move |path| (path.to_owned(), format!("{section}.{list}")))
         })
         .collect();
-    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &listed);
+    let psr4_folders = ["autoload", "autoload-dev"]
+        .into_iter()
+        .filter_map(|section| manifest.get(section)?.get("psr-4")?.as_object())
+        .flat_map(|map| map.values())
+        .flat_map(|folders| match folders {
+            serde_json::Value::Array(folders) => folders.iter().filter_map(serde_json::Value::as_str).collect(),
+            folder => folder.as_str().into_iter().collect::<Vec<_>>(),
+        })
+        .map(str::to_owned)
+        .collect();
+    let autoload = project_shape::Autoload { listed, psr4_folders };
+    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),

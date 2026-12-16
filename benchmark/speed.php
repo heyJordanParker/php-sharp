@@ -356,11 +356,11 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     do {
         [, $refusals] = output($command, $project, $environment + (array) getenv());
         preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+?)'
-            . '(?:, and change `[^`]+` to `[^`]+` in composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
+            . '(?:, and (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
             $matches, PREG_SET_ORDER);
         foreach ($matches as $match) {
             [, $from, $to] = $match;
-            change_entry($required, $match[3] ?? '', $match[4] ?? '', $from, $to);
+            change_entry($required, $match[3] ?? '', $match[5] ?? '', $match[6] ?? '', $from, $to);
             if (!is_dir(dirname("{$project}/{$to}"))) {
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }
@@ -377,10 +377,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             }
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
-            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?)(?:, change `([^`]+)` to `[^`]+` in composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?,'
+            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?)(?:, (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?,'
             . ' and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m', $refusals, $hosts, PREG_SET_ORDER);
-        foreach ($hosts as [, $from, $to, $folders, $entry, $section, $list, $file]) {
-            change_entry($required, $section, $list, $entry, "{$to}/");
+        foreach ($hosts as [, $from, $to, $folders, $action, $entry, $section, $list, $file]) {
+            change_entry($required, $action, $section, $list, $entry, "{$to}/");
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -403,10 +403,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
             . ' to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?), rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
-            . ' \(([^)]*)\))?(?:, change `([^`]+)` to `[^`]+` in composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
+            . ' \(([^)]*)\))?(?:, (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
             $refusals, $renames, PREG_SET_ORDER);
-        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $entry, $section, $list, $file]) {
-            change_entry($required, $section, $list, $entry, "{$to}/");
+        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $action, $entry, $section, $list, $file]) {
+            change_entry($required, $action, $section, $list, $entry, "{$to}/");
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -444,18 +444,18 @@ function bring_to_release(string $mago, string $project, array $environment): vo
 }
 
 /**
- * Changes the entry `$entry` of `$required`'s `$section.$list`, the copy's `composer.json` autoload list a refusal named,
- * to `$to`, as the refusal says, or nothing when the refusal named none.
+ * Makes the edit a refusal named on the entry `$entry` of `$required`'s `$section.$list`, the copy's `composer.json`
+ * autoload list: `delete` removes it, `change` points it at `$to`, and no action leaves the list as it is.
  */
-function change_entry(array &$required, string $section, string $list, string $entry, string $to): void
+function change_entry(array &$required, string $action, string $section, string $list, string $entry, string $to): void
 {
-    if ($section === '') {
+    if ($action === '') {
         return;
     }
-    $required[$section][$list] = array_map(
-        static fn (string $held): string => $held === $entry ? $to : $held,
-        $required[$section][$list] ?? [],
-    );
+    $entries = $required[$section][$list] ?? [];
+    $required[$section][$list] = $action === 'delete'
+        ? array_values(array_filter($entries, static fn (string $held): bool => $held !== $entry))
+        : array_map(static fn (string $held): string => $held === $entry ? $to : $held, $entries);
 }
 
 /**
