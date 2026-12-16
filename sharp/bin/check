@@ -1828,11 +1828,11 @@ gate_mago_checks() {
   # missing code that release never prints, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago --test-run builds
   # it into the checkout's one build folder.
   if "$root/sharp/bin/build-mago" --test-run; then
-    # The PHP# standard library, with the packages Composer installed into its vendor folder, analyzes with no note.
-    # sharp writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's
-    # copy of the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside
-    # a copy of the vendor folder build-mago installed, and leaves the source tree as it found it.
-    tar -C "$root/sharp" --exclude=.sharp -cf - composer build/php-sharp-composer | tar -C "$TMPDIR" -xf -
+    # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. sharp
+    # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
+    # the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside a copy
+    # of the harness its includes name, and leaves the source tree as it found it.
+    tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$TMPDIR" -xf -
     step "$mago" --colors never --workspace "$TMPDIR/composer" analyze --minimum-fail-level note
     step "$mago" format --dry-run
     # PHP# has one style, so each tracked .sharp file is in it, as gofmt's one style is checked in CI.
