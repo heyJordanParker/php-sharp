@@ -6,7 +6,6 @@
 //! byte string too, or a failure's message.
 
 use std::ffi::c_int;
-use std::future::pending;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
@@ -24,11 +23,21 @@ struct Runtime {
     /// Made by the first `http` call, since its native roots load the system's frameworks, which a child that
     /// `pcntl_fork` made of a process with threads can't load on macOS.
     client: std::sync::OnceLock<Result<http::HttpClient, String>>,
+    /// What ends the I/O thread's runtime, and the thread to wait for, both taken by `stop`.
+    stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+/// The runtime a process started.
+struct Started {
+    process: u32,
+    runtime: Result<Runtime, String>,
 }
 
 /// The runtime of this process, by the process that started it: a child `pcntl_fork` makes holds no I/O thread, so it
-/// starts its own, and the parent's stays as it is.
-static RUNTIME: Mutex<Option<(u32, &'static Result<Runtime, String>)>> = Mutex::new(None);
+/// starts its own, and keeps its parent's in `INHERITED`, since it can't stop that one and must not lose it.
+static RUNTIME: Mutex<Option<&'static Started>> = Mutex::new(None);
+static INHERITED: Mutex<Vec<&'static Started>> = Mutex::new(Vec::new());
 
 fn runtime() -> Result<&'static Runtime, &'static str> {
     let process = std::process::id();
@@ -36,19 +45,68 @@ fn runtime() -> Result<&'static Runtime, &'static str> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = match *held {
-        Some((owner, started)) if owner == process => started,
-        _ => {
-            let started: &'static Result<Runtime, String> = Box::leak(Box::new(start()));
-            *held = Some((process, started));
+        Some(started) if started.process == process => started,
+        inherited => {
+            if let Some(inherited) = inherited {
+                INHERITED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(inherited);
+            }
+            let started: &'static Started = Box::leak(Box::new(Started {
+                process,
+                runtime: start(),
+            }));
+            // Every end of the process runs it: a script's end, a fatal error, and a forked child's exit.
+            unsafe { libc::atexit(stop_at_exit) };
+            *held = Some(started);
             started
         }
     };
 
-    started.as_ref().map_err(String::as_str)
+    started.runtime.as_ref().map_err(String::as_str)
+}
+
+/// Stops the I/O thread this process started, so every call it still runs ends before the process does.
+extern "C" fn stop_at_exit() {
+    let held = *RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(Started {
+        process,
+        runtime: Ok(runtime),
+        ..
+    }) = held
+        && *process == std::process::id()
+    {
+        runtime.stop();
+    }
+}
+
+impl Runtime {
+    fn stop(&self) {
+        let stop = self
+            .stop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(stop) = stop {
+            let _ = stop.send(());
+        }
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Builds the runtime on the calling thread, then hands it to its own I/O thread, so no thread waits for another to
-/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread.
+/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread. The thread drops every
+/// call still pending once `stop` ends it, and waits for none.
 fn start() -> Result<Runtime, String> {
     let runtime = Builder::new_current_thread()
         .enable_io()
@@ -56,14 +114,20 @@ fn start() -> Result<Runtime, String> {
         .build()
         .map_err(|error| error.to_string())?;
     let handle = runtime.handle().clone();
-    thread::Builder::new()
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = thread::Builder::new()
         .name("sharp-io".to_owned())
-        .spawn(move || runtime.block_on(pending::<()>()))
+        .spawn(move || {
+            let _ = runtime.block_on(stopped);
+            runtime.shutdown_background();
+        })
         .map_err(|error| error.to_string())?;
 
     Ok(Runtime {
         handle,
         client: std::sync::OnceLock::new(),
+        stop: Mutex::new(Some(stop)),
+        thread: Mutex::new(Some(thread)),
     })
 }
 
