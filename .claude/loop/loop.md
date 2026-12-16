@@ -25,7 +25,7 @@ A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` 
 Every problem gets an entry in `$SHARP_LOOP/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
 For each entry: file its Board thread at triage with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
-The consumer's code is never read, and its project is never named in the repository or the tracker. The frozen project, `$SHARP_FROZEN`, is run, never read.
+A consumer's code is never read or named in the repository or tracker, and no ruling, priority or design rests on one consumer: its problem is planned for every project. The frozen project, `$SHARP_FROZEN`, is run, never read.
 
 ## 3. Design to the bar
 
@@ -40,7 +40,7 @@ Write `proposals/<slug>.md` before deciding, from the code, the spec and the rul
 
 ## 4. Propose a specimen change
 
-The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, drawn with `/show-me`, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP# and how strict its types are; Drawbacks; Rationale and alternatives, each alternative's program and why the design beats it, and its attack as an agent that wants a wrong program to compile; Prior art, the same program in C#, TypeScript and Rust, and the one precedents.md system it copies whole. It has no unresolved questions. He reviews it himself, the turn the language needs it, with no other reviewer, in under 20 lines: the user's problem, the program he writes before and after, and the precedent's same program, with no plan, review, measurement or error list. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
+The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivation, the user's problem; Guide-level explanation, the program a user writes, every rule, name and error it adds and what it newly refuses; Reference-level explanation, how it fits PHP# and how strict its types are; Drawbacks; Rationale and alternatives, each alternative's program and why the design beats it, and its attack as an agent that wants a wrong program to compile; Prior art, the same program in C#, TypeScript and Rust, and the one precedents.md system it copies whole. It has no unresolved questions. He reviews it himself, the turn the language needs it, with no other reviewer, in under 20 lines: the user's problem, the program he writes before and after, and the precedent's same program, with no plan, review, measurement or error list. A specimen change starts only from his own request, and is built only after he approves its newest revision: a correction, or an option picked on a revision he corrected, approves nothing.
 
 ## 5. Brief a builder
 
@@ -50,7 +50,7 @@ A speed change or a defect goes out as an Agent Brief whose first criterion is t
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws rank a red check, `blocking` issue or bug first, then the async capabilities and the unified `sharp` command, and last plain PHP run through PHP#. Each builds one slice at a time, one brief per capability. Speed owns every speed target, CI's included. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, kept full. A thread goes to a builder as Linear delegates an issue: `wake` set to the builder, then the post `/implement`. Its report sets `wake` back, which wakes the orchestrator to hand the lane its next thread. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws rank a red check, `blocking` issue or bug first, then the async capabilities and the unified `sharp` command, and last plain PHP run through PHP#. Speed owns every speed target, CI's included. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, kept full. A thread goes to a builder as Linear delegates an issue: `wake` set to the builder, then the post `/implement`. Its report sets `wake` back, which wakes the orchestrator to hand the lane its next thread. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
