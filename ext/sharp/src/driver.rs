@@ -38,8 +38,12 @@ pub fn answer(result: Result<Vec<u8>, Failure>) -> Vec<u8> {
     }
 }
 
-/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own.
-pub struct Connections<T>(Mutex<Option<Opened<T>>>);
+/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own, and
+/// keeps each map its parents opened, which it never drops, as `io.rs` keeps an inherited runtime.
+pub struct Connections<T>(Mutex<Held<T>>);
+
+/// The connections of this process, and each map its parents opened.
+type Held<T> = (Option<Opened<T>>, Vec<Opened<T>>);
 
 /// The process that opened the connections, and each one by its number.
 type Opened<T> = (u32, HashMap<u64, Arc<T>>);
@@ -48,7 +52,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl<T> Connections<T> {
     pub const fn new() -> Self {
-        Connections(Mutex::new(None))
+        Connections(Mutex::new((None, Vec::new())))
     }
 
     fn with<R>(&self, change: impl FnOnce(&mut HashMap<u64, Arc<T>>) -> R) -> R {
@@ -57,13 +61,14 @@ impl<T> Connections<T> {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if held.as_ref().is_none_or(|(owner, _)| *owner != process) {
+        let (current, inherited) = &mut *held;
+        if current.as_ref().is_none_or(|(owner, _)| *owner != process) {
             // The parent's connections wake the parent's I/O thread when they drop, which a child doesn't have, so a
-            // child forgets them.
-            std::mem::forget(held.replace((process, HashMap::new())));
+            // child keeps them, never dropped.
+            inherited.extend(current.replace((process, HashMap::new())));
         }
 
-        change(&mut held.get_or_insert_with(|| (process, HashMap::new())).1)
+        change(&mut current.get_or_insert_with(|| (process, HashMap::new())).1)
     }
 
     pub fn open(&self, connection: T) -> u64 {
