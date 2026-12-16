@@ -102,9 +102,12 @@ def mods_off(session):
 
 
 def issue_names(run: str) -> bool:
-    """Whether an issue, open or closed, names release run `run` in its text, as a `blocking` issue's repro does."""
-    found = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "all", "--search",
-                            run, "--json", "number", "--jq", "length"], capture_output=True, text=True, timeout=60)
+    """Whether an open `blocking` issue names release run `run`, the one issue queue.yml restarts a failed release for:
+    on 12-16 the bot's #2910 named run 49715835694 and was closed as a duplicate of #2825, which had no `blocking` label,
+    so this check called the run named while the queue held the release from 05:47Z to 06:12Z (retro 06:47Z)."""
+    found = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--label",
+                            "blocking", "--search", f"{run} in:body,comments", "--json", "number", "--jq", "length"],
+                           capture_output=True, text=True, timeout=60)
     return found.returncode != 0 or found.stdout.strip() not in ("", "0")
 
 
@@ -319,7 +322,9 @@ def unread():
         ((now - datetime.datetime.fromisoformat(issue["comments"][-1]["createdAt"].replace("Z", "+00:00"))).total_seconds()
          / 3600, issue["number"]) for issue in issues
         if issue.get("comments")
-        and not issue["comments"][-1]["body"].startswith(AGENT_MARKERS))[::-1]
+        and not issue["comments"][-1]["body"].startswith(AGENT_MARKERS)
+        # A comment `.claude/loop/board_sync.py` copied from a Board thread was read on the Board, which is the tracker.
+        and "<!-- board: " not in issue["comments"][-1]["body"])[::-1]
     # A brief no lane holds waits forever, since no builder reads an issue it isn't sent: #1705's research part 3, posted
     # 12-04 13:24, was in no batch and found unanswered 18 h later (12-05 07:2xZ).
     with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
@@ -390,7 +395,8 @@ def unowned():
                     for field in line.split("|") if re.match(r"\s*(now|open|next):", field))))
     shared = sorted({number for a in by_lane for b in by_lane if a < b for number in by_lane[a] & by_lane[b]}, key=int)
     split = (f"SPLIT, ACT FIRST: #{', #'.join(shared)} sits on two lane lines' now, open or next fields; give each one "
-             "lane\n\n") if shared else ""
+             "the lane whose builder last reported it, read in each builder's `cmod sessions read messages <agent> "
+             "--last 5`\n\n") if shared else ""
     # A `ready-for-human` issue whose newest comment is this session's waits on the language owner's answer, which only
     # he can give, so it is held too (retro 10:3xZ, finding 2).
     asked = {str(issue["number"]) for issue in issues

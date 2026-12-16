@@ -2689,7 +2689,10 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
     // The hosts run while this holds them, so their reads are there once the analysis is done.
     let running = started.clone();
-    let (server, issues) = hosted(configuration, color_choice, started, loaded, kept, &folders)?;
+    let (server, issues) = match hosted(configuration, color_choice, started, loaded, kept, &folders) {
+        Ok(hosted) => hosted,
+        Err(failure) => return failed_host(failure, outcome)?.print(compiled_database, configuration, color_choice),
+    };
     let database = server.database().read_only();
     let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
     let errors = issues.into_iter().filter(|issue| {
@@ -2704,6 +2707,23 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     server.leak();
 
     printed
+}
+
+/// The outcome a run prints when a host failed to start or exited while it ran: a host may have loaded a file with an
+/// error and run its code, so the run prints the host's `failure`, then the compile's errors that explain it, and fails.
+/// A failure with no error of the compile to explain it stays the run's error.
+///
+/// # Errors
+///
+/// Returns `failure` when the compile reported no error.
+fn failed_host(failure: Error, outcome: Outcome) -> Result<Outcome, Error> {
+    if !matches!(failure, Error::Orchestrator(_) | Error::Analysis(_)) || outcome.issues.is_empty() {
+        return Err(failure);
+    }
+    tracing::error!("{failure}");
+    let failed_host = crate::commands::fix::failed_host(&failure);
+
+    Ok(Outcome { failed: true, refused: true, failed_host, ..outcome })
 }
 
 /// The server that analyzes the project as a compile does, with the settings and the extension hosts of
@@ -3064,7 +3084,10 @@ pub(crate) fn compile_with_hosts(
         return Ok((started, outcome, loaded));
     }
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
-    let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, kept, &folders)?;
+    let (server, issues) = match hosted(configuration, color_choice, started.clone(), loaded, kept, &folders) {
+        Ok(hosted) => hosted,
+        Err(failure) => return failed_host(failure, outcome).map(|outcome| (started, outcome, Loaded::Nothing)),
+    };
     if let (true, Some((marker, held)), Some(reads)) = (keeps_hosts_run, &held, host_reads(hosts.extension_hosts())) {
         let database = server.database().read_only();
         let lowered =
@@ -3788,9 +3811,10 @@ fn compiled(
         }
         None => Loaded::Nothing,
     };
-    if let Some(error) = unloaded {
-        return Err(error.into());
-    }
+    let outcome = match unloaded {
+        Some(error) => failed_host(error.into(), outcome)?,
+        None => outcome,
+    };
     let kept = kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None });
 
     Ok((outcome, database, loaded, started, kept))
@@ -3879,6 +3903,9 @@ pub(crate) struct Outcome {
     /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
     /// reports the refusal alone.
     refused: bool,
+    /// The extension host whose failure refused the run, which a fix pass leaves out to fix what made it fail.
+    #[serde(skip)]
+    failed_host: Option<String>,
 }
 
 impl Outcome {
@@ -3900,12 +3927,17 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused: false }
+        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None }
     }
 
     /// Whether the compile refused the project before any analysis, which the run reports alone.
     pub(crate) fn refused(&self) -> bool {
         self.refused
+    }
+
+    /// The extension host whose failure refused the run, when a host's failure did.
+    pub(crate) fn failed_host(&self) -> Option<&str> {
+        self.failed_host.as_deref()
     }
 
     /// Prints a refusal, which the files named by its issues are in `root`, and gives the run's exit status.
@@ -3919,11 +3951,34 @@ impl Outcome {
         configuration: &Configuration,
         color_choice: ColorChoice,
     ) -> Result<CommandOutcome, Error> {
-        let database = self
-            .report_database(root)?
-            .expect("a refusal's issues are in files of the project, which the report reads from disk");
+        match self.report_database(root)? {
+            Some(database) => self.print(database, configuration, color_choice),
+            // A file the refusal names that the run can't read, as one outside the project, is named by its path.
+            None => {
+                for line in self.unreadable_report() {
+                    tracing::error!("{line}");
+                }
+                tracing::error!("{}", self.summary);
 
-        self.print(database, configuration, color_choice)
+                Ok(ExitCode::FAILURE.into())
+            }
+        }
+    }
+
+    /// Each issue of the outcome as one line that names its file by its path, for a report whose files can't be read.
+    fn unreadable_report(&self) -> Vec<String> {
+        self.issues
+            .iter()
+            .map(|issue| {
+                let file = issue
+                    .primary_span()
+                    .and_then(|span| self.issue_files.iter().find(|(id, _)| *id == span.file_id))
+                    .map_or("", |(_, name)| name.as_str());
+                let code = issue.code.as_deref().map(|code| format!("[{code}]")).unwrap_or_default();
+
+                format!("{file}: {}{code}: {}", issue.level, issue.message)
+            })
+            .collect()
     }
 
     /// The line the compile prints last.
@@ -5463,6 +5518,28 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     /// Spec section 27: the `.sharp` folder holds the one compile of a tree, written from the analysis without the
     /// extension hosts whichever command writes it, so with a host that types a call, `mago compile` and the compile a
     /// whole `mago analyze` runs each leave what the other wrote, in either order.
+    /// A refusal whose file the run can't read, as a file outside the project, names that file by its path, where its
+    /// report once panicked.
+    #[test]
+    fn a_refusal_whose_file_is_unreadable_names_the_file_by_its_path() {
+        let file = FileId::new(b"vendor/acme/Gone.sharp");
+        let issue = Issue::error("`Gone` isn't declared.")
+            .with_code("non-existent-class-like")
+            .with_annotation(Annotation::primary(Span::new(file, Position::zero(), Position::zero())));
+        let outcome = Outcome {
+            issues: IssueCollection::from(vec![issue]),
+            issue_files: vec![(file, "vendor/acme/Gone.sharp".to_owned())],
+            ..Outcome::default()
+        };
+        let root = tempfile::tempdir().unwrap();
+
+        assert!(outcome.report_database(root.path()).unwrap().is_none());
+        assert_eq!(
+            outcome.unreadable_report(),
+            ["vendor/acme/Gone.sharp: error[non-existent-class-like]: `Gone` isn't declared."]
+        );
+    }
+
     #[test]
     fn a_compile_and_a_whole_analyze_s_compile_of_a_tree_the_other_left_current_write_nothing() {
         require_php_sdk();

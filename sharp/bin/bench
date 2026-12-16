@@ -3,9 +3,9 @@ set -euo pipefail
 
 # Prints the callgrind instruction count of each loop of sharp/bench/Loops.sharp, in no JIT, the function JIT and the
 # tracing JIT: the count of a run of 1M turns less the count of a run of none, so startup and the code a row runs
-# before its loop count for nothing. It runs in the php-sharp-linux image with the tree mounted, on the Linux build
+# before its loop count for nothing. It runs through sharp/docker/run, with the tree mounted, on the Linux build
 # sharp/bin/build --linux made, or with --release on the release engine sharp/bin/build --linux --release made, which
-# the speed gate measures, with valgrind installed in the throwaway container.
+# the speed gate measures, with the image's valgrind.
 
 usage() {
   echo "usage: sharp/bin/bench [--release] [rows...]" >&2
@@ -34,25 +34,7 @@ if [[ ${#chosen[@]} -gt 0 ]]; then
 fi
 
 if [[ ! -f /.dockerenv ]]; then
-  # valgrind is installed as root, and the rows run as the caller, so every file they write is the caller's. The build
-  # record's folder mounts at its own path, as sharp/docker/run mounts it, so the run in the container writes its lines
-  # under this one's.
-  state="${XDG_STATE_HOME:-$HOME/.local/state}"
-  mkdir -p "$state/php-sharp"
-  exec docker run --rm --init \
-    --ulimit stack=8388608:-1 \
-    --env BENCH_UID="$(id -u)" \
-    --env BENCH_GID="$(id -g)" \
-    --env XDG_STATE_HOME="$state" \
-    --env SHARP_RECORD_PARENT \
-    --volume "$state/php-sharp:$state/php-sharp" \
-    --volume "$root:/src" \
-    --workdir /src \
-    php-sharp-linux bash -c '
-      apt-get -qq update >/dev/null && apt-get -qq install -y valgrind >/dev/null
-      exec setpriv --reuid="$BENCH_UID" --regid="$BENCH_GID" --clear-groups \
-        env HOME=/tmp CARGO_HOME=/src/sharp/build/cargo XDG_CACHE_HOME=/src/sharp/build/cache \
-        sharp/bin/bench "$@"' bench "$@"
+  exec "$root/sharp/docker/run" sharp/bin/bench "$@"
 fi
 
 build_dir="$root/sharp/build/linux-$(uname -m)"

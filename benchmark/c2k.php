@@ -5,7 +5,8 @@ declare(strict_types=1);
 /*
  * Writes a benchmark project into a folder, with the Composer vendor folder of this checkout's `sharp/composer` package:
  * - c2k: 133 modules of 16 PHP# files each, 2,128 files with 1,330 laws, and one extension host whose return-type
- *   provider every `App\` method call asks.
+ *   provider every `App\` method call asks. The host reads `App\Rules\Naming`'s message as it loads, a PHP# file with a
+ *   checker error in a method the host never runs, as a project's host can load one and work.
  * - c2ks: c2k whose host also registers a codebase-scan hook and an after-analysis hook that reads every file's analysis.
  * - c2kr: c2k whose host also reports each method body an earlier file in path order wrote, a whole-codebase rule, in
  *   two forms: mago.toml's host gathers each file's bodies in an after-file hook and reports from its worker reducer,
@@ -20,6 +21,40 @@ declare(strict_types=1);
  */
 
 const MODULES = 133;
+
+/**
+ * The classes of each module the host's rules read, `Score`, the file the edit changes, among them, so the edit's
+ * `hosts` phase analyzes the reach of every module, as a project whose rules read its domain does: 47% of the frozen
+ * project's edit at v0.16.100, 0.83 of 1.75 s (#2852).
+ */
+const HOST_READS = ['Score', 'Notices', 'Rank', 'Totals', 'Line'];
+
+/** The PHP# class the host reads as it loads, whose `count` returns an `int` where it declares a `string`. */
+const NAMING = <<<'SHARP'
+    namespace App.Rules;
+
+    public class Naming
+    {
+        public static string message() => "amounts";
+
+        public static string count() => "amounts".length();
+    }
+
+    SHARP;
+
+/** The host's reading of `App\Rules\Naming`'s message as it loads, through the classes' compiled files. */
+const LOADS_NAMING = <<<'PHP'
+    spl_autoload_register(static function (string $class): void {
+        $folders = ['Sharp\\' => '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/', 'App\\' => '/app/'];
+        foreach ($folders as $prefix => $folder) {
+            if (str_starts_with($class, $prefix)) {
+                require dirname(__DIR__) . $folder . str_replace('\\', '/', substr($class, strlen($prefix))) . '.sharp';
+            }
+        }
+    });
+    App\Rules\Naming::message();
+
+    PHP;
 
 /** The imports of each form of the duplicate-body rule, beside the host's own. */
 const BODIES_USES = [
@@ -216,6 +251,7 @@ if ($kind === 'laws') {
         write($folder, 'tools/walked.php', host(false, 'walked'));
         write($folder, 'mago-walked.toml', $configuration('walked.php'));
     }
+    write($folder, 'app/Rules/Naming.sharp', NAMING);
     for ($module = 0; $module < MODULES; $module++) {
         foreach (module($module) as $name => $source) {
             write($folder, "app/M{$module}/{$name}.sharp", $source);
@@ -331,8 +367,17 @@ function host(bool $scans, ?string $bodies = null): string
     }
     sort($uses);
     $imports = implode('', array_map(static fn (string $use): string => "use {$use};\n", $uses));
+    $read = implode('', array_map(
+        static fn (int $module): string => implode('', array_map(
+            static fn (string $class): string => "    \\App\\M{$module}\\{$class}::class,\n",
+            HOST_READS,
+        )),
+        range(0, MODULES - 1),
+    ));
+    $reads = "/** The classes the host's rules read in each module. */\n"
+        . "const READS = [\n{$read}];\n";
 
-    return "<?php\n\ndeclare(strict_types=1);\n\n{$imports}\n{$classes}\n{$run}";
+    return "<?php\n\ndeclare(strict_types=1);\n\n{$imports}\n" . LOADS_NAMING . "\n{$reads}\n{$classes}\n{$run}";
 }
 
 
