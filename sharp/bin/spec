@@ -563,8 +563,8 @@ function observe(string $code, int $line, array $expect, string $language): stri
             : "Outcome.value($line, $statement);";
     }
 
-    if ($language === 'sharp' && preg_match('~^await\s+(.+)$~s', $statement, $m)) {
-        return "Outcome.attempt($line, () => $m[1]);";
+    if ($language === 'sharp' && preg_match('~^await\s+(.+)$~s', $statement)) {
+        return "try { $statement; Outcome.ran($line); } catch (Throwable e) { Outcome.threw($line, e); }";
     }
 
     return "Outcome.attempt($line, () => { $statement; });";
