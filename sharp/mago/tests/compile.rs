@@ -6269,6 +6269,31 @@ fn a_mago_toml_holding_a_deleted_key_is_refused_naming_it() {
     );
 }
 
+/// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
+/// `.php`, `.sharp` and `.sharphtml` file of the sources.
+#[test]
+fn a_mago_toml_listing_source_extensions_is_refused_naming_it() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    write(root, "mago.toml", "[source]\npaths = [\"app\"]\nextensions = [\"sharp\"]\n");
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).contains(
+            "mago.toml line 3: [source] extensions is no longer read. Delete it: PHP# reads every .php, .sharp and .sharphtml file of the sources."
+        ),
+        "{}",
+        printed(&built)
+    );
+}
+
 /// `sharp format` moves a project's `mago.toml` into its `composer.json` once: `php-version` to `require.php`, the source
 /// paths to `autoload`, and the extension hosts to `extra.sharp`, then deletes `mago.toml`, and prints a line for each
 /// setting it drops, `threads`, which is a flag, and the linter's, since every rule runs. The build after it reads the

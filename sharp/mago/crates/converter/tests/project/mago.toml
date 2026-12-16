@@ -3,7 +3,6 @@ php-version = "8.5"
 [source]
 paths = ["src", "run.php"]
 includes = ["vendor"]
-extensions = ["php", "sharp"]
 
 # The neutral refinement worker refines each class of src/ marked #[Proof\Refined], as a framework adapter would.
 [extension-hosts.proof]
