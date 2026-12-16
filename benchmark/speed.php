@@ -306,7 +306,8 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
  * Brings the working copy of the project to what `$mago` accepts. A release ships its standard library compiled in
  * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy. A build of this
  * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
- * local build is counted as CI counts a release. Either way Composer takes the old compiler out, each `.sharp` file
+ * local build is counted as CI counts a release. Either way Composer updates the library with the old compiler, so a
+ * lock that pins another library than the project requires never stops the update, and takes the old compiler out, each `.sharp` file
  * the project shape refuses moves to the path its own refusal names, under `app/`, with its namespace kept, each
  * extension host's folder of code the shape refuses moves whole where its refusal names, with the host's `file` in
  * `mago.toml` and a PSR-4 entry of its namespace, a host's code whose namespace is outside the app's moves the same way
@@ -327,7 +328,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         unset($required[$list][OLD_COMPILER]);
     }
     file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-    run(['composer', 'update', ...($local ? [] : [STANDARD_LIBRARY]), OLD_COMPILER, '--no-interaction', '--no-plugins',
+    run(['composer', 'update', STANDARD_LIBRARY, OLD_COMPILER, '--no-interaction', '--no-plugins',
         '--no-scripts', '--no-progress', '--with-dependencies'], $project);
     if ($local) {
         install_this_library($project);
