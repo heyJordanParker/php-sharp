@@ -3627,7 +3627,7 @@ public class ImportScreen
 
     public void import(string path)
     {
-        using listening = Events.on<RowImported>(e => this.progress.advance());   // stops when the method returns
+        using listening = Events.on<RowImported>(async e => this.progress.advance());   // stops when the method returns
         this.importer.run(path);
     }
 }
