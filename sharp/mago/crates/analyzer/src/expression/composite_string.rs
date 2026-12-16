@@ -94,7 +94,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for CompositeString<'arena> {
                 StringPart::Literal(_) => None,
             };
             if let Some(read) = shown.and_then(|span| context.async_reads.get(&span)).cloned() {
-                context.async_reads.insert(part.span(), read);
+                context.async_reads.insert(part.span(), crate::async_call::AsyncRead { alias: true, ..read });
             }
 
             let Some(part_type) = part_type else {

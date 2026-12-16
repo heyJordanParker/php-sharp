@@ -338,6 +338,8 @@ pub(crate) struct AsyncRead {
     pub(crate) value: String,
     pub(crate) within: Within,
     pub(crate) from_variable: bool,
+    /// The read is another span's, as a template part's is its value's, so a count of reads counts it once.
+    pub(crate) alias: bool,
 }
 
 /// A `List<Async<T>>` read where a value is needed, as a `List` method's lambda that calls an async method gives one.
@@ -412,6 +414,7 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
         value: display_type(context, &value),
         within: within(context, block_context),
         from_variable: variable.is_some(),
+        alias: false,
     };
     context.async_reads.insert(expression.span(), read);
 }
@@ -601,7 +604,7 @@ pub(crate) fn explain_async_issues(
         return issues;
     }
     let mut total: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
-    for read in reads.values().filter(|read| read.from_variable) {
+    for read in reads.values().filter(|read| read.from_variable && !read.alias) {
         *total.entry(read.origin).or_default() += 1;
     }
     let mut explained: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
@@ -726,6 +729,7 @@ pub(crate) fn check_receiver<'ctx, 'arena>(
         value: display_type(context, &value),
         within: within(context, block_context),
         from_variable: origin.is_some(),
+        alias: false,
     };
     let member = format!("`.{}`", text(context, selector));
     // The receiver a receiver of this one starts with is awaited by that one's fix first, since both would open their
