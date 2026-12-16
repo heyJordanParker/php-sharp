@@ -106,6 +106,9 @@ pub enum Error {
     /// The `[server]` table has an invalid limit.
     InvalidServerConfiguration(String),
 
+    /// The extension host of this name failed to start or failed while it ran, which the run already reported.
+    FailedExtensionHost(String),
+
     /// The `extends` field had an unsupported shape (must be a string or an array of strings).
     InvalidExtendsEntry { path: PathBuf, reason: String },
 
@@ -339,6 +342,7 @@ impl std::fmt::Display for Error {
             }
             Self::InvalidExtensionHostConfiguration(message) => f.write_str(message),
             Self::InvalidServerConfiguration(message) => f.write_str(message),
+            Self::FailedExtensionHost(host) => write!(f, "extension host `{host}` failed"),
             Self::InvalidExtendsEntry { path, reason } => {
                 write!(f, "Invalid `extends` declaration in `{}`: {reason}", path.display())
             }
@@ -444,6 +448,7 @@ impl std::error::Error for Error {
             Self::CircularExtends(_) => None,
             Self::InvalidExtensionHostConfiguration(_) => None,
             Self::InvalidServerConfiguration(_) => None,
+            Self::FailedExtensionHost(_) => None,
             Self::InvalidExtendsEntry { .. } => None,
             Self::ExtendsTargetNotFound { source, .. } => Some(source),
             Self::BuildingRuntime(error) => Some(error),

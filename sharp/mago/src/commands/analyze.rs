@@ -353,6 +353,10 @@ impl AnalyzeCommand {
             let analysis = !self.no_stubs && substitutions.is_empty();
             let (external_analyzer, outcome, loaded) =
                 compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
+            // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
+            if let Some(host) = outcome.failed_host().filter(|_| self.baseline_reporting.reporting.fix) {
+                return Err(Error::FailedExtensionHost(host.to_owned()));
+            }
             if outcome.refused() {
                 return outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice);
             }

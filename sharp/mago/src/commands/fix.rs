@@ -169,7 +169,9 @@ fn without_failed_hosts(
                 else {
                     return Err(error);
                 };
-                tracing::error!("{error}");
+                if !matches!(error, Error::FailedExtensionHost(_)) {
+                    tracing::error!("{error}");
+                }
                 tracing::warn!("Fixing without the extension host `{host}`, which failed.");
                 configuration.extension_hosts.remove(&host);
             }
@@ -179,7 +181,10 @@ fn without_failed_hosts(
 }
 
 /// The extension host whose failure `error` holds, when it holds one.
-fn failed_host(error: &Error) -> Option<String> {
+pub(crate) fn failed_host(error: &Error) -> Option<String> {
+    if let Error::FailedExtensionHost(host) = error {
+        return Some(host.clone());
+    }
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(current) = cause {
         if let Some(
