@@ -2,7 +2,7 @@
 PHP# a write through a plain PHP property it reads as a List changes the property, which holds the List renumbered
 --FILE--
 <?php
-require __DIR__ . '/harness/Roster.inc';
+require __DIR__ . '/harness/Roster.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $editor = new PlainWrites\Editor();

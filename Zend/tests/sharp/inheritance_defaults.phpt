@@ -3,7 +3,7 @@ A PHP# interface's default bodies, of methods and computed properties, run in a 
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Traits.inc';
+require __DIR__ . '/harness/Traits.php';
 require __DIR__ . '/vendor/autoload.php';
 
 // A plain PHP class gets a PHP# interface's default bodies by using the trait `<Interface>\Defaults`, spec section 22.

@@ -2,8 +2,8 @@
 PHP# a Map keyed by a backed enum reaches a plain PHP array parameter with each case's backing value as its key, passed, spread and nullable
 --FILE--
 <?php
-require __DIR__ . '/harness/Standing.inc';
-require __DIR__ . '/harness/Tally.inc';
+require __DIR__ . '/harness/Standing.php';
+require __DIR__ . '/harness/Tally.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $roll = new BackedKeys\Roll();

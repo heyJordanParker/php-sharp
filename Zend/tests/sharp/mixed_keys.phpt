@@ -2,7 +2,7 @@
 A Map keyed by string|Standing holds "active" and Standing::Active as two entries, each read back as its own key type, and plain PHP gets a ValueError for it, since its PHP array would hold one
 --FILE--
 <?php
-require __DIR__ . '/harness/Standing.inc';
+require __DIR__ . '/harness/Standing.php';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\MixedKeys;

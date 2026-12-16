@@ -3,7 +3,7 @@ A PHP# class extends a PHP class, replaces its methods, implements a PHP interfa
 --FILE--
 <?php
 
-require __DIR__ . '/harness/SiteLib.inc';
+require __DIR__ . '/harness/SiteLib.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $page = new Site\Page();

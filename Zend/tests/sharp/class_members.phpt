@@ -5,7 +5,7 @@ PHP# Class.y reads a constant, an enum case or else a static property, looked up
 
 namespace Lib;
 
-require __DIR__ . '/harness/Registry.inc';
+require __DIR__ . '/harness/Registry.php';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\Members;

@@ -2,7 +2,7 @@
 Plain PHP sorts, references and loops by reference over a PHP# Map or Set property as its PHP array, which PHP# then reads, writes and copies, and gets the array form where it appends to a hooked property, passes a union, iterates an ArrayIterator, reads a lazy Iterable element by element and runs var_export()
 --FILE--
 <?php
-require __DIR__ . '/harness/Probe.inc';
+require __DIR__ . '/harness/Probe.php';
 require __DIR__ . '/vendor/autoload.php';
 require __DIR__ . '/collection_readers.inc';
 echo readers_rounds();

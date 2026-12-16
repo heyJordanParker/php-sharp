@@ -356,14 +356,9 @@ jobs:
           project="$RUNNER_TEMP/project"
           mkdir -p "$project/src/App"
           cd "$project"
-          cat > mago.toml <<'TOML'
-          [source]
-          paths = ["src"]
-          extensions = ["sharp"]
-          TOML
           # A folder without a composer.json is a project, whose strict rules refuse a class nothing uses, so the one
           # class here compiles as a library's.
-          echo '{"type": "library"}' > composer.json
+          printf '%s\n' '{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}' > composer.json
           cat > src/App/Counter.sharp <<'SHARP'
           namespace App;
 
@@ -789,6 +784,8 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/release" "v$VERSION"
           mkdir "$RUNNER_TEMP/release-install"
           tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/release-install" --strip-components 1
+          composer update --no-interaction --no-progress --quiet --no-plugins --no-scripts \
+            --working-dir="$RUNNER_TEMP/release/sharp/composer"
           (cd "$RUNNER_TEMP/release/sharp/composer" && "$RUNNER_TEMP/release-install/bin/sharp" --no-version-check build)
       # A release's tag here becomes the plugin release of the same version: the split plus a commit that adds the
       # release's docs/spec.md as spec.md, so a project reads the spec its version follows at

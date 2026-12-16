@@ -470,7 +470,7 @@ php-sharp
 │                                                   container; it and zend_delayed_compile_dim read a ZEND_DIM_IS
 │                                                   PHP# index with FETCH_DIM_IS and its container bare;
 │                                                   zend_delayed_compile_prop reads a written property's PHP# index
-├── Zend/tests/sharp/Grid.sharp, Point.sharp, index_changes.{inc,phpt}, harness/RowSet.inc
+├── Zend/tests/sharp/Grid.sharp, Point.sharp, index_changes.{inc,phpt}, harness/RowSet.php
 │                                                <- every change through a List index (ruling 7)
 ├── Zend/tests/sharp/CollectionMethods.sharp, collection_methods.{inc,phpt}, collection_methods_jit_*.phpt
 │                                                <- rows for every new method

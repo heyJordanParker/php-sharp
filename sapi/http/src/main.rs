@@ -67,8 +67,8 @@ use tokio::sync::{Notify, Semaphore};
 /// How long a transfer may run below its data rate as it starts, Kestrel's `MinDataRate` grace period.
 const DATA_RATE_GRACE: Duration = Duration::from_secs(5);
 
-/// What the server serves with: the build's `server.json`, which `mago compile` writes from mago.toml's `[server]`
-/// table with each default filled in, as Kestrel's options: sizes in bytes, durations in seconds and data rates in bytes
+/// What the server serves with: the build's `server.json`, which `mago compile` writes from composer.json's
+/// `extra.sharp.server` with each default filled in, as Kestrel's options: sizes in bytes, durations in seconds and data rates in bytes
 /// a second.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2393,8 +2393,8 @@ fn stop_on_signal() -> std::io::Result<()> {
 const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
-mago.toml's [server] table, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
-[server.certificate] table.
+composer.json's extra.sharp.server, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
+certificate.
 A GET or HEAD of a path that names a file under the project's `public/` gets that file when its extension is a web type,
 such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the
 front controller.

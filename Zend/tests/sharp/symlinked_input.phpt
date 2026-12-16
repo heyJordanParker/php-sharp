@@ -25,9 +25,8 @@ final class Helper
 }
 
 PHP);
-symlink("$outside/lib", "$root/lib");
-file_put_contents("$root/mago.toml", "[source]\npaths = [\"src\"]\nincludes = [\"lib\"]\nextensions = [\"sharp\", \"php\"]\n");
-file_put_contents("$root/composer.json", "{\"type\": \"library\"}\n");
+symlink("$outside/lib", "$root/vendor");
+file_put_contents("$root/composer.json", '{"type": "library", "autoload": {"classmap": ["src/"]}}');
 file_put_contents("$root/src/Shop.sharp", <<<'SHARP'
 namespace Demo;
 
@@ -50,7 +49,7 @@ refusal("$root/src/Shop.sharp");
 run_mago($root);
 refusal("$root/src/Shop.sharp");
 
-unlink("$root/lib");
+unlink("$root/vendor");
 remove_project($root);
 remove_project($outside);
 ?>

@@ -112,7 +112,6 @@ use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::Annotation;
-use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
@@ -1944,7 +1943,6 @@ pub(crate) fn whole_workspace(
 ) -> Result<Orchestrator<'_>, Error> {
     let mut orchestrator = create_orchestrator(configuration, color_choice, use_progress_bars, false);
     analyze_the_whole_workspace_without_paths(&mut orchestrator);
-    orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
     orchestrator.autoload_vendor(&configuration.source.workspace)?;
 
     Ok(orchestrator)
@@ -2721,7 +2719,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let errors = issues.into_iter().filter(|issue| {
         issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
     });
-    let errors = Hidden::new(configuration).shown(IssueCollection::from(errors), &database);
+    let errors = IssueCollection::from(errors);
     if let (Some((marker, held)), Some(reads)) = (&held, host_reads(hosts.extension_hosts())) {
         keep_hosts_run(configuration, *marker, held, key, &reads, &errors, &database)?;
     }
@@ -2970,32 +2968,6 @@ fn keep_hosts_run(
     Ok(write_by_rename(&compiled_folder.join(HOSTED), &serde_json::to_vec(&hosted)?)?)
 }
 
-/// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
-/// entry targets.
-struct Hidden {
-    ignored: CompiledIgnoreSet,
-}
-
-impl Hidden {
-    /// What `configuration` hides.
-    fn new(configuration: &Configuration) -> Self {
-        let ignored = CompiledIgnoreSet::compile(
-            &configuration.analyzer.ignore,
-            configuration.source.glob.to_database_settings(),
-        );
-
-        Self { ignored }
-    }
-
-    /// `issues`, each in a file of `database`, without each one an `ignore` entry hides.
-    fn shown(&self, mut issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
-        issues.filter_out_ignored(&self.ignored, |file_id| {
-            database.get_ref(&file_id).ok().map(|file| String::from_utf8_lossy(&file.name).into_owned())
-        });
-        issues
-    }
-}
-
 /// What a whole `mago analyze` reports from, of what its compile loaded and analyzed.
 pub(crate) enum Loaded {
     /// Nothing, when the compile had nothing to do: the run loads the files itself.
@@ -3121,7 +3093,7 @@ pub(crate) fn compile_with_hosts(
                 issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == *issue)
             })
             .cloned();
-        let errors = Hidden::new(configuration).shown(IssueCollection::from_iter(errors), &database);
+        let errors = IssueCollection::from_iter(errors);
         keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
     }
 
@@ -3162,8 +3134,8 @@ fn compiled(
             start_external_analyzer(
                 &hosts.extension_hosts,
                 configuration.php_version,
-                &configuration.analyzer.plugins,
-                configuration.analyzer.disable_default_plugins,
+                &[],
+                false,
                 &configuration.environment,
             )
         })
@@ -3492,7 +3464,6 @@ fn compiled(
         Some(AnalysisError::from(error))
     });
     let issues = server.analyze_changed()?.issues;
-    let hidden = Hidden::new(configuration);
     let read_database = server.database().read_only();
     let lean = Lean::new(&root, configuration.threads, &configuration.environment);
     // A law Lean judged is an error of its program, which `PROOFS` keeps, as the record keeps every other refusal. A law
@@ -3571,7 +3542,7 @@ fn compiled(
             })
         },
         &library,
-        |issues| hidden.shown(issues, &read_database),
+        |issues| issues,
     );
     if let Some(printing) = printing {
         std::panic::set_hook(printing);
@@ -3582,9 +3553,7 @@ fn compiled(
         compiled_files.forget_law_refusals();
     }
     let codex_bytes = match released_sources {
-        Some(sources) => {
-            Some(server.library_codex(|issues| hidden.shown(issues, &read_database))?.encode(VERSION, sources)?)
-        }
+        Some(sources) => Some(server.library_codex(|issues| issues)?.encode(VERSION, sources)?),
         None => None,
     };
     let write_phase = Phase::start("write");
@@ -4656,14 +4625,13 @@ fn recorded(path: &[u8], input: Option<&unit::Input>) -> Stamp {
 struct Found(Status, Option<String>);
 
 /// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
-/// parser's and the analyzer's settings, from their debug form, which holds every field. The hash holds no path of the
-/// project's own folder, so a copy of the project shares its compile: the sources' workspace is left empty. The
-/// extension hosts, the threads, the stack size, the version checks,
-/// the linter's and the guard's settings, the editor URL, the configuration file and the command-line
-/// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, and the hosts'
+/// parser's settings, from their debug form, which holds every field. The hash holds no path of the project's own
+/// folder, so a copy of the project shares its compile: the sources' workspace is left empty. The extension hosts, the
+/// threads, the stack size, the version checks, the editor URL and the command-line flags change nothing a compile
+/// writes, since every compile lowers from the analysis without the hosts, and the hosts'
 /// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
-    let Configuration { php_version, source, parser, analyzer, .. } = configuration;
+    let Configuration { php_version, source, parser, .. } = configuration;
     let mut source = source.clone();
     source.workspace = PathBuf::new();
     // A build that reads one generated file of the compiled folder besides the project writes what a build of the project
@@ -4674,7 +4642,7 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
         source.paths.clear();
     }
 
-    unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
+    unit::source_hash(format!("{php_version:?}{source:?}{parser:?}").as_bytes())
 }
 
 /// The key the analysis with the extension hosts of `configuration` is stored under after the [`analysis_key`] of the
@@ -5369,7 +5337,6 @@ mod tests {
     use super::*;
     use crate::config::CliOverrides;
     use crate::config::test_environment;
-    use crate::version_check::VersionDriftFailLevel;
 
     fn write(root: &Path, name: &str, contents: &str) {
         let path = root.join(name);
@@ -5389,7 +5356,7 @@ mod tests {
     fn project() -> (tempfile::TempDir, PathBuf, Configuration) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        write(&root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
+        write(&root, "composer.json", "{\"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"classmap\": [\"app/\"]}}\n");
         write(&root, "composer.lock", "{}\n");
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("int"));
         write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 1;\n}\n");
@@ -5399,12 +5366,7 @@ mod tests {
             "namespace App;\n\nimport Acme.Rate;\n\npublic class Paced\n{\n    public int percent() => Rate.percent();\n}\n",
         );
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(root.join("mago.toml")),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -5522,16 +5484,12 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         write(&root, "tools/host.php", BOX_HOST);
         write(
             &root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
+            "composer.json",
+            r#"{"require": {"php": "^8.4"}, "autoload": {"classmap": ["app/"]},
+                "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "tools/host.php"}}}}}"#,
         );
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(root.join("mago.toml")),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -5703,16 +5661,12 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, first) = boxed_project();
         write(
             &root,
-            "second.toml",
-            "php-version = \"8.3\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
+            "composer.json",
+            r#"{"require": {"php": "^8.3"}, "autoload": {"classmap": ["app/"]},
+                "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "tools/host.php"}}}}}"#,
         );
         let second = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(root.join("second.toml")),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -6264,27 +6218,21 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn only_a_setting_that_changes_what_a_compile_writes_changes_the_configuration_hash() {
         let base = Configuration::from_workspace(PathBuf::from("/project"));
         type Change = fn(&mut Configuration);
-        let written: [(&str, Change); 4] = [
+        let written: [(&str, Change); 3] = [
             ("php-version", |changed| changed.php_version = PHPVersion::PHP80),
             ("source", |changed| changed.source.excludes.push("legacy".to_owned())),
             ("parser", |changed| changed.parser.enable_short_tags ^= true),
-            ("analyzer", |changed| changed.analyzer.plugins.push("psl".to_owned())),
         ];
-        let unwritten: [(&str, Change); 13] = [
+        let unwritten: [(&str, Change); 8] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
             }),
-            ("version", |changed| changed.version = Some("0.6".to_owned())),
             ("threads", |changed| changed.threads += 1),
             ("stack-size", |changed| changed.stack_size += 1),
             ("allow-unsupported-php-version", |changed| changed.allow_unsupported_php_version ^= true),
             ("no-version-check", |changed| changed.no_version_check ^= true),
-            ("version-drift-fail-level", |changed| changed.version_drift_fail_level = VersionDriftFailLevel::Patch),
-            ("linter", |changed| changed.linter.excludes.push("legacy".to_owned())),
-            ("guard", |changed| changed.guard.excludes.push("legacy".to_owned())),
             ("server", |changed| changed.server.request_timeout = Some(30)),
             ("editor-url", |changed| changed.editor_url = Some("phpstorm://open?file=%file%".to_owned())),
-            ("config-file", |changed| changed.config_file = Some(PathBuf::from("/project/mago.toml"))),
             ("cli-overrides", |changed| changed.cli_overrides.threads = Some(4)),
         ];
 
@@ -6406,12 +6354,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let mut environment = test_environment();
         environment.insert("XDG_CACHE_HOME".into(), cache.as_os_str().to_owned());
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(root.join("mago.toml")),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             environment,
         )
         .unwrap();

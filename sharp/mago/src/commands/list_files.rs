@@ -29,26 +29,11 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
-use clap::ValueEnum;
 use mago_database::DatabaseReader;
 
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
-
-/// Commands that have specific exclusion patterns.
-///
-/// Each Mago command can have its own set of files to exclude beyond the global
-/// source configuration. This enum represents the commands that support
-/// command-specific excludes.
-#[derive(ValueEnum, Debug, Clone, Copy)]
-#[value(rename_all = "kebab-case")]
-enum Command {
-    Linter,
-    Formatter,
-    Analyzer,
-    Guard,
-}
 
 /// Display all files that will be scanned given the current configuration
 ///
@@ -63,15 +48,6 @@ enum Command {
                   to include or exclude in your configuration."
 )]
 pub struct ListFilesCommand {
-    /// Display the list of files for a specific command.
-    ///
-    /// If given, the exclude rules for that command are taken into
-    /// consideration. Otherwise, only the `sources` configuration is used.
-    ///
-    /// Available commands: linter, formatter, analyzer.
-    #[arg(long, value_enum)]
-    command: Option<Command>,
-
     /// Use a NUL byte as the filename terminator.
     ///
     /// If given, instead of a newline a NUL byte will be used to terminate the
@@ -90,9 +66,8 @@ impl ListFilesCommand {
     /// # Process
     ///
     /// 1. Creates an orchestrator with the configuration
-    /// 2. Applies command-specific excludes if `--command` was provided
-    /// 3. Loads the database by scanning the file system
-    /// 4. Prints each file path with the appropriate terminator
+    /// 2. Loads the database by scanning the file system
+    /// 3. Prints each file path with the appropriate terminator
     ///
     /// # Arguments
     ///
@@ -110,15 +85,7 @@ impl ListFilesCommand {
     /// Paths are absolute and canonicalized. The terminator character is either
     /// newline (default) or NUL byte (`-0`).
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        if let Some(command) = self.command {
-            match command {
-                Command::Linter => orchestrator.add_exclude_patterns(configuration.linter.excludes.iter()),
-                Command::Formatter => orchestrator.add_exclude_patterns(configuration.formatter.excludes.iter()),
-                Command::Analyzer => orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter()),
-                Command::Guard => orchestrator.add_exclude_patterns(configuration.guard.excludes.iter()),
-            }
-        }
+        let orchestrator = create_orchestrator(&configuration, color_choice, true, false);
 
         let database = orchestrator.load_database(&configuration.source.workspace, false, None, None)?;
 

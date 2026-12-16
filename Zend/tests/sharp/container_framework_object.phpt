@@ -6,7 +6,6 @@ require __DIR__ . '/Container.inc';
 
 // The framework's request and the function that gives it, as Laravel's request() gives its Illuminate\Http\Request.
 $root = container_project('container-framework-object', [
-    'mago.toml' => "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n",
     'src/Framework/Request.php' => "<?php\n\nnamespace Framework;\n\nfinal class Request\n{\n}\n",
     'src/Lib/request.php' => "<?php\n\nnamespace Lib;\n\nfunction request(): \\Framework\\Request\n{\n"
         . "    \$request = new \\Framework\\Request();\n    \$GLOBALS['returned'][] = \$request;\n\n    return \$request;\n}\n",

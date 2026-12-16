@@ -12,7 +12,6 @@ include __DIR__ . '/../../../sapi/cli/tests/php_cli_server.inc';
 
 $package = dirname(__DIR__, 3) . '/sharp/composer';
 $files = [
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
     'vendor/heyjordanparker/php-sharp-composer/native.php' => file_get_contents("$package/native.php"),
     // A dev version names no release, so mago compiles against it, and the engine's refusal names it.

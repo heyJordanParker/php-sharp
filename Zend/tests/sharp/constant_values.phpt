@@ -2,7 +2,7 @@
 A PHP# constant's value is built from constants: a ternary, an index, a template, a cast, an enum case, a plain case of an enum whose other cases carry data, a case's value and a lambda, read from PHP# and plain PHP alike, a field's initial value holds a plain case of a data enum, and an attribute argument, a parameter default, an enum case's value and a pattern's value take the same forms
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 require __DIR__ . '/constant_values.inc';
 require __DIR__ . '/vendor/autoload.php';
 

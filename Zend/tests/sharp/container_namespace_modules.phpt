@@ -26,7 +26,6 @@ $runtime = fn (string $class, string $name) => "namespace App.Shared;\n\npublic 
 
 $root = program_project('container-namespace-modules', 'vendor', [
     'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n",
-    'mago.toml' => "[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
     'app/Shared/Runtime.sharp' => "namespace App.Shared;\n\npublic interface Runtime\n{\n    string name();\n}\n",
     'app/Shared/LiveRuntime.sharp' => $runtime('LiveRuntime', 'live'),
     'tests/lib/QuietRuntime.sharp' => "namespace Tests.Lib;\n\nimport App.Shared.Runtime;\n\npublic class QuietRuntime : Runtime\n{\n    public string name() => \"quiet\";\n}\n",

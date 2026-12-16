@@ -14,7 +14,7 @@ use mago_span::Span;
 /// The `project-shape` error of each PHP# file of the project in `database` that is outside `app/` and `tests/`, in the
 /// order of their paths. A file under `vendor/` is a package's, never the project's, and one under `.sharp/` is the compiled
 /// folder's, which holds the program `sharp database update` generates for its run. `hosts` holds the file of each
-/// `[extension-hosts]` entry, relative to the project's root: a refused file in the folder of one is that host's code,
+/// `extra.sharp.extension-hosts` entry, relative to the project's root: a refused file in the folder of one is that host's code,
 /// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
 /// `app_namespace` is the namespace whose folder is `app/`, as the project's PSR-4 entry for it says: under it, a
 /// folder's namespace is its path, so the host's folder moves to the folder of the namespace its code declares.
@@ -52,7 +52,7 @@ pub(crate) fn files_outside_the_shape(
                                 .and_then(|(root, namespace)| inside_folder(namespace, root))
                                 .unwrap_or_else(|| beside_app(folder).to_owned());
                             format!(
-                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml.",
+                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
                                 folder_renames(&outside, folder),
                             )
                         }
@@ -144,7 +144,7 @@ fn renamed_host_code(
     let count = if sharp_files == 1 { "its file".to_owned() } else { format!("its {sharp_files} files") };
 
     format!(
-        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` under `[extension-hosts]` in mago.toml.",
+        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
         folder_renames(outside, folder),
     )
 }

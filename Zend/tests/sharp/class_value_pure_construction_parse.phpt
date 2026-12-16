@@ -2,7 +2,7 @@
 parse and createInstance build a PHP# class through one routine, which refuses a class whose plain PHP parent's constructor has an effect before the constructor runs, and builds one whose parent's line says uses none
 --FILE--
 <?php
-require __DIR__ . '/harness/Connections.inc';
+require __DIR__ . '/harness/Connections.php';
 require __DIR__ . '/vendor/autoload.php';
 
 use App\Probe\ChildBuilds;

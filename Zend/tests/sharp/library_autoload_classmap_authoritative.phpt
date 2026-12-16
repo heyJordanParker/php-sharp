@@ -7,7 +7,6 @@ require __DIR__ . '/project.inc';
 $package = dirname(__DIR__, 3) . '/sharp/composer';
 $library = 'vendor/heyjordanparker/php-sharp-composer';
 $root = compile_project('library-autoload-classmap-authoritative', standard_library($library) + [
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     "$library/autoload.php" => file_get_contents("$package/autoload.php"),
     "$library/native.php" => file_get_contents("$package/native.php"),

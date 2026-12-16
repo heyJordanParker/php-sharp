@@ -8,7 +8,6 @@ require __DIR__ . '/Container.inc';
 
 $root = compile_project('migrations-folder', install_library('vendor') + [
     'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}}' . "\n",
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'app/Module.sharp' => <<<'SHARP'
         namespace App;
 

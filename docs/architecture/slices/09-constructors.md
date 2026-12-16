@@ -466,7 +466,7 @@ php-sharp
 ├── Zend/tests/sharp/constructors.inc          <- added: the plain PHP subclasses LegacyArtifact and LegacyLabel; lowercase,
 │                                                 because it is no opcode twin of Constructors.sharp
 ├── Zend/tests/sharp/constructors.phpt         <- added: a plain PHP caller, reflection, and the `init` boundary
-├── Zend/tests/sharp/harness/Report.inc        <- added: the plain PHP base class SalesReport extends
+├── Zend/tests/sharp/harness/Report.php        <- added: the plain PHP base class SalesReport extends
 ├── ext/sharp/sharp_unit.h                     <- SHARP_MAGO_COMMIT, the pinned Mago commit, moves
 └── sharp/baseline/spec                        <- the section 9.1 examples leave it
 ```

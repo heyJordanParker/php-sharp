@@ -2,8 +2,8 @@
 Class<T>.methods() gives each instance and static method of a class, its own first and then those it inherits, with its result type and each parameter's type whole, `?` included, and whether it is optional, the type arguments of the class value substituted, a plain PHP method's PHP types as PHP# writes them, and the attributes of each method and parameter, every one of them for the root bound Object
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
-require __DIR__ . '/harness/Crate.inc';
+require __DIR__ . '/harness/Attributes.php';
+require __DIR__ . '/harness/Crate.php';
 require __DIR__ . '/vendor/autoload.php';
 
 foreach (App\Shop\Report::describe() as $line) {

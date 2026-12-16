@@ -13,7 +13,7 @@ $folder = sys_get_temp_dir() . '/sharp-constant-values-preload-' . getmypid();
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-require TESTS . '/harness/Attributes.inc';
+require TESTS . '/harness/Attributes.php';
 require TESTS . '/ConstantValues/Plan.sharp';
 require TESTS . '/ConstantValues/Tier.sharp';
 require TESTS . '/ConstantValues/Rates.sharp';

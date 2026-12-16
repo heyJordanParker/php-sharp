@@ -26,7 +26,7 @@
     "minimum-stability": "dev",
     "prefer-stable": true,
     "autoload": {
-        "classmap": ["harness/Shutdowns.inc"],
+        "classmap": ["harness/Shutdowns.php"],
         "psr-4": {
             "Aliased\\": "TypeArgumentsAlias/",
             "App\\": "TypeArguments/",
@@ -226,7 +226,14 @@
     "autoload-dev": {
         "psr-4": {
             "Demo\\InternalReach\\": "InternalReachTests/"
-        }
+        },
+        "classmap": [
+            "ConstantKeys/",
+            "KeptTypeTrees/",
+            "MemberNames/",
+            "Tests/",
+            "harness/"
+        ]
     },
     "config": {
         "allow-plugins": {

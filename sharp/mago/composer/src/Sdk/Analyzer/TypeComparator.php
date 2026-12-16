@@ -56,7 +56,7 @@ final class TypeComparator
     /**
      * Evaluates multiple, potentially different type relationships in one native request.
      *
-     * @param list<TypeComparison> $comparisons
+     * @param list<mixed> $comparisons each a TypeComparison
      *
      * @return list<bool>
      */
