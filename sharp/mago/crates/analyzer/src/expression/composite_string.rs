@@ -87,6 +87,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for CompositeString<'arena> {
                 }
             };
 
+            // The value's `Async<T>` read is the part's too, so a template's error at the part gets its `await` fix.
+            let shown = match part {
+                StringPart::Expression(expression) => Some(expression.span()),
+                StringPart::BracedExpression(braced) => Some(braced.expression.span()),
+                StringPart::Literal(_) => None,
+            };
+            if let Some(read) = shown.and_then(|span| context.async_reads.get(&span)).cloned() {
+                context.async_reads.insert(part.span(), crate::async_call::AsyncRead { alias: true, ..read });
+            }
+
             let Some(part_type) = part_type else {
                 all_literals = false;
                 resulting_strings = None;

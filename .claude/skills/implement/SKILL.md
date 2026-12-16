@@ -11,7 +11,7 @@ Invoke this skill with the Skill tool on each `/implement` post, before anything
 
 ## 1. Read the thread
 
-Each piece of work is one Board thread, its record, and its GitHub issue is only a copy. The maintainer hands you a thread by setting its `wake` label to your session and posting `/implement` in it, so each post in it reaches you while you hold it. Run `cmod board read <thread id>` and state the issue its first post names and its newest post's time. The latest `## Agent Brief` post is the contract, and each later post that opens with `Brief update:` changes it. A thread with no `## Agent Brief` or `## Research brief` post has no contract yet: report that and build nothing. A new post means a ruling arrived: read the thread again the moment it arrives, stop each run the post rules out, and follow it.
+Each piece of work is one Board thread, its record, and its GitHub issue is only a copy. The maintainer hands you a thread by setting its `wake` label to your session and posting `/implement` in it, so each post in it reaches you while you hold it. Run `cmod board tasks claim <thread id>`, so the Board shows who builds it, then `cmod board read <thread id>` and state the issue its first post names and its newest post's time. The latest `## Agent Brief` post is the contract, and each later post that opens with `Brief update:` changes it. A thread with no `## Agent Brief` or `## Research brief` post has no contract yet: report that and build nothing. A new post means a ruling arrived: read the thread again the moment it arrives, stop each run the post rules out, and follow it.
 
 Name a public member the brief left unnamed with `/naming`, and nothing else.
 

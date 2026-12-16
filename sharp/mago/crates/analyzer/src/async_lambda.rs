@@ -270,7 +270,7 @@ fn refuses_function_argument(
 }
 
 /// The function type `hint`, `Function<X(P)>`, written as `Function<Async<X>(P)>`.
-fn async_function_hint(hint: &str) -> Option<String> {
+pub(crate) fn async_function_hint(hint: &str) -> Option<String> {
     let result = hint.strip_prefix("Function<")?;
     let mut depth = 0usize;
     let open = result.char_indices().find_map(|(at, character)| match character {
