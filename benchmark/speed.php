@@ -355,16 +355,20 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     $command = [$mago, '--no-version-check', '--colors', 'never', 'build'];
     do {
         [, $refusals] = output($command, $project, $environment + (array) getenv());
-        preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+?)'
-            . '(?:, and (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
+        preg_match_all('/^error\[project-shape\]: `([^`]+)` is (?:the web entry, )?outside app\/ and tests\/\. Move it to (\S+?)'
+            . '(?:, rename its class (\w+) to (\w+))?(?:, and (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
             $matches, PREG_SET_ORDER);
         foreach ($matches as $match) {
             [, $from, $to] = $match;
-            change_entry($required, $match[3] ?? '', $match[5] ?? '', $match[6] ?? '', $from, $to);
+            change_entry($required, $match[5] ?? '', $match[7] ?? '', $match[8] ?? '', $match[6] ?? '', $to);
             if (!is_dir(dirname("{$project}/{$to}"))) {
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }
             rename("{$project}/{$from}", "{$project}/{$to}");
+            if (($match[3] ?? '') !== '') {
+                file_put_contents("{$project}/{$to}", preg_replace("/\\bclass {$match[3]}\\b/", "class {$match[4]}",
+                    file_get_contents("{$project}/{$to}"), 1));
+            }
             $moved++;
             foreach (['autoload', 'autoload-dev'] as $list) {
                 foreach ($required[$list]['psr-4'] ?? [] as $path) {
