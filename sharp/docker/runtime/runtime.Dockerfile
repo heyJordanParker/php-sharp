@@ -200,7 +200,8 @@ RUN set -eux; \
 
 # PHP#: the engine, which sharp/bin/build-mago --engine built as it ships, installed for /usr/local, whose /usr/local
 # tree the images copy as one layer above every fixed one. The engine is the context's: a CI job downloads its
-# platform's into sharp/build, and each file is stripped in the copy's own layer. It is a stage of its own so php-http,
+# platform's into sharp/build, and each file but bin/sharp, which the staging jobs strip once for the release's archive
+# too, is stripped in the copy's own layer. It is a stage of its own so php-http,
 # which reads nothing but the engine, builds beside the PHP source's copy and archive, not after them.
 FROM base AS engine
 
@@ -212,6 +213,7 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 		/usr/local \
 		-type f \
 		-perm '/0111' \
+		! -path /usr/local/bin/sharp \
 		-exec sh -euxc ' \
 			strip --strip-all "$@" || : \
 		' -- '{}' + \
