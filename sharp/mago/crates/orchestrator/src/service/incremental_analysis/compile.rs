@@ -3041,14 +3041,27 @@ impl IncrementalAnalysisService {
         effects: &Effects,
         session: Option<&ExternalAnalysisSession>,
     ) -> Result<Vec<Lowered>, OrchestratorError> {
-        self.checked_all(files, forms, errors, effects, session, |checked, namespace_classes, reaches_extension| {
-            let forms = if checked.file().is_standard_library { inline_forms(checked) } else { Vec::new() };
+        let lowered = self.checked_all(
+            files,
+            forms,
+            errors,
+            effects,
+            session,
+            |checked, namespace_classes, reaches_extension| {
+                let unit = lower(checked);
+                if !unit.refusals().is_empty() {
+                    return Err(IssueCollection::from(unit.refusals().to_vec()));
+                }
+                let forms = if checked.file().is_standard_library { inline_forms(checked) } else { Vec::new() };
 
-            (
-                LoweredUnit { unit: lower(checked), forms, namespace_classes, reaches_extension },
-                translate(checked, reach, &self.codebase),
-            )
-        })
+                Ok((
+                    LoweredUnit { unit, forms, namespace_classes, reaches_extension },
+                    translate(checked, reach, &self.codebase),
+                ))
+            },
+        )?;
+
+        Ok(lowered.into_iter().map(Result::flatten).collect())
     }
 
     /// Gives what `output` makes of the checked program of each of `files`, with `forms` to inline, the class-likes of
@@ -3142,19 +3155,13 @@ fn lowering_refusals(errors: &HashMap<FileId, IssueCollection>) -> HashMap<FileI
         .collect()
 }
 
-/// Whether `issue`, by its code, says its file doesn't lower.
-///
-/// It does for an error of the parser or of the semantic checks, which says the code isn't PHP#, as `[1, , 2]` and a
-/// write to `PHP_INT_MAX` are, an `unevaluated-code` error, after which the analysis reads no further statement of the
-/// block, so it types none of their expressions and PHP# compiles none, spec section 7, and an `await-outside-async` or
-/// `async-not-awaited` error, whose `await` or `emit` waits in a method that isn't `async`, which the engine refuses to
-/// compile, spec section 34.
-#[must_use]
-pub fn refuses_lowering(issue: &Issue) -> bool {
+/// Whether `issue`, by its code, says its file doesn't lower: an error of the parser or of the semantic checks, which
+/// says the code isn't PHP#, as `[1, , 2]` and a write to `PHP_INT_MAX` are, or an `unevaluated-code` error, after
+/// which the analysis reads no further statement of the block, so it types none of their expressions and PHP#
+/// compiles none, spec section 7.
+fn refuses_lowering(issue: &Issue) -> bool {
     matches!(issue.code.as_deref(), Some(PARSE_ERROR_CODE | SYNTAX_ERROR_CODE | SEMANTICS_ISSUE_CODE))
-        || [IssueCode::UnevaluatedCode, IssueCode::AwaitOutsideAsync, IssueCode::AsyncNotAwaited]
-            .iter()
-            .any(|code| issue.code.as_deref() == Some(code.as_str()))
+        || issue.code.as_deref() == Some(IssueCode::UnevaluatedCode.as_str())
 }
 
 /// The code of the error a panic in the lowering of a file gives, a defect of the compiler.

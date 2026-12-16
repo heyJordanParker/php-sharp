@@ -94,9 +94,18 @@ pub struct Unit {
     /// Each global function the file's `[Export("name")]` methods give, spec section 23, as its name and the static
     /// method it calls, `App\Auth::redirect`.
     exports: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Each `emit` or `await` the lowering found where no wait can stand, which refuses the file.
+    refusals: Vec<mago_reporting::Issue>,
 }
 
 impl Unit {
+    /// Each `emit` or `await` outside an `async` method's own body, spec section 34, each of which refuses the file,
+    /// since the engine refuses a function that waits and isn't a generator.
+    #[must_use]
+    pub fn refusals(&self) -> &[mago_reporting::Issue] {
+        &self.refusals
+    }
+
     #[must_use]
     pub fn nodes(&self) -> &[sharp_node] {
         &self.nodes
