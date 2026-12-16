@@ -48,9 +48,8 @@
 //!
 //! 1. **CLI Arguments** (highest precedence)
 //! 2. Environment variables (prefixed with `MAGO_`)
-//! 3. `mago.toml` in the workspace
-//! 4. Global config at `~/.config/mago/config.toml`
-//! 5. Built-in defaults (lowest precedence)
+//! 3. `composer.json` in the workspace
+//! 4. Built-in defaults (lowest precedence)
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -388,9 +387,8 @@ pub enum MagoCommand {
 ///
 /// 1. **CLI Arguments** (this struct) - highest precedence
 /// 2. **Environment Variables** (`MAGO_*` prefix)
-/// 3. **Workspace Config** (`mago.toml`)
-/// 4. **Global Config** (`~/.config/mago/config.toml`)
-/// 5. **Defaults** - lowest precedence
+/// 3. **Workspace Config** (`composer.json`)
+/// 4. **Defaults** - lowest precedence
 ///
 /// # Usage Pattern
 ///
@@ -436,13 +434,6 @@ pub struct CliArguments {
     /// This is the root directory of your project. If not specified, defaults to the current working directory.
     #[arg(long)]
     pub workspace: Option<PathBuf>,
-
-    /// The path to the configuration file.
-    ///
-    /// This is the path to your `mago.toml` configuration file. If not specified, Mago will search for a `mago.toml` file in the workspace directory.
-    /// If no configuration file is found, Mago will use default settings.
-    #[arg(long)]
-    pub config: Option<PathBuf>,
 
     /// The PHP version to use for parsing and analysis.
     ///

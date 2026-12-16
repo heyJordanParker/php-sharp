@@ -6,6 +6,7 @@ use std::path::Path;
 use clap::ColorChoice;
 use diffy::PatchFormatter;
 
+use mago_analyzer::settings::Settings as AnalyzerSettings;
 use mago_database::change::ChangeLog;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
@@ -97,12 +98,16 @@ pub(crate) fn create_orchestrator<'a>(
     let orchestrator_config = OrchestratorConfiguration {
         php_version: configuration.php_version,
         parser_settings: configuration.parser.to_settings(),
-        analyzer_settings: configuration.analyzer.to_settings(configuration.php_version, color_choice, enable_diff),
+        analyzer_settings: AnalyzerSettings {
+            use_colors: should_use_colors(color_choice),
+            diff: enable_diff,
+            ..AnalyzerSettings::new(configuration.php_version)
+        },
         linter_settings,
         guard_settings: GuardSettings::default(),
         formatter_settings: FormatSettings::default(),
-        disable_default_analyzer_plugins: configuration.analyzer.disable_default_plugins,
-        analyzer_plugins: configuration.analyzer.plugins.clone(),
+        disable_default_analyzer_plugins: false,
+        analyzer_plugins: vec![],
         use_progress_bars,
         use_colors: should_use_colors(color_choice),
         paths: configuration.source.paths.clone(),

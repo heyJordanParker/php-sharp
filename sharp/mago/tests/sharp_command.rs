@@ -6,8 +6,6 @@ use std::process::Output;
 
 use mago_database::process;
 
-const LIBRARY: &str = "{\"type\": \"library\"}\n";
-
 const MISLAID: &str = "namespace Demo;\n\npublic class Report\n{\n      public int total() => 1;\n}\n";
 
 const LAID: &str = "namespace Demo;\n\npublic class Report\n{\n    public int total() => 1;\n}\n";
@@ -16,8 +14,11 @@ fn workspace(report: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("src/Demo")).unwrap();
     std::fs::create_dir_all(directory.path().join("src/Lib")).unwrap();
-    std::fs::write(directory.path().join("mago.toml"), include_str!("fixtures/sharp/mago.toml")).unwrap();
-    std::fs::write(directory.path().join("composer.json"), LIBRARY).unwrap();
+    std::fs::write(
+        directory.path().join("composer.json"),
+        "{\"type\": \"library\", \"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"classmap\": [\"src/\"]}}\n",
+    )
+    .unwrap();
     std::fs::write(directory.path().join("src/Lib/Calc.php"), include_str!("fixtures/sharp/Calc.php")).unwrap();
     std::fs::write(directory.path().join("src/Demo/Report.sharp"), report).unwrap();
     directory
@@ -140,8 +141,11 @@ fn lint_workspace(call: &str) -> tempfile::TempDir {
     let root = directory.path();
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("mago.toml"), "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n").unwrap();
-    std::fs::write(root.join("composer.json"), LIBRARY).unwrap();
+    std::fs::write(
+        root.join("composer.json"),
+        "{\"type\": \"library\", \"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}, \"classmap\": [\"src/\"]}}\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join("app/A.sharp"),
         "namespace App;\n\npublic class A\n{\n    public static int one() => 1;\n}\n",
@@ -167,39 +171,6 @@ fn build_lints_the_php_files_beside_a_sharp_file() {
     assert_eq!(output.status.code(), Some(1), "{printed}");
     assert!(printed.contains("src/b.php") && printed.contains("no-error-control-operator"), "{printed}");
     assert!(!printed.contains("does not support PHP# files"), "{printed}");
-}
-
-/// A build reads the project once, into the analysis, so a file only `analyzer.excludes` names is in no check's files.
-#[test]
-fn build_lints_no_file_that_only_the_analyzer_excludes() {
-    let directory = lint_workspace("@file_get_contents($f)");
-    std::fs::write(
-        directory.path().join("mago.toml"),
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n\n[analyzer]\nexcludes = [\"src/b.php\"]\n",
-    )
-    .unwrap();
-
-    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(output.status.code(), Some(0), "{printed}");
-    assert!(!printed.contains("no-error-control-operator"), "{printed}");
-}
-
-#[test]
-fn build_lints_no_file_that_the_linter_excludes() {
-    let directory = lint_workspace("@file_get_contents($f)");
-    std::fs::write(
-        directory.path().join("mago.toml"),
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n\n[linter]\nexcludes = [\"src/b.php\"]\n",
-    )
-    .unwrap();
-
-    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(output.status.code(), Some(0), "{printed}");
-    assert!(!printed.contains("no-error-control-operator"), "{printed}");
 }
 
 #[test]
@@ -265,7 +236,6 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
             "app/Module.sharp",
             "app/Web.sharp",
             "composer.json",
-            "mago.toml",
             "public/favicon.ico",
             "tests/Home/HomeTest.sharp",
             "tests/PHPUnit.sharp",
@@ -318,4 +288,58 @@ fn migrations_add_writes_an_empty_migration_named_by_its_time() {
     let source = std::fs::read_to_string(directory.path().join("app/Migrations").join(&files[0])).unwrap();
     assert!(source.contains(&format!("public class {name} : Migration")), "{source}");
     assert!(source.contains(&format!("public override string id => \"{name}\";")), "{source}");
+}
+
+/// A project that still holds a `mago.toml`, its one setting `toml`: `sharp build` reads no `mago.toml`, so it exits 1
+/// and names where the setting moved, or that every rule runs for a rule setting.
+fn build_with_mago_toml(toml: &str) -> (Option<i32>, String) {
+    let directory = lint_workspace("file_get_contents($f)");
+    std::fs::write(directory.path().join("mago.toml"), toml).unwrap();
+
+    let output = run(directory.path(), "build", &[]);
+
+    (output.status.code(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+}
+
+#[test]
+fn build_refuses_a_mago_toml_naming_where_its_setting_moved() {
+    for (toml, line) in [
+        ("[server]\nlisten = \"127.0.0.1:9000\"\n", "Move [server] to composer.json's extra.sharp.server."),
+        ("[source]\npaths = [\"src\"]\n", "Move source to composer.json's autoload.psr-4."),
+        ("[linter]\nexcludes = [\"src\"]\n", "Move excludes to composer.json's autoload.exclude-from-classmap."),
+        ("[formatter]\nprint-width = 80\n", "PHP# has no formatter setting: every rule runs."),
+        ("version = \"0.13\"\n", "PHP# reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer."),
+        ("threads = 4\n", "Set threads with --threads or MAGO_THREADS."),
+    ] {
+        let (code, printed) = build_with_mago_toml(toml);
+        let line = format!("error: mago.toml is no longer read. {line}");
+
+        assert_eq!(code, Some(1), "{toml}: {printed}");
+        assert!(printed.contains(&line), "{toml}: {printed}");
+    }
+}
+
+/// The project's sources are `composer.json`'s: each `autoload` and `autoload-dev` folder and file, less
+/// `autoload.exclude-from-classmap`, with no `mago.toml`.
+#[test]
+fn build_reads_the_sources_composer_json_autoloads() {
+    let directory = lint_workspace("@file_get_contents($f)");
+    let manifest = |exclude: &str| {
+        format!(
+            "{{\"type\": \"library\", \"require\": {{\"php\": \"^8.4\"}}, \"autoload\": {{\"psr-4\": {{\"App\\\\\": \"app/\"}}, \
+             \"classmap\": [\"src/\"], \"exclude-from-classmap\": [{exclude}]}}}}\n"
+        )
+    };
+    std::fs::write(directory.path().join("composer.json"), manifest("")).unwrap();
+
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{printed}");
+    assert!(printed.contains("src/b.php") && printed.contains("no-error-control-operator"), "{printed}");
+
+    std::fs::write(directory.path().join("composer.json"), manifest("\"src/b.php\"")).unwrap();
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{printed}");
+    assert!(!printed.contains("no-error-control-operator"), "{printed}");
 }

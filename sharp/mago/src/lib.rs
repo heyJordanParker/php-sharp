@@ -31,9 +31,8 @@
 //!
 //! 1. Command-line arguments
 //! 2. Environment variables (prefixed with `MAGO_`)
-//! 3. `mago.toml` file in the project directory
-//! 4. Global configuration in `~/.config/mago/config.toml`
-//! 5. Built-in defaults
+//! 3. `composer.json` in the project directory
+//! 4. Built-in defaults
 //!
 //! # Error Handling
 //!
@@ -161,7 +160,6 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     let php_version = arguments.get_php_version()?;
     let CliArguments {
         workspace,
-        config,
         threads,
         allow_unsupported_php_version,
         no_version_check,
@@ -171,10 +169,9 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     } = arguments;
 
     let config_load_start = trace_enabled.then(Instant::now);
-    let configuration = Configuration::load(
+    let configuration = match Configuration::load(
         CliOverrides {
             workspace,
-            config,
             php_version,
             threads,
             allow_unsupported_php_version,
@@ -182,7 +179,14 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
             no_extensions,
         },
         process_environment(),
-    )?;
+    ) {
+        Err(refused @ Error::MagoTomlRefused(_)) => {
+            eprintln!("error: {refused}");
+
+            return Ok(ExitCode::FAILURE);
+        }
+        loaded => loaded?,
+    };
     let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
 
     // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.
@@ -191,7 +195,11 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     }
 
     if let MagoCommand::SelfUpdate(cmd) = command {
-        return commands::self_update::execute(cmd, configuration.version);
+        let pin = std::fs::read_to_string(configuration.source.workspace.join("composer.lock"))
+            .ok()
+            .and_then(|lock| version_check::composer_lock_pin(&lock));
+
+        return commands::self_update::execute(cmd, pin);
     }
 
     configuration.check_versions()?;
@@ -289,7 +297,6 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let php_version = arguments.get_php_version()?;
     let SharpArguments {
         workspace,
-        config,
         threads,
         allow_unsupported_php_version,
         no_version_check,
@@ -299,10 +306,9 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     } = arguments;
 
     let config_load_start = trace_enabled.then(Instant::now);
-    let configuration = Configuration::load(
+    let configuration = match Configuration::load(
         CliOverrides {
             workspace,
-            config,
             php_version,
             threads,
             allow_unsupported_php_version,
@@ -310,7 +316,14 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
             no_extensions,
         },
         process_environment(),
-    )?;
+    ) {
+        Err(refused @ Error::MagoTomlRefused(_)) => {
+            eprintln!("error: {refused}");
+
+            return Ok(ExitCode::FAILURE);
+        }
+        loaded => loaded?,
+    };
     let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
 
     // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.

@@ -90,27 +90,14 @@ pub enum Error {
     /// document failed schema validation (`deny_unknown_fields`, type mismatches, …).
     ParseConfigFile { path: PathBuf, source: Box<dyn std::error::Error + Send + Sync> },
 
-    /// Configuration file path has an unrecognised extension. We support `.toml`, `.yaml`,
-    /// `.yml`, and `.json`.
-    UnsupportedConfigExtension(PathBuf),
-
     /// Failed to parse the value of an `MAGO_*` environment variable into the target type.
     EnvVarParse { name: &'static str, source: Box<dyn std::error::Error + Send + Sync> },
-
-    /// Configuration file's `extends` chain cycles back on itself.
-    CircularExtends(PathBuf),
 
     /// An external extension host has an invalid configuration.
     InvalidExtensionHostConfiguration(String),
 
-    /// The `[server]` table has an invalid limit.
+    /// `extra.sharp.server` has an invalid limit.
     InvalidServerConfiguration(String),
-
-    /// The `extends` field had an unsupported shape (must be a string or an array of strings).
-    InvalidExtendsEntry { path: PathBuf, reason: String },
-
-    /// An `extends` target path could not be resolved on disk.
-    ExtendsTargetNotFound { entry: String, resolved: PathBuf, source: std::io::Error },
 
     /// Failed to deserialize TOML configuration.
     ///
@@ -198,6 +185,9 @@ pub enum Error {
     /// failures.
     ReadingComposerJson(std::io::Error),
 
+    /// The project holds a `mago.toml`, which PHP# no longer reads, and this line says where its first setting goes.
+    MagoTomlRefused(String),
+
     /// Failed to read the baseline file at `path`.
     ///
     /// This error occurs when loading an existing baseline file for incremental issue
@@ -272,23 +262,8 @@ pub enum Error {
     /// The wrapped error carries both the offending string and the reason.
     InvalidProjectVersionPin(VersionPinParseError),
 
-    /// The installed mago binary is on a different major version than the
-    /// `version` pinned in `mago.toml`. Always fatal: a major bump may have
-    /// changed the config schema, so continuing would risk silently
-    /// misinterpreting the project's configuration.
-    ///
-    /// Fields are: pinned version string, installed version string.
-    ProjectMajorVersionMismatch(String, String),
-
-    /// The installed mago binary drifts from the `version` pinned in
-    /// `mago.toml` at or beyond the configured `version-drift-fail-level`,
-    /// escalating a minor or patch drift to a hard failure.
-    ///
-    /// Fields are: pinned version string, installed version string.
-    ProjectVersionMismatch(String, String),
-
-    /// The `self-update --to-project-version` flag was used, but the current
-    /// `mago.toml` does not set a `version` pin.
+    /// The `self-update --to-project-version` flag was used, but the project's
+    /// `composer.lock` pins no `heyjordanparker/php-sharp-composer` release.
     NoPinnedProjectVersion,
 
     /// The `self-update --to-project-version` flag was used with a non-exact
@@ -324,27 +299,11 @@ impl std::fmt::Display for Error {
             Self::ParseConfigFile { path, source } => {
                 write!(f, "Failed to parse configuration file `{}`: {source}", path.display())
             }
-            Self::UnsupportedConfigExtension(path) => {
-                write!(
-                    f,
-                    "Unsupported configuration file extension for `{}` (expected `.toml`, `.yaml`, `.yml`, or `.json`)",
-                    path.display()
-                )
-            }
             Self::EnvVarParse { name, source } => {
                 write!(f, "Invalid value for environment variable `{name}`: {source}")
             }
-            Self::CircularExtends(path) => {
-                write!(f, "Configuration `extends` chain cycles back on `{}`", path.display())
-            }
             Self::InvalidExtensionHostConfiguration(message) => f.write_str(message),
             Self::InvalidServerConfiguration(message) => f.write_str(message),
-            Self::InvalidExtendsEntry { path, reason } => {
-                write!(f, "Invalid `extends` declaration in `{}`: {reason}", path.display())
-            }
-            Self::ExtendsTargetNotFound { entry, resolved, source } => {
-                write!(f, "Cannot resolve `extends` entry `{entry}` (looked at `{}`): {source}", resolved.display())
-            }
             Self::DeserializingToml(error) => write!(f, "Failed to deserialize TOML: {error}"),
             Self::SerializingToml(error) => write!(f, "Failed to serialize TOML: {error}"),
             Self::CanonicalizingPath(path, error) => write!(f, "Failed to canonicalize path `{path:?}`: {error}"),
@@ -363,6 +322,7 @@ impl std::fmt::Display for Error {
             Self::WritingConfiguration(error) => write!(f, "Failed to write the configuration file: {error}"),
             Self::Sdk(error) => write!(f, "Failed to write the extension SDK to mago's cache: {error}"),
             Self::ReadingComposerJson(error) => write!(f, "Failed to read the `composer.json` file: {error}"),
+            Self::MagoTomlRefused(line) => write!(f, "mago.toml is no longer read. {line}"),
             Self::ParsingComposerJson(error) => write!(f, "Failed to parse the `composer.json` file: {error}"),
             Self::ReadingBaselineFile { path, source } => {
                 write!(f, "Failed to read the baseline file `{}`: {source}", path.display())
@@ -397,17 +357,8 @@ impl std::fmt::Display for Error {
             }
             Self::InvalidArgument(message) => write!(f, "{message}"),
             Self::InvalidProjectVersionPin(error) => write!(f, "{error}"),
-            Self::ProjectMajorVersionMismatch(pinned, installed) => {
-                write!(
-                    f,
-                    "mago.toml is pinned to major version `{pinned}`, but the installed mago binary is `{installed}`"
-                )
-            }
-            Self::ProjectVersionMismatch(pinned, installed) => {
-                write!(f, "mago.toml is pinned to `{pinned}`, but the installed mago binary is `{installed}`")
-            }
             Self::NoPinnedProjectVersion => {
-                write!(f, "`self-update --to-project-version` requires a `version` pin in mago.toml")
+                write!(f, "`self-update --to-project-version` reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer, and it pins none")
             }
             Self::LatestReleaseDoesNotSatisfyPin(pinned, latest) => {
                 write!(
@@ -439,13 +390,9 @@ impl std::error::Error for Error {
             Self::Reporting(error) => Some(error),
             Self::ReadConfigFile { source, .. } => Some(source),
             Self::ParseConfigFile { source, .. } => Some(source.as_ref()),
-            Self::UnsupportedConfigExtension(_) => None,
             Self::EnvVarParse { source, .. } => Some(source.as_ref()),
-            Self::CircularExtends(_) => None,
             Self::InvalidExtensionHostConfiguration(_) => None,
             Self::InvalidServerConfiguration(_) => None,
-            Self::InvalidExtendsEntry { .. } => None,
-            Self::ExtendsTargetNotFound { source, .. } => Some(source),
             Self::BuildingRuntime(error) => Some(error),
             Self::DeserializingToml(error) => Some(error),
             Self::SerializingToml(error) => Some(error),

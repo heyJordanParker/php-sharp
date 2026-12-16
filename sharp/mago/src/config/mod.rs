@@ -1,62 +1,15 @@
 //! Configuration management for Mago CLI.
 //!
-//! Configuration is loaded by reading at most one config file (TOML/YAML/JSON), recursively
-//! resolving its `extends` chain, merging the layers, and finally applying environment
-//! variable + CLI overrides for the small set of top-level scalars.
-//!
-//! # File discovery
-//!
-//! - When `--config <path>` is given, that exact file is loaded. Format is detected from the
-//!   extension; unrecognised extensions are an error.
-//! - Otherwise, the loader looks in the workspace directory for
-//!   `mago.{toml,yaml,yml,json}` and then `mago.dist.{toml,yaml,yml,json}`.
-//!   If neither is present, it looks for `mago.{toml,yaml,yml,json}` only in:
-//!   1. `$XDG_CONFIG_HOME`.
-//!   2. `~/.config`.
-//!   3. `~`.
-//!      The first match wins; workspace beats global. If nothing is found, built-in defaults
-//!      are used.
-//! - Within a directory, format precedence is `toml > yaml > yml > json`.
-//!
-//! # `extends`
-//!
-//! A config file may opt to inherit from one or more other files via a top-level `extends`
-//! directive:
-//!
-//! ```toml
-//! extends = "vendor/some-org/some-pkg/mago.toml"        # single file
-//! extends = ["base.toml", "configs/strict.json"]         # multiple, applied in order
-//! extends = ["../shared"]                                # directory: looks for mago.{toml,yaml,yml,json}
-//! ```
-//!
-//! - Paths are absolute or relative; relative paths resolve **against the directory of the
-//!   file declaring the `extends`**, not against cwd. This is important when `--config
-//!   path/to/foo.toml` declares `extends = "bar.toml"` — `bar.toml` is resolved next to
-//!   `foo.toml`.
-//! - File entries must exist and have a recognised extension.
-//! - Directory entries are searched for a `mago.{toml,yaml,yml,json}` file; if none is
-//!   found, the entry is skipped with a warning.
-//! - Cycles are detected via canonical-path tracking and surface as a clean error.
-//!
-//! # Merge semantics
-//!
-//! Layers are merged later-wins. For each top-level key:
-//! - **Tables / objects**: deep-merged recursively.
-//! - **Arrays** (e.g. `source.excludes`): concatenated, parent first.
-//! - **Scalars**: child overwrites parent.
-//!
-//! All layers parse into a generic `serde_json::Value` tree. The merged tree is deserialized
-//! into [`Configuration`] exactly once, so schema validation runs a single time regardless
-//! of chain depth.
+//! The project's settings are its `composer.json`'s, read as Composer reads them: `require.php` is the PHP version,
+//! `autoload` and `autoload-dev` name the sources, `autoload.exclude-from-classmap` what they leave out, and
+//! `extra.sharp` holds `server` and `extension-hosts`. A `mago.toml` is refused, naming where its first setting moved.
 //!
 //! # Effective precedence (lowest → highest)
 //!
-//! 1. Built-in defaults (via `#[serde(default)]` on every field).
-//! 2. Each layer reachable through `extends`, applied in declared order; transitively
-//!    each parent's own `extends` is fully resolved before the parent's keys apply.
-//! 3. The owning file's own keys.
-//! 4. Environment variables (top-level scalars only — see below).
-//! 5. CLI overrides (e.g. `--php-version`, `--threads`).
+//! 1. Built-in defaults.
+//! 2. `composer.json`.
+//! 3. Environment variables (top-level scalars only — see below).
+//! 4. CLI overrides (e.g. `--php-version`, `--threads`).
 //!
 //! # Environment variables
 //!
@@ -73,7 +26,7 @@
 //! `MAGO_REPORTING_FORMAT` is checked with them, though no configuration key holds it: it sets the reporting
 //! format's default.
 //!
-//! For anything deeper, edit the config file.
+//! For anything deeper, edit `composer.json`.
 //!
 //! # Normalization and validation
 //!
@@ -91,38 +44,22 @@ use std::fmt::Debug;
 use std::path::Path;
 use std::path::PathBuf;
 
-// Note: format detection + parsing is handled by `ConfigFormat` below; we no longer route
-// through the `config` crate, which added ~1.5ms of intermediate-Value-tree overhead.
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
-use mago_hash::HashSet;
-use mago_hash::HashSetExt;
 use mago_php_version::PHPVersion;
 use mago_reporting::ReportingFormat;
-use serde::de::IgnoredAny;
 use serde_json::Value;
 
-use crate::config::analyzer::AnalyzerConfiguration;
 use crate::config::extension::ExtensionHostConfiguration;
-use crate::config::formatter::FormatterConfiguration;
-use crate::config::guard::GuardConfiguration;
-use crate::config::linter::LinterConfiguration;
 use crate::config::parser::ParserConfiguration;
 use crate::config::server::ServerConfiguration;
 use crate::config::source::SourceConfiguration;
 use crate::consts::*;
 use crate::error::Error;
-use crate::version_check::VersionCheck;
-use crate::version_check::VersionDriftFailLevel;
-use crate::version_check::VersionPin;
 
-pub mod analyzer;
 pub mod extension;
-pub mod formatter;
-pub mod guard;
-pub mod linter;
 pub mod parser;
 pub mod server;
 pub mod source;
@@ -211,23 +148,11 @@ const _: () = {
     assert!(bytes.len() == 4 && bytes[0] == b'M' && bytes[1] == b'A' && bytes[2] == b'G' && bytes[3] == b'O');
 };
 
-/// Shape of the top-level `extends` directive, for the published JSON schema only.
-///
-/// Either one parent layer or a list of them, applied left to right.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-enum ExtendsDirective {
-    One(String),
-    Many(Vec<String>),
-}
-
 /// The command-line flags [`Configuration::load`] takes, each `None` or `false` when the user did not pass it.
 #[derive(Debug, Clone, Default)]
 pub struct CliOverrides {
     /// `--workspace`.
     pub workspace: Option<PathBuf>,
-    /// `--config`, which replaces the search for a configuration file.
-    pub config: Option<PathBuf>,
     /// `--php-version`.
     pub php_version: Option<PHPVersion>,
     /// `--threads`.
@@ -243,57 +168,13 @@ pub struct CliOverrides {
 /// The main configuration structure for Mago CLI.
 ///
 /// Aggregates all settings: top-level scalars (`php-version`, `threads`, …) plus
-/// service-specific sub-configurations (linter, analyzer, formatter, guard, parser).
+/// the parser's, the extension hosts' and the server's settings.
 ///
 /// Loaded by [`Configuration::load`]; see the [module-level documentation](self) for the
-/// full precedence order and `extends` semantics. Strict validation via
-/// `deny_unknown_fields` catches typos early (note that the `extends` directive itself is
-/// stripped from each layer before deserialization, so it never trips the strict check).
+/// full precedence order.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Configuration {
-    #[serde(rename = "$schema", skip_serializing)]
-    #[schemars(rename = "$schema", with = "Option<String>", !skip_serializing)]
-    _schema: Option<IgnoredAny>,
-    /// Configuration layers this file inherits from.
-    ///
-    /// Declared for the published JSON schema only, which is
-    /// `additionalProperties: false`. [`extract_extends`] strips the directive
-    /// from every layer, so this field is never populated.
-    #[serde(default, rename = "extends", skip_serializing)]
-    #[schemars(rename = "extends", with = "Option<ExtendsDirective>", !skip_serializing)]
-    _extends: Option<IgnoredAny>,
-    /// The mago-sharp version this project is pinned to.
-    ///
-    /// Accepts three pin levels:
-    ///
-    /// - `"0"`: major pin; any `0.x.y` satisfies it. A different major
-    ///   version is a hard error.
-    /// - `"0.6"`: minor pin; any `0.6.y` satisfies it, and any other minor
-    ///   version is a warning. While the major version is 0 a minor release
-    ///   may change the configuration.
-    /// - `"1.2.3"`: exact pin; any drift is a warning, and this is the only
-    ///   form that `mago self-update --to-project-version` can target without
-    ///   ambiguity.
-    ///
-    /// `version-drift-fail-level` turns minor or patch drift into an error.
-    /// A missing pin skips the check.
-    ///
-    /// # Compatibility invariant (**do not break**)
-    ///
-    /// This field's location (top-level) and type (string) are a load-bearing
-    /// contract for cross-major config compatibility: a later major release
-    /// must be able to read an older `mago.toml` via a permissive top-level
-    /// TOML pass, find this field, and refuse to run on a major mismatch
-    /// *before* it ever hits its own strict schema. That means:
-    ///
-    /// - never move this field into a `[metadata]` section,
-    /// - never rename it,
-    /// - never change it from a string,
-    /// - never change the pin grammar from `major[.minor[.patch]]`.
-    #[serde(default)]
-    pub version: Option<String>,
-
     /// Number of worker threads for parallel processing.
     ///
     /// Controls the thread pool size used by Rayon for parallel operations.
@@ -340,21 +221,6 @@ pub struct Configuration {
     #[serde(default)]
     pub no_version_check: bool,
 
-    /// The version-pin drift level at which Mago aborts the run.
-    ///
-    /// When `mago.toml` pins a `version` and the installed binary drifts from
-    /// it, this decides whether Mago warns or fails:
-    ///
-    /// - `major` (default): only a major drift fails; minor / patch drift warns.
-    /// - `minor`: a minor or major drift fails; patch drift warns.
-    /// - `patch`: any drift fails.
-    ///
-    /// A major drift is always fatal regardless of this setting.
-    /// `--no-version-check` / `MAGO_NO_VERSION_CHECK` bypasses the check
-    /// entirely, including a failure configured here.
-    #[serde(default)]
-    pub version_drift_fail_level: VersionDriftFailLevel,
-
     /// Source discovery and workspace configuration.
     ///
     /// Defines the workspace root, source paths to scan, and exclusion patterns.
@@ -370,14 +236,6 @@ pub struct Configuration {
     #[serde(default)]
     pub extension_hosts: BTreeMap<String, ExtensionHostConfiguration>,
 
-    /// Linter service configuration.
-    ///
-    /// Controls linting behavior, including enabled/disabled rules, rule-specific
-    /// settings, and reporting preferences. Defaults to an empty configuration
-    /// if not specified in the config file.
-    #[serde(default)]
-    pub linter: LinterConfiguration,
-
     /// Parser configuration.
     ///
     /// Controls how PHP code is parsed, including lexer-level settings
@@ -386,29 +244,11 @@ pub struct Configuration {
     #[serde(default)]
     pub parser: ParserConfiguration,
 
-    /// Formatter service configuration.
-    ///
-    /// Defines code formatting style preferences such as indentation, line width,
-    /// brace placement, and spacing rules. Defaults to standard formatting settings
-    /// if not specified in the config file.
-    #[serde(default)]
-    pub formatter: FormatterConfiguration,
-
-    /// Type analyzer service configuration.
-    ///
-    /// Controls static type analysis behavior, including strictness levels,
-    /// inference settings, and type-related rules. Defaults to an empty configuration
-    /// if not specified in the config file.
-    #[serde(default)]
-    pub analyzer: AnalyzerConfiguration,
-
-    /// Guard service configuration for continuous monitoring.
-    ///
-    /// Defines settings for the guard/watch mode, including file watching behavior,
-    /// debouncing, and incremental analysis. Defaults to an empty configuration
-    /// if not specified in the config file.
-    #[serde(default)]
-    pub guard: GuardConfiguration,
+    /// The file of each enabled extension host, relative to the workspace, which the analysis reads as a source and
+    /// the linter, the formatter and the guard leave out.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub host_files: Vec<String>,
 
     /// php-http's address and limits, which `mago compile` writes into each build it publishes as `server.json`.
     #[serde(default)]
@@ -429,14 +269,6 @@ pub struct Configuration {
     #[serde(default)]
     pub editor_url: Option<String>,
 
-    /// The path to the configuration file that was loaded, if any.
-    ///
-    /// This is set during configuration loading and is not user-configurable.
-    /// It is used by watch mode to monitor the configuration file for changes.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub config_file: Option<PathBuf>,
-
     /// The command-line flags [`Self::load`] applied.
     ///
     /// Watch mode loads the configuration again with them, so a flag the user passed still wins, and a value the
@@ -453,84 +285,28 @@ pub struct Configuration {
 }
 
 impl Configuration {
-    /// Locate, parse, merge (`extends` chain), and normalize the configuration.
+    /// Reads the project's `composer.json` and applies the environment and the command line over it, then
+    /// normalizes the result. A `mago.toml` that holds a setting is refused, naming where the setting moved.
     ///
-    /// See the [module-level documentation](self) for the full file-discovery, `extends`,
-    /// merge, and precedence rules. In short:
-    ///
-    /// 1. Pick the entry config file: explicit `--config` if given, else search for one.
-    /// 2. Recursively load it: each layer's `extends` is resolved (relative to that file's
-    ///    directory) and merged before the layer's own keys apply.
-    /// 3. Deserialize the merged document into [`Configuration`] once.
-    /// 4. Apply env-var overrides for the top-level scalars (`MAGO_PHP_VERSION`, …).
-    /// 5. Apply the CLI overrides passed in here.
-    /// 6. Normalize (clamp, validate, fill defaults).
-    /// 7. Turn the extension hosts off under `--no-extensions`, so their configuration is still checked.
-    ///
-    /// # Arguments
-    ///
-    /// `cli_overrides` holds the command-line flags:
-    ///
-    /// * `workspace` — workspace directory; defaults to cwd.
-    /// * `config` — explicit config file; when given, fallback search is skipped.
-    /// * `php_version` — override for `php-version`.
-    /// * `threads` — override for `threads`.
-    /// * `allow_unsupported_php_version` — only forces `true`; never forces `false`.
-    /// * `no_version_check` — only forces `true`; never forces `false`. Does not affect
-    ///   the fatal behaviour on major-version drift.
-    /// * `no_extensions` — turns every extension host off.
-    ///
-    /// `environment` holds the variables it reads: `XDG_CONFIG_HOME` and `HOME` for the global configuration file,
-    /// and the `MAGO_*` overrides. The configuration keeps it.
-    ///
-    /// # Errors
-    ///
-    /// - `ReadConfigFile` / `ParseConfigFile` — I/O or syntax failures on any layer.
-    /// - `UnsupportedConfigExtension` — explicit file or `extends` entry has a non-recognised extension.
-    /// - `CircularExtends` — `extends` chain visits the same canonical file twice.
-    /// - `ExtendsTargetNotFound` — `extends` entry does not exist on disk.
-    /// - `InvalidExtendsEntry` — `extends` is not a string or array of strings.
-    /// - `EnvVarParse` — an `MAGO_*` env var is set but its value can't be parsed.
-    /// - Normalization errors (invalid source paths, etc.).
+    /// `cli_overrides` holds the command-line flags. `--allow-unsupported-php-version` and `--no-version-check` only
+    /// ever turn their setting on, and `--no-extensions` turns every extension host off after its settings are
+    /// checked. `environment` holds the `MAGO_*` overrides, and the configuration keeps it.
     pub fn load(cli_overrides: CliOverrides, environment: Environment) -> Result<Configuration, Error> {
         let workspace_dir = cli_overrides.workspace.clone().unwrap_or_else(|| CURRENT_DIR.to_path_buf());
 
-        let resolved_config_file: Option<(PathBuf, ConfigFormat)>;
-        if let Some(file) = &cli_overrides.config {
-            tracing::debug!("Sourcing configuration from {}.", file.display());
-
-            resolved_config_file = Some((
-                file.clone(),
-                ConfigFormat::for_path(file).ok_or_else(|| Error::UnsupportedConfigExtension(file.clone()))?,
-            ));
-        } else {
-            let home = environment.get(OsStr::new("HOME")).map(PathBuf::from);
-            let fallback_roots = [
-                environment.get(OsStr::new("XDG_CONFIG_HOME")).map(PathBuf::from),
-                home.as_ref().map(|h| h.join(".config")),
-                home,
-            ];
-
-            resolved_config_file = Self::find_config_files(&workspace_dir, &fallback_roots);
-            if let Some((config_file, _)) = &resolved_config_file {
-                tracing::debug!("Sourcing configuration from {}.", config_file.display());
-            } else {
-                tracing::debug!("No configuration file found, using defaults and environment variables.");
+        let mago_toml = workspace_dir.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
+        if mago_toml.is_file() {
+            let content = std::fs::read_to_string(&mago_toml)
+                .map_err(|e| Error::ReadConfigFile { path: mago_toml.clone(), source: e })?;
+            if let Some(line) = mago_toml_refusal(&content) {
+                return Err(Error::MagoTomlRefused(line));
             }
         }
 
-        let mut configuration: Configuration = if let Some((path, format)) = &resolved_config_file {
-            let mut visited: HashSet<PathBuf> = HashSet::new();
-            let merged = load_layer(path, *format, &mut visited)?;
-            serde_json::from_value::<Configuration>(merged)
-                .map_err(|e| Error::ParseConfigFile { path: path.clone(), source: Box::new(e) })?
-        } else {
-            Configuration::from_workspace(workspace_dir.clone())
-        };
+        let mut configuration = Configuration::from_workspace(workspace_dir.clone());
+        configuration.read_composer_json(&workspace_dir)?;
 
         configuration.apply_env_overrides(&environment)?;
-
-        configuration.config_file = resolved_config_file.as_ref().map(|(p, _)| p.clone());
 
         if cli_overrides.allow_unsupported_php_version && !configuration.allow_unsupported_php_version {
             tracing::warn!("Allowing unsupported PHP versions.");
@@ -580,60 +356,61 @@ impl Configuration {
         Ok(configuration)
     }
 
-    /// Searches for configuration files in a project directory, falling back to global config locations.
-    ///
-    /// It first searches the given `root_dir` (typically the workspace/project directory)
-    /// for `mago.*`, then `mago.dist.*`. If any configuration file is found there, it is
-    /// returned immediately and no fallback locations are checked.
-    ///
-    /// If no config files are found in `root_dir`, the function searches each directory in
-    /// `fallback_roots` in order for `mago.*` only.
-    ///
-    /// # Arguments
-    ///
-    /// * `root_dir` - The primary directory to search (project root)
-    /// * `fallback_roots` - A list of additional directories to search if `root_dir` contains no matches
-    ///
-    /// # Returns
-    ///
-    /// A `(PathBuf, ConfigFormat)` pair, where:
-    /// * The path is the resolved config file
-    /// * The format indicates which file format identified it
-    ///
-    /// # Behavior Summary
-    ///
-    /// 1. Try to resolve `<root_dir>/mago.<ext>`, then `<root_dir>/mago.dist.<ext>`
-    /// 2. Stop and return immediately if any matches are found
-    /// 3. Otherwise, search each directory in `fallback_roots` for `mago.<ext>` in order
-    /// 4. The first match wins
-    ///
-    /// This prevents global configuration files from overriding project-local configuration.
-    fn find_config_files(root_dir: &Path, fallback_roots: &[Option<PathBuf>]) -> Option<(PathBuf, ConfigFormat)> {
-        let config_files = [CONFIGURATION_FILE_NAME, CONFIGURATION_DIST_FILE_NAME];
+    /// Reads the project's settings from its `composer.json`, as Composer reads them: the PHP version `require.php`
+    /// names, each folder and file of `autoload` and `autoload-dev` as the sources, `autoload.exclude-from-classmap` as
+    /// what the sources leave out, the vendor folder as code the sources call, and `extra.sharp`'s `server` and
+    /// `extension-hosts`. A project that names no source builds the project shape, `app` and `tests`.
+    fn read_composer_json(&mut self, workspace: &Path) -> Result<(), Error> {
+        let path = workspace.join("composer.json");
+        let manifest: Value = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::ParsingComposerJson)?,
+            Err(_) => Value::Null,
+        };
 
-        for name in config_files.iter() {
-            for format in ConfigFormat::ALL.iter() {
-                for ext in format.extensions() {
-                    let candidate = root_dir.join(format!("{name}.{ext}"));
-                    if candidate.exists() {
-                        return Some((candidate, *format));
+        if let Some(version) = manifest.pointer("/require/php").and_then(Value::as_str).and_then(lowest_php_version) {
+            self.php_version = version;
+        }
+        let mut paths = Vec::new();
+        for section in ["autoload", "autoload-dev"] {
+            let Some(autoload) = manifest.get(section) else {
+                continue;
+            };
+            for standard in ["psr-4", "psr-0"] {
+                for folders in autoload.get(standard).and_then(Value::as_object).into_iter().flat_map(|map| map.values()) {
+                    match folders {
+                        Value::String(folder) => paths.push(folder.clone()),
+                        Value::Array(folders) => paths.extend(folders.iter().filter_map(Value::as_str).map(str::to_owned)),
+                        _ => {}
                     }
                 }
             }
-        }
-
-        for root in fallback_roots.iter().flatten() {
-            for format in ConfigFormat::ALL.iter() {
-                for ext in format.extensions() {
-                    let candidate = root.join(format!("{CONFIGURATION_FILE_NAME}.{ext}"));
-                    if candidate.exists() {
-                        return Some((candidate, *format));
-                    }
-                }
+            for list in ["classmap", "files"] {
+                paths.extend(autoload.get(list).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
             }
         }
+        let paths: Vec<String> =
+            paths.into_iter().map(|path| path.trim_end_matches('/').to_owned()).filter(|path| !path.is_empty()).collect();
+        self.source.paths = if paths.is_empty() { vec!["app".to_owned(), "tests".to_owned()] } else { paths };
+        self.source.includes =
+            vec![manifest.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor").to_owned()];
+        self.source.excludes = manifest
+            .pointer("/autoload/exclude-from-classmap")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if let Some(server) = manifest.pointer("/extra/sharp/server") {
+            self.server = serde_json::from_value(server.clone())
+                .map_err(|e| Error::ParseConfigFile { path: path.clone(), source: Box::new(e) })?;
+        }
+        if let Some(hosts) = manifest.pointer("/extra/sharp/extension-hosts") {
+            self.extension_hosts = serde_json::from_value(hosts.clone())
+                .map_err(|e| Error::ParseConfigFile { path: path.clone(), source: Box::new(e) })?;
+        }
 
-        None
+        Ok(())
     }
 
     /// Apply environment-variable overrides for the small set of documented top-level
@@ -679,8 +456,7 @@ impl Configuration {
     /// Creates a default configuration anchored to a specific workspace directory.
     ///
     /// This constructor initializes a configuration with sensible defaults suitable
-    /// for immediate use. All service-specific configurations (linter, formatter,
-    /// analyzer, guard) use their default settings.
+    /// for immediate use.
     ///
     /// # Default Values
     ///
@@ -689,10 +465,6 @@ impl Configuration {
     /// - **php_version**: `DEFAULT_PHP_VERSION` (latest stable PHP version)
     /// - **allow_unsupported_php_version**: `false`
     /// - **source**: Workspace-specific source configuration
-    /// - **linter**: Default linter configuration
-    /// - **formatter**: Default formatter configuration
-    /// - **analyzer**: Default analyzer configuration
-    /// - **guard**: Default guard configuration
     ///
     /// This method is primarily used as the starting point for configuration loading,
     /// with values subsequently overridden by config files and environment variables.
@@ -708,38 +480,25 @@ impl Configuration {
     /// A new `Configuration` instance with default values and the specified workspace.
     pub fn from_workspace(workspace: PathBuf) -> Self {
         Self {
-            _schema: None,
-            _extends: None,
-            version: None,
             threads: *LOGICAL_CPUS,
             stack_size: DEFAULT_STACK_SIZE,
             php_version: DEFAULT_PHP_VERSION,
             allow_unsupported_php_version: false,
             no_version_check: false,
-            version_drift_fail_level: VersionDriftFailLevel::Major,
             source: SourceConfiguration::from_workspace(workspace),
             extension_hosts: BTreeMap::new(),
-            linter: LinterConfiguration::default(),
             parser: ParserConfiguration::default(),
-            formatter: FormatterConfiguration::default(),
-            analyzer: AnalyzerConfiguration::default(),
-            guard: GuardConfiguration::default(),
+            host_files: Vec::new(),
             server: ServerConfiguration::default(),
             editor_url: None,
-            config_file: None,
             cli_overrides: CliOverrides::default(),
             environment: Environment::new(),
         }
     }
 
-    /// Refuses a run under a `version` pin the installed mago binary drifts too far from, or under a `php-version`
-    /// outside the supported range unless `allow-unsupported-php-version` is set.
-    ///
-    /// [`Self::load`] leaves these checks out, so `mago self-update --to-project-version` loads under a pin the
-    /// installed binary does not satisfy.
+    /// Refuses a run under a `php-version` outside the supported range unless `allow-unsupported-php-version` is
+    /// set.
     pub fn check_versions(&self) -> Result<(), Error> {
-        self.check_project_version()?;
-
         if !self.allow_unsupported_php_version {
             if self.php_version < MINIMUM_PHP_VERSION {
                 return Err(Error::PHPVersionIsTooOld(MINIMUM_PHP_VERSION, self.php_version));
@@ -752,46 +511,6 @@ impl Configuration {
 
         Ok(())
     }
-
-    /// Verifies that the installed mago binary satisfies the `version` pin in `mago.toml`, if one is set.
-    fn check_project_version(&self) -> Result<(), Error> {
-        let Some(pin_string) = self.version.as_deref() else {
-            // TODO(azjezz): we should start emitting a warning here when nearing version 2.0
-            return Ok(());
-        };
-
-        let pin = VersionPin::parse(pin_string)?;
-        let result = pin.check(VERSION)?;
-
-        match result {
-            VersionCheck::Match => Ok(()),
-            VersionCheck::MajorDrift => {
-                tracing::error!("Major versions may have incompatible config schemas; refusing to run.");
-                tracing::error!("Set `version = \"{}\"` in mago.toml to use this mago binary.", version_pin());
-
-                Err(Error::ProjectMajorVersionMismatch(pin.to_string(), VERSION.to_string()))
-            }
-            VersionCheck::MinorDrift | VersionCheck::PatchDrift => {
-                if self.no_version_check {
-                    return Ok(());
-                }
-
-                if result.is_fatal(self.version_drift_fail_level) {
-                    tracing::error!("mago.toml is pinned to `{pin}` but the installed mago binary is `{VERSION}`.");
-                    tracing::error!("Run `mago self-update --to-project-version` to sync.");
-                    tracing::error!("Pass `--no-version-check` or set `MAGO_NO_VERSION_CHECK=1` to bypass this check.");
-
-                    return Err(Error::ProjectVersionMismatch(pin.to_string(), VERSION.to_string()));
-                }
-
-                tracing::warn!("mago.toml is pinned to `{pin}` but the installed mago binary is `{VERSION}`.");
-                tracing::warn!("Run `mago self-update --to-project-version` to sync.");
-                tracing::warn!("Pass `--no-version-check` or set `MAGO_NO_VERSION_CHECK=1` to silence this warning.");
-
-                Ok(())
-            }
-        }
-    }
 }
 
 impl Configuration {
@@ -799,20 +518,14 @@ impl Configuration {
     #[must_use]
     pub fn to_filtered_value(&self) -> Value {
         serde_json::json!({
-            "version": self.version,
             "threads": self.threads,
             "stack-size": self.stack_size,
             "php-version": self.php_version,
             "allow-unsupported-php-version": self.allow_unsupported_php_version,
             "no-version-check": self.no_version_check,
-            "version-drift-fail-level": self.version_drift_fail_level,
             "source": self.source,
             "extension-hosts": self.extension_hosts,
-            "linter": self.linter,
             "parser": self.parser,
-            "formatter": self.formatter,
-            "analyzer": self.analyzer,
-            "guard": self.guard,
             "server": self.server,
         })
     }
@@ -895,14 +608,8 @@ impl Configuration {
 
         self.source.normalize()?;
 
-        let extension_host_base = self.config_file.as_deref().and_then(Path::parent).map_or_else(
-            || self.source.workspace.clone(),
-            |directory| {
-                if directory.is_relative() { CURRENT_DIR.join(directory) } else { directory.to_path_buf() }
-            },
-        );
         for (name, host) in &mut self.extension_hosts {
-            host.normalize(name, &extension_host_base).map_err(Error::InvalidExtensionHostConfiguration)?;
+            host.normalize(name, &self.source.workspace).map_err(Error::InvalidExtensionHostConfiguration)?;
         }
         self.server.normalize(&self.source.workspace).map_err(Error::InvalidServerConfiguration)?;
 
@@ -947,11 +654,7 @@ impl Configuration {
             if !covered {
                 self.source.paths.push(file.clone());
             }
-            for excludes in [&mut self.linter.excludes, &mut self.formatter.excludes, &mut self.guard.excludes] {
-                if !excludes.contains(&file) {
-                    excludes.push(file.clone());
-                }
-            }
+            self.host_files.push(file);
         }
 
         Ok(())
@@ -999,23 +702,35 @@ mod tests {
         assert_eq!(config.threads, *LOGICAL_CPUS)
     }
 
-    #[test]
-    fn extension_hosts_resolve_from_the_configuration_directory() {
-        let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(
-            &configuration_file,
-            r#"
-[extension-hosts.php]
-file = "vendor/acme/host.php"
-request-timeout-ms = 1234
-environment = { APP_ENV = "test" }
-ini = { memory_limit = "2G" }
-"#,
-        );
+    /// The configuration of a project whose `composer.json` holds `manifest`, in `directory`, loaded with no
+    /// environment but a cache folder, where a project with an extension host has sharp write the SDK its analysis
+    /// reads.
+    fn load_manifest(directory: &Path, manifest: &str, no_extensions: bool) -> Result<Configuration, Error> {
+        fs::write(directory.join("composer.json"), manifest).unwrap();
+        let cache = std::env::temp_dir().join("mago-config-tests-cache");
+        Configuration::load(
+            CliOverrides { workspace: Some(directory.to_path_buf()), no_extensions, ..Default::default() },
+            environment(&[("XDG_CACHE_HOME", &cache)]),
+        )
+    }
 
-        let configuration = load_isolated(&configuration_file);
+    /// The configuration of a project whose `composer.json`'s `extra.sharp` is `sharp`.
+    fn load_sharp(directory: &Path, sharp: &str) -> Result<Configuration, Error> {
+        load_manifest(directory, &format!("{{\"extra\": {{\"sharp\": {sharp}}}}}"), false)
+    }
+
+    #[test]
+    fn extension_hosts_resolve_from_the_project_folder() {
+        let (_directory, directory) = folder();
+
+        let configuration = load_sharp(
+            &directory,
+            r#"{"extension-hosts": {"php": {"file": "vendor/acme/host.php", "request-timeout-ms": 1234,
+                "environment": {"APP_ENV": "test"}, "ini": {"memory_limit": "2G"}}}}"#,
+        )
+        .unwrap();
         let host = &configuration.extension_hosts["php"];
+        let directory = directory.canonicalize().unwrap();
 
         assert_eq!(host.directory(), directory);
         assert_eq!(
@@ -1034,15 +749,10 @@ ini = { memory_limit = "2G" }
     #[test]
     fn enabled_extension_host_requires_a_file() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[extension-hosts.php]\n");
 
         for no_extensions in [false, true] {
-            let error = Configuration::load(
-                CliOverrides { config: Some(configuration_file.clone()), no_extensions, ..Default::default() },
-                Environment::new(),
-            )
-            .expect_err("enabled extension without a file should fail, under --no-extensions too");
+            let error = load_manifest(&directory, r#"{"extra": {"sharp": {"extension-hosts": {"php": {}}}}}"#, no_extensions)
+                .expect_err("enabled extension without a file should fail, under --no-extensions too");
 
             assert!(matches!(error, Error::InvalidExtensionHostConfiguration(_)));
             assert!(
@@ -1056,10 +766,8 @@ ini = { memory_limit = "2G" }
     #[test]
     fn disabled_extension_host_may_omit_its_file() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[extension-hosts.php]\nenabled = false\n");
 
-        let configuration = load_isolated(&configuration_file);
+        let configuration = load_sharp(&directory, r#"{"extension-hosts": {"php": {"enabled": false}}}"#).unwrap();
 
         assert!(!configuration.extension_hosts["php"].enabled);
     }
@@ -1069,14 +777,9 @@ ini = { memory_limit = "2G" }
     #[test]
     fn an_extension_host_that_sets_a_command_fails_to_load_naming_it() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[extension-hosts.php]\ncommand = [\"php\", \"worker.php\"]\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a host with a command should fail to load");
+        let error = load_sharp(&directory, r#"{"extension-hosts": {"php": {"command": ["php", "worker.php"]}}}"#)
+            .expect_err("a host with a command should fail to load");
 
         assert!(error.to_string().contains("unknown field `command`"), "{error}");
     }
@@ -1084,14 +787,9 @@ ini = { memory_limit = "2G" }
     #[test]
     fn a_misspelled_server_key_is_refused() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[server]\nlistn = \"127.0.0.1:9000\"\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a misspelled server key should fail to load");
+        let error = load_sharp(&directory, r#"{"server": {"listn": "127.0.0.1:9000"}}"#)
+            .expect_err("a misspelled server key should fail to load");
 
         assert!(error.to_string().contains("unknown field `listn`"), "{error}");
     }
@@ -1099,14 +797,9 @@ ini = { memory_limit = "2G" }
     #[test]
     fn a_server_limit_of_zero_is_refused() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[server]\nmin-request-body-data-rate = 0\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a server limit of 0 should fail to load");
+        let error = load_sharp(&directory, r#"{"server": {"min-request-body-data-rate": 0}}"#)
+            .expect_err("a server limit of 0 should fail to load");
 
         assert!(matches!(error, Error::InvalidServerConfiguration(_)), "{error:?}");
         assert_eq!(error.to_string(), "server `min-request-body-data-rate` must be greater than zero");
@@ -1115,14 +808,9 @@ ini = { memory_limit = "2G" }
     #[test]
     fn a_known_proxy_that_is_not_an_address_is_refused_naming_its_key_and_value() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[server]\nknown-proxies = [\"not-an-address\"]\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a known proxy that is no address should fail to load");
+        let error = load_sharp(&directory, r#"{"server": {"known-proxies": ["not-an-address"]}}"#)
+            .expect_err("a known proxy that is no address should fail to load");
 
         assert!(matches!(error, Error::InvalidServerConfiguration(_)), "{error:?}");
         let message = error.to_string();
@@ -1132,14 +820,9 @@ ini = { memory_limit = "2G" }
     #[test]
     fn a_known_network_that_is_not_in_cidr_form_is_refused_naming_its_key_and_value() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[server]\nknown-networks = [\"10.0.0.0/33\"]\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a known network of a prefix past its family should fail to load");
+        let error = load_sharp(&directory, r#"{"server": {"known-networks": ["10.0.0.0/33"]}}"#)
+            .expect_err("a known network of a prefix past its family should fail to load");
 
         let message = error.to_string();
         assert!(message.contains("known-networks") && message.contains("10.0.0.0/33"), "{message}");
@@ -1148,14 +831,9 @@ ini = { memory_limit = "2G" }
     #[test]
     fn a_heap_hard_limit_of_zero_is_refused() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[server]\nheap-hard-limit = 0\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a heap hard limit of 0 should fail to load");
+        let error = load_sharp(&directory, r#"{"server": {"heap-hard-limit": 0}}"#)
+            .expect_err("a heap hard limit of 0 should fail to load");
 
         assert_eq!(error.to_string(), "server `heap-hard-limit` must be greater than zero");
     }
@@ -1163,384 +841,44 @@ ini = { memory_limit = "2G" }
     #[test]
     fn a_certificate_table_without_a_key_path_is_refused() {
         let (_directory, directory) = folder();
-        let configuration_file = directory.join("mago.toml");
-        write_file(&configuration_file, "[server.certificate]\npath = \"certs/site.pem\"\n");
 
-        let error = Configuration::load(
-            CliOverrides { config: Some(configuration_file), ..Default::default() },
-            Environment::new(),
-        )
-        .expect_err("a certificate table without a key path should fail to load");
+        let error = load_sharp(&directory, r#"{"server": {"certificate": {"path": "certs/site.pem"}}}"#)
+            .expect_err("a certificate table without a key path should fail to load");
 
         assert!(error.to_string().contains("key-path"), "{error}");
     }
 
+    /// The sources are `autoload`'s and `autoload-dev`'s folders and files, less `exclude-from-classmap`, and the PHP
+    /// version is the lowest `require.php` allows.
     #[test]
-    fn extension_hosts_can_be_overridden_by_name_through_extends() {
+    fn the_sources_and_the_php_version_are_composer_json_s() {
         let (_directory, directory) = folder();
-        write_file(
-            &directory.join("base.toml"),
-            "[extension-hosts.php]\nfile = \"host.php\"\nrequest-timeout-ms = 2000\n",
-        );
-        write_file(&directory.join("mago.toml"), "extends = \"base.toml\"\n[extension-hosts.php]\nenabled = false\n");
+        fs::create_dir(directory.join("vendor")).unwrap();
 
-        let configuration = load_isolated(&directory.join("mago.toml"));
-        let host = &configuration.extension_hosts["php"];
-
-        assert!(!host.enabled);
-        assert_eq!(host.file, Path::new("host.php"));
-        assert_eq!(host.request_timeout_ms, 2000);
-    }
-
-    #[test]
-    fn test_toml_has_precedence_when_multiple_configs_present() {
-        let (_workspace_path, workspace_path) = folder();
-
-        create_tmp_file("threads = 3", &workspace_path, "toml");
-        create_tmp_file("threads: 2\nphp-version: \"7.4.0\"", &workspace_path, "yaml");
-        create_tmp_file("{\"threads\": 1,\"php-version\":\"8.1.0\"}", &workspace_path, "json");
-
-        let config = load_config(Some(workspace_path));
-
-        assert_eq!(config.threads, 3);
-        assert_eq!(config.php_version.to_string(), DEFAULT_PHP_VERSION.to_string())
-    }
-
-    #[test]
-    fn test_dist_config_is_loaded_when_primary_config_is_absent() {
-        let (_workspace_path, workspace_path) = folder();
-
-        create_named_tmp_file("threads = 3", &workspace_path, CONFIGURATION_DIST_FILE_NAME, "toml");
-
-        let config = load_config(Some(workspace_path.clone()));
-
-        assert_eq!(config.threads, 3);
-        assert_eq!(config.config_file, Some(workspace_path.join("mago.dist.toml")));
-    }
-
-    #[test]
-    fn test_primary_config_has_precedence_over_dist_config() {
-        let (_workspace_path, workspace_path) = folder();
-
-        create_tmp_file("threads = 5", &workspace_path, "toml");
-        create_named_tmp_file("threads = 3", &workspace_path, CONFIGURATION_DIST_FILE_NAME, "toml");
-
-        let config = load_config(Some(workspace_path.clone()));
-
-        assert_eq!(config.threads, 5);
-        assert_eq!(config.config_file, Some(workspace_path.join("mago.toml")));
-    }
-
-    #[test]
-    fn test_global_dist_config_is_not_loaded() {
-        let (_workspace_path, workspace_path) = folder();
-        let (_xdg_config_home_path, xdg_config_home_path) = folder();
-
-        create_named_tmp_file("threads = 3", &xdg_config_home_path, CONFIGURATION_DIST_FILE_NAME, "toml");
-
-        let config = Configuration::load(
-            CliOverrides { workspace: Some(workspace_path), ..Default::default() },
-            environment(&[("XDG_CONFIG_HOME", &xdg_config_home_path)]),
+        let configuration = load_manifest(
+            &directory,
+            r#"{"require": {"php": "^8.3"}, "autoload": {"psr-4": {"App\\": "app/", "Lib\\": ["lib/", "more/"]},
+                "classmap": ["legacy/"], "files": ["helpers.php"], "exclude-from-classmap": ["legacy/old/"]},
+                "autoload-dev": {"psr-4": {"Tests\\": "tests/"}}}"#,
+            false,
         )
         .unwrap();
 
-        assert_eq!(config.config_file, None);
-        assert_eq!(config.threads, *LOGICAL_CPUS);
+        assert_eq!(configuration.php_version, "8.3".parse().unwrap());
+        assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php", "tests"]);
+        assert_eq!(configuration.source.includes, ["vendor"]);
+        assert_eq!(configuration.source.excludes, ["legacy/old/"]);
     }
 
+    /// A project whose `composer.json` names no source builds the project shape: `app` and `tests`, with `vendor`.
     #[test]
-    fn test_env_config_override_all_others() {
-        let (_workspace_path, workspace_path) = folder();
-        let (_config_path, config_path) = folder();
+    fn a_project_with_no_autoload_builds_app_and_tests() {
+        let (_directory, directory) = folder();
 
-        let config_file_path = create_tmp_file("threads = 1", &config_path, "toml");
-        create_tmp_file("threads = 2", &workspace_path, "toml");
+        let configuration = load_manifest(&directory, "{}", false).unwrap();
 
-        let config = Configuration::load(
-            CliOverrides { workspace: Some(workspace_path), config: Some(config_file_path), ..Default::default() },
-            environment(&[("MAGO_THREADS", Path::new("3"))]),
-        )
-        .unwrap();
-
-        assert_eq!(config.threads, 3);
-    }
-
-    #[test]
-    fn test_config_cancel_workspace() {
-        let (_workspace_path, workspace_path) = folder();
-        let (_config_path, config_path) = folder();
-
-        create_tmp_file("threads = 2\nphp-version = \"7.4.0\"", &workspace_path, "toml");
-
-        let config_file_path = create_tmp_file("threads = 1", &config_path, "toml");
-        let config = Configuration::load(
-            CliOverrides { workspace: Some(workspace_path), config: Some(config_file_path), ..Default::default() },
-            Environment::new(),
-        )
-        .unwrap();
-
-        assert_eq!(config.threads, 1);
-        assert_eq!(config.php_version.to_string(), DEFAULT_PHP_VERSION.to_string());
-    }
-
-    #[test]
-    fn test_workspace_has_precedence_over_global() {
-        let (_home_path, home_path) = folder();
-        let (_xdg_config_home_path, xdg_config_home_path) = folder();
-        let (_workspace_path, workspace_path) = folder();
-
-        create_tmp_file("threads: 2\nphp-version: \"8.1.0\"", &workspace_path.to_owned(), "yaml");
-        create_tmp_file("threads = 3\nphp-version = \"7.4.0\"", &home_path, "toml");
-        create_tmp_file("source.excludes = [\"yes\"]", &xdg_config_home_path, "toml");
-
-        let config = Configuration::load(
-            CliOverrides { workspace: Some(workspace_path.clone()), ..Default::default() },
-            environment(&[("HOME", &home_path), ("XDG_CONFIG_HOME", &xdg_config_home_path)]),
-        )
-        .unwrap();
-
-        assert_eq!(config.threads, 2);
-        assert_eq!(config.php_version.to_string(), "8.1.0".to_string());
-        assert_eq!(config.source.excludes, Vec::<String>::new());
-    }
-
-    fn create_tmp_file(config_content: &str, folder: &PathBuf, extension: &str) -> PathBuf {
-        create_named_tmp_file(config_content, folder, CONFIGURATION_FILE_NAME, extension)
-    }
-
-    fn create_named_tmp_file(config_content: &str, folder: &PathBuf, name: &str, extension: &str) -> PathBuf {
-        fs::create_dir_all(folder).unwrap();
-        let config_path = folder.join(format!("{name}.{extension}"));
-        fs::write(&config_path, config_content).unwrap();
-        config_path
-    }
-
-    fn write_file(path: &Path, content: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    /// The configuration in `file`, loaded with no environment but a cache folder, where a project with an extension
-    /// host has mago write the SDK its analysis reads.
-    fn load_isolated(file: &Path) -> Configuration {
-        let cache = std::env::temp_dir().join("mago-config-tests-cache");
-        Configuration::load(
-            CliOverrides { config: Some(file.to_path_buf()), ..Default::default() },
-            environment(&[("XDG_CACHE_HOME", &cache)]),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn test_extends_single_string() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("base.toml"), "threads = 7\nphp-version = \"8.0.0\"\n");
-        write_file(&dir.join("mago.toml"), "extends = \"base.toml\"\nphp-version = \"8.3.0\"\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.threads, 7);
-        assert_eq!(config.php_version.to_string(), "8.3.0");
-    }
-
-    #[test]
-    fn test_extends_array_in_order() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("a.toml"), "threads = 1\nphp-version = \"8.0.0\"\n");
-        write_file(&dir.join("b.toml"), "threads = 2\n");
-        write_file(&dir.join("mago.toml"), "extends = [\"a.toml\", \"b.toml\"]\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.threads, 2);
-        assert_eq!(config.php_version.to_string(), "8.0.0");
-    }
-
-    #[test]
-    fn test_extends_relative_to_config_file_not_cwd() {
-        let (_dir, dir) = folder();
-        let nested = dir.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-
-        write_file(&nested.join("base.toml"), "threads = 9\n");
-        write_file(&nested.join("mago.toml"), "extends = \"base.toml\"\n");
-
-        let config = load_isolated(&nested.join("mago.toml"));
-        assert_eq!(config.threads, 9);
-    }
-
-    #[test]
-    fn test_extends_directory_picks_up_mago_file() {
-        let (_dir, dir) = folder();
-        let configs = dir.join("configs");
-        fs::create_dir_all(&configs).unwrap();
-
-        write_file(&configs.join("mago.toml"), "threads = 5\n");
-        write_file(&dir.join("mago.toml"), "extends = \"configs\"\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.threads, 5);
-    }
-
-    #[test]
-    fn test_extends_directory_without_config_warns_and_skips() {
-        let (_dir, dir) = folder();
-        fs::create_dir_all(dir.join("empty")).unwrap();
-        write_file(&dir.join("mago.toml"), "extends = \"empty\"\nthreads = 3\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.threads, 3);
-    }
-
-    #[test]
-    fn test_extends_array_excludes_concat() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("base.toml"), "[source]\nexcludes = [\"vendor\", \"node_modules\"]\n");
-        write_file(&dir.join("mago.toml"), "extends = \"base.toml\"\n[source]\nexcludes = [\"build\"]\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.source.excludes, vec!["vendor", "node_modules", "build"]);
-    }
-
-    #[test]
-    fn test_extends_replaces_an_extension_host_file() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("base.toml"), "[extension-hosts.acme]\nfile = \"vendor/acme/host.php\"\n");
-        write_file(
-            &dir.join("mago.toml"),
-            "extends = \"base.toml\"\n[extension-hosts.acme]\nfile = \".mago/host.php\"\n",
-        );
-
-        let config = load_isolated(&dir.join("mago.toml"));
-
-        assert_eq!(config.extension_hosts["acme"].file, Path::new(".mago/host.php"));
-    }
-
-    #[test]
-    fn test_extends_keeps_an_extension_host_file_it_does_not_redeclare() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("base.toml"), "[extension-hosts.acme]\nfile = \"vendor/acme/host.php\"\n");
-        write_file(
-            &dir.join("mago.toml"),
-            "extends = \"base.toml\"\n[extension-hosts.acme]\nrequest-timeout-ms = 3000\n",
-        );
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        let host = &config.extension_hosts["acme"];
-
-        assert_eq!(host.file, Path::new("vendor/acme/host.php"));
-        assert_eq!(host.request_timeout_ms, 3000);
-    }
-
-    #[test]
-    fn test_schema_accepts_the_extends_directive() {
-        let schema = serde_json::to_value(schemars::schema_for!(Configuration)).unwrap();
-
-        // A directive missing from an `additionalProperties: false` schema is an error.
-        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
-
-        let extends = &schema["properties"]["extends"];
-        assert!(!extends.is_null(), "`extends` must be part of the published schema");
-
-        let definition = &schema["$defs"]["ExtendsDirective"]["anyOf"];
-        assert_eq!(definition[0]["type"], "string");
-        assert_eq!(definition[1]["type"], "array");
-        assert_eq!(definition[1]["items"]["type"], "string");
-    }
-
-    #[test]
-    fn test_extends_cycle_is_detected() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("a.toml"), "extends = \"b.toml\"\n");
-        write_file(&dir.join("b.toml"), "extends = \"a.toml\"\n");
-
-        let result = Configuration::load(
-            CliOverrides { config: Some(dir.join("a.toml")), ..Default::default() },
-            Environment::new(),
-        );
-        assert!(result.is_err(), "expected cycle to be detected");
-    }
-
-    #[test]
-    fn test_extends_transitive_chain() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("grandparent.toml"), "threads = 1\nphp-version = \"8.0.0\"\n");
-        write_file(&dir.join("parent.toml"), "extends = \"grandparent.toml\"\nthreads = 2\n");
-        write_file(&dir.join("mago.toml"), "extends = \"parent.toml\"\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.threads, 2);
-        assert_eq!(config.php_version.to_string(), "8.0.0");
-    }
-
-    #[test]
-    fn test_extends_mixed_formats() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("base.json"), "{\"threads\": 4}\n");
-        write_file(&dir.join("middle.yaml"), "extends: \"base.json\"\nphp-version: \"8.2.0\"\n");
-        write_file(&dir.join("mago.toml"), "extends = \"middle.yaml\"\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        assert_eq!(config.threads, 4);
-        assert_eq!(config.php_version.to_string(), "8.2.0");
-    }
-
-    /// A 5-deep chain mixing every supported format. Each layer contributes one distinct
-    /// piece of the final configuration so we can assert the whole stack merged correctly.
-    ///
-    /// Chain (innermost to outermost):
-    ///
-    ///   bottom.toml      -> stack-size = 16_777_216         (deepest base, within bounds)
-    ///   layer-yml.yml    extends bottom.toml,
-    ///                    threads = 7
-    ///   layer-json.json  extends layer-yml.yml,
-    ///                    php-version = "8.1.0"
-    ///   layer-yaml.yaml  extends layer-json.json,
-    ///                    allow-unsupported-php-version = true
-    ///   mago.toml        extends layer-yaml.yaml,
-    ///                    php-version = "8.3.0"  (overrides layer-json)
-    #[test]
-    fn test_extends_long_mixed_format_chain() {
-        let (_dir, dir) = folder();
-
-        write_file(&dir.join("bottom.toml"), "stack-size = 16777216\n");
-        write_file(&dir.join("layer-yml.yml"), "extends: \"bottom.toml\"\nthreads: 7\n");
-        write_file(
-            &dir.join("layer-json.json"),
-            "{\n  \"extends\": \"layer-yml.yml\",\n  \"php-version\": \"8.1.0\"\n}\n",
-        );
-        write_file(&dir.join("layer-yaml.yaml"), "extends: \"layer-json.json\"\nallow-unsupported-php-version: true\n");
-        write_file(&dir.join("mago.toml"), "extends = \"layer-yaml.yaml\"\nphp-version = \"8.3.0\"\n");
-
-        let config = load_isolated(&dir.join("mago.toml"));
-        // Deepest layer survives as long as no later layer overrides it.
-        assert_eq!(config.stack_size, 16_777_216);
-        // Set in layer-yml.yml, never overridden.
-        assert_eq!(config.threads, 7);
-        // Set in layer-json.json, then overridden by the outermost mago.toml.
-        assert_eq!(config.php_version.to_string(), "8.3.0");
-        // Set in layer-yaml.yaml.
-        assert!(config.allow_unsupported_php_version);
-    }
-
-    #[test]
-    fn test_supports_schema_in_config() {
-        let (_dir, dir) = folder();
-        let config_path = dir.join("mago.toml");
-
-        write_file(&config_path, "\"$schema\" = \"mago_json_schema.json\"\n");
-
-        let config = load_isolated(&config_path);
-
-        // Really we don't care about this we just want to make sure
-        // that `load_isolated` doesn't panic.
-        assert!(config._schema.is_some());
+        assert_eq!(configuration.source.paths, ["app", "tests"]);
+        assert_eq!(configuration.source.includes, ["vendor"]);
     }
 }
 
@@ -1587,204 +925,6 @@ fn detect_editor_url(environment: &Environment) -> Option<String> {
     None
 }
 
-/// Configuration file format. Order of variants is the precedence order used during
-/// auto-discovery within a directory: TOML wins over YAML wins over JSON.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfigFormat {
-    Toml,
-    Yaml,
-    Json,
-}
-
-impl ConfigFormat {
-    pub(crate) const ALL: &'static [ConfigFormat] = &[ConfigFormat::Toml, ConfigFormat::Yaml, ConfigFormat::Json];
-
-    /// Extensions matched for this format, in preference order.
-    pub(crate) fn extensions(&self) -> &'static [&'static str] {
-        match self {
-            ConfigFormat::Toml => &["toml"],
-            ConfigFormat::Yaml => &["yaml", "yml"],
-            ConfigFormat::Json => &["json"],
-        }
-    }
-
-    /// Detect format from a file path's extension; returns `None` if unrecognised.
-    pub(crate) fn for_path(path: &Path) -> Option<ConfigFormat> {
-        let ext = path.extension().and_then(|e| e.to_str())?;
-        for f in Self::ALL {
-            if f.extensions().iter().any(|x| x.eq_ignore_ascii_case(ext)) {
-                return Some(*f);
-            }
-        }
-        None
-    }
-
-    /// Parse raw file content into a generic `serde_json::Value` tree using the right serde
-    /// driver. We use `serde_json::Value` as the universal merge type because it covers TOML,
-    /// YAML, and JSON (TOML datetimes get coerced to strings, which is fine — Configuration
-    /// doesn't have datetime fields). `path` is included in error messages.
-    pub(crate) fn parse_to_value(&self, content: &str, path: &Path) -> Result<Value, Error> {
-        match self {
-            ConfigFormat::Toml => toml::from_str::<Value>(content)
-                .map_err(|e| Error::ParseConfigFile { path: path.to_path_buf(), source: Box::new(e) }),
-            ConfigFormat::Yaml => serde_norway::from_str::<Value>(content)
-                .map_err(|e| Error::ParseConfigFile { path: path.to_path_buf(), source: Box::new(e) }),
-            ConfigFormat::Json => serde_json::from_str::<Value>(content)
-                .map_err(|e| Error::ParseConfigFile { path: path.to_path_buf(), source: Box::new(e) }),
-        }
-    }
-}
-
-/// Recursively load a config file into its merged `serde_json::Value` representation.
-///
-/// Each layer's `extends` directive is processed before the layer's own values are applied,
-/// so the precedence order is: defaults < extends[0] < extends[1] < … < this file's keys.
-/// `extends` paths are resolved relative to the directory of the file declaring them (not
-/// against cwd) — important when running with `--config some/dir/config.toml`.
-fn load_layer(path: &Path, format: ConfigFormat, visited: &mut HashSet<PathBuf>) -> Result<Value, Error> {
-    let canonical = path.canonicalize().map_err(|e| Error::ReadConfigFile { path: path.to_path_buf(), source: e })?;
-    if visited.contains(&canonical) {
-        return Err(Error::CircularExtends(canonical));
-    }
-    visited.insert(canonical);
-
-    let content =
-        std::fs::read_to_string(path).map_err(|e| Error::ReadConfigFile { path: path.to_path_buf(), source: e })?;
-    let mut value = format.parse_to_value(&content, path)?;
-
-    let extends = extract_extends(&mut value, path)?;
-    if extends.is_empty() {
-        return Ok(value);
-    }
-
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut accumulator = Value::Object(serde_json::Map::new());
-    for entry in &extends {
-        match resolve_extends_entry(entry, base_dir)? {
-            Some((resolved_path, resolved_format)) => {
-                tracing::debug!("Extending configuration from {}.", resolved_path.display());
-                let parent_value = load_layer(&resolved_path, resolved_format, visited)?;
-                merge_into(&mut accumulator, parent_value);
-            }
-            None => {
-                tracing::warn!(
-                    "Configuration `extends` entry `{}` (resolved relative to `{}`) is a directory \
-                     without a `mago.toml`/`mago.yaml`/`mago.yml`/`mago.json` — skipping.",
-                    entry,
-                    base_dir.display()
-                );
-            }
-        }
-    }
-
-    merge_into(&mut accumulator, value);
-
-    Ok(accumulator)
-}
-
-/// Pop the `extends` key off the top-level table and normalise it to a list of strings.
-/// Errors if it's present but not a string or array of strings.
-fn extract_extends(value: &mut Value, path: &Path) -> Result<Vec<String>, Error> {
-    let Some(obj) = value.as_object_mut() else {
-        return Ok(Vec::new());
-    };
-    let Some(raw) = obj.remove("extends") else {
-        return Ok(Vec::new());
-    };
-
-    match raw {
-        Value::String(s) => Ok(vec![s]),
-        Value::Array(arr) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for v in arr {
-                match v {
-                    Value::String(s) => out.push(s),
-                    other => {
-                        return Err(Error::InvalidExtendsEntry {
-                            path: path.to_path_buf(),
-                            reason: format!("expected string, got {}", json_value_kind(&other)),
-                        });
-                    }
-                }
-            }
-            Ok(out)
-        }
-        other => Err(Error::InvalidExtendsEntry {
-            path: path.to_path_buf(),
-            reason: format!("expected string or array of strings, got {}", json_value_kind(&other)),
-        }),
-    }
-}
-
-/// Resolve a single `extends` entry against `base_dir` (the directory of the file declaring
-/// the extends). Returns `None` if the entry is a directory with no recognised config file
-/// inside (caller logs a warning and skips). Returns an error if the entry doesn't exist or
-/// has an unrecognised extension.
-fn resolve_extends_entry(entry: &str, base_dir: &Path) -> Result<Option<(PathBuf, ConfigFormat)>, Error> {
-    let entry_path = Path::new(entry);
-    let resolved = if entry_path.is_absolute() { entry_path.to_path_buf() } else { base_dir.join(entry_path) };
-
-    let metadata = std::fs::metadata(&resolved).map_err(|e| Error::ExtendsTargetNotFound {
-        entry: entry.to_string(),
-        resolved: resolved.clone(),
-        source: e,
-    })?;
-
-    if metadata.is_dir() {
-        // Reuse a single PathBuf; only its trailing extension changes per probe.
-        let mut candidate = resolved.join(CONFIGURATION_FILE_NAME);
-        for format in ConfigFormat::ALL {
-            for ext in format.extensions() {
-                candidate.set_extension(ext);
-                if candidate.exists() {
-                    return Ok(Some((candidate, *format)));
-                }
-            }
-        }
-
-        return Ok(None);
-    }
-
-    let format =
-        ConfigFormat::for_path(&resolved).ok_or_else(|| Error::UnsupportedConfigExtension(resolved.clone()))?;
-    Ok(Some((resolved, format)))
-}
-
-/// Recursively merge `source` into `target`. Object keys from `source` override / merge with
-/// `target`'s. Arrays are concatenated (target first, source second). Scalars in `source` replace
-/// scalars in `target`.
-fn merge_into(target: &mut Value, source: Value) {
-    match (target, source) {
-        (Value::Object(t), Value::Object(s)) => {
-            for (k, v) in s {
-                match t.get_mut(&k) {
-                    Some(existing) => merge_into(existing, v),
-                    None => {
-                        t.insert(k, v);
-                    }
-                }
-            }
-        }
-        (Value::Array(t), Value::Array(s)) => {
-            t.extend(s);
-        }
-        (target, source) => {
-            *target = source;
-        }
-    }
-}
-
-fn json_value_kind(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
 /// Parse a boolean from an env var. Accepts: 1/0, true/false, yes/no, on/off (any case).
 fn parse_bool(s: &str) -> Result<bool, std::io::Error> {
     let trimmed = s.trim();
@@ -1806,4 +946,44 @@ fn parse_bool(s: &str) -> Result<bool, std::io::Error> {
     }
 
     Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid boolean: `{s}`")))
+}
+
+/// The lowest PHP version the constraint `constraint` of `require.php` allows, as `8.4` for `^8.4` or `>=8.4.1`.
+fn lowest_php_version(constraint: &str) -> Option<PHPVersion> {
+    let start = constraint.find(|c: char| c.is_ascii_digit())?;
+    let version: String = constraint[start..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut parts = version.split('.').filter(|part| !part.is_empty());
+    let major = parts.next()?;
+    let minor = parts.next().unwrap_or("0");
+
+    format!("{major}.{minor}").parse().ok()
+}
+
+/// The line `sharp` refuses a `mago.toml` that holds `content` with: where its first setting moved in `composer.json`,
+/// or, for a rule setting, that every rule runs. A file that holds no setting has none.
+fn mago_toml_refusal(content: &str) -> Option<String> {
+    let table: toml::Table = content.parse().unwrap_or_default();
+    let (name, value) = table.iter().next()?;
+
+    Some(match name.as_str() {
+        "server" => "Move [server] to composer.json's extra.sharp.server.".to_owned(),
+        "extension-hosts" => "Move extension-hosts to composer.json's extra.sharp.extension-hosts.".to_owned(),
+        "php-version" => "Move php-version to composer.json's require.php.".to_owned(),
+        "version" | "version-drift-fail-level" => {
+            "PHP# reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer.".to_owned()
+        }
+        "threads" => "Set threads with --threads or MAGO_THREADS.".to_owned(),
+        "allow-unsupported-php-version" => {
+            "Set allow-unsupported-php-version with --allow-unsupported-php-version or MAGO_ALLOW_UNSUPPORTED_PHP_VERSION."
+                .to_owned()
+        }
+        "no-version-check" => "Set no-version-check with --no-version-check or MAGO_NO_VERSION_CHECK.".to_owned(),
+        "stack-size" => "Set stack-size with MAGO_STACK_SIZE.".to_owned(),
+        "editor-url" => "Set editor-url with MAGO_EDITOR_URL.".to_owned(),
+        "source" => "Move source to composer.json's autoload.psr-4.".to_owned(),
+        _ if value.get("excludes").is_some() => {
+            "Move excludes to composer.json's autoload.exclude-from-classmap.".to_owned()
+        }
+        name => format!("PHP# has no {name} setting: every rule runs."),
+    })
 }

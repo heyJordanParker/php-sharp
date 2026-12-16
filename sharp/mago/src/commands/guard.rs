@@ -51,6 +51,7 @@ use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_guard::settings::GuardMode;
 use mago_prelude::Prelude;
+use mago_reporting::Level;
 use mago_reporting::baseline::BaselineVariant;
 
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
@@ -197,7 +198,7 @@ impl GuardCommand {
         let substitutions = self.substitution.resolve()?;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.guard.excludes.iter());
+        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         if let Some(mode) = cli_mode {
             orchestrator.config.guard_settings.mode = mode;
         }
@@ -252,7 +253,7 @@ impl GuardCommand {
             baseline,
             baseline_variant,
             editor_url,
-            configuration.guard.minimum_fail_level,
+            Level::Error,
             !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );

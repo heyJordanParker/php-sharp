@@ -251,7 +251,7 @@ impl LintCommand {
         let substitutions = self.substitution.resolve()?;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.linter.excludes.iter());
+        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         skip_sharp_files(&mut orchestrator);
 
         let stdin_override =
@@ -359,7 +359,7 @@ impl LintCommand {
             None,
             BaselineVariant::default(),
             editor_url,
-            configuration.linter.minimum_fail_level,
+            Level::Error,
             self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );

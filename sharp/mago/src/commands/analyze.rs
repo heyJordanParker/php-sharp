@@ -68,9 +68,9 @@ use mago_orchestrator::Orchestrator;
 use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
-use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use mago_reporting::Level;
 use mago_reporting::baseline::BaselineVariant;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
@@ -142,7 +142,7 @@ enum WatchOutcome {
 pub struct AnalyzeCommand {
     /// Specific files or directories to read beside the source paths.
     ///
-    /// The analyzer analyzes every source file in mago.toml, plus these paths,
+    /// The analyzer analyzes every source file composer.json autoloads, plus these paths,
     /// and reports the whole project's issues, so an edit that breaks a file
     /// reading a named file fails the check. `--fix` fixes only these paths.
     ///
@@ -159,22 +159,14 @@ pub struct AnalyzeCommand {
     #[arg(long, default_value_t = false)]
     pub no_stubs: bool,
 
-    /// Ignore the `ignore` list from the analyzer configuration.
-    ///
-    /// Reports every issue the analyzer finds, including codes suppressed by the
-    /// configured `ignore` entries. Useful for one-off runs that audit what is
-    /// currently being hidden. The baseline is unaffected.
-    #[arg(long, default_value_t = false)]
-    pub skip_ignores: bool,
-
     /// Enable watch mode for continuous analysis (experimental).
     ///
     /// When enabled, the analyzer watches the workspace for file changes and
     /// automatically re-runs analysis whenever PHP files are modified,
     /// created, or deleted. This provides instant feedback during development.
     ///
-    /// The analyzer also watches configuration files (`mago.toml`), baseline
-    /// files, and Composer files (`composer.json`, `composer.lock`) for changes.
+    /// The analyzer also watches the Composer files (`composer.json`,
+    /// `composer.lock`) for changes.
     /// When any of these files change, the analyzer automatically restarts
     /// with the updated configuration.
     ///
@@ -190,7 +182,7 @@ pub struct AnalyzeCommand {
     ///
     /// Outputs a JSON array of all issue code strings that the analyzer
     /// can report. Useful for tooling integration and documentation.
-    #[arg(long, conflicts_with_all = ["path", "no_stubs", "skip_ignores", "watch", "reporting_target", "reporting_format"])]
+    #[arg(long, conflicts_with_all = ["path", "no_stubs", "watch", "reporting_target", "reporting_format"])]
     pub list_codes: bool,
 
     /// Only analyze files that are staged in git.
@@ -300,7 +292,6 @@ impl AnalyzeCommand {
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
-        orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
 
         let stdin_override =
             stdin_input::resolve_stdin_override(self.stdin_input, &self.path, &configuration.source.workspace)?;
@@ -339,8 +330,8 @@ impl AnalyzeCommand {
             let external_analyzer = start_external_analyzer(
                 &extension_hosts,
                 configuration.php_version,
-                &configuration.analyzer.plugins,
-                configuration.analyzer.disable_default_plugins,
+                &[],
+                false,
                 &configuration.environment,
             );
             (external_analyzer, None, Loaded::Nothing)
@@ -514,12 +505,7 @@ impl AnalyzeCommand {
         };
         issues.extend(refused);
         let service_run_duration = service_run_start.map(|s| s.elapsed());
-        let ignore_set = self.compile_ignore_set(&configuration);
         let database = server.database_mut();
-
-        issues.filter_out_ignored(&ignore_set, |file_id| {
-            database.get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
-        });
 
         if let Some(scope) = &scope {
             issues = fixes_only_in(scope, database, issues);
@@ -530,7 +516,7 @@ impl AnalyzeCommand {
             None,
             BaselineVariant::default(),
             configuration.editor_url.clone(),
-            configuration.analyzer.minimum_fail_level,
+            Level::Error,
             self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );
@@ -573,15 +559,6 @@ impl AnalyzeCommand {
         }
 
         Ok(outcome)
-    }
-
-    /// Compiles the configured ignore entries, or an empty set with `--skip-ignores`.
-    fn compile_ignore_set(&self, configuration: &Configuration) -> CompiledIgnoreSet {
-        if self.skip_ignores {
-            return CompiledIgnoreSet::default();
-        }
-
-        CompiledIgnoreSet::compile(&configuration.analyzer.ignore, configuration.source.glob.to_database_settings())
     }
 
     /// Decodes the prelude's stub files, which join the workspace database, or none with `--no-stubs`.
@@ -634,7 +611,6 @@ impl AnalyzeCommand {
     ) -> Result<WatchOutcome, Error> {
         let mut orchestrator = create_orchestrator(configuration, color_choice, false, true);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
-        orchestrator.add_exclude_patterns(configuration.analyzer.excludes.iter());
         let scope = if self.path.is_empty() {
             None
         } else {
@@ -655,8 +631,8 @@ impl AnalyzeCommand {
         if let Some(external_analyzer) = initialize_external_analyzer(
             hosts.extension_hosts(),
             configuration.php_version,
-            &configuration.analyzer.plugins,
-            configuration.analyzer.disable_default_plugins,
+            &[],
+            false,
             &configuration.environment,
         )
         .map_err(|error| mago_orchestrator::OrchestratorError::General(error.to_string()))?
@@ -695,18 +671,12 @@ impl AnalyzeCommand {
         let mut issues = server.analyze()?.issues;
         issues.extend(server.law_refusals()?);
 
-        let ignore_set = self.compile_ignore_set(configuration);
-
-        issues.filter_out_ignored(&ignore_set, |file_id| {
-            server.database().get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
-        });
-
         let processor = self.baseline_reporting.get_processor(
             color_choice,
             None,
             BaselineVariant::default(),
             configuration.editor_url.clone(),
-            configuration.analyzer.minimum_fail_level,
+            Level::Error,
             self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );
@@ -750,9 +720,6 @@ impl AnalyzeCommand {
             let read = server.reload_classes(changed)?;
             let mut issues = server.analyze_incremental(&[changed_file_ids, read].concat())?.issues;
             issues.extend(server.law_refusals()?);
-            issues.filter_out_ignored(&ignore_set, |file_id| {
-                server.database().get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
-            });
 
             report(&processor, &orchestrator, &mut server, issues, scope.as_ref());
 
@@ -934,25 +901,12 @@ fn session_thread_pool(configuration: &Configuration) -> Result<rayon::ThreadPoo
 }
 
 /// The non-PHP files whose change restarts watch mode, each with a label for the reason:
-/// - Configuration files (`mago.toml`, `mago.dist.toml`, etc.)
-/// - Baseline file (if configured)
 /// - `composer.json` and `composer.lock` (if present)
 /// - Composer's autoload maps in the vendor folder, which serve the analysis the folder's plain PHP files
 /// - The code of each extension host, which its workers load once
 fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> {
     let workspace = configuration.source.workspace.as_path();
     let mut watch_files: Vec<(PathBuf, &'static str)> = Vec::new();
-
-    if let Some(config_file) = &configuration.config_file {
-        watch_files.push((config_file.clone(), "configuration file"));
-    } else {
-        // No config file was found, watch all possible locations so we detect creation of a new config file.
-        for name in ["mago", "mago.dist"] {
-            for ext in ["toml", "yaml", "yml", "json"] {
-                watch_files.push((workspace.join(format!("{name}.{ext}")), "configuration file"));
-            }
-        }
-    }
 
     watch_files.push((workspace.join("composer.json"), "composer.json"));
     watch_files.push((workspace.join("composer.lock"), "composer.lock"));
@@ -1085,30 +1039,31 @@ mod tests {
     use crate::config::CliOverrides;
     use crate::config::Environment;
 
-    /// A change to the configuration file made before its restart watcher is live, as one saved while `mago` starts,
-    /// is in the configuration `watch_and_reload` returns, and the watcher it returns watches the configuration file.
+    /// The configuration of the project in `root`, whose `composer.json` holds `manifest`.
+    fn load_project(root: &Path, manifest: &str, cli_overrides: CliOverrides, environment: Environment) -> Configuration {
+        std::fs::write(root.join("composer.json"), manifest).unwrap();
+        Configuration::load(
+            CliOverrides { workspace: Some(root.to_path_buf()), no_version_check: true, ..cli_overrides },
+            environment,
+        )
+        .unwrap()
+    }
+
+    /// A change to `composer.json` made before its restart watcher is live, as one saved while `sharp` starts, is in
+    /// the configuration `watch_and_reload` returns, and the watcher it returns watches `composer.json`.
     #[test]
-    fn a_configuration_change_made_before_the_restart_watcher_is_live_is_loaded_and_watched() {
+    fn a_composer_json_change_made_before_the_restart_watcher_is_live_is_loaded_and_watched() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
-        std::fs::write(&file, "php-version = \"8.4\"\n").unwrap();
-        let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(file.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
-            Environment::new(),
-        )
-        .unwrap();
-        std::fs::write(&file, "php-version = \"8.3\"\n").unwrap();
+        let file = root.join("composer.json");
+        let configuration =
+            load_project(&root, r#"{"require": {"php": "^8.4"}}"#, CliOverrides::default(), Environment::new());
+        std::fs::write(&file, r#"{"require": {"php": "^8.3"}}"#).unwrap();
 
         let (restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
         assert_eq!(configuration.php_version.to_string(), "8.3.0");
-        assert!(restart_watcher.files.contains(&(file, "configuration file")), "{:?}", restart_watcher.files);
+        assert!(restart_watcher.files.contains(&(file, "composer.json")), "{:?}", restart_watcher.files);
     }
 
     /// An environment whose cache folder is under `directory`, where a project with an extension host has mago write
@@ -1125,23 +1080,18 @@ mod tests {
     fn a_reload_keeps_the_extension_hosts_off_under_no_extensions() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
-        std::fs::write(&file, "php-version = \"8.4\"\n\n[extension-hosts.logger]\nfile = \"host.php\"\n").unwrap();
-        let cli_overrides = CliOverrides {
-            workspace: Some(root.clone()),
-            config: Some(file.clone()),
-            no_version_check: true,
-            ..Default::default()
-        };
+        let manifest = r#"{"extra": {"sharp": {"extension-hosts": {"logger": {"file": "host.php"}}}}}"#;
         assert!(
-            Configuration::load(cli_overrides.clone(), cache_environment(&directory))
-                .unwrap()
+            load_project(&root, manifest, CliOverrides::default(), cache_environment(&directory))
                 .extension_hosts
                 .contains_key("logger")
         );
-        let configuration =
-            Configuration::load(CliOverrides { no_extensions: true, ..cli_overrides }, cache_environment(&directory))
-                .unwrap();
+        let configuration = load_project(
+            &root,
+            manifest,
+            CliOverrides { no_extensions: true, ..Default::default() },
+            cache_environment(&directory),
+        );
 
         let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
@@ -1155,16 +1105,16 @@ mod tests {
     fn a_rescan_restarts_the_watch_only_when_a_restart_file_changed() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
-        std::fs::write(&file, "php-version = \"8.4\"\n").unwrap();
-        let files = [(file.clone(), "configuration file", contents_hash(&file))];
+        let file = root.join("composer.json");
+        std::fs::write(&file, r#"{"require": {"php": "^8.4"}}"#).unwrap();
+        let files = [(file.clone(), "composer.json", contents_hash(&file))];
         let rescan = || notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
 
         assert_eq!(restart_reason(&rescan(), &files), None);
         assert_eq!(restart_reason(&rescan().add_path(root.clone()), &files), None);
 
-        std::fs::write(&file, "php-version = \"8.5\"\n").unwrap();
-        let changed = Some(format!("configuration file changed ({})", file.display()));
+        std::fs::write(&file, r#"{"require": {"php": "^8.5"}}"#).unwrap();
+        let changed = Some(format!("composer.json changed ({})", file.display()));
         assert_eq!(restart_reason(&rescan(), &files), changed);
         assert_eq!(restart_reason(&rescan().add_path(root.clone()), &files), changed);
         let edit = notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(file.clone());
@@ -1189,65 +1139,33 @@ mod tests {
         assert_eq!(restart_reason(&created, &files), Some(format!("composer.json changed ({})", file.display())));
     }
 
-    /// A reload reads each value the edited configuration file gives, as a fresh start does, while a `--php-version`
-    /// passed on the command line still wins over the file.
+    /// A reload reads the PHP version the edited `composer.json` gives, as a fresh start does, while a
+    /// `--php-version` passed on the command line still wins over it.
     #[test]
-    fn a_reload_reads_the_edited_php_version_and_threads_and_keeps_a_command_line_php_version() {
+    fn a_reload_reads_the_edited_php_version_and_keeps_a_command_line_php_version() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
+        let file = root.join("composer.json");
 
-        let cli_overrides = CliOverrides {
-            workspace: Some(root.clone()),
-            config: Some(file.clone()),
-            no_version_check: true,
-            ..Default::default()
-        };
-
-        std::fs::write(&file, "php-version = \"8.3\"\nthreads = 2\n").unwrap();
-        let configuration = Configuration::load(cli_overrides.clone(), Environment::new()).unwrap();
-        std::fs::write(&file, "php-version = \"8.5\"\nthreads = 3\n").unwrap();
+        let configuration =
+            load_project(&root, r#"{"require": {"php": "^8.3"}}"#, CliOverrides::default(), Environment::new());
+        std::fs::write(&file, r#"{"require": {"php": "^8.5"}}"#).unwrap();
 
         let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
-        assert_eq!((configuration.php_version, configuration.threads), (PHPVersion::PHP85, 3));
+        assert_eq!(configuration.php_version, PHPVersion::PHP85);
 
-        let configuration = Configuration::load(
-            CliOverrides { php_version: Some(PHPVersion::PHP83), ..cli_overrides.clone() },
+        let configuration = load_project(
+            &root,
+            r#"{"require": {"php": "^8.5"}}"#,
+            CliOverrides { php_version: Some(PHPVersion::PHP83), ..Default::default() },
             Environment::new(),
-        )
-        .unwrap();
-        std::fs::write(&file, "php-version = \"8.4\"\nthreads = 4\n").unwrap();
+        );
+        std::fs::write(&file, r#"{"require": {"php": "^8.4"}}"#).unwrap();
 
         let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
-        assert_eq!((configuration.php_version, configuration.threads), (PHPVersion::PHP83, 4));
-    }
-
-    /// A watch session after a reload analyzes on the reloaded `threads`, which the global pool `mago` built at start
-    /// does not have.
-    #[test]
-    fn a_session_after_a_reload_runs_on_the_reloaded_thread_count() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
-
-        std::fs::write(&file, "threads = 2\n").unwrap();
-        let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(file.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
-            Environment::new(),
-        )
-        .unwrap();
-        std::fs::write(&file, "threads = 3\n").unwrap();
-
-        let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert_eq!(session_thread_pool(&configuration).unwrap().install(rayon::current_num_threads), 3);
+        assert_eq!(configuration.php_version, PHPVersion::PHP83);
     }
 
     /// A reload to a PHP version a fresh start refuses keeps the previous configuration.
@@ -1255,59 +1173,13 @@ mod tests {
     fn a_reload_to_an_unsupported_php_version_keeps_the_previous_configuration() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
 
-        std::fs::write(&file, "php-version = \"8.3\"\n").unwrap();
-        let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                config: Some(file.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
-            Environment::new(),
-        )
-        .unwrap();
-        std::fs::write(&file, "php-version = \"7.4\"\n").unwrap();
+        let configuration =
+            load_project(&root, r#"{"require": {"php": "^8.3"}}"#, CliOverrides::default(), Environment::new());
+        std::fs::write(root.join("composer.json"), r#"{"require": {"php": "^7.4"}}"#).unwrap();
 
         let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
 
         assert_eq!(configuration.php_version, PHPVersion::PHP83);
-    }
-
-    /// A reload reads again the workspace, `allow-unsupported-php-version` and `no-version-check` the edited
-    /// configuration file gives, when the command line set none of them.
-    #[test]
-    fn a_reload_reads_the_edited_workspace_and_version_checks() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
-        for workspace in ["first", "second"] {
-            std::fs::create_dir(root.join(workspace)).unwrap();
-        }
-
-        std::fs::write(
-            &file,
-            format!(
-                "allow-unsupported-php-version = true\nno-version-check = true\n\n[source]\nworkspace = {:?}\n",
-                root.join("first")
-            ),
-        )
-        .unwrap();
-        let configuration =
-            Configuration::load(CliOverrides { config: Some(file.clone()), ..Default::default() }, Environment::new())
-                .unwrap();
-        std::fs::write(&file, format!("[source]\nworkspace = {:?}\n", root.join("second"))).unwrap();
-
-        let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert_eq!(
-            (
-                configuration.source.workspace,
-                configuration.allow_unsupported_php_version,
-                configuration.no_version_check
-            ),
-            (root.join("second"), false, false)
-        );
     }
 }

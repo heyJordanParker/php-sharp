@@ -35,10 +35,7 @@ use schemars::schema_for;
 use mago_reporting::baseline::Baseline;
 
 use crate::config::Configuration;
-use crate::config::analyzer::AnalyzerConfiguration;
 use crate::config::extension::ExtensionHostConfiguration;
-use crate::config::formatter::FormatterConfiguration;
-use crate::config::linter::LinterConfiguration;
 use crate::config::parser::ParserConfiguration;
 use crate::config::source::SourceConfiguration;
 use crate::consts::CURRENT_DIR;
@@ -53,9 +50,6 @@ use crate::error::Error;
 enum ConfigSection {
     Source,
     ExtensionHosts,
-    Linter,
-    Formatter,
-    Analyzer,
     Parser,
     Baseline,
 }
@@ -147,18 +141,6 @@ impl ConfigCommand {
                         let schema = schema_for!(std::collections::BTreeMap<String, ExtensionHostConfiguration>);
                         serde_json::to_string_pretty(&schema)?
                     }
-                    ConfigSection::Linter => {
-                        let schema = schema_for!(LinterConfiguration);
-                        serde_json::to_string_pretty(&schema)?
-                    }
-                    ConfigSection::Formatter => {
-                        let schema = schema_for!(FormatterConfiguration);
-                        serde_json::to_string_pretty(&schema)?
-                    }
-                    ConfigSection::Analyzer => {
-                        let schema = schema_for!(AnalyzerConfiguration);
-                        serde_json::to_string_pretty(&schema)?
-                    }
                     ConfigSection::Parser => {
                         let schema = schema_for!(ParserConfiguration);
                         serde_json::to_string_pretty(&schema)?
@@ -191,27 +173,6 @@ impl ConfigCommand {
                             )?
                         } else {
                             serde_json::to_value(&configuration.extension_hosts)?
-                        }
-                    }
-                    ConfigSection::Linter => {
-                        if self.default {
-                            serde_json::to_value(LinterConfiguration::default())?
-                        } else {
-                            serde_json::to_value(&configuration.linter)?
-                        }
-                    }
-                    ConfigSection::Formatter => {
-                        if self.default {
-                            serde_json::to_value(FormatterConfiguration::default())?
-                        } else {
-                            serde_json::to_value(&configuration.formatter)?
-                        }
-                    }
-                    ConfigSection::Analyzer => {
-                        if self.default {
-                            serde_json::to_value(AnalyzerConfiguration::default())?
-                        } else {
-                            serde_json::to_value(&configuration.analyzer)?
                         }
                     }
                     ConfigSection::Parser => {

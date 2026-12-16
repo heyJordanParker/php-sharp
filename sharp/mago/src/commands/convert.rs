@@ -45,7 +45,6 @@ use mago_converter::Undeclared;
 use mago_converter::convert;
 use mago_database::Database;
 use mago_database::DatabaseReader;
-use mago_database::ReadDatabase;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::exclusion::holds_own_git;
@@ -68,7 +67,6 @@ use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER_ERROR;
 use mago_php_version::PHPVersion;
-use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_server::Server;
@@ -140,36 +138,6 @@ type Checked = Vec<(Vec<u8>, Vec<u8>)>;
 /// members of a PHP# file it is in, as [`members_of`] names them, the innermost first.
 type Issues = HashMap<IssueKey, (usize, BTreeSet<Vec<u8>>, Vec<String>)>;
 
-/// What the project's configuration hides of an extension host rule's issues, as `mago compile` and `mago analyze`
-/// hide it, and never of the language's own (spec section 27).
-struct Hidden {
-    ignored: CompiledIgnoreSet,
-}
-
-impl Hidden {
-    fn new(configuration: &Configuration) -> Self {
-        let ignored = CompiledIgnoreSet::compile(
-            &configuration.analyzer.ignore,
-            configuration.source.glob.to_database_settings(),
-        );
-
-        Self { ignored }
-    }
-
-    /// `issues` of the files of `database` without each host rule's issue an `ignore` entry hides.
-    fn shown(&self, issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
-        let (host, language): (Vec<_>, Vec<_>) =
-            issues.into_iter().partition(|issue| issue.code.as_deref().is_some_and(|code| code.contains('/')));
-        let mut host = IssueCollection::from(host);
-        host.filter_out_ignored(&self.ignored, |file_id| {
-            database.get_ref(&file_id).ok().map(|file| String::from_utf8_lossy(&file.name).into_owned())
-        });
-        let mut shown = IssueCollection::from(language);
-        shown.extend(host);
-        shown
-    }
-}
-
 /// A plain PHP file the converter turned into PHP#, before its proof.
 struct Candidate {
     name: Vec<u8>,
@@ -218,7 +186,6 @@ struct Prover<'configuration> {
     configuration: &'configuration Configuration,
     color_choice: ColorChoice,
     root: PathBuf,
-    hidden: Hidden,
     standard_library: unit::Library,
     codex: Option<Arc<LibraryCodex>>,
     externs: Externs,
@@ -380,7 +347,7 @@ impl ConvertCommand {
         }
         // The forms come from the library files the proof's compile accepts, so a converted call runs what it does.
         let database = session.server.database().read_only();
-        let forms = session.server.standard_library_forms(|issues| prover.hidden.shown(issues, &database))?;
+        let forms = session.server.standard_library_forms(|issues| issues)?;
         drop(database);
         let library = Library::new(&forms, session.server.codebase(), &workspace);
         let effects = session.server.effects();
@@ -495,7 +462,6 @@ impl<'configuration> Prover<'configuration> {
         root: PathBuf,
         externs: Externs,
     ) -> Result<Option<(Self, Session<'configuration>)>, Error> {
-        let hidden = Hidden::new(configuration);
         let (orchestrator, database) = load(configuration, color_choice)?;
         let (standard_library, codex) = match standard_library(&root, &database)
             .and_then(|library| Ok((library, library_codex(&root, &database)?)))
@@ -507,7 +473,7 @@ impl<'configuration> Prover<'configuration> {
             }
         };
         let session = Session::new(orchestrator, database, codex.clone());
-        let prover = Self { configuration, color_choice, root, hidden, standard_library, codex, externs };
+        let prover = Self { configuration, color_choice, root, standard_library, codex, externs };
 
         Ok(Some((prover, session)))
     }
@@ -721,7 +687,7 @@ impl<'configuration> Session<'configuration> {
         let start = Instant::now();
         let analysis = self.server.analyze()?;
         let database = self.server.database().read_only();
-        let issues = keys(&self.server, prover.hidden.shown(analysis.issues, &database));
+        let issues = keys(&self.server, analysis.issues);
         let stamps = unit::Stamps::new(&prover.root);
         stamps.load(self.server.database().files());
         let ((compilations, _), _) = self.server.compile(
@@ -735,7 +701,7 @@ impl<'configuration> Session<'configuration> {
             |path| stamps.stamp(path),
             |_, _, _| Ok(Default::default()),
             &prover.standard_library,
-            |issues| prover.hidden.shown(issues, &database),
+            |issues| issues,
         )?;
         let refused = compilations
             .into_iter()
@@ -833,8 +799,8 @@ fn load(
     if let Some(external_analyzer) = start_external_analyzer(
         &configuration.extension_hosts,
         configuration.php_version,
-        &configuration.analyzer.plugins,
-        configuration.analyzer.disable_default_plugins,
+        &[],
+        false,
         &configuration.environment,
     ) {
         orchestrator.set_external_analyzer_handle(external_analyzer);
@@ -1468,31 +1434,6 @@ mod tests {
     use crate::config::CliOverrides;
     use crate::config::test_environment;
 
-    /// An `ignore` entry hides an extension host rule's issue from the proof of a conversion, and never a language
-    /// issue it names, which `mago compile` reports whatever the configuration says (spec section 27).
-    #[test]
-    fn the_configuration_hides_a_host_rule_issue_and_never_a_language_one() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("mago.toml");
-        std::fs::write(&file, "php-version = \"8.5\"\n\n[analyzer]\nignore = [\"proof/marker\", \"mixed-argument\"]\n")
-            .unwrap();
-        let configuration = Configuration::load(
-            CliOverrides { workspace: Some(root), config: Some(file), no_version_check: true, ..Default::default() },
-            test_environment(),
-        )
-        .unwrap();
-        let issues = IssueCollection::from(vec![
-            Issue::warning("This declaration is refined.").with_code("proof/marker"),
-            Issue::error("The first value for `echo` is too general.").with_code("mixed-argument"),
-        ]);
-
-        let shown = Hidden::new(&configuration).shown(issues, &ReadDatabase::empty());
-
-        let codes: Vec<_> = shown.iter().map(|issue| issue.code.as_deref()).collect();
-        assert_eq!(codes, [Some("mixed-argument")]);
-    }
-
     /// A dry run of `src/Contracts` in a project of `files`, each a path under `src/` and its code, with `src/` the
     /// PSR-4 folder of `Generated\`.
     fn convert_contracts(files: &[(String, String)]) -> (ExitCode, Outcome) {
@@ -1525,11 +1466,11 @@ mod tests {
 
     /// [`project`] of the Composer package type `kind`, whose PHP is under the folder `folder` of `root`.
     fn project_of(root: &Path, kind: &str, folder: &str, files: &[(String, String)]) -> Configuration {
-        std::fs::write(root.join("mago.toml"), format!("php-version = \"8.5\"\n\n[source]\npaths = [\"{folder}\"]\n"))
-            .unwrap();
         std::fs::write(
             root.join("composer.json"),
-            format!(r#"{{"type": "{kind}", "autoload": {{"psr-4": {{"Generated\\": "{folder}/"}}}}}}"#),
+            format!(
+                r#"{{"type": "{kind}", "require": {{"php": "^8.5"}}, "autoload": {{"psr-4": {{"Generated\\": "{folder}/"}}}}}}"#
+            ),
         )
         .unwrap();
         for (path, code) in files {
@@ -1542,7 +1483,6 @@ mod tests {
         Configuration::load(
             CliOverrides {
                 workspace: Some(root.to_path_buf()),
-                config: Some(root.join("mago.toml")),
                 no_version_check: true,
                 ..Default::default()
             },
@@ -1799,18 +1739,19 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         project(root, files);
         std::fs::create_dir_all(root.join("tools")).unwrap();
         std::fs::write(root.join("tools/host.php"), HOST_COUNTING_ITS_WORKERS).unwrap();
-        let mut toml = std::fs::read_to_string(root.join("mago.toml")).unwrap();
-        toml.push_str(&format!(
-            "\n[extension-hosts.counter]\nfile = \"tools/host.php\"\nrequest-timeout-ms = 1500\nenvironment = {{ HOST_LOG = {:?}{} }}\n",
-            root.join("host.log").display().to_string(),
-            hangs_in.map(|proof| format!(", HANGS_IN = {proof:?}")).unwrap_or_default(),
-        ));
-        std::fs::write(root.join("mago.toml"), toml).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("composer.json")).unwrap()).unwrap();
+        let mut environment = serde_json::json!({"HOST_LOG": root.join("host.log").display().to_string()});
+        if let Some(proof) = hangs_in {
+            environment["HANGS_IN"] = proof.into();
+        }
+        manifest["extra"] = serde_json::json!({"sharp": {"extension-hosts": {"counter": {
+            "file": "tools/host.php", "request-timeout-ms": 1500, "environment": environment}}}});
+        std::fs::write(root.join("composer.json"), manifest.to_string()).unwrap();
 
         Configuration::load(
             CliOverrides {
                 workspace: Some(root.to_path_buf()),
-                config: Some(root.join("mago.toml")),
                 no_version_check: true,
                 ..Default::default()
             },
@@ -2074,15 +2015,16 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         }
         std::fs::write(&outside, class).unwrap();
         project(&root, &[clean(0)]);
+        std::fs::write(root.join("tools/CheckRule.php"), class.replace("Made", "CheckRule")).unwrap();
         std::fs::write(
-            root.join("mago.toml"),
-            "php-version = \"8.5\"\n\n[source]\npaths = [\"src\", \"tools/*Rule.php\"]\nexcludes = [\"src/Generated\"]\n",
+            root.join("composer.json"),
+            r#"{"type": "library", "require": {"php": "^8.5"}, "autoload": {"psr-4": {"Generated\\": "src/"},
+                "classmap": ["tools/CheckRule.php"], "exclude-from-classmap": ["src/Generated"]}}"#,
         )
         .unwrap();
         let configuration = Configuration::load(
             CliOverrides {
                 workspace: Some(root.clone()),
-                config: Some(root.join("mago.toml")),
                 no_version_check: true,
                 ..Default::default()
             },
@@ -2108,9 +2050,9 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         assert_eq!(
             outcome.unreached,
             [
-                "config is outside the source paths (src, tools/*Rule.php), so the project's analysis doesn't load it.".to_owned(),
-                "database/seeders/DatabaseSeeder.php is outside the source paths (src, tools/*Rule.php), so the project's analysis doesn't load it.".to_owned(),
-                "tools/Helper.php is outside the source paths (src, tools/*Rule.php), so the project's analysis doesn't load it.".to_owned(),
+                "config is outside the source paths (src, tools/CheckRule.php), so the project's analysis doesn't load it.".to_owned(),
+                "database/seeders/DatabaseSeeder.php is outside the source paths (src, tools/CheckRule.php), so the project's analysis doesn't load it.".to_owned(),
+                "tools/Helper.php is outside the source paths (src, tools/CheckRule.php), so the project's analysis doesn't load it.".to_owned(),
                 "src/Contracts/Missing.php doesn't exist.".to_owned(),
                 "src/Generated/Made.php is excluded from the project's analysis.".to_owned(),
                 "src/Notes holds no plain PHP file the project's analysis loads.".to_owned(),
@@ -2138,17 +2080,17 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         )
         .unwrap();
         std::fs::write(
-            root.join("mago.toml"),
-            format!(
-                "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n\n[extension-hosts.proof]\nfile = \"tools/host.php\"\nenvironment = {{ STARTED = {:?} }}\n",
-                started.display().to_string()
-            ),
+            root.join("composer.json"),
+            serde_json::json!({"type": "library", "require": {"php": "^8.5"},
+                "autoload": {"psr-4": {"Generated\\": "src/"}},
+                "extra": {"sharp": {"extension-hosts": {"proof": {"file": "tools/host.php",
+                    "environment": {"STARTED": started.display().to_string()}}}}}})
+            .to_string(),
         )
         .unwrap();
         let configuration = Configuration::load(
             CliOverrides {
                 workspace: Some(root.clone()),
-                config: Some(root.join("mago.toml")),
                 no_version_check: true,
                 ..Default::default()
             },
@@ -2647,13 +2589,8 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         std::fs::write(
-            root.join("mago.toml"),
-            "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\nincludes = [\"vendor\"]\nextensions = [\"php\", \"sharp\"]\n",
-        )
-        .unwrap();
-        std::fs::write(
             root.join("composer.json"),
-            r#"{"type": "library", "autoload": {"psr-4": {"Generated\\": "src/"}}}"#,
+            r#"{"type": "library", "require": {"php": "^8.5"}, "autoload": {"psr-4": {"Generated\\": "src/"}}}"#,
         )
         .unwrap();
         let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
@@ -2673,7 +2610,6 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         let configuration = Configuration::load(
             CliOverrides {
                 workspace: Some(root.clone()),
-                config: Some(root.join("mago.toml")),
                 no_version_check: true,
                 ..Default::default()
             },
