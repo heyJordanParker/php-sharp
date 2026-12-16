@@ -13,6 +13,8 @@ pub enum OrchestratorError {
     Database(DatabaseError),
     /// An error occurred during analysis.
     Analysis(AnalysisError),
+    /// An external linter rule could not be registered or run.
+    Lint(ExternalLintError),
     /// An error occurred while accessing the cache (lock poisoning).
     CacheLockPoisoned,
     /// A tool was asked to process a PHP# file, which it does not support yet.
@@ -31,6 +33,7 @@ impl std::fmt::Display for OrchestratorError {
         match self {
             Self::Database(error) => write!(f, "Database error: {error}"),
             Self::Analysis(error) => write!(f, "Analysis error: {error}"),
+            Self::Lint(error) => write!(f, "External linter error: {error}"),
             Self::CacheLockPoisoned => write!(f, "Cache lock poisoned"),
             Self::SharpNotSupported { tool, file } => {
                 write!(f, "`mago {tool}` does not support PHP# files yet: {file}")
@@ -45,6 +48,7 @@ impl std::error::Error for OrchestratorError {
         match self {
             Self::Database(error) => Some(error),
             Self::Analysis(error) => Some(error),
+            Self::Lint(error) => Some(error),
             Self::CacheLockPoisoned => None,
             Self::SharpNotSupported { .. } => None,
             Self::General(_) => None,
@@ -78,6 +82,6 @@ impl From<ExternalAnalyzerError> for OrchestratorError {
 
 impl From<ExternalLintError> for OrchestratorError {
     fn from(error: ExternalLintError) -> Self {
-        Self::General(format!("External linter error: {error}"))
+        Self::Lint(error)
     }
 }

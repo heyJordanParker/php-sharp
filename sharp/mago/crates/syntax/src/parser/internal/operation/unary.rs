@@ -22,7 +22,10 @@ impl<'arena> Parser<'_, 'arena> {
             next.kind.is_literal()
                 || next.kind.is_unary_prefix()
                 || matches!(next.kind, T![Identifier] | T![Variable] | T!["new"] | T!["("] | T!["["])
-                || matches!(next.kind, T!["clone"] | T!["function"] | T!["fn"] | T!["static"])
+                || matches!(
+                    next.kind,
+                    T!["clone"] | T!["function"] | T!["fn"] | T!["static"] | T!["self"] | T!["parent"]
+                )
         }))
     }
 

@@ -49,6 +49,8 @@ use mago_names::binding::php_local_name;
 use mago_names::binding::php_method_name;
 use mago_names::binding::php_operator_name;
 use mago_names::scope::php_name;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
@@ -529,6 +531,12 @@ struct Lowering<'lowering, 'arena> {
     /// Whether the class being lowered is `synchronized`, spec section 34: each `async` method of it runs inside its
     /// object's monitor.
     synchronized: bool,
+    /// Whether the code being lowered may wait: the body of an `async` method, outside each lambda in it, spec section
+    /// 34. An `emit` or `await` anywhere else is refused, since its wait would make a function the engine compiles to a
+    /// generator whose declared type isn't one.
+    asynchronous: bool,
+    /// Each `emit` or `await` outside an `async` method, which refuses the file.
+    refusals: Vec<Issue>,
     /// The full dotted name of the method or property being lowered, which `Position.current()` gives as its `function`.
     function: Vec<u8>,
     nodes: Vec<sharp_node>,
@@ -634,6 +642,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             types,
             class: b"",
             synchronized: false,
+            asynchronous: false,
+            refusals: Vec::new(),
             function: Vec::new(),
             nodes: Vec::new(),
             children: Vec::new(),
@@ -748,6 +758,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             function_types: self.function_types,
             classes: self.classes,
             exports: self.exports,
+            refusals: self.refusals,
         }
     }
 
@@ -3176,7 +3187,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     .as_ref()
                     .map(|return_type| self.types.declared_type(&return_type.hint).clone());
                 self.plain_result = self.types.plain_result(word(self.class), word(php_method_name(method))).cloned();
+                self.asynchronous = method.modifiers.contains_async();
                 let body = self.method_body(&method.body, method.returns_value(), statements);
+                self.asynchronous = false;
                 let body = if body != NULL
                     && self.synchronized
                     && method.modifiers.contains_async()
@@ -3305,6 +3318,22 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// Spec section 34: the body of an `async` method of a `synchronized` class runs between the request to enter its
     /// object and the request to leave it, which a `finally` makes even when the call throws or stops:
     /// `yield [3, $this]; try { body } finally { yield [4, $this]; }`.
+    /// Refuses the `emit` or `await`, `keyword`, at `span` when the code being lowered can't wait, spec section 34: only
+    /// an `async` method's own body waits, and the engine refuses any other function that waits.
+    fn refuse_wait(&mut self, span: Span, keyword: &str) {
+        if self.asynchronous {
+            return;
+        }
+        let function = String::from_utf8_lossy(&self.function).into_owned();
+        self.refusals.push(
+            Issue::error(format!(
+                "`{function}` holds `{keyword}`, which waits, and only an `async` method waits. Declare it `async`."
+            ))
+            .with_code("await-outside-async")
+            .with_annotation(Annotation::primary(span).with_message("This waits.")),
+        );
+    }
+
     fn monitored(&mut self, body: u32, span: Span) -> u32 {
         let line = self.line(span);
         let request = |this: &mut Self, kind: i64| {
@@ -5811,6 +5840,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let dispatcher = self.string(0, line, dispatcher.as_bytes());
                 let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[event, dispatcher]);
                 let emitted = self.node(SHARP_AST_CALL, 0, line, &[function, arguments]);
+                self.refuse_wait(emit.span(), "emit");
                 // `await emit` waits for the `Async` the engine's emit gives, as `await` waits for a call's.
                 let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[emitted]);
 
@@ -6728,6 +6758,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             }
             Expression::UnaryPrefix(unary) => {
                 if let UnaryPrefixOperator::Await(_) = unary.operator {
+                    self.refuse_wait(unary.span(), "await");
                     let awaited = self.expression(unary.operand);
                     let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[awaited]);
                     let waited = self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed]);
@@ -8608,7 +8639,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let plain_result = self.plain_result.take();
         let will_set_returns = self.will_set_returns.take();
         let around = std::mem::take(&mut self.captures_type_arguments);
+        let asynchronous = std::mem::take(&mut self.asynchronous);
         let body = lower(self);
+        self.asynchronous = asynchronous;
         self.loops = loops;
         self.returns = returns;
         self.plain_result = plain_result;
