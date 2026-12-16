@@ -1600,7 +1600,7 @@ build_mago_holds_one_copy_of_a_unit() {
 }
 # Every symbol the architecture's sapi/http/text-order-<architecture>.txt names exists in the php-http it orders (#2851). The
 # link fails on a name the binary lacks, and this prints each of them, which a linker's own message gives only one at a
-# time. It reads the symbol table of the release php-http, which ARCHIVE builds.
+# time. It reads the symbol table of the release php-http, which PHP_HTTP builds.
 text_order() {
   local binary=${1:?usage: text_order <php-http> [<list>]} list=${2:-$root/sapi/http/text-order-$(uname -m).txt} missing
   if ! missing="$(comm -23 <(sort -u "$list") <(nm --defined-only "$binary" | awk 'NF >= 3 { print $NF }' | sort -u))"; then
@@ -2143,7 +2143,7 @@ gate_speed() {
   step speed
 }
 
-# TEXT_ORDER on the php-http that PHP_HTTP names, which ARCHIVE builds, so it is no gate of a run with no arguments.
+# TEXT_ORDER on the php-http that PHP_HTTP names, which PHP_HTTP builds, so it is no gate of a run with no arguments.
 gate_text_order() {
   step text_order "${PHP_HTTP:?PHP_HTTP names the php-http to check}"
 }

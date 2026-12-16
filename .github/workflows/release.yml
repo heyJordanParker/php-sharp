@@ -404,7 +404,7 @@ jobs:
           cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
-      # php-http, the server an app runs in. A Linux archive ships the one the staging run's ARCHIVE built against the
+      # php-http, the server an app runs in. A Linux archive ships the one the staging run's PHP_HTTP built against the
       # engine this build links, which the platform's runtime image holds too, as it ships that run's sharp (#2825). The
       # Mac has no staging build, so it builds its own in release against the engine the build links.
       - name: Download the php-http the staging run built for this platform
@@ -938,7 +938,7 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      # The archive and the image ship one sharp, the one the staging run tested, and one php-http, the one its ARCHIVE built,
+      # The archive and the image ship one sharp, the one the staging run tested, and one php-http, the one its PHP_HTTP built,
       # so a release whose two differ stops here, before PUBLISH makes it public (#2825).
       - name: The archive's sharp and php-http are the image's
         env:
