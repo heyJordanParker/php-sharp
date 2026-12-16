@@ -1103,7 +1103,8 @@ fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
     let reply = server.get("/", &[]);
     let elapsed = started.elapsed();
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "/users /orders /stock"));
+    let upstream = format!("https://localhost:{port}");
+    assert_eq!((reply.status, reply.body), (200, format!("{upstream}/users {upstream}/orders {upstream}/stock")));
     assert!(elapsed < Duration::from_millis(400), "three 300 ms calls took {elapsed:?}");
 }
 
@@ -1129,14 +1130,14 @@ fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
          cache.slot(\"https://localhost:{port}/a\").get()\n        );\n        \
          context.response.write(`${{pages[0]}} ${{pages[1]}} ${{pages[2]}}`);\n    }}\n}}\n"
     );
-    let cache = "namespace App;\n\nimport Sharp.Net.Http;\n\npublic synchronized final class PageCache\n{\n    \
+    let cache = "namespace App;\n\nimport Sharp.Net.Http;\n\ninternal synchronized final class PageCache\n{\n    \
                  private Map<string, PageSlot> slots = [:];\n\n    public PageCache(private Http http) {}\n\n    \
-                 public PageSlot slot(string url)\n    {\n        if (this.slots.get(url) is PageSlot known) {\n            \
+                 internal PageSlot slot(string url)\n    {\n        if (this.slots.get(url) is PageSlot known) {\n            \
                  return known;\n        }\n        const created = new PageSlot(this.http, url);\n        \
                  this.slots.set(url, created);\n\n        return created;\n    }\n}\n";
-    let slot = "namespace App;\n\nimport Sharp.Net.Http;\n\npublic synchronized final class PageSlot\n{\n    \
+    let slot = "namespace App;\n\nimport Sharp.Net.Http;\n\ninternal synchronized final class PageSlot\n{\n    \
                 private string? page = null;\n\n    public PageSlot(private Http http, private string url) {}\n\n    \
-                public async string get()\n    {\n        if (this.page is string known) {\n            return known;\n        }\n        \
+                internal async string get()\n    {\n        if (this.page is string known) {\n            return known;\n        }\n        \
                 const fetched = (await this.http.get(this.url)).body.toText();\n        this.page = fetched;\n\n        \
                 return fetched;\n    }\n}\n";
     let project = Project::new(
@@ -1152,10 +1153,15 @@ fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
     let reply = server.get("/", &[]);
     let elapsed = started.elapsed();
 
-    let fetched = |path: &str| upstream.output().iter().filter(|line| line.as_str() == format!("hit {path}")).count();
-    assert_eq!((reply.status, reply.body.as_str()), (200, "/a /b /a"));
+    let site = format!("https://localhost:{port}");
+    let fetched = |path: &str| {
+        let written = upstream.stderr.lock().expect("the stderr buffer").clone();
+        written.lines().filter(|line| *line == format!("hit {site}{path}")).count()
+    };
+    assert_eq!((reply.status, reply.body), (200, format!("{site}/a {site}/b {site}/a")));
     assert!(elapsed < Duration::from_millis(400), "two 300 ms calls took {elapsed:?}");
-    assert_eq!((fetched("/a"), fetched("/b")), (1, 1));
+    let hits = within_two_seconds(|| (fetched("/a"), fetched("/b")), |hits| hits.0 >= 1 && hits.1 >= 1);
+    assert_eq!(hits, (1, 1));
 }
 
 /// Spec section 29: a request that runs a plain PHP file through `PhpGlobals.include` ends its worker's PHP request after
