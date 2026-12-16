@@ -1416,6 +1416,9 @@ struct HostsReach {
     files: HashSet<FileId>,
     folders: BTreeMap<String, String>,
     written: Vec<FileId>,
+    /// Whether a file of the reach has an error, whose code the hosts would run as they start, so the hosts don't start
+    /// and the compile reports the file's error.
+    erroneous: bool,
 }
 
 impl HostsReach {
@@ -1677,7 +1680,7 @@ fn hosts_reach(
             .collect(),
     ));
 
-    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new() }
+    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new(), erroneous: false }
 }
 
 /// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] parses
@@ -1770,6 +1773,7 @@ fn write_hosts_reach(
 ) -> Result<HostsReach, Error> {
     let mut reach = hosts_reach(configuration, root, hosts, database, restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
+        reach.erroneous = reports_a_refusal(&hosts.folder);
         return Ok(reach);
     }
     let alone = database.clone();
@@ -1782,7 +1786,15 @@ fn write_hosts_reach(
     if let Some(restored) = restored {
         server.start_from(restored.server)?;
     }
-    server.analyze_changed()?;
+    // A host runs the code of each file it loads, so it starts only while none of them has an error. Each error of a
+    // file it loads goes into the generation's report beside the files the lowering refused, so a later run that holds
+    // the generation knows it too, and the compile of the whole project reports the error.
+    let errors: IssueCollection = server
+        .analyze_changed()?
+        .issues
+        .into_iter()
+        .filter(|issue| issue.level == Level::Error && reported_file(issue).is_some_and(|file| reach.files.contains(&file)))
+        .collect();
     let held = server.database().read_only();
     #[cfg(test)]
     HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).push((
@@ -1828,7 +1840,7 @@ fn write_hosts_reach(
     std::panic::set_hook(printing);
     drop((compiled, intact, write));
     let ((compilations, compiled_files), _) = compilations?;
-    let mut refused = IssueCollection::default();
+    let mut refused = errors;
     #[cfg(test)]
     let mut lowered = BTreeSet::new();
     for (file_id, compilation) in compilations {
@@ -1848,6 +1860,7 @@ fn write_hosts_reach(
     }
     #[cfg(test)]
     HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), lowered));
+    reach.erroneous = !refused.is_empty();
     generation_of_hosts.record_inputs(compiled_files.inputs());
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
@@ -1857,6 +1870,14 @@ fn write_hosts_reach(
     generation_of_hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
 
     Ok(reach)
+}
+
+/// Whether the newest generation of the hosts' `folder` reports a file it refused or a file with an error, whose code a
+/// host would run as it starts.
+fn reports_a_refusal(folder: &Path) -> bool {
+    let report = std::fs::read(unit::newest_generation(folder).join(REPORT)).unwrap_or_default();
+    serde_json::from_slice::<serde_json::Value>(&report)
+        .map_or(true, |report| report["issues"].as_array().is_none_or(|issues| !issues.is_empty()))
 }
 
 /// The checker's report of `refused`, the issues of each file a compile refused, with the files of `database` they
@@ -3427,7 +3448,9 @@ fn compiled(
             )
         })?);
         phase.end();
-        started = start();
+        if !reach.as_ref().is_some_and(|reach| reach.erroneous) {
+            started = start();
+        }
     }
     // Each file the hosts' reach wrote this run is lowered again for the hosts' folder, as the record holds it no more.
     if let (Some(last), Some(reach)) = (hosts_last.as_mut(), &reach) {
@@ -3744,6 +3767,9 @@ fn compiled(
     refused.extend(unreadable);
     let outcome = Outcome::new(refused, database, errors, summary, failed)
         .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
+    // A host's file with an error refuses the run as a file outside the project's shape does, so no run starts the hosts
+    // while the record holds, and the run reports the file's error.
+    let outcome = Outcome { refused: reach.as_ref().is_some_and(|reach| reach.erroneous), ..outcome };
     let record = record.filter(|_| outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
@@ -3876,8 +3902,8 @@ pub(crate) struct Outcome {
     /// Whether the compile failed, which its exit status says.
     failed: bool,
     /// Whether the compile refused the project before any analysis, for its standard library, the summary, or for a
-    /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
-    /// reports the refusal alone.
+    /// file outside its shape, or refused a file an extension host loads for its error, so the run starts no extension
+    /// host, whose code compiles against the library, and reports the refusal alone.
     refused: bool,
 }
 
@@ -5662,7 +5688,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_fresh_analyze_after_a_one_file_edit_lowers_only_that_file() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
         write(
             &root,
             "tools/host.php",
@@ -5692,7 +5719,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn after_an_edit_the_hosts_analyze_only_the_changed_file() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
         write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
         write(
             &root,
@@ -5733,7 +5761,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_module_outside_the_hosts_reach_leaves_an_edit_s_recheck_to_the_edited_file() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
         write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
         write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Order = Order;\n}\n");
         write(
