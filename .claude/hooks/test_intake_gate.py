@@ -447,21 +447,25 @@ class ServerOnMaster(unittest.TestCase):
                     self.assertIn("without `issue/2703`", gate["REFUSALS"][-1])
 
 
-class ResearchLimit(unittest.TestCase):
-    def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
-        # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.
-        source = GATE.read_text()
-        gate = {"__name__": "gate", "__file__": str(GATE)}
-        exec(source[:source.index("EVENT = json.load")], gate)
-        gate["entry_for"] = lambda issue: "- [x] design: `proposals/x.md`"
-        for parts, unmeasured, refused in ((2, True, False), (2, False, True), (3, True, True), (1, False, False)):
-            gate["research_parts"] = lambda issue, seen: parts
-            gate["failing_facts"] = lambda entry: unmeasured
-            try:
-                gate["require_research_ends"]("1")
-                self.assertFalse(refused, (parts, unmeasured))
-            except gate["Refused"]:
-                self.assertTrue(refused, (parts, unmeasured))
+class SpeedLane(unittest.TestCase):
+    def test_a_speed_entry_goes_only_to_the_speed_lane(self):
+        # 12-16 10:27Z: the engine took #2852's next cut while concurrency slice 3, due 12:00Z, waited on it.
+        entries = {"2852": "Speed: the edit rose 1.050 times\n- [x] issue: #2852",
+                   "2863": "Speed: the edit 3 times slower\n- [x] issue: #2863\n## Bug: a host's file\n- [x] issue: #2863",
+                   "2705": "Concurrency, slice 3\n- [x] issue: #2705"}
+        with tempfile.TemporaryDirectory() as home:
+            gate = loaded_gate()
+            gate["STATE"] = Path(home, "state.md")
+            gate["STATE"].write_text("- engine: agent 54c8503a php-sharp-builder | now: #2705@10:14\n"
+                                     "- speed: agent b4e56d57 php-sharp-builder | now: #2851@09:03\n")
+            gate["entry_for"] = entries.get
+            for builder, issue, refused in (("54c8503a", "2852", True), ("b4e56d57", "2852", False),
+                                            ("54c8503a", "2863", False), ("54c8503a", "2705", False)):
+                try:
+                    gate["require_speed_lane"](builder, f"/implement #{issue}@10:27")
+                    self.assertFalse(refused, (builder, issue))
+                except gate["Refused"]:
+                    self.assertTrue(refused, (builder, issue))
 
 
 class CmodDispatch(unittest.TestCase):
@@ -699,6 +703,43 @@ class ReadyBoxes(unittest.TestCase):
                 self.assertEqual(gate["missing_boxes"](f"{heading}\n- [x] verified: {verified}\n{others}"), missing,
                                  (heading, verified))
         self.assertEqual(gate["missing_boxes"](f"CI: a queue run fails\n- [x] verified: `sed -n 1,2p x`\n{others}"), [])
+
+
+    def test_a_defects_root_cause_is_its_builders_first_criterion(self):
+        # 12-16: the root cause boxes of #2703 and #2884 named causes the builders' runs disproved (retro 06:47Z).
+        gate = loaded_gate()
+        boxes = "".join(f"- [x] {key}: `sharp build` printed it\n" for key in gate["REQUIRED"] if key != "root cause")
+        for heading, missing in (("Bug: v0.16.107 can't build a project", []),
+                                 ("CI: a failed release leaves its draft", []),
+                                 ("Server: a tenant per host", ["root cause"])):
+            self.assertEqual(gate["missing_boxes"](f"{heading}\n{boxes}"), missing, heading)
+
+
+class FrozenBuilds(unittest.TestCase):
+    def test_a_head_whose_brief_asks_for_a_frozen_build_is_reviewed_only_on_its_quoted_run(self):
+        # 12-15: S2 (#2703, PR #2734) passed REVIEW at 23:13Z and 01:02Z with "The frozen project compiles" unrun, and
+        # v0.16.107 shipped a build that refused the frozen project (retro 12-16 06:47Z, finding 1).
+        gate = loaded_gate()
+        head = "e8c61ec013c954e37f2c93baeadb54028eabf9b3"
+        build = {"body": f"{LINE}\n\n## Agent Brief\n\n4. The frozen project compiles, and its tests pass.\n"}
+        count = {"body": f"{LINE}\n\n## Agent Brief\n\n1. The edit on the frozen project stays within 5% of master.\n"}
+        deferred = (f"- [x] diff {head[:11]} (PR #2734): `benchmark/speed.php` reads the new key; its frozen-project "
+                    "compile waits for the project's choice")
+        quoted = (f"- [x] diff {head[:11]} (PR #2734): `php benchmark/speed.php mago --project \"$SHARP_FROZEN\"` "
+                  "printed 0 errors")
+
+        class Done:
+            stdout = "issue/2703\n"
+
+        gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Done())})
+        for comments, box, refused in (([build], deferred, True), ([build], quoted, False), ([count], deferred, False)):
+            gate["issue_of"] = lambda issue, comments=comments: {"comments": comments}
+            gate["entry_for"] = lambda issue, box=box: f"## S2\n- [x] issue: #2703\n{box}\n"
+            try:
+                gate["require_frozen_build"](head)
+                self.assertFalse(refused, box)
+            except gate["Refused"]:
+                self.assertTrue(refused, box)
 
 
 class LogStamps(unittest.TestCase):

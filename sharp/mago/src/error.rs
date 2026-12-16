@@ -99,6 +99,9 @@ pub enum Error {
     /// `extra.sharp.server` has an invalid limit.
     InvalidServerConfiguration(String),
 
+    /// The extension host of this name failed to start or failed while it ran, which the run already reported.
+    FailedExtensionHost(String),
+
     /// Failed to deserialize TOML configuration.
     ///
     /// This error occurs when parsing a baseline file fails due to
@@ -304,6 +307,7 @@ impl std::fmt::Display for Error {
             }
             Self::InvalidExtensionHostConfiguration(message) => f.write_str(message),
             Self::InvalidServerConfiguration(message) => f.write_str(message),
+            Self::FailedExtensionHost(host) => write!(f, "extension host `{host}` failed"),
             Self::DeserializingToml(error) => write!(f, "Failed to deserialize TOML: {error}"),
             Self::SerializingToml(error) => write!(f, "Failed to serialize TOML: {error}"),
             Self::CanonicalizingPath(path, error) => write!(f, "Failed to canonicalize path `{path:?}`: {error}"),
@@ -395,6 +399,7 @@ impl std::error::Error for Error {
             Self::EnvVarParse { source, .. } => Some(source.as_ref()),
             Self::InvalidExtensionHostConfiguration(_) => None,
             Self::InvalidServerConfiguration(_) => None,
+            Self::FailedExtensionHost(_) => None,
             Self::BuildingRuntime(error) => Some(error),
             Self::DeserializingToml(error) => Some(error),
             Self::SerializingToml(error) => Some(error),

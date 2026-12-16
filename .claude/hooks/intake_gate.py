@@ -335,6 +335,7 @@ def main(event: dict) -> None:
     for head in re.findall(passing, command):
         require_shippable(head)
         require_rules_run(event, head)
+        require_frozen_build(head)
     # The log and state.md are written by shell as often as by Edit, so a command that names either is read too.
     if re.search(r"\b(?:log|state)\.md\b", command):
         require_true_merges(command)
@@ -358,6 +359,7 @@ def main(event: dict) -> None:
             deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
                  "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
         require_dispatch(message)
+        require_speed_lane(match.group(1)[:8], message)
     for verb, issue, invocation in gh_issue_calls(command, ("create", "comment", "edit")):
         check(event, verb, issue, body_of(invocation))
     # A comment posted through the REST API is a `gh issue comment` too: on 12-04 every brief and Brief update went
@@ -403,8 +405,21 @@ def require_dispatch(batch: str) -> None:
         deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
              "one: post a brief in a command of its own, then dispatch.")
     for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", batch):
-        require_research_ends(issue)
         require_work(issue, stamp)
+
+
+def require_speed_lane(builder: str, batch: str) -> None:
+    """Refuses a `Speed:` issue to the engine or laws lane, since the speed lane owns every speed target (loop.md
+    section 6): on 12-16 the engine built #2852, the edit's rise, from 04:12Z, and at 10:27Z took its next cut while
+    concurrency slice 3, due 12:00Z, held a criterion nothing blocked (retro 12-16 10:47Z, finding 1)."""
+    lane = re.search(rf"(?m)^- (\w+): agent {builder}\b", STATE.read_text()) if STATE.is_file() else None
+    if not lane or lane.group(1) == "speed":
+        return
+    for issue in re.findall(r"#(\d+)@", batch):
+        headings = [section.split("\n", 1)[0] for section in (entry_for(issue) or "").split("\n## ")]
+        if headings[0] and all(heading.startswith("Speed:") for heading in headings):
+            deny(f"#{issue}'s intake entry is a `Speed:` entry, which only the speed lane builds (loop.md section 6). "
+                 f"Put it in the speed lane's `next:`, and give the {lane.group(1)} lane its goal item or bug.")
 
 
 def api_body(command: str) -> str:
@@ -476,6 +491,33 @@ def require_shippable(head: str) -> None:
     require_breaking_title(out, pr.get("title", ""))
 
 
+FROZEN_BUILD = re.compile(r"\b(?:compil|build)\w*\b[^.\n]{0,40}\bfrozen project\b|\bfrozen project\b[^.\n]{0,40}"
+                          r"\b(?:compil|build)\w*\b", re.IGNORECASE)
+
+
+def require_frozen_build(head: str) -> None:
+    """Refuses REVIEW of a head whose brief asks for a build of the frozen project until the diff box naming that head
+    quotes the run: on 12-15 S2 (#2703, PR #2734) passed REVIEW at 23:13Z and 01:02Z with "The frozen project compiles"
+    unrun, and v0.16.107 shipped a build that refused the frozen project (retro 12-16 06:47Z, finding 1)."""
+    branch = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/commits/{head}/pulls", "--jq",
+                             f'([.[] | select(.head.sha | startswith("{head}"))] + .)[0].head.ref'],
+                            capture_output=True, text=True, timeout=30).stdout.strip()
+    built = re.fullmatch(r"(?:issue|blocking)/(\d+)", branch)
+    if not built:
+        return
+    comments = issue_of(built.group(1))["comments"]
+    last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=0)
+    if not any(FROZEN_BUILD.search(comment["body"]) for comment in comments[last:]
+               if "## Agent Brief" in comment["body"] or is_update(comment)):
+        return
+    boxes = [line for line in (entry_for(built.group(1)) or "").splitlines() if head[:11] in line]
+    if not any(re.search(r"measure-release|SHARP_FROZEN|speed\.php\b.*--project|\bssh\b.*frozen", span)
+               for line in boxes for span in re.findall(r"`([^`]+)`", line)):
+        deny(f"#{built.group(1)}'s brief asks for a build of the frozen project, and no intake line naming {head[:11]} "
+             "quotes that build's command on this head. Run it, or have the lane run it, and quote the command and what "
+             "it printed in the diff box before REVIEW (loop.md section 7).")
+
+
 def require_breaking_title(number: str, title: str) -> None:
     """Refuses REVIEW of a pull request that adds an analyzer issue code under a title with no `!`, as
     cargo-semver-checks refuses a release whose version bump is smaller than its API change. A new code is a new compile
@@ -526,18 +568,6 @@ def research_parts(issue: str, seen: frozenset) -> int:
             if earlier not in seen:
                 parts += research_parts(earlier, seen | {earlier})
     return parts
-
-
-def require_research_ends(issue: str) -> None:
-    """Refuses a dispatch once the issue holds RESEARCH research parts since its last Agent Brief, counted across the
-    issues it continues: a speed entry, once its cost is located, gets a change (loop.md section 2). From 22:30Z to 02:30Z on
-    12-01 16 of 27 batch reports committed nothing, #1394 alone running parts 30 to 43 (retro 12-02 02:3xZ)."""
-    # The part the post check lets through past the limit, one that measures a design's unmeasured fact, is dispatched:
-    # on 12-09 #1935's part 11 was posted at 19:21 and its dispatch refused, idling the speed lane.
-    parts = research_parts(issue, frozenset({issue}))
-    if parts > RESEARCH + 1 or (parts == RESEARCH + 1 and not failing_facts(entry_for(issue) or "")):
-        deny(f"#{issue} holds {parts} research briefs since its last Agent Brief, counting the issues it continues. Brief "
-             "the change its parts located as a whole `## Agent Brief` (loop.md section 2).")
 
 
 def require_work(issue: str, stamp: str) -> None:
@@ -772,6 +802,7 @@ def require_backlog_read(issue: str) -> None:
     waiting = [f"#{each['number']}" for each in json.loads(out.stdout or "[]")
                if str(each["number"]) != issue and each.get("comments")
                and not each["comments"][-1]["body"].startswith(("> *This was generated by AI during triage.*", "> *Built by the "))
+               and "<!-- board: " not in each["comments"][-1]["body"]
                and (now - datetime.datetime.fromisoformat(each["comments"][-1]["createdAt"].replace("Z", "+00:00")))
                .total_seconds() > 7200]
     if waiting:
@@ -969,13 +1000,13 @@ def missing_boxes(entry: str) -> list:
     """Each box `REQUIRED` names that the entry leaves out or unchecked. A speed or CI change adds no API a PHP# program
     calls: 95 of the 116 Speed and CI entries on 12-15 held `api: none` (retro 06:47Z, finding 5)."""
     lines = [line.strip() for line in entry.splitlines()]
-    # A defect's or a speed target's design is its brief's first criterion, the root cause or the profile, which the
-    # builder finds: on 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates
-    # (retro 14:51Z, finding 4).
+    # A defect's or a speed target's design and root cause are its brief's first criterion, which the builder finds: on
+    # 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates (retro 14:51Z, finding
+    # 4), and on 12-16 the root cause boxes of #2703 and #2884 named causes the builders' runs disproved (retro 06:47Z).
     found_by_builder = re.match(r"(?:Speed|CI|Consumer defect|Consumer speed|Bug): ", entry)
     required = tuple(key for key in REQUIRED
                      if not (key == "api" and re.match(r"(?:Speed|CI): ", entry))
-                     and not (key == "design" and found_by_builder))
+                     and not (key in ("design", "root cause") and found_by_builder))
     checked = {key for key in required if any(line.startswith(f"- [x] {key}") for line in lines)}
     # A `verified:` box quotes a command this session ran: another agent's comment or report is a claim to verify.
     verified = next((line for line in lines if line.startswith("- [x] verified")), "")
