@@ -86,7 +86,10 @@ profile() {
 profile 200 "$work/profile/startup"
 profile 700 "$work/profile/whole"
 
-docker run --rm --entrypoint nm "$valgrind_image" --defined-only /usr/local/libexec/sharp/php-http |
-    awk 'NF >= 3 { print $NF }' >"$work/symbols"
+docker run --rm --entrypoint sh "$valgrind_image" -c '
+    php_http=/usr/local/libexec/sharp/php-http
+    nm --defined-only $php_http | awk "NF >= 3 { print \$NF }" | sort -u >/tmp/defined
+    ldd $php_http | awk "/=>/ { print \$3 }" | xargs nm -D --defined-only | awk "NF >= 3 { sub(/@.*/, \"\", \$NF); print \$NF }" | sort -u >/tmp/shared
+    comm -23 /tmp/defined /tmp/shared' >"$work/symbols"
 php "$here/text-order.php" "$work/profile/startup" "$work/profile/whole" "$work/symbols" \
     >"$here/../sapi/http/text-order-$architecture.txt"
