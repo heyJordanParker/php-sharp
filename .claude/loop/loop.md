@@ -46,7 +46,7 @@ The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivatio
 
 The brief is the issue comment `## Agent Brief`: summary, verified repro, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A user-facing change carries a `## Changelog`.
 
-A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief and its updates name SPEED's scenario and bar, never a cause or a cut, and the builder reports each cut against them. A design missing a fact gets one `## Research brief` of measured facts, sent to the lane that builds it, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause.
+A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief and its updates name SPEED's scenario and bar, never a cause or a cut. A design missing a fact gets one `## Research brief` of measured facts, sent to the lane that builds it, each run under 3 minutes. A correction is a `Brief update:` comment. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause.
 
 ## 6. Run builders
 
