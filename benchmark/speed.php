@@ -360,11 +360,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             $matches, PREG_SET_ORDER);
         foreach ($matches as $match) {
             [, $from, $to] = $match;
-            if (isset($match[4])) {
-                $entries = &$required[$match[3]][$match[4]];
-                $entries = array_map(static fn (string $entry): string => $entry === $from ? $to : $entry, $entries);
-                unset($entries);
-            }
+            change_entry($required, $match[3] ?? '', $match[4] ?? '', $from, $to);
             if (!is_dir(dirname("{$project}/{$to}"))) {
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }
@@ -381,9 +377,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             }
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
-            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?),'
+            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?)(?:, change `([^`]+)` to `[^`]+` in composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?,'
             . ' and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m', $refusals, $hosts, PREG_SET_ORDER);
-        foreach ($hosts as [, $from, $to, $folders, $file]) {
+        foreach ($hosts as [, $from, $to, $folders, $entry, $section, $list, $file]) {
+            change_entry($required, $section, $list, $entry, "{$to}/");
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -406,9 +403,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
             . ' to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?), rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
-            . ' \(([^)]*)\))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
+            . ' \(([^)]*)\))?(?:, change `([^`]+)` to `[^`]+` in composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
             $refusals, $renames, PREG_SET_ORDER);
-        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $file]) {
+        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $entry, $section, $list, $file]) {
+            change_entry($required, $section, $list, $entry, "{$to}/");
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -443,6 +441,21 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
     printf("project shape of release %s: %d files moved\n", $release, $moved);
+}
+
+/**
+ * Changes the entry `$entry` of `$required`'s `$section.$list`, the copy's `composer.json` autoload list a refusal named,
+ * to `$to`, as the refusal says, or nothing when the refusal named none.
+ */
+function change_entry(array &$required, string $section, string $list, string $entry, string $to): void
+{
+    if ($section === '') {
+        return;
+    }
+    $required[$section][$list] = array_map(
+        static fn (string $held): string => $held === $entry ? $to : $held,
+        $required[$section][$list] ?? [],
+    );
 }
 
 /**
