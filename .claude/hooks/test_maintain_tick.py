@@ -45,6 +45,7 @@ class BuilderPulls(unittest.TestCase):
 
 def loaded_tick(home: str):
     os.environ.update({"SHARP_LOOP": home, "SHARP_HOST": "host", "SHARP_FROZEN": home})
+    sys.modules.pop("records", None)
     spec = importlib.util.spec_from_file_location("tick_under_test", TICK)
     tick = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tick)
@@ -92,6 +93,22 @@ class UnmeasuredServer(unittest.TestCase):
             quiet = loaded_tick(home).speed_entries("")
         self.assertIn("SPEED, ACT FIRST: the server's time per request is not measured", told)
         self.assertNotIn("time per request", quiet)
+
+
+class SearchedSpeedDesigns(unittest.TestCase):
+    def test_a_trimmed_records_search_of_the_experiments_is_read_in_the_archive(self):
+        # 12-16: #1712's record past the Board's 10,000 characters kept its design box, and its search of
+        # benchmark/experiments/ went to intake-archive.md, so the tick read the design as unsearched.
+        heading = "## Speed: edit to feedback is 1.4 s against 0.3 s (#1712)"
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, "intake.md").write_text(f"# Intake\n\n{heading}\n- [x] issue: #1712\n- [x] design: cut 8\n"
+                                               "## Speed: edit peak memory is 1,169 MiB (#2852)\n- [x] issue: #2852\n"
+                                               "- [x] design: cut 2\n")
+            Path(home, "intake-archive.md").write_text(f"{heading}\n- [x] issue: #1712\n"
+                                                       "- [x] searched: `grep -rl edit benchmark/experiments/`\n")
+            told = loaded_tick(home).speed_entries("")
+        self.assertIn("Speed: edit peak memory is 1,169 MiB (#2852) checks its design box without searching", told)
+        self.assertNotIn("(#1712) checks its design box", told)
 
 
 class WorstRose(unittest.TestCase):
