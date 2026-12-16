@@ -26,14 +26,14 @@ chdir('/');
 echo TimeAndPaths::absolute('/x/./y/../z'), ' ', TimeAndPaths::absolute('/..'), ' ', TimeAndPaths::absolute('var/./log/..'), ' ', TimeAndPaths::absolute('missing/file.txt'), "\n";
 
 $files = new SystemFiles();
-var_dump(TimeAndPaths::temporary($files) === sys_get_temp_dir());
+var_dump(Sharp\Internal\drive(TimeAndPaths::temporary($files)) === sys_get_temp_dir());
 $root = sys_get_temp_dir() . '/sharp-walk-' . getmypid();
 mkdir("$root/a/y", 0777, true);
 file_put_contents("$root/a/z.txt", 'z');
 file_put_contents("$root/b.txt", 'b');
 symlink("$root/a", "$root/c");
-echo json_encode(array_map(fn (string $path) => substr($path, strlen($root)), TimeAndPaths::walked($files, "$root/"))), "\n";
-var_dump(TimeAndPaths::walked($files, "$root/missing"));
+echo json_encode(array_map(fn (string $path) => substr($path, strlen($root)), Sharp\Internal\drive(TimeAndPaths::walked($files, "$root/")))), "\n";
+var_dump(Sharp\Internal\drive(TimeAndPaths::walked($files, "$root/missing")));
 unlink("$root/c");
 unlink("$root/b.txt");
 unlink("$root/a/z.txt");

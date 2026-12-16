@@ -6,6 +6,7 @@ pdo_sqlite
 database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -99,11 +100,11 @@ $root = container_project('database-migrations', [
 // "connection|user|password", as `SystemPostgresDatabase` and `SystemMySqlDatabase` take them.
 $providers = ['sqlite' => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $providers['postgres'] = new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $providers['mysql'] = new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 
@@ -115,13 +116,13 @@ function tables(Sharp\Data\Database $database): array
         default => 'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY 1',
     };
 
-    return array_map(fn (array $row): string => $row['name'] ?? $row['NAME'] ?? $row['TABLE_NAME'], $database->query($sql));
+    return array_map(fn (array $row): string => $row['name'] ?? $row['NAME'] ?? $row['TABLE_NAME'], Sharp\Internal\drive($database->query($sql)));
 }
 
 function clear(Sharp\Data\Database $database): void
 {
     foreach (['sharp_migrations', 'orders', 'orders_again', 'broken'] as $table) {
-        $database->execute("DROP TABLE IF EXISTS $table");
+        Sharp\Internal\drive($database->execute("DROP TABLE IF EXISTS $table"));
     }
 }
 
@@ -132,7 +133,7 @@ function cases(Sharp\Data\Database $database): array
     $lines = [];
     $run = function (string $case, array $list) use ($database, &$lines): void {
         $console = new Sharp\Testing\FakeConsole();
-        $code = (new Sharp\Data\Migrations($database, $console, $list))->migrate(new Sharp\Data\MigrateOptions())->code;
+        $code = Sharp\Internal\drive((new Sharp\Data\Migrations($database, $console, $list))->migrate(new Sharp\Data\MigrateOptions()))->code;
         $lines[] = "$case: exit $code, stdout " . json_encode($console->written) . ', stderr ' . json_encode($console->writtenErrors);
     };
     $create = new App\Migrations\CreateOrders();
@@ -141,7 +142,7 @@ function cases(Sharp\Data\Database $database): array
     $run('two migrations', [$create, $add]);
     $run('again', [$create, $add]);
     $run('a third that throws', [$create, $add, new App\Migrations\Breaks()]);
-    $lines[] = 'recorded: ' . implode(', ', array_column($database->query('SELECT id FROM sharp_migrations ORDER BY id'), 'id'));
+    $lines[] = 'recorded: ' . implode(', ', array_column(Sharp\Internal\drive($database->query('SELECT id FROM sharp_migrations ORDER BY id')), 'id'));
     $brokenStays = in_array('broken', tables($database), true);
     clear($database);
     $present = tables($database);

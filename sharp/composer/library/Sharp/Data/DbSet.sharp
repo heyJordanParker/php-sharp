@@ -52,21 +52,21 @@ public final class DbSet<T : Object>
     }
 
     // The rows of the set as entities, which the context tracks: two reads of one key give one object.
-    public async List<T> toList() => this.context.load(this.type, this.query);
+    public async List<T> toList() => await this.context.load(this.type, this.query);
 
     // The first row, and a throw when the set has none, as a `List`'s `first` does.
     public async T first() =>
-        global.array_first(Internal.nonEmpty(this.context.load(this.type, this.query.withLimit(1))));
+        global.array_first(Internal.nonEmpty(await this.context.load(this.type, this.query.withLimit(1))));
 
     public async T? firstOrNull()
     {
-        const rows = this.context.load(this.type, this.query.withLimit(1));
+        const rows = await this.context.load(this.type, this.query.withLimit(1));
 
         return rows.isEmpty() ? null : global.array_first(rows);
     }
 
     // How many rows the set has.
-    public async int count() => this.context.count(this.type, this.query);
+    public async int count() => await this.context.count(this.type, this.query);
 
     // One page of the set, as `Database.page` gives it: `index` counts from 1, and an `index` or `size` below 1 throws
     // `ValueError`. The page replaces the set's `take` and `skip`.
@@ -80,10 +80,10 @@ public final class DbSet<T : Object>
         }
 
         return new Page<T>(
-            this.context.load(this.type, this.query.withLimit(size).withOffset((index - 1) * size)),
+            await this.context.load(this.type, this.query.withLimit(size).withOffset((index - 1) * size)),
             index,
             size,
-            this.context.count(this.type, this.query),
+            await this.context.count(this.type, this.query),
         );
     }
 }

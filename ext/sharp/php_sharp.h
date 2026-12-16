@@ -61,6 +61,38 @@ static zend_always_inline bool sharp_code_at(const zend_execute_data *frame)
 	return frame && sharp_is_sharp_file(frame->func->op_array.filename);
 }
 
+/* Spec section 34: plain PHP's call of an `async` PHP# member, `func`, a .sharp file's generator function whose declared
+ * result is Generator, from `caller`'s code, which no PHP# frame runs. Such a call runs to its end and gives its result,
+ * which sharp_async_plain_call() does with the generator `async` the call made. */
+static zend_always_inline bool sharp_async_called_from_plain_php(const zend_function *func, const zend_execute_data *caller)
+{
+	if (!sharp_function_is_sharp(func) || !(func->common.fn_flags & ZEND_ACC_HAS_RETURN_TYPE) || sharp_code_at(caller)) {
+		return false;
+	}
+	/* The engine's own functions, as Sharp\Internal\emit, take the generator and await it themselves. A listener's
+	 * closure the engine made, which plain PHP calls, runs the call to its end as plain PHP's call does. */
+	if (caller && caller->func && caller->func->type == ZEND_INTERNAL_FUNCTION
+		&& !(caller->func->common.fn_flags & ZEND_ACC_CLOSURE)) {
+		const zend_string *owner = caller->func->common.scope ? caller->func->common.scope->name : caller->func->common.function_name;
+		if (owner && ZSTR_LEN(owner) > strlen("Sharp\\Internal\\")
+			&& zend_binary_strncasecmp(ZSTR_VAL(owner), ZSTR_LEN(owner), "Sharp\\Internal\\", strlen("Sharp\\Internal\\"), strlen("Sharp\\Internal\\")) == 0) {
+			return false;
+		}
+	}
+	/* Sharp\Internal\Settled::of makes the Async the engine awaits in place of a sync result. */
+	if (func->common.scope && zend_string_equals_literal_ci(func->common.scope->name, "Sharp\\Internal\\Settled")) {
+		return false;
+	}
+	zend_type type = func->common.arg_info[-1].type;
+
+	return ZEND_TYPE_HAS_NAME(type) && zend_string_equals_literal_ci(ZEND_TYPE_NAME(type), "Generator");
+}
+
+ZEND_API void sharp_async_plain_call(zval *async);
+
+/* Puts in `value`, a result where an `Async` is awaited, the Async that ends at once with it. */
+ZEND_API void sharp_async_settled(zval *value);
+
 /* Whether the code running now is PHP#, see sharp_code_at(). */
 static zend_always_inline bool sharp_runs_sharp_code(void)
 {

@@ -12,11 +12,11 @@ function migrations_locked(Sharp\Data\Database $database, Closure $body): mixed
     if ($take === null) {
         return $body();
     }
-    $database->scalar($take);
+    Sharp\Internal\drive($database->scalar($take));
     try {
         return $body();
     } finally {
-        $database->scalar($release);
+        Sharp\Internal\drive($database->scalar($release));
     }
 }
 
@@ -47,7 +47,7 @@ function install_tables(Sharp\Data\Database $database, bool $jobs, bool $locks):
         }
     };
     $console = new Sharp\Testing\FakeConsole();
-    $code = migrations_locked($database, fn () => (new Sharp\Data\Migrations($database, $console, [$migration]))->migrate(new Sharp\Data\MigrateOptions())->code);
+    $code = migrations_locked($database, fn () => Sharp\Internal\drive((new Sharp\Data\Migrations($database, $console, [$migration]))->migrate(new Sharp\Data\MigrateOptions()))->code);
     if ($code !== 0) {
         throw new RuntimeException('the migration that installs the tables failed with exit ' . $code);
     }

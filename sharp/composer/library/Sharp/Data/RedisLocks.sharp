@@ -19,12 +19,12 @@ public effect class RedisLocks : Locks
     }
 
     // `SET … NX PX`, which sets the key only while no one holds it.
-    protected override bool take(string name, string owner, Duration holdFor) =>
+    protected override async bool take(string name, string owner, Duration holdFor) =>
         this.redis.command(["SET", RedisLocks.key(name), owner, "NX", "PX", `${holdFor.milliseconds}`]) == "OK";
 
     // A script that deletes the key only while it holds `owner`, so a release never frees a lock another run took after
     // this one's expired.
-    protected override void release(string name, string owner)
+    protected override async void release(string name, string owner)
     {
         this.redis.command([
             "EVAL",

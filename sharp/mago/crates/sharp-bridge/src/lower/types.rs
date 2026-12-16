@@ -1176,6 +1176,31 @@ impl<'analysis> Types<'analysis> {
             .then(|| (text(declared, self.codebase, Parameter::Index), name))
     }
 
+    /// The check the value of `await operand` takes where `operand` calls a function value, which plain PHP may have
+    /// written, and the `Async<T>` it gives holds a `Bytes`: `T`'s text, so a string the awaited call returns enters
+    /// PHP# as its `Bytes`, spec section 18, and the call's name.
+    pub(crate) fn awaited_check(&self, operand: &Expression) -> Option<(String, String)> {
+        let Expression::Call(Call::Function(_)) = operand.unparenthesized() else {
+            return None;
+        };
+        if self.sharp_callee(operand.unparenthesized()).is_some() {
+            return None;
+        }
+        let awaited = self.artifacts.get_expression_type(operand)?;
+        let mut values = awaited.types.iter().map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named))
+                if named.get_name().as_bytes().eq_ignore_ascii_case(b"Sharp\\Async") =>
+            {
+                named.get_type_parameters().and_then(|parameters| parameters.first())
+            }
+            _ => None,
+        });
+        let value = values.next().flatten()?;
+
+        (values.next().is_none() && takes_bytes(value))
+            .then(|| (text(value, self.codebase, Parameter::Index), "await".to_owned()))
+    }
+
     /// The check each positional argument of `list` takes where it enters an `Iterable<T>` parameter of the PHP#
     /// function, method or constructor `callee`, as [`Self::lazy_call_check`] says. The engine checks the arguments of a
     /// call from plain PHP only, so a call from PHP# checks a lazy source where it passes one.

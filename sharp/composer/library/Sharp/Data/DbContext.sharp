@@ -34,7 +34,7 @@ public class DbContext
         this.detectChanges();
         const dialect = this.dialect();
         const steps = this.plan(dialect);
-        const written = this.database.transaction(() => DbContext.run(this.database, steps, dialect));
+        const written = await this.database.transaction(() => DbContext.run(this.database, steps, dialect));
         this.fill(steps);
         this.settle();
 
@@ -69,17 +69,17 @@ public class DbContext
         }
     }
 
-    internal List<T> load<T : Object>(Class<T> type, Query query)
+    internal async List<T> load<T : Object>(Class<T> type, Query query)
     {
         if (!query.includes.isEmpty()) {
-            return this.loadIncluding(type, query);
+            return await this.loadIncluding(type, query);
         }
         const model = this.modelOf(type);
         const dialect = this.dialect();
         const parameters = new QueryParameters();
         const sql = query.select(model.columnNames().join(", "), model.table, dialect, parameters);
         List<T> loaded = [];
-        for (const row of this.database.query(sql, parameters.values())) {
+        for (const row of await this.database.query(sql, parameters.values())) {
             loaded.add(this.entityOf(model, type, row, dialect));
         }
 
@@ -88,7 +88,7 @@ public class DbContext
 
     // The rows of the query with the relations it includes, from one statement: each row holds a parent and one row of
     // each included relation, and the rows of one parent become one entity whose list holds each of them.
-    private List<T> loadIncluding<T : Object>(Class<T> type, Query query)
+    private async List<T> loadIncluding<T : Object>(Class<T> type, Query query)
     {
         const model = this.modelOf(type);
         const dialect = this.dialect();
@@ -110,11 +110,24 @@ public class DbContext
                 dialect,
                 parameters,
             );
+
+        return this.included(model, type, joins, await this.database.query(sql, parameters.values()), dialect);
+    }
+
+    // The entities `rows` hold, each with the relations of `joins` filled. A method of its own, as `Internal.fill` reads
+    // the code that calls it from the frame below its caller, which an awaiting method's is not.
+    private List<T> included<T : Object>(
+        EntityModel model,
+        Class<T> type,
+        List<IncludeJoin> joins,
+        List<Map<string, Any?>> rows,
+        Dialect dialect,
+    ) {
         List<T> loaded = [];
         List<string> identities = [];
         Map<string, T> parents = [:];
         Map<string, List<Object>> lists = [:];
-        for (const row of this.database.query(sql, parameters.values())) {
+        for (const row of rows) {
             const identity =
                 DbContext.identityKey(model, model.keys.map(column => this.readColumn(column, row, dialect)));
             const seen = parents.get(identity);
@@ -208,11 +221,12 @@ public class DbContext
         return entity;
     }
 
-    internal int count(Class<Object> type, Query query)
+    internal async int count(Class<Object> type, Query query)
     {
         const model = this.modelOf(type);
         const parameters = new QueryParameters();
-        const total = this.database.scalar(query.count(model.table, this.dialect(), parameters), parameters.values());
+        const total =
+            await this.database.scalar(query.count(model.table, this.dialect(), parameters), parameters.values());
 
         return total is int rows ? rows : global.intval(total);
     }
@@ -339,7 +353,7 @@ public class DbContext
     }
 
     // Runs the statements in order, where only the database is reachable.
-    private static int run(Database database, List<Step> steps, Dialect dialect)
+    private static async int run(Database database, List<Step> steps, Dialect dialect)
     {
         int written = 0;
         for (const step of steps) {
@@ -351,14 +365,14 @@ public class DbContext
             try {
                 if (step.kind == StepKind.Insert) {
                     if (!step.entry.model.generated) {
-                        database.execute(step.sql, step.values);
+                        await database.execute(step.sql, step.values);
                     } else if (dialect == Dialect.MySql) {
-                        database.execute(step.sql, step.values);
-                        step.key = database.scalar("SELECT LAST_INSERT_ID()");
+                        await database.execute(step.sql, step.values);
+                        step.key = await database.scalar("SELECT LAST_INSERT_ID()");
                     } else {
-                        step.key = database.scalar(step.sql, step.values);
+                        step.key = await database.scalar(step.sql, step.values);
                     }
-                } else if (database.execute(step.sql, step.values) == 0) {
+                } else if (await database.execute(step.sql, step.values) == 0) {
                     throw new SaveChangesError(
                         `Saving \`${DbContext.shortName(step.entry.model.type)}\` changed no row: another call deleted it.`,
                     );

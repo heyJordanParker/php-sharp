@@ -3420,10 +3420,10 @@ public class Order
 {
     public Order(public int id { get; }, public Money total { get; }) { }
 
-    public void markPaid()
+    public async void markPaid()
     {
         …
-        emit new OrderPaid(this.id, this.total);                      // runs every listener for OrderPaid
+        await emit new OrderPaid(this.id, this.total);                // runs every listener for OrderPaid
     }
 }
 ```
@@ -3478,7 +3478,7 @@ namespace App.Imports;
 public event RowImported(int row);
 ```
 
-**Emitting:** `emit` raises an event. Any code may raise any event type:
+**Emitting:** `emit` raises an event. Any code may raise any event type. `emit` gives an `Async<void>` that runs the event's listeners, as a call of `Http` or `Database` gives one, since the emitting method can't know whether a listener elsewhere is `async`. So `emit` is always awaited, `await emit new OrderPaid(…);`, and a method that emits is `async`. An `emit` without `await` is the `async-not-awaited` error, whose fix writes the `await`:
 
 <!-- example emit-forms: statements
 public event OrderPaid(int orderId, Money amount);
@@ -3486,7 +3486,7 @@ Order order = new Order();
 Money total = new Money(500, "USD");
 -->
 ```csharp
-emit new OrderPaid(order.id, total);             // runs every listener for OrderPaid
+await emit new OrderPaid(order.id, total);       // runs every listener for OrderPaid
 ```
 
 **`new Order.Paid(…)` always calls `Order`'s named constructor `Paid`** (section 9.1). `.` in code is always member access, and a class can't share its full name with a namespace (section 23), so a type `App.Order.Paid` can't exist beside the class `App.Order`. The named constructor is the only reading.
@@ -3515,7 +3515,7 @@ import Illuminate.Queue.Events.JobFailed;
 extern event JobFailed uses Database;            // an event, and a call into JobFailed has the effect Database
 ```
 
-**Listening:** a trailing `on` clause after a method's parameters lists the events the method listens to, for as long as the app runs. The method takes zero parameters, or one parameter whose type every listed event shares. It takes no other parameter, and no parameter is implicit. PHP# creates a new object for every event and passes its constructor's services from the module of its namespace. A listener's class needs no binding.
+**Listening:** a trailing `on` clause after a method's parameters lists the events the method listens to, for as long as the app runs. The method takes zero parameters, or one parameter whose type every listed event shares. It takes no other parameter, and no parameter is implicit. PHP# creates a new object for every event and passes its constructor's services from the module of its namespace. A listener's class needs no binding. An `on` method may be `async`, so `public async void count(Hit hit) on Hit` awaits `Database` as any `async` method does, and a listener that isn't `async` is awaited as a call that completes at once.
 
 <!-- example listeners
 import Illuminate.Queue.Events.JobFailed;
@@ -3580,7 +3580,7 @@ import App.DatabaseEntity;
 
 public class Invoice : DatabaseEntity
 {
-    public void save() { emit new Saved<Invoice>(this); }           // runs the listeners for Saved<Invoice> and for EntityEvent
+    public async void save() { await emit new Saved<Invoice>(this); }  // runs the listeners for Saved<Invoice> and for EntityEvent
 }
 ```
 
@@ -3612,7 +3612,7 @@ public class Tracker<T : DatabaseEntity>
 }
 ```
 
-**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends:
+**Listening for a while:** `Events.on<RowImported>(e => …)` starts a listener and returns a handle, a `Listening`, which is `Disposable` (section 2). Its owner stops the listener by disposing it, as a `using` local does when its block ends. Its listener is a lambda, which can't await (section 34), so it runs to its end when the dispatcher calls it:
 
 <!-- example scoped-listener: members
 public class ProgressBar { public void advance() { } }
@@ -3635,7 +3635,7 @@ public class ImportScreen
 
 **Effects:** `emit` has the effect `Events` (section 29), so a method that emits shows `Events` among its effects, and code without a body allows it with `uses Events`.
 
-**Timing:** the default dispatcher runs listeners immediately, before `emit` returns. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. An `emit` inside a `Database.transaction` reaches the dispatcher once the transaction commits, and never when it rolls back (section 29).
+**Timing:** the default dispatcher, `ImmediateDispatcher`, awaits each listener in order, before `await emit` returns. `Dispatcher.dispatch` is `async`, and its listeners are a `List<Function<Async<void>(Any)>>`, so a dispatcher awaits each one it runs. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. Inside a `Database.transaction`, `await emit` returns at once: the event reaches the dispatcher once the transaction commits, and never when it rolls back, and `transaction` awaits its listeners before it returns (section 29).
 
 **Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload, so two workers that enqueue one payload at once store one row: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ValueError`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
 
@@ -3648,9 +3648,9 @@ public class Checkout
 {
     public Checkout(private Jobs jobs) { }
 
-    public void paid(int orderId, Money amount)
+    public async void paid(int orderId, Money amount)
     {
-        this.jobs.enqueue(new OrderPaid(orderId, amount));   // its listeners run in a worker
+        await this.jobs.enqueue(new OrderPaid(orderId, amount));   // its listeners run in a worker
     }
 }
 ```
@@ -5842,7 +5842,7 @@ public class CartsController
 }
 ```
 
-- **The line names a class, function or constant a library declares outside any namespace,** or it is a compile error. One of PHP's built-ins is no library's, except one of a PHP extension the standard library has no type for: `extern namespace ImageMagick for Imagick;` gives `ImageMagick` to every root class, function and constant of the extension that declares `Imagick`, as it gives a library's folder, and a name the standard library's own files reach, as `PDO` and `strlen`, stays the error a misspelled name gets, in the line and in a use through the namespace of a line that names another name of its extension.
+- **The line names a class, function or constant a library declares outside any namespace,** or it is a compile error. One of PHP's built-ins is no library's, except one of a PHP extension the standard library has no type for: `extern namespace ImageMagick for Imagick;` gives `ImageMagick` to every root class, function and constant of the extension that declares `Imagick`, as it gives a library's folder, and a name the standard library's own files reach, as `DateTimeImmutable` and `strlen`, stays the error a misspelled name gets, in the line and in a use through the namespace of a line that names another name of its extension.
 - **A namespace a class already has is one only a folder that holds a class of it takes,** as `helpers.php` sits beside the classes of `Illuminate\Foundation`, and giving it to another folder is a compile error.
 - **Without a line, a function of PHP's root namespace belongs to no namespace PHP# code imports,** whatever classes sit beside it, so `Foundation.abort(404)` is the error a missing function gets, as PHP's own built-ins are never named.
 - **An import of that namespace is an import like any other,** so a module's `imports` list holds it to the list (section 32).
@@ -5857,7 +5857,7 @@ import ImageMagick.Imagick;
 
 extern namespace ImageMagick for Imagick;      // compiles: no standard library type does this job
 extern Imagick uses none;
-extern namespace Db for PDO;                   // compile error: Cannot find the plain PHP class, function or constant `PDO` outside any namespace.
+extern namespace Dates for DateTimeImmutable;  // compile error: Cannot find the plain PHP class, function or constant `DateTimeImmutable` outside any namespace.
 extern namespace Profiler for ExcimerProfiler; // compiles: the prelude declares excimer
 ```
 
@@ -8094,12 +8094,12 @@ public class Cart
 {
     public Cart(private Sessions sessions) { }
 
-    public void main(HttpContext context)   // compiles
+    public async void main(HttpContext context)   // compiles
     {
         const visitor = context.request.cookies["visitor"] ?? "guest";
         context.response.cookie("visitor", visitor, new CookieOptions(maxAge: Duration.ofDays(30)));
-        const session = this.sessions.of(context);
-        session.set("cart", "3".toBytes());
+        const session = await this.sessions.of(context);
+        await session.set("cart", "3".toBytes());
         context.response.write(`${visitor} has ${session.get("cart")?.toText() ?? "0"} items`);
     }
 }
@@ -8941,7 +8941,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
 
-**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `emit` in the body waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
+**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
 
 <!-- example database-transaction -->
 ```csharp
@@ -8964,17 +8964,19 @@ public class Stock
 {
     public Stock(private Database database, private Mail mail) { }
 
-    public int reserve(string sku)
-        => this.database.transaction(() => {
-            const left = this.database.scalar("SELECT count FROM stock WHERE sku = ?", [sku]) as int ?? 0;
-            this.database.execute("UPDATE stock SET count = ? WHERE sku = ?", [left - 1, sku]);
-            emit new Reserved(sku);                                 // its listeners run once the transaction commits
+    public async int reserve(string sku) => await this.database.transaction(() => this.take(sku));
 
-            return left - 1;
-        });
+    private async int take(string sku)
+    {
+        const left = (await this.database.scalar("SELECT count FROM stock WHERE sku = ?", [sku])) as int ?? 0;
+        await this.database.execute("UPDATE stock SET count = ? WHERE sku = ?", [left - 1, sku]);
+        await emit new Reserved(sku);                               // its listeners run once the transaction commits
 
-    public void announce(string sku, MailMessage message)
-        => this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database and Events
+        return left - 1;
+    }
+
+    public async void announce(string sku, MailMessage message)
+        => await this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database and Events
 }
 ```
 
@@ -9001,7 +9003,7 @@ public class WebhookTarget
 {
     public WebhookTarget(private Dns dns) { }
 
-    public bool isPublic(string host) => this.dns.addresses(host).all(address => !address.isLoopback() && !address.isPrivate());   // compiles: WebhookTarget holds a Dns, so it has the effect Dns
+    public async bool isPublic(string host) => (await this.dns.addresses(host)).all(address => !address.isLoopback() && !address.isPrivate());   // compiles: WebhookTarget holds a Dns, so it has the effect Dns
 }
 ```
 
@@ -9017,9 +9019,9 @@ module
 ```
 <!-- run dns
 public ExampleRun(private WebhookTarget target) { }
-this.target.isPublic("localhost");          // false
-this.target.isPublic("nothing.invalid");    // throws RuntimeException
-this.target.isPublic("not a host");         // throws ValueError
+await this.target.isPublic("localhost");          // false
+await this.target.isPublic("nothing.invalid");    // throws RuntimeException
+await this.target.isPublic("not a host");         // throws ValueError
 -->
 
 **`IpAddress`, in `Sharp.Net`, is an IPv4 or IPv6 address.** `IpAddress.parse(text)` reads either family into a `Result`, and `family` gives `IpFamily.V4` or `IpFamily.V6`. `isLoopback()` is true for `127.0.0.0/8` and `::1`, and `isPrivate()` for RFC 1918's `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` and IPv6's unique local `fc00::/7`. `toString()` writes RFC 5952's form, and two addresses are `==` when they are one address, however each was written:
@@ -9050,14 +9052,14 @@ public class Echo
 {
     public Echo(private Process process) { }
 
-    public string back(string line)
+    public async string back(string line)
     {
         const cat = this.process.start("cat");
-        cat.writeInput(line);
-        cat.closeInput();
-        cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws RuntimeException
+        await cat.writeInput(line);
+        await cat.closeInput();
+        await cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws RuntimeException
 
-        return cat.readOutput();   // compiles: Echo holds a Process, so it has the effect Process
+        return await cat.readOutput();   // compiles: Echo holds a Process, so it has the effect Process
     }
 }
 ```
@@ -9074,7 +9076,7 @@ module
 ```
 <!-- run process-start
 public ExampleRun(private Echo echo) { }
-this.echo.back("one line");   // "one line"
+await this.echo.back("one line");   // "one line"
 -->
 
 **`ZipArchive`, in `Sharp.IO`, reads and writes a ZIP archive.** `ZipArchive.open(path)` opens one to read and to add to, and `ZipArchive.create(path)` makes a new one in place of any file at `path`. `list()` gives each entry's name in the archive's order, and `read(name)` gives an entry's text, or null when the archive has none. `write(name, text)` adds an entry from text and `addFile(file, name)` one from a file, each in place of an entry of that name, and `extractTo(directory)` writes every entry into a folder. A `ZipArchive` is `Disposable` (section 2), and the changes reach the file when its owner disposes it, as a `using` local does when its block ends. An archive with no entries is written too. Each member reads or writes files, so code that calls one has the effect `Files`. A failure throws `RuntimeException` with the path and libzip's reason, as `ZipArchive.open: "report.csv" cannot be opened: Not a zip archive`:
@@ -9126,7 +9128,7 @@ public class Visitor
     public Visitor(private Files files) { }
 
     public string greet(string name) => "Hello, " + name.trim();    // pure: trim is a standard-library method
-    public void remember(string token) { this.files.write("seen.txt", token); }   // has Files
+    public async void remember(string token) { await this.files.write("seen.txt", token); }   // has Files
 }
 ```
 
@@ -9426,7 +9428,7 @@ namespace App;
 
 public interface Checkout
 {
-    void complete(Order order) uses Events;                                            // implementations may emit, nothing else
+    async void complete(Order order) uses Events;                                      // implementations may emit, nothing else
 }
 ```
 
@@ -9437,7 +9439,7 @@ namespace App;
 
 public class StoreCheckout : Checkout
 {
-    public void complete(Order order) { emit new OrderPaid(order.id, order.total); }    // fits: emit has the effect Events
+    public async void complete(Order order) { await emit new OrderPaid(order.id, order.total); }  // fits: emit has the effect Events
 }
 ```
 
@@ -9886,7 +9888,7 @@ public class Worker
 {
     public Worker(private Jobs jobs) { }
 
-    public ExitCode work() => this.jobs.work(new WorkOptions());   // each job gets its own scoped services
+    public async ExitCode work() => await this.jobs.work(new WorkOptions());   // each job gets its own scoped services
 }
 ```
 
@@ -10415,6 +10417,8 @@ public async HttpResponse later(string id)
 - **An `Async<T>` that nothing awaits, passes on or returns never runs,** so it is a compile error, as is a value of the type `Async<T>` where its `T` is needed: it stands for a missing `await`.
 - **`--fix` writes the missing `await` and the missing `async`,** up a call chain, so a method that gives an `Async<T>` to its caller gets its caller declared `async` in the same run.
 - **`Http.get` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
+- **`Clock.sleep` is `async`, and `Clock.timeout(limit, call)` gives `Result<T, TimedOut>`.** The call stops at its next `await` once `limit` passes, its `finally` blocks and `dispose()` run, an `await` in them runs to its end, and `timeout` returns `Err(TimedOut)` after that. A call that ends by the limit gives `Ok`. `SystemClock` waits on the engine's timer, and `FakeClock` waits for nothing: a `sleep` that passes the limit of a `timeout` moves the clock to the limit and stops the call there.
+- **An `await` is refused where a caller can't wait,** each with the text that says what to write instead: in a constructor ("`Order`'s constructor awaits `this.db.query`. A constructor can't wait: load the value in an `async static Order load(…)` and pass it to the constructor."), in a property's `get` or `set` ("`Order.total` awaits in its `get`. A property can't wait: make it the async method `total()`."), in a lambda passed to a function or method of plain PHP ("this lambda awaits, and `usort` is plain PHP, which can't await it. Await the values before the call."), and in a method that implements an interface of plain PHP, `__toString` included ("`Money.__toString` implements plain PHP's `Stringable`, which plain PHP calls without waiting, so it can't await. Await the value before.").
 
 <!-- example async-errors: members
 private Http http = new FakeHttp([]);

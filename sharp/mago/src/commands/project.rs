@@ -243,7 +243,7 @@ fn scaffold_source(name: &str, stamp: &str, contexts: &[String], has_snapshot: b
         if has_snapshot { ", snapshot: (MigrationBuilder schema) => new ModelSnapshot().build(schema)" } else { "" };
 
     format!(
-        "namespace App;\n\n{imports}\npublic class SharpMigrationsAdd\n{{\n    public SharpMigrationsAdd(private Files files, private Console console) {{}}\n\n    public ExitCode main() => new MigrationsScaffolder(this.files, this.console).add(\"{name}\", \"{stamp}\", [{}]{snapshot});\n}}\n",
+        "namespace App;\n\n{imports}\npublic class SharpMigrationsAdd\n{{\n    public SharpMigrationsAdd(private Files files, private Console console) {{}}\n\n    public async ExitCode main() => await new MigrationsScaffolder(this.files, this.console).add(\"{name}\", \"{stamp}\", [{}]{snapshot});\n}}\n",
         types.join(", ")
     )
 }

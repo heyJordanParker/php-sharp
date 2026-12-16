@@ -38,7 +38,7 @@ public class Probe
         private Cache cache,
     ) {}
 
-    public void main()
+    public async void main()
     {
         const clock = this.fakeClock;
 __BODY__

@@ -13,11 +13,11 @@ $before = (new DateTimeImmutable())->getTimestamp();
 $now = $clock->now()->epochSeconds;
 var_dump($before <= $now && $now <= (new DateTimeImmutable())->getTimestamp(), $clock->now()->nanosecond % 1_000 === 0);
 $start = $clock->timestamp();
-$clock->sleep(Duration::ofMilliseconds(2));
+Sharp\Internal\drive($clock->sleep(Duration::ofMilliseconds(2)));
 $elapsed = $clock->elapsedSince($start);
 var_dump($elapsed->nanoseconds >= 2_000_000, $clock->timestamp() >= $start);
 var_dump(Duration::ofSeconds(3)->nanoseconds, Duration::ofMilliseconds(2500)->seconds);
-foreach ([fn () => $clock->sleep(new Duration(-1)), fn () => $clock->elapsedSince($clock->timestamp() + 1_000_000_000)] as $refused) {
+foreach ([fn () => Sharp\Internal\drive($clock->sleep(new Duration(-1))), fn () => $clock->elapsedSince($clock->timestamp() + 1_000_000_000)] as $refused) {
     try {
         $refused();
     } catch (ValueError $e) {
@@ -30,12 +30,12 @@ $fixed = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1792693800, 250));
 $start = $fixed->timestamp();
 // A real sleep of five seconds takes five seconds at the least, so one that took less did not sleep.
 $before = hrtime(true);
-$fixed->sleep(Duration::ofSeconds(5));
+Sharp\Internal\drive($fixed->sleep(Duration::ofSeconds(5)));
 var_dump(hrtime(true) - $before < 5_000_000_000, $fixed->now()->epochSeconds, $fixed->now()->nanosecond);
 $fixed->advance(Duration::ofMilliseconds(1));
 var_dump($fixed->elapsedSince($start)->nanoseconds, count($fixed->slept), $fixed->slept[0]->seconds);
 try {
-    $fixed->sleep(new Duration(-1));
+    Sharp\Internal\drive($fixed->sleep(new Duration(-1)));
 } catch (ValueError $e) {
     echo $e::class, ': ', $e->getMessage(), "\n";
 }

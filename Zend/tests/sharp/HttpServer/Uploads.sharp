@@ -14,7 +14,7 @@ public class Uploads
         private Files files,
     ) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
         const request = context.request;
         const response = context.response;
@@ -22,7 +22,7 @@ public class Uploads
         if (action == UploadsAction.Upload) {
             const form = Form.parse<Upload>(request).unwrap();
             const file = request.files[0];
-            const start = this.files.readBytes(file.path)?.slice(0, 4).toText() ?? "-";
+            const start = (await this.files.readBytes(file.path))?.slice(0, 4).toText() ?? "-";
             response.write(
                 `title=${form.title};${file.name}|${file.fileName}|${file.contentType}|${file.size}|${start}`,
             );

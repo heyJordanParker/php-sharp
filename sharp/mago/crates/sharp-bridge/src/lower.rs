@@ -3193,9 +3193,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let mut attr = if crossing { ZEND_SHARP_RESULT_CROSSES } else { 0 };
         // Spec section 22: each PHP# call of an interface's member checks its result, so the engine links a plain PHP
         // method that declares no return type under it.
+        // Spec section 34: a plain PHP method may override an `async` one with no return type, as plain PHP's call of
+        // the parent gives its result, and `await` takes that result as an `Async` that has ended.
         if return_type != NULL
-            && first_statements.is_none()
-            && self.types.checks_results_at_call(word(self.class), word(php_method_name(method)))
+            && (method.modifiers.contains_async()
+                || (first_statements.is_none()
+                    && self.types.checks_results_at_call(word(self.class), word(php_method_name(method)))))
         {
             attr |= ZEND_SHARP_RESULT_CALLER_CHECKED;
         }
@@ -3914,11 +3917,27 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// form, as [`Self::result_hint`] writes a result plain PHP gets: `\Sharp\Map|array`, `\Sharp\Set|array` and
     /// `\Sharp\Bytes|string`. [`Self::collection_parameters`] turns the PHP array into the object, and the engine's
     /// check wraps the PHP string.
+    /// An `Async<T>` parameter gets none, spec section 34: plain PHP's call of an `async` member runs to its end, so
+    /// plain PHP passes the result, which the engine's `await` takes as an `Async` that has ended.
     fn parameter_hint(&mut self, hint: &Hint) -> u32 {
         match without_readonly(hint) {
             Hint::Never(_) => self.hint(hint),
+            hint if self.is_async_hint(hint) => NULL,
             _ => self.result_hint(hint, true),
         }
+    }
+
+    /// Whether `hint` is `Async<T>` or `Async<T>?`.
+    fn is_async_hint(&self, hint: &Hint) -> bool {
+        let r#type = self.hint_type(hint);
+
+        r#type.types.iter().filter(|atomic| !matches!(atomic, TAtomic::Null)).all(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(TNamedObject { name, .. }))
+            | TAtomic::Reference(TReference::Symbol { name, .. }) => {
+                name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async")
+            }
+            _ => false,
+        }) && r#type.types.iter().any(|atomic| !matches!(atomic, TAtomic::Null))
     }
 
     /// `if ($a === null || $b === null) { return $a === $b; }` over the two parameters of `operator ==`, on the line of
@@ -5751,8 +5770,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let dispatcher = self.types.dispatcher();
                 let dispatcher = self.string(0, line, dispatcher.as_bytes());
                 let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[event, dispatcher]);
+                let emitted = self.node(SHARP_AST_CALL, 0, line, &[function, arguments]);
+                // `await emit` waits for the `Async` the engine's emit gives, as `await` waits for a call's.
+                let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[emitted]);
 
-                self.node(SHARP_AST_CALL, 0, line, &[function, arguments])
+                self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed])
             }
             Statement::LocalDeclaration(local) => self.local(local),
             Statement::If(r#if) => self.r#if(r#if),
@@ -6668,8 +6690,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 if let UnaryPrefixOperator::Await(_) = unary.operator {
                     let awaited = self.expression(unary.operand);
                     let claimed = self.global_call(line, b"Sharp\\Internal\\claim", &[awaited]);
+                    let waited = self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed]);
 
-                    return self.node(SHARP_AST_YIELD_FROM, 0, line, &[claimed]);
+                    return match self.types.awaited_check(unary.operand) {
+                        Some((text, target)) => self.verified(line, waited, &text, target.as_bytes()),
+                        None => waited,
+                    };
                 }
 
                 if let UnaryPrefixOperator::Negation(operator) = unary.operator

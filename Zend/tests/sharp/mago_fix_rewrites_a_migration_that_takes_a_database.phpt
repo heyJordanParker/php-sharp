@@ -40,9 +40,9 @@ run_mago($root);
 container_load($root);
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 $console = new Sharp\Testing\FakeConsole();
-(new Sharp\Data\Migrations($database, $console, [new App\Migrations\M20261214180000_CreateUsers()]))->migrate(new Sharp\Data\MigrateOptions());
+Sharp\Internal\drive((new Sharp\Data\Migrations($database, $console, [new App\Migrations\M20261214180000_CreateUsers()]))->migrate(new Sharp\Data\MigrateOptions()));
 echo trim($console->written[0]), "\n";
-echo 'users table: ', $database->scalar("SELECT name FROM sqlite_master WHERE name = 'users'"), "\n";
+echo 'users table: ', Sharp\Internal\drive($database->scalar("SELECT name FROM sqlite_master WHERE name = 'users'")), "\n";
 remove_project($root);
 ?>
 --EXPECT--

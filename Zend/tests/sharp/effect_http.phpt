@@ -9,12 +9,6 @@ use Sharp\Net\HttpMethod;
 use Sharp\Net\HttpRequest;
 use Sharp\Time\Duration;
 
-// An async method's call is the generator that runs its body, which the program's driver runs, spec section 34.
-function drive(Generator $async): mixed
-{
-    return \Sharp\Internal\drive($async);
-}
-
 php_cli_server_start(<<<'PHP'
     $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
     if ($path === '/missing') {
@@ -32,24 +26,24 @@ php_cli_server_start(<<<'PHP'
 $base = 'http://' . PHP_CLI_SERVER_ADDRESS;
 
 $http = new Sharp\Net\SystemHttp();
-$got = drive($http->get("$base/"));
+$got = $http->get("$base/");
 var_dump($got->status, $got->body, $got->headers['x-seen'], $got->successful);
 
-$posted = drive($http->send(new HttpRequest(HttpMethod::Post, "$base/orders", ['X-Token' => 'abc'], '{"sku":"tea"}')));
+$posted = $http->send(new HttpRequest(HttpMethod::Post, "$base/orders", ['X-Token' => 'abc'], '{"sku":"tea"}'));
 var_dump($posted->status, $posted->body);
 // A body is Bytes both ways, and plain PHP reads it as PHP's string of its bytes, so a byte that is not UTF-8 goes
 // and comes back as it is.
-$binary = drive($http->send(new HttpRequest(HttpMethod::Post, "$base/", [], "\xFF\x00")));
+$binary = $http->send(new HttpRequest(HttpMethod::Post, "$base/", [], "\xFF\x00"));
 echo json_encode(array_slice(array_values(unpack('C*', $binary->body)), -2)), "\n";
 
-$headed = drive($http->send(new HttpRequest(HttpMethod::Head, "$base/")));
+$headed = $http->send(new HttpRequest(HttpMethod::Head, "$base/"));
 var_dump($headed->status, strlen($headed->body));
 
-$missing = drive($http->get("$base/missing"));
+$missing = $http->get("$base/missing");
 var_dump($missing->status, $missing->body, $missing->successful);
 
 try {
-    drive($http->get('not a url'));
+    $http->get('not a url');
 } catch (ValueError $e) {
     echo $e::class, ': ', $e->getMessage(), "\n";
 }
@@ -63,7 +57,7 @@ foreach ([fn () => new HttpRequest(HttpMethod::Get, "$base/", ["X-Token\r\nX-Adm
 }
 foreach ([new HttpRequest(HttpMethod::Get, "$base/slow", timeout: Duration::ofMilliseconds(200)), new HttpRequest(HttpMethod::Get, 'http://localhost:1/')] as $failing) {
     try {
-        drive($http->send($failing));
+        $http->send($failing);
     } catch (RuntimeException $e) {
         echo $e::class, ': ', str_starts_with($e->getMessage(), "Http.send: {$failing->url} failed: ") ? 'names the URL and the failure' : $e->getMessage(), "\n";
     }

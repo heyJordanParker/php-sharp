@@ -72,5 +72,7 @@ public class Library
 
     public static string made(Function<string()> make) => make();
 
+    public static Bytes bytes(Function<Bytes()> make) => make();
+
     public static Function<string() uses none> kept(Function<string() uses none> make) => make;
 }

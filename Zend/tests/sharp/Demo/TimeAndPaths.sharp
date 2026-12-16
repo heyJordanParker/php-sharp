@@ -32,7 +32,7 @@ public class TimeAndPaths
 
     public static string absolute(string path) => Path.absolute(path);
 
-    public static string temporary(Files files) => files.temporaryDirectory();
+    public static async string temporary(Files files) => await files.temporaryDirectory();
 
-    public static List<string>? walked(Files files, string directory) => files.walk(directory)?.toList();
+    public static async List<string>? walked(Files files, string directory) => (await files.walk(directory))?.toList();
 }

@@ -11,7 +11,7 @@ copy(PHP_BINARY, "$install/bin/php");
 chmod("$install/bin/php", 0755);
 
 $script = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';'
-    . '$basket = new Prebuilt\Basket(); $basket->sell("tea", 2); echo $basket->counted(), "\n";';
+    . '$basket = new Prebuilt\Basket(); Sharp\\Internal\\drive($basket->sell("tea", 2)); echo $basket->counted(), "\n";';
 $run = fn () => shell_exec(escapeshellarg("$install/bin/php") . ' -n -r ' . escapeshellarg($script) . ' 2>&1');
 
 // The install moved, with its code beside it.

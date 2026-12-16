@@ -26,7 +26,7 @@ impl<'arena> Parser<'_, 'arena> {
 
                 self.parse_classlike_member_with_attributes(attributes)?
             }
-            k if k.is_modifier() || self.is_internal(token) => {
+            k if k.is_modifier() || self.is_internal(token) || self.is_at_async_member()? => {
                 let modifiers = self.parse_modifier_sequence()?;
 
                 self.parse_classlike_member_with_attributes_and_modifiers(Sequence::empty(), modifiers)?
@@ -56,7 +56,7 @@ impl<'arena> Parser<'_, 'arena> {
         self.read_php_construct()?;
         let token = self.stream.lookahead(0)?.ok_or_else(|| self.stream.unexpected(None, &[]))?;
         Ok(match token.kind {
-            k if k.is_modifier() || self.is_internal(token) => {
+            k if k.is_modifier() || self.is_internal(token) || self.is_at_async_member()? => {
                 let modifiers = self.parse_modifier_sequence()?;
 
                 self.parse_classlike_member_with_attributes_and_modifiers(attributes, modifiers)?
