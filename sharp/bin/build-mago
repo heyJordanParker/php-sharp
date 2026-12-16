@@ -437,7 +437,7 @@ build_engine() {
   elif [[ "$(uname -s)" == Linux ]]; then
     # The runtime image's flags, which its extensions build with too: stack protection, position-independent code, -O2
     # and the linker's hash-bucket sort.
-    image_cflags="-fstack-protector-strong -fpic -fpie -O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64"
+    image_cflags="-fstack-protector-strong -fpic -fpie -O2 -ffunction-sections -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64"
     options+=("CFLAGS=$image_cflags" "CPPFLAGS=$image_cflags" "LDFLAGS=-Wl,-O1 -pie")
   fi
   # Empties the engine's folder but the sharp build that sharp/build/<os>-<arch> holds beside a debug engine.

@@ -1382,6 +1382,9 @@ jobs:
         run: |
           sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
           chmod +x "$RUNNER_TEMP/test-run/sharp"
+      # php-http's build.rs links with its architecture's sapi/http/text-order-<architecture>.txt through lld, since GNU ld cannot read it, so the runner has lld.
+      - name: Install lld
+        run: sudo apt-get install -y --no-install-recommends lld
       - name: Build php-http against the engine
         working-directory: sapi/http
         run: |
@@ -1391,6 +1394,9 @@ jobs:
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
           echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
+      # The link fails on a name of the architecture's order file that php-http lacks, and the check names each.
+      - name: Check that php-http holds every symbol its order file names
+        run: sharp/bin/check text-order
       - name: Lay out the install
         uses: ./.github/actions/archive
         with:
