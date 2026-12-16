@@ -23,9 +23,12 @@ struct Runtime {
     /// Made by the first `http` call, since its native roots load the system's frameworks, which a child that
     /// `pcntl_fork` made of a process with threads can't load on macOS.
     client: std::sync::OnceLock<Result<http::HttpClient, String>>,
-    /// What ends the I/O thread's runtime, and the thread to wait for, both taken by `stop`.
+    /// What ends the I/O thread's run, and the thread to wait for, which gives the runtime back, all taken by `stop`
+    /// and by `pause`.
     stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    thread: Mutex<Option<thread::JoinHandle<()>>>,
+    thread: Mutex<Option<thread::JoinHandle<tokio::runtime::Runtime>>>,
+    /// The runtime while no thread runs it, from `pause` to `resume`.
+    paused: Mutex<Option<tokio::runtime::Runtime>>,
 }
 
 /// The runtime a process started.
@@ -59,6 +62,11 @@ fn runtime() -> Result<&'static Runtime, &'static str> {
             }));
             // Every end of the process runs it: a script's end, a fatal error, and a forked child's exit.
             unsafe { libc::atexit(stop_at_exit) };
+            // A child inherits the handlers, so the process registers them once.
+            static FORK_HANDLERS: std::sync::Once = std::sync::Once::new();
+            FORK_HANDLERS.call_once(|| unsafe {
+                libc::pthread_atfork(Some(pause_before_fork), Some(resume_after_fork), None);
+            });
             *held = Some(started);
             started
         }
@@ -69,22 +77,44 @@ fn runtime() -> Result<&'static Runtime, &'static str> {
 
 /// Stops the I/O thread this process started, so every call it still runs ends before the process does.
 extern "C" fn stop_at_exit() {
-    let held = *RUNTIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(Started {
-        process,
-        runtime: Ok(runtime),
-        ..
-    }) = held
-        && *process == std::process::id()
-    {
+    if let Some(runtime) = own_runtime() {
         runtime.stop();
     }
 }
 
+/// The runtime this process started, when it runs one.
+fn own_runtime() -> Option<&'static Runtime> {
+    let held = *RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match held {
+        Some(Started {
+            process,
+            runtime: Ok(runtime),
+        }) if *process == std::process::id() => Some(runtime),
+        _ => None,
+    }
+}
+
+/// Stops the I/O thread before `fork`, as gRPC's fork support stops its own threads, so the child copies no running
+/// thread, and keeps the runtime with every connection its I/O driver holds.
+extern "C" fn pause_before_fork() {
+    if let Some(runtime) = own_runtime() {
+        runtime.pause();
+    }
+}
+
+/// Runs the paused runtime on a new I/O thread in the parent after `fork`, with every connection it held. The child
+/// starts its own runtime on its first call, as `runtime` does.
+extern "C" fn resume_after_fork() {
+    if let Some(runtime) = own_runtime() {
+        runtime.resume();
+    }
+}
+
 impl Runtime {
-    fn stop(&self) {
+    /// Ends the I/O thread's run and waits for the thread, which gives the runtime back, or none when no thread runs.
+    fn end_run(&self) -> Option<tokio::runtime::Runtime> {
         let stop = self
             .stop
             .lock()
@@ -98,15 +128,75 @@ impl Runtime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(thread) = thread {
-            let _ = thread.join();
+
+        thread.and_then(|thread| thread.join().ok())
+    }
+
+    /// Ends the runtime and every call it still runs.
+    fn stop(&self) {
+        let paused = self
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(runtime) = self.end_run().or(paused) {
+            runtime.shutdown_background();
         }
+    }
+
+    /// Ends the I/O thread's run and keeps the runtime, its tasks and its connections for `resume`.
+    fn pause(&self) {
+        if let Some(runtime) = self.end_run() {
+            *self
+                .paused
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(runtime);
+        }
+    }
+
+    /// Runs the paused runtime on a new I/O thread.
+    fn resume(&self) {
+        let paused = self
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(runtime) = paused else {
+            return;
+        };
+        let (stop, thread) = run_on_thread(runtime);
+        *self
+            .stop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stop);
+        *self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = thread.ok();
     }
 }
 
+/// Runs `runtime` on its own I/O thread until the sender it gives sends, and gives the runtime back from the thread.
+fn run_on_thread(
+    runtime: tokio::runtime::Runtime,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    std::io::Result<thread::JoinHandle<tokio::runtime::Runtime>>,
+) {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = thread::Builder::new()
+        .name("sharp-io".to_owned())
+        .spawn(move || {
+            let _ = runtime.block_on(stopped);
+            runtime
+        });
+
+    (stop, thread)
+}
+
 /// Builds the runtime on the calling thread, then hands it to its own I/O thread, so no thread waits for another to
-/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread. The thread drops every
-/// call still pending once `stop` ends it, and waits for none.
+/// start: on macOS a child that `pcntl_fork` made of a process with threads can't park a thread. `stop` drops every call
+/// still pending, and waits for none.
 fn start() -> Result<Runtime, String> {
     let runtime = Builder::new_current_thread()
         .enable_io()
@@ -114,20 +204,15 @@ fn start() -> Result<Runtime, String> {
         .build()
         .map_err(|error| error.to_string())?;
     let handle = runtime.handle().clone();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let thread = thread::Builder::new()
-        .name("sharp-io".to_owned())
-        .spawn(move || {
-            let _ = runtime.block_on(stopped);
-            runtime.shutdown_background();
-        })
-        .map_err(|error| error.to_string())?;
+    let (stop, thread) = run_on_thread(runtime);
+    let thread = thread.map_err(|error| error.to_string())?;
 
     Ok(Runtime {
         handle,
         client: std::sync::OnceLock::new(),
         stop: Mutex::new(Some(stop)),
         thread: Mutex::new(Some(thread)),
+        paused: Mutex::new(None),
     })
 }
 
