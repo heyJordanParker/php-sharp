@@ -6550,11 +6550,11 @@ fn format_declares_a_class_synchronized_once_for_every_error_it_has() {
     assert!(built.status.success(), "{}", printed(&built));
 }
 
-/// `sharp format` leaves a class as it is when its async method changes, after an `await`, the object a field holds
-/// through a call, since declaring the class `synchronized` doesn't keep another holder of that object out: the build
-/// after it still prints the error, and `sharp format` settles.
+/// When an async method changes, after an `await`, the object a field holds through a call, the error names that
+/// object's class, and `sharp format` declares that class `synchronized`, not the method's own, so the next build
+/// prints no `async-shared-state` error.
 #[test]
-fn format_writes_no_synchronized_for_a_change_through_a_fields_object() {
+fn format_declares_the_class_of_a_fields_object_synchronized() {
     let directory = library_project(&[
         ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
         (
@@ -6578,13 +6578,16 @@ fn format_writes_no_synchronized_for_a_change_through_a_fields_object() {
         .unwrap()
     };
 
+    let refused = sharp("build");
     let formatted = sharp("format");
     let built = sharp("build");
 
+    assert!(printed(&refused).contains("Declare `Tally` synchronized."), "{}", printed(&refused));
+    let tally = std::fs::read_to_string(root.join("app/Tally.sharp")).unwrap();
     let counter = std::fs::read_to_string(root.join("app/Counter.sharp")).unwrap();
-    assert!(!counter.contains("synchronized"), "{counter}\n{}", printed(&formatted));
-    assert!(!printed(&formatted).contains("did not settle"), "{}", printed(&formatted));
-    assert!(printed(&built).contains("async-shared-state"), "{}", printed(&built));
+    assert!(tally.contains("internal synchronized class Tally"), "{tally}\n{}", printed(&formatted));
+    assert!(!counter.contains("synchronized"), "{counter}");
+    assert!(!printed(&built).contains("async-shared-state"), "{}", printed(&built));
 }
 
 /// `sharp format` makes a whole caller chain `async` at once: a five-level chain whose last method `emit`s, each level

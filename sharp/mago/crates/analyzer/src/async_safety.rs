@@ -331,31 +331,37 @@ impl<'ctx, 'arena> Safety<'ctx, 'arena> {
             return;
         }
         self.changed.push(span.start.offset);
-        let class = object_display(self.codebase, self.class.name);
+        let changed = match receiver {
+            Some(receiver) => self.class_of(receiver),
+            None => Some(self.class),
+        };
+        let class = match (changed, receiver) {
+            (Some(changed), _) => object_display(self.codebase, changed.name),
+            (None, Some(receiver)) => self.class_display(receiver),
+            (None, None) => object_display(self.codebase, self.class.name),
+        };
         let mut issue = Issue::error(format!(
             "`{}` changes `{key}` after an `await` on line {await_line}, so another call can run in between.",
             self.method_name
         ))
         .with_annotation(Annotation::primary(span).with_message("Changed here."))
         .with_help(format!("Declare `{class}` synchronized."));
-        if receiver.is_none()
-            && let Some(keyword) = self.class_keyword()
+        if let Some(changed) = changed
+            && changed.flags.is_user_defined()
+            && let Some(keyword) = changed.class_keyword_span
         {
-            issue = issue.with_file_edits(self.lines.id, vec![TextEdit::insert(keyword, "synchronized ")]);
+            issue =
+                issue.with_file_edits(keyword.file_id, vec![TextEdit::insert(keyword.start.offset, "synchronized ")]);
         }
         self.findings.push((IssueCode::AsyncSharedState, issue));
     }
 
-    /// The offset of the `class` keyword that declares this method's class, when the class is declared in this file.
-    fn class_keyword(&self) -> Option<u32> {
-        let name = self.class.name_span?;
-        if self.class.span.file_id != self.lines.id || name.file_id != self.lines.id {
-            return None;
-        }
-        let header = self.source.get(self.class.span.start.offset as usize..name.start.offset as usize)?;
-        let at = header.windows(5).rposition(|word| word == b"class")?;
-
-        Some(self.class.span.start.offset + at as u32)
+    /// The class of the object `expression` holds, when it is one class-like the codebase declares.
+    fn class_of(&self, expression: &Expression<'_>) -> Option<&'ctx ClassLikeMetadata> {
+        self.artifacts.get_expression_type(expression)?.types.iter().find_map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) => self.codebase.get_class_like(named.name),
+            _ => None,
+        })
     }
 
     /// A change, written `written` at `span`, of the object the local `name` holds, when a field keeps that object.
