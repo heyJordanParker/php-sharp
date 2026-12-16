@@ -1382,12 +1382,17 @@ jobs:
         run: |
           sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
           chmod +x "$RUNNER_TEMP/test-run/sharp"
+      # php-http links with sapi/http/text-order.txt, which GNU ld, the aarch64 runner's linker, cannot read, so the link takes
+      # the toolchain's lld, as the sharp/docker image's does.
       - name: Build php-http against the engine
         working-directory: sapi/http
         run: |
           engine="$GITHUB_WORKSPACE/sharp/build/linux-${{ matrix.architecture }}-engine"
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
           MAGO_ENGINE="$engine/install" cargo build --release --locked \
             --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --config "target.$host.rustflags=[\"-Clink-arg=-B$lld\", \"-Clink-arg=-fuse-ld=lld\"]" \
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
           echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
