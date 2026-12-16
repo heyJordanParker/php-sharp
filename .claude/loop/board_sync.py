@@ -26,7 +26,7 @@ CHANNEL = "php-sharp"
 RECORD = Path(os.environ["SHARP_LOOP"]) / "board-sync.json"
 LINKED = re.compile(rf"^Source: https://github\.com/{re.escape(REPO)}/issues/(\d+)", re.MULTILINE)
 OWNER = os.environ["CLAUDE_CODE_SESSION_ID"]
-STAGES = ("triage", "shape", "design", "review", "build", "release")
+STAGES = ("triage", "backlog", "plan", "review", "build", "verify", "release")
 # The tracker is public, and the consumer project is never named there: the same names
 # `.claude/rulebook/block-consumer-names-in-posts.ts` refuses in a post keep a message off GitHub.
 CONSUMER = re.compile("|".join([r"\b" + "De" + "nt" + r"\b", "-".join(["creator", "income", "blueprint"]),
