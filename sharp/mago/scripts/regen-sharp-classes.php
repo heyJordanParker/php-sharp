@@ -175,7 +175,7 @@ foreach ($sources as $entry) {
         array_push($reachedBare, ...$bare[1]);
     }
     $declarations = [];
-    preg_match_all('/^public effect abstract class (\w+)/m', $source, $declarations);
+    preg_match_all('/^public (?:synchronized )?effect abstract class (\w+)/m', $source, $declarations);
     foreach ($declarations[1] as $class) {
         $effects[] = namespace_of($path, $source) . "\\{$class}";
     }
