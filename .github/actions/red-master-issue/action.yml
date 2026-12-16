@@ -34,7 +34,7 @@ runs:
         RANGE: ${{ inputs.range }}
         DETAILS: ${{ inputs.details }}
       run: |
-        body="The $GITHUB_EVENT_NAME run on master's $GITHUB_SHA failed: $RUN"
+        body="The $GITHUB_EVENT_NAME run on $GITHUB_REF_NAME's $GITHUB_SHA failed: $RUN"
         if [[ -n $RANGE ]]; then
           body+=$'\n\n'"It tests the commits $RANGE: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/${RANGE/../...}"
         fi
