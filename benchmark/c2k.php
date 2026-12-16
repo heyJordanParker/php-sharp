@@ -22,6 +22,13 @@ declare(strict_types=1);
 
 const MODULES = 133;
 
+/**
+ * The classes of each module the host's rules read, `Score`, the file the edit changes, among them, so the edit's
+ * `hosts` phase analyzes the reach of every module, as a project whose rules read its domain does: 47% of the frozen
+ * project's edit at v0.16.100, 0.83 of 1.75 s (#2852).
+ */
+const HOST_READS = ['Score', 'Notices', 'Rank', 'Totals', 'Line'];
+
 /** The PHP# class the host reads as it loads, whose `count` returns an `int` where it declares a `string`. */
 const NAMING = <<<'SHARP'
     namespace App.Rules;
@@ -360,8 +367,17 @@ function host(bool $scans, ?string $bodies = null): string
     }
     sort($uses);
     $imports = implode('', array_map(static fn (string $use): string => "use {$use};\n", $uses));
+    $read = implode('', array_map(
+        static fn (int $module): string => implode('', array_map(
+            static fn (string $class): string => "    \\App\\M{$module}\\{$class}::class,\n",
+            HOST_READS,
+        )),
+        range(0, MODULES - 1),
+    ));
+    $reads = "/** The classes the host's rules read in each module. */\n"
+        . "const READS = [\n{$read}];\n";
 
-    return "<?php\n\ndeclare(strict_types=1);\n\n{$imports}\n" . LOADS_NAMING . "\n{$classes}\n{$run}";
+    return "<?php\n\ndeclare(strict_types=1);\n\n{$imports}\n" . LOADS_NAMING . "\n{$reads}\n{$classes}\n{$run}";
 }
 
 
