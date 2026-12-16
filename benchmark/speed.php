@@ -355,9 +355,12 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     $command = [$mago, '--no-version-check', '--colors', 'never', 'build'];
     do {
         [, $refusals] = output($command, $project, $environment + (array) getenv());
-        preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+)\.$/m', $refusals,
+        preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+?)'
+            . '(?:, and (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
             $matches, PREG_SET_ORDER);
-        foreach ($matches as [, $from, $to]) {
+        foreach ($matches as $match) {
+            [, $from, $to] = $match;
+            change_entry($required, $match[3] ?? '', $match[5] ?? '', $match[6] ?? '', $from, $to);
             if (!is_dir(dirname("{$project}/{$to}"))) {
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }
@@ -374,9 +377,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
             }
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
-            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?),'
+            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?)(?:, (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?,'
             . ' and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m', $refusals, $hosts, PREG_SET_ORDER);
-        foreach ($hosts as [, $from, $to, $folders, $file]) {
+        foreach ($hosts as [, $from, $to, $folders, $action, $entry, $section, $list, $file]) {
+            change_entry($required, $action, $section, $list, $entry, "{$to}/");
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -399,9 +403,10 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         }
         preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
             . ' to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?), rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
-            . ' \(([^)]*)\))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
+            . ' \(([^)]*)\))?(?:, (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
             $refusals, $renames, PREG_SET_ORDER);
-        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $file]) {
+        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $action, $entry, $section, $list, $file]) {
+            change_entry($required, $action, $section, $list, $entry, "{$to}/");
             if (!is_dir("{$project}/{$from}")) {
                 continue;
             }
@@ -436,6 +441,21 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
     printf("project shape of release %s: %d files moved\n", $release, $moved);
+}
+
+/**
+ * Makes the edit a refusal named on the entry `$entry` of `$required`'s `$section.$list`, the copy's `composer.json`
+ * autoload list: `delete` removes it, `change` points it at `$to`, and no action leaves the list as it is.
+ */
+function change_entry(array &$required, string $action, string $section, string $list, string $entry, string $to): void
+{
+    if ($action === '') {
+        return;
+    }
+    $entries = $required[$section][$list] ?? [];
+    $required[$section][$list] = $action === 'delete'
+        ? array_values(array_filter($entries, static fn (string $held): bool => $held !== $entry))
+        : array_map(static fn (string $held): string => $held === $entry ? $to : $held, $entries);
 }
 
 /**

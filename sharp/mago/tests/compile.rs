@@ -6269,6 +6269,50 @@ fn a_mago_toml_holding_a_deleted_key_is_refused_naming_it() {
     );
 }
 
+/// A PHP# file outside the project's shape that `composer.json`'s classmap names is refused with that entry's edit beside
+/// the move, so a project that makes both still runs `composer dump-autoload`, which fails on an entry naming a moved
+/// file: the entry goes when a PSR-4 folder holds the file's new place, since PSR-4 then loads it, and points there
+/// otherwise.
+#[test]
+fn a_file_outside_the_shape_that_composer_json_names_is_refused_with_the_entry_to_change() {
+    for (psr4, edit) in [
+        (
+            serde_json::json!({"App\\": "app/"}),
+            "Move it to app/Index.sharp, and delete `public/Index.sharp` from composer.json's autoload.classmap.",
+        ),
+        (
+            serde_json::json!({"App\\": "src/"}),
+            "Move it to app/Index.sharp, and change `public/Index.sharp` to `app/Index.sharp` in composer.json's autoload.classmap.",
+        ),
+    ] {
+        let directory = library_project(&[
+            ("app/Order.sharp", ORDER),
+            ("public/Index.sharp", "namespace App;\n\npublic class Index\n{\n}\n"),
+        ]);
+        let root = directory.path();
+        let manifest = std::fs::read_to_string(root.join("composer.json")).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        manifest["type"] = serde_json::json!("project");
+        manifest["autoload"]["psr-4"] = psr4;
+        manifest["autoload"]["classmap"] = serde_json::json!(["app/", "public/Index.sharp"]);
+        write(root, "composer.json", &manifest.to_string());
+
+        let built = process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+                .current_dir(root),
+        )
+        .unwrap();
+
+        assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+        assert!(
+            printed(&built).contains(&format!("`public/Index.sharp` is outside app/ and tests/. {edit}")),
+            "{}",
+            printed(&built)
+        );
+    }
+}
+
 /// `sharp format` moves a project's `mago.toml` into its `composer.json` once: `php-version` to `require.php`, the source
 /// paths to `autoload`, and the extension hosts to `extra.sharp`, then deletes `mago.toml`, and prints a line for each
 /// setting it drops, `threads`, which is a flag, and the linter's, since every rule runs. The build after it reads the

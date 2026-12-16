@@ -18,10 +18,13 @@ use mago_span::Span;
 /// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
 /// `app_namespace` is the namespace whose folder is `app/`, as the project's PSR-4 entry for it says: under it, a
 /// folder's namespace is its path, so the host's folder moves to the folder of the namespace its code declares.
+/// `autoload` holds what `composer.json`'s autoload names: a refused file or host folder its classmap or files list
+/// names gets that entry's edit beside its move, since `composer dump-autoload` fails on an entry naming a moved file.
 pub(crate) fn files_outside_the_shape(
     database: &impl DatabaseReader,
     hosts: &[String],
     app_namespace: Option<&str>,
+    autoload: &Autoload,
 ) -> Vec<Issue> {
     let mut outside: Vec<_> = database
         .files()
@@ -44,7 +47,7 @@ pub(crate) fn files_outside_the_shape(
                     let namespace = folder_namespace(relative, file.contents());
                     match (app_namespace, namespace.as_deref()) {
                         (Some(root), Some(namespace)) if !is_inside(namespace, root) => {
-                            renamed_host_code(database, &outside, name, folder, host_file, namespace, root)
+                            renamed_host_code(database, &outside, autoload, name, folder, host_file, namespace, root)
                         }
                         _ => {
                             let moved = app_namespace
@@ -52,13 +55,21 @@ pub(crate) fn files_outside_the_shape(
                                 .and_then(|(root, namespace)| inside_folder(namespace, root))
                                 .unwrap_or_else(|| beside_app(folder).to_owned());
                             format!(
-                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
+                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{}{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
                                 folder_renames(&outside, folder),
+                                entry_change(autoload, &format!("{folder}/"), &format!("app/{moved}/")),
                             )
                         }
                     }
                 }
-                None => format!("`{name}` is outside app/ and tests/. Move it to app/{}.", beside_app(name)),
+                None => {
+                    let moved = format!("app/{}", beside_app(name));
+                    let change = entry_change(autoload, name, &moved)
+                        .replacen(", change", ", and change", 1)
+                        .replacen(", delete", ", and delete", 1);
+
+                    format!("`{name}` is outside app/ and tests/. Move it to {moved}{change}.")
+                }
             };
             let start = Position::new(0);
 
@@ -68,6 +79,35 @@ pub(crate) fn files_outside_the_shape(
             )
         })
         .collect()
+}
+
+/// What `composer.json`'s autoload names: each path its `classmap` and `files` lists hold, with the key that holds it,
+/// as `autoload.classmap`, and each folder its `psr-4` maps.
+#[derive(Debug, Default)]
+pub(crate) struct Autoload {
+    pub(crate) listed: Vec<(String, String)>,
+    pub(crate) psr4_folders: Vec<String>,
+}
+
+/// The edit of the entry of `autoload` that names `from`, written with or without its trailing slash, once its file moves
+/// to `to`: deleted when a PSR-4 folder holds `to`, since PSR-4 then loads it, and changed to `to` otherwise, as
+/// `, change `from` to `to` in composer.json's autoload.classmap`. Nothing when no entry names `from`.
+fn entry_change(autoload: &Autoload, from: &str, to: &str) -> String {
+    let Some((path, key)) =
+        autoload.listed.iter().find(|(path, _)| path.trim_end_matches('/') == from.trim_end_matches('/'))
+    else {
+        return String::new();
+    };
+    let loaded = autoload.psr4_folders.iter().any(|folder| {
+        let folder = folder.trim_end_matches('/');
+        !folder.is_empty() && to.starts_with(&format!("{folder}/"))
+    });
+
+    if loaded {
+        format!(", delete `{path}` from composer.json's {key}")
+    } else {
+        format!(", change `{path}` to `{to}` in composer.json's {key}")
+    }
 }
 
 /// The path under `app/` that `path` moves to: the path past its first folder.
@@ -102,9 +142,11 @@ fn inside_folder(namespace: &str, root: &str) -> Option<String> {
 /// outside the app's `root`: no folder under `app/` holds it, so the one clean move takes the folder to `app/` under its
 /// own name in PascalCase and renames the namespace to that folder's, in the folder's PHP# files and in each plain PHP
 /// file of the project that names it.
+#[allow(clippy::too_many_arguments, reason = "each is one fact of the refusal it writes")]
 fn renamed_host_code(
     database: &impl DatabaseReader,
     outside: &[(String, Arc<File>)],
+    autoload: &Autoload,
     name: &str,
     folder: &str,
     host_file: &str,
@@ -144,8 +186,9 @@ fn renamed_host_code(
     let count = if sharp_files == 1 { "its file".to_owned() } else { format!("its {sharp_files} files") };
 
     format!(
-        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
+        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
         folder_renames(outside, folder),
+        entry_change(autoload, &format!("{folder}/"), &format!("app/{moved}/")),
     )
 }
 
