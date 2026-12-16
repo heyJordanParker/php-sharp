@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { defineRule } from '@cmodjs/rulebook'
 import { fromBuilder } from '../rulebook-lib/lanes.ts'
+import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // The main checkout runs every loop hook and stays on master (loop.md section 1 step 7), and a builder works in its own
 // worktree (/implement). On 12-14 at 16:28Z the speed builder ran `git checkout blocking/2686`, `git reset` and
@@ -37,8 +38,9 @@ export default defineRule({
     if (!fromBuilder(context.call)) return {}
     return {
       Command(command) {
-        if (command.program !== 'git') return
-        const { verb, folder } = subcommand(command.args, command.folder)
+        const run = program(command)
+        if (run.name !== 'git') return
+        const { verb, folder } = subcommand(run.args, command.folder)
         if (verb && MOVES.has(verb) && inMainCheckout(folder)) context.report({ node: command })
       },
     }
