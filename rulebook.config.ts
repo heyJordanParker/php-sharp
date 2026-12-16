@@ -16,6 +16,7 @@ export default defineConfig({
     'sharp/block-plumbing-commits': 'error',
     'sharp/block-auto-merge-off': 'error',
     'sharp/block-intake-shell-writes': { severity: 'error', failurePolicy: 'fail' },
+    'sharp/block-main-checkout-process-edits': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-deferred-log-lines': 'error',
     'sharp/block-closing-keywords': 'error',
     'sharp/require-utility-builds': 'error',

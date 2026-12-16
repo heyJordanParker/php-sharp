@@ -449,18 +449,23 @@ class ServerOnMaster(unittest.TestCase):
 
 class SpeedLane(unittest.TestCase):
     def test_a_speed_entry_goes_only_to_the_speed_lane(self):
-        # 12-16 10:27Z: the engine took #2852's next cut while concurrency slice 3, due 12:00Z, waited on it.
+        # 12-16 10:27Z: the engine took #2852's next cut while concurrency slice 3, due 12:00Z, waited on it, and at
+        # 11:40Z SPEED's #2946 went to the laws lane under a `CI:` heading.
         entries = {"2852": "Speed: the edit rose 1.050 times\n- [x] issue: #2852",
                    "2863": "Speed: the edit 3 times slower\n- [x] issue: #2863\n## Bug: a host's file\n- [x] issue: #2863",
-                   "2705": "Concurrency, slice 3\n- [x] issue: #2705"}
+                   "2705": "Concurrency, slice 3\n- [x] issue: #2705",
+                   "2946": "CI: SPEED filed the c2k edit's growth as a rise\nsource: SPEED on staging's 585a3a40281\n"
+                           "- [x] issue: #2946"}
         with tempfile.TemporaryDirectory() as home:
             gate = loaded_gate()
             gate["STATE"] = Path(home, "state.md")
             gate["STATE"].write_text("- engine: agent 54c8503a php-sharp-builder | now: #2705@10:14\n"
+                                     "- laws: agent 7c1e9e6d php-sharp-builder | now: #2703@11:39\n"
                                      "- speed: agent b4e56d57 php-sharp-builder | now: #2851@09:03\n")
             gate["entry_for"] = entries.get
             for builder, issue, refused in (("54c8503a", "2852", True), ("b4e56d57", "2852", False),
-                                            ("54c8503a", "2863", False), ("54c8503a", "2705", False)):
+                                            ("54c8503a", "2863", False), ("54c8503a", "2705", False),
+                                            ("7c1e9e6d", "2946", True), ("b4e56d57", "2946", False)):
                 try:
                     gate["require_speed_lane"](builder, f"/implement #{issue}@10:27")
                     self.assertFalse(refused, (builder, issue))

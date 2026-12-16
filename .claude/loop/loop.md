@@ -15,7 +15,7 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
 5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no open pull request or running build uses, worktrees, Docker images and cache included, and empty the Trash, as a hosted runner deletes a job's workspace.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
-7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is committed there and opened as a `chore:` pull request that tick.
+7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change is made in its own worktree and opened as a `chore:` pull request that tick.
 8. `state.md` updated.
 
 A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one `chore:` pull request.
