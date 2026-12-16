@@ -3,7 +3,6 @@ import { homedir } from 'node:os'
 import { defineRule } from '@cmodjs/rulebook'
 
 const LOOP = `${homedir()}/.claude/orchestrate/php-sharp`
-const ACCEPTED = /accepted by jarvis (\d\d)-(\d\d) (\d\d):(\d)([\dx])Z/i
 
 // loop.md section 4: the language owner gets a proposal only after jarvis accepts its newest revision, and every reply
 // opens with each `- waiting:` line of state.md. On 12-14 at 17:44Z and 17:49Z two replies showed him model options
@@ -12,29 +11,26 @@ const ACCEPTED = /accepted by jarvis (\d\d)-(\d\d) (\d\d):(\d)([\dx])Z/i
 // On 12-15 at 10:1xZ a waiting line asked him about async route and command handlers, a design that changed no
 // keyword, syntax or type rule, only the standard library and the compiler's checks, which are the orchestrator's.
 // So each line names the specimen part or the capability it decides, and a design with neither is built once jarvis accepts it.
+// On 12-16 the async-lambda change that unblocks the consumer waited from 09:27Z to 12:3xZ for jarvis to accept it, through
+// four rejected revisions, while concurrency stood at 1 of 3 slices; the language owner ruled: "if the language needs a
+// change PROPOSE IT & LETS GET GOING". So a specimen change goes to him the turn its design file exists, and jarvis
+// reviews it in parallel, each correction landing as a revision he sees.
 function unreviewed(line: string): string | undefined {
   if (!/\b(specimen|capability): \S/.test(line)) {
     return `\`- waiting: ${line.slice(0, 60)}\` names no \`specimen: <the keyword, syntax or type rule it changes>\` or \`capability: <what PHP# gains or loses>\`: a design that changes neither is yours, built once jarvis accepts it.`
   }
   const file = line.match(/proposals\/[\w.-]+\.md/)?.[0]
-  const accepted = line.match(ACCEPTED)
-  if (!file || !accepted) {
-    return `\`- waiting: ${line.slice(0, 60)}\` names no proposals/<slug>.md or no \`accepted by jarvis MM-DD HH:MMZ\`: send the design to jarvis, and write the waiting line once he accepts it.`
-  }
-  const [, month, day, hour, tens, minute] = accepted
-  const at = Date.UTC(new Date().getUTCFullYear(), Number(month) - 1, Number(day), Number(hour), Number(tens) * 10 + (minute === 'x' ? 9 : Number(minute)), 59)
-  let changed = 0
+  if (!file) return `\`- waiting: ${line.slice(0, 60)}\` names no proposals/<slug>.md: write the design there, and show it whole.`
   try {
-    changed = statSync(`${LOOP}/${file}`).mtimeMs
+    statSync(`${LOOP}/${file}`)
   } catch {
     return `${file}, which a \`- waiting:\` line names, doesn't exist.`
   }
-  if (changed > at) return `${file} changed after jarvis accepted it: send this revision to jarvis, and restamp the waiting line once he accepts it.`
   return undefined
 }
 
 export default defineRule({
-  description: 'Show the language owner a proposal only after jarvis accepted its newest revision.',
+  description: 'Name the design file and the specimen part or capability on every waiting line.',
   files: ['@reply'],
   create(context) {
     let state = ''
