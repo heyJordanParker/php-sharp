@@ -20,7 +20,7 @@ class Page
         const response = await this.http.get(url);
         this.pages[url] = response.body.toText();
 
-        return this.pages[url];
+        return this.pages[url] ?? "";
     }
 }
 SHARP;

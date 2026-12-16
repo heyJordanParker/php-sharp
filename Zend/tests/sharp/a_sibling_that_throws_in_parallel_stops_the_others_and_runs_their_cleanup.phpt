@@ -24,7 +24,7 @@ public class Probe
         try {
             await Async.parallel(this.slow("first"), this.fail(), this.slow("second"));
         } catch (RuntimeException failure) {
-            this.console.writeLine(failure.message);
+            this.console.writeLine(failure.getMessage());
         }
 
         return ExitCode.success;

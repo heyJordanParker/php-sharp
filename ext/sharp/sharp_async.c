@@ -443,6 +443,24 @@ static void sharp_task_end(sharp_scheduler *scheduler, sharp_task *task, zval *v
 }
 
 static void sharp_task_start_next(sharp_scheduler *scheduler, sharp_task *parent);
+static void sharp_task_stop(sharp_scheduler *scheduler, sharp_task *task);
+
+/* Stops the calls `task` started that run, and drops those that have not started. */
+static void sharp_task_stop_children(sharp_scheduler *scheduler, sharp_task *task)
+{
+	if (task->children == NULL) {
+		return;
+	}
+	size_t skipped = task->count - task->started;
+	task->started = task->count;
+	task->finished += skipped;
+	for (size_t index = 0; index < task->count; index++) {
+		sharp_task *child = task->children[index];
+		if (child != NULL && child->state != SHARP_TASK_DONE) {
+			sharp_task_stop(scheduler, child);
+		}
+	}
+}
 
 /* Stops the call of `task` and of each call it started: they unwind from their `await`, and `task` is done once they are. */
 static void sharp_task_stop(sharp_scheduler *scheduler, sharp_task *task)
@@ -451,17 +469,7 @@ static void sharp_task_stop(sharp_scheduler *scheduler, sharp_task *task)
 		return;
 	}
 	task->stopping = true;
-	if (task->children != NULL) {
-		size_t skipped = task->count - task->started;
-		task->started = task->count;
-		task->finished += skipped;
-		for (size_t index = 0; index < task->count; index++) {
-			sharp_task *child = task->children[index];
-			if (child != NULL && child->state != SHARP_TASK_DONE) {
-				sharp_task_stop(scheduler, child);
-			}
-		}
-	}
+	sharp_task_stop_children(scheduler, task);
 	if (task->blocked_on != NULL) {
 		sharp_monitor *monitor = task->blocked_on;
 		for (size_t index = 0; index < monitor->queued; index++) {
@@ -537,8 +545,7 @@ static void sharp_task_child_done(sharp_scheduler *scheduler, sharp_task *child)
 	if (child->ended != NULL && parent->failure == NULL && !parent->stopping) {
 		GC_ADDREF(child->ended);
 		parent->failure = child->ended;
-		sharp_task_stop(scheduler, parent);
-		parent->stopping = false;
+		sharp_task_stop_children(scheduler, parent);
 	}
 	if (parent->failure == NULL && !parent->stopping) {
 		sharp_task_start_next(scheduler, parent);
@@ -958,12 +965,14 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 	sharp_async_running++;
 
 	for (;;) {
+		/* The first ready task in start order runs next, so the calls a stop wakes run their cleanup in their order. */
 		bool ran = false;
 		for (size_t index = 0; index < scheduler.count; index++) {
 			sharp_task *task = scheduler.tasks[index];
 			if (task->state == SHARP_TASK_READY) {
 				sharp_task_step(&scheduler, task);
 				ran = true;
+				break;
 			}
 		}
 		sharp_scheduler_expire(&scheduler);
@@ -973,9 +982,15 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 		if (ran) {
 			continue;
 		}
+		/* A frame that ended stops its calls, which makes them ready. */
+		bool ready = false;
 		bool waits = false;
 		for (size_t index = 0; index < scheduler.count; index++) {
+			ready = ready || scheduler.tasks[index]->state == SHARP_TASK_READY;
 			waits = waits || scheduler.tasks[index]->state == SHARP_TASK_IO;
+		}
+		if (ready) {
+			continue;
 		}
 		if (!waits) {
 			zend_throw_exception(spl_ce_LogicException, "Every call waits for another call, so none can run.", 0);

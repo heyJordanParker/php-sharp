@@ -195,13 +195,12 @@ fn fetch_parallel_return_type(
     let arguments = invocation.arguments_source.get_arguments();
     let spreads = arguments.iter().filter(|argument| argument.is_unpacked()).count();
     if spreads > 1 || (spreads == 1 && arguments.len() > 1) {
-        let first = arguments.iter().find_map(|argument| argument.value())?;
         context.collector.report_with_code(
             IssueCode::InvalidArgument,
             Issue::error(
                 "`Async.parallel` takes calls written one by one, or one spread list, not both. Write the list's calls into the same list, or await them in a second `Async.parallel`.",
             )
-            .with_annotation(Annotation::primary(first.span()).with_message("These calls are written both ways.")),
+            .with_annotation(Annotation::primary(invocation.arguments_source.span()).with_message("These calls are written both ways.")),
         );
 
         return None;

@@ -28,8 +28,10 @@ use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Assignment;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::LocalTarget;
@@ -146,7 +148,7 @@ fn check_returned_object(
         return;
     };
     let object_name = object_display(context.codebase, object);
-    let class_name = class.original_name.to_string();
+    let class_name = object_display(context.codebase, class.name);
     let name_span = method.name_span.unwrap_or(method.span);
     let field_name = field.as_str().unwrap_or_default().trim_start_matches('$');
 
@@ -453,6 +455,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, Safety<'_, 'arena>> for SafetyWalker 
     }
 
     fn walk_in_method_call(&mut self, call: &'ast MethodCall<'arena>, safety: &mut Safety<'_, 'arena>) {
+        check_parallel_own_calls(safety, call.object, &call.method, &call.argument_list, call.span());
         let Some((_, method)) = safety.callee(call) else {
             return;
         };
@@ -481,58 +484,69 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, Safety<'_, 'arena>> for SafetyWalker 
     }
 
     fn walk_in_static_method_call(&mut self, call: &'ast StaticMethodCall<'arena>, safety: &mut Safety<'_, 'arena>) {
-        if !safety.class.is_synchronized || !safety.is_parallel(call) {
-            return;
-        }
-        let own: Vec<String> = call
-            .argument_list
-            .arguments
-            .iter()
-            .map(|argument| match argument {
-                Argument::Positional(argument) => argument.value,
-                Argument::Named(argument) => argument.value,
-            })
-            .filter_map(|value| match value.unparenthesized() {
-                Expression::Call(Call::Method(inner)) if is_this(safety.names, inner.object) => {
-                    Some(safety.text(inner.span()))
-                }
-                _ => None,
-            })
-            .collect();
-        if own.is_empty() {
-            return;
-        }
-        let calls = match own.as_slice() {
-            [only] => format!("`{only}` of its own synchronized class"),
-            [init @ .., last] => format!(
-                "{} and `{last}` of its own synchronized class",
-                init.iter().map(|call| format!("`{call}`")).collect::<Vec<_>>().join(", ")
-            ),
-            [] => return,
-        };
-        safety.findings.push((
-            IssueCode::AsyncSharedState,
-            Issue::error(format!(
-                "`{}` runs {calls} in `Async.parallel`, so they would interleave inside it.",
-                safety.method_name
-            ))
-            .with_annotation(Annotation::primary(call.span()).with_message("Run here."))
-            .with_help("Await them one after the other, or move them to another object."),
-        ));
+        check_parallel_own_calls(safety, call.class, &call.method, &call.argument_list, call.span());
     }
+}
+
+/// Refuses a synchronized class's method that runs calls of its own object in `Async.parallel`, written
+/// `Async.parallel(…)` as a static call or as the dotted call PHP# parses it as.
+fn check_parallel_own_calls<'arena>(
+    safety: &mut Safety<'_, 'arena>,
+    class: &Expression<'arena>,
+    method: &ClassLikeMemberSelector<'arena>,
+    argument_list: &ArgumentList<'arena>,
+    span: Span,
+) {
+    if !safety.class.is_synchronized || !safety.is_parallel(class, method) {
+        return;
+    }
+    let own: Vec<String> = argument_list
+        .arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Positional(argument) => argument.value,
+            Argument::Named(argument) => argument.value,
+        })
+        .filter_map(|value| match value.unparenthesized() {
+            Expression::Call(Call::Method(inner)) if is_this(safety.names, inner.object) => {
+                Some(safety.text(inner.span()))
+            }
+            _ => None,
+        })
+        .collect();
+    if own.is_empty() {
+        return;
+    }
+    let calls = match own.as_slice() {
+        [only] => format!("`{only}` of its own synchronized class"),
+        [init @ .., last] => format!(
+            "{} and `{last}` of its own synchronized class",
+            init.iter().map(|call| format!("`{call}`")).collect::<Vec<_>>().join(", ")
+        ),
+        [] => return,
+    };
+    safety.findings.push((
+        IssueCode::AsyncSharedState,
+        Issue::error(format!(
+            "`{}` runs {calls} in `Async.parallel`, so they would interleave inside it.",
+            safety.method_name
+        ))
+        .with_annotation(Annotation::primary(span).with_message("Run here."))
+        .with_help("Await them one after the other, or move them to another object."),
+    ));
 }
 
 impl Safety<'_, '_> {
     /// Whether `call` is `Async.parallel` or `Async.parallelAtMost`.
-    fn is_parallel(&self, call: &StaticMethodCall<'_>) -> bool {
-        let Expression::ConstantAccess(class) = call.class else {
+    fn is_parallel(&self, class: &Expression<'_>, method: &ClassLikeMemberSelector<'_>) -> bool {
+        let Expression::ConstantAccess(class) = class else {
             return false;
         };
-        let mago_syntax::cst::ClassLikeMemberSelector::Identifier(method) = &call.method else {
+        let ClassLikeMemberSelector::Identifier(method) = method else {
             return false;
         };
 
-        self.names.get(&class.name).eq_ignore_ascii_case(b"Sharp\\Async")
+        self.names.resolve(&class.name).is_some_and(|name| name.eq_ignore_ascii_case(b"Sharp\\Async"))
             && (method.value.eq_ignore_ascii_case(b"parallel") || method.value.eq_ignore_ascii_case(b"parallelAtMost"))
     }
 }

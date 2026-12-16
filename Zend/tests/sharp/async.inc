@@ -29,7 +29,7 @@ function async_errors(string $root): array
     exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' compile 2>&1', $output);
     $lines = [];
     foreach ($output as $line) {
-        if (preg_match('/^\S+?:(\d+):\d+:error - ([a-z-]+): (.*)$/', $line, $match) === 1 && $match[2] !== 'unused-class') {
+        if (preg_match('/^\S+?:(\d+):\d+:error - ([a-z-]+): (.*)$/', $line, $match) === 1 && !in_array($match[2], ['unused-class', 'too-wide-member'], true)) {
             $lines[] = $match[3];
         }
     }
