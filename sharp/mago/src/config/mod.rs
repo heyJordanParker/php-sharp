@@ -294,17 +294,20 @@ impl Configuration {
     pub fn load(cli_overrides: CliOverrides, environment: Environment) -> Result<Configuration, Error> {
         let workspace_dir = cli_overrides.workspace.clone().unwrap_or_else(|| CURRENT_DIR.to_path_buf());
 
-        let mago_toml = workspace_dir.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
-        if mago_toml.is_file() {
-            let content = std::fs::read_to_string(&mago_toml)
-                .map_err(|e| Error::ReadConfigFile { path: mago_toml.clone(), source: e })?;
-            if let Some(line) = mago_toml_refusal(&content) {
-                return Err(Error::MagoTomlRefused(line));
-            }
-        }
-
         let mut configuration = Configuration::from_workspace(workspace_dir.clone());
-        configuration.read_composer_json(&workspace_dir)?;
+        let mut manifest = read_manifest(&workspace_dir)?;
+        if let Some(table) = read_mago_toml(&workspace_dir)? {
+            if table.contains_key("php-version")
+                && let Some(require) = manifest.get_mut("require").and_then(Value::as_object_mut)
+            {
+                require.remove("php");
+            }
+            if let Some(threads) = table.get("threads").and_then(toml::Value::as_integer) {
+                configuration.threads = usize::try_from(threads).unwrap_or(configuration.threads);
+            }
+            manifest = moved_manifest(&workspace_dir, &table, manifest)?.0;
+        }
+        configuration.read_composer_json(&workspace_dir, &manifest)?;
 
         configuration.apply_env_overrides(&environment)?;
 
@@ -361,12 +364,7 @@ impl Configuration {
     /// what the sources leave out, the vendor folder, when it exists and no source holds it, as code the sources call,
     /// and `extra.sharp`'s `server` and `extension-hosts`. A project that names no source builds the project shape,
     /// `app` and `tests`. A named path that doesn't exist is no source, as Composer skips it.
-    fn read_composer_json(&mut self, workspace: &Path) -> Result<(), Error> {
-        let path = workspace.join("composer.json");
-        let manifest: Value = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::ParsingComposerJson)?,
-            Err(_) => Value::Null,
-        };
+    fn read_composer_json(&mut self, workspace: &Path, manifest: &Value) -> Result<(), Error> {
 
         if let Some(version) = manifest.pointer("/require/php").and_then(Value::as_str).and_then(lowest_php_version) {
             self.php_version = version;
@@ -424,11 +422,11 @@ impl Configuration {
             .collect();
         if let Some(server) = manifest.pointer("/extra/sharp/server") {
             self.server = serde_json::from_value(server.clone())
-                .map_err(|e| Error::ParseConfigFile { path: path.clone(), source: Box::new(e) })?;
+                .map_err(|e| Error::ParseConfigFile { path: workspace.join("composer.json"), source: Box::new(e) })?;
         }
         if let Some(hosts) = manifest.pointer("/extra/sharp/extension-hosts") {
             self.extension_hosts = serde_json::from_value(hosts.clone())
-                .map_err(|e| Error::ParseConfigFile { path: path.clone(), source: Box::new(e) })?;
+                .map_err(|e| Error::ParseConfigFile { path: workspace.join("composer.json"), source: Box::new(e) })?;
         }
 
         Ok(())
@@ -987,13 +985,22 @@ fn lowest_php_version(constraint: &str) -> Option<PHPVersion> {
     format!("{major}.{minor}").parse().ok()
 }
 
-/// The line `sharp` refuses a `mago.toml` that holds `content` with, for its first setting, or none for a file that
-/// holds no setting.
-fn mago_toml_refusal(content: &str) -> Option<String> {
-    let table: toml::Table = content.parse().unwrap_or_default();
-    let (name, value) = table.iter().next()?;
+/// The project's `composer.json` in `workspace`, or an empty object when it has none.
+fn read_manifest(workspace: &Path) -> Result<Value, Error> {
+    match std::fs::read(workspace.join("composer.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::ParsingComposerJson),
+        Err(_) => Ok(Value::Object(serde_json::Map::new())),
+    }
+}
 
-    Some(format!("{} Run sharp format to move it.", setting_line(name, value)))
+/// The settings of the project's `mago.toml` in `workspace`, or none when it has none.
+fn read_mago_toml(workspace: &Path) -> Result<Option<toml::Table>, Error> {
+    let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
+    let Ok(content) = std::fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+
+    content.parse().map(Some).map_err(|e| Error::ParseConfigFile { path: file, source: Box::new(e) })
 }
 
 /// Where the `mago.toml` setting `name`, whose value is `value`, moves, or why it has no place in `composer.json`.
@@ -1030,20 +1037,24 @@ fn setting_line(name: &str, value: &toml::Value) -> String {
 ///
 /// Returns the error of reading or parsing either file, of writing `composer.json`, or of deleting `mago.toml`.
 pub fn move_mago_toml(workspace: &Path) -> Result<Vec<String>, Error> {
-    let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
-    let Ok(content) = std::fs::read_to_string(&file) else {
+    let Some(table) = read_mago_toml(workspace)? else {
         return Ok(Vec::new());
     };
-    let table: toml::Table =
-        content.parse().map_err(|e| Error::ParseConfigFile { path: file.clone(), source: Box::new(e) })?;
-    let manifest_path = workspace.join("composer.json");
-    let mut manifest: Value = match std::fs::read(&manifest_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::ParsingComposerJson)?,
-        Err(_) => Value::Object(serde_json::Map::new()),
-    };
+    let (manifest, dropped) = moved_manifest(workspace, &table, read_manifest(workspace)?)?;
+    std::fs::write(workspace.join("composer.json"), serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n")
+        .map_err(Error::ReadingComposerJson)?;
+    let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
+    std::fs::remove_file(&file).map_err(|e| Error::ReadConfigFile { path: file, source: e })?;
+
+    Ok(dropped)
+}
+
+/// `manifest`, the project's `composer.json`, with the settings `table` of its `mago.toml` in `workspace` moved in, as
+/// [`move_mago_toml`] writes it, and a line for each setting it drops, naming it.
+fn moved_manifest(workspace: &Path, table: &toml::Table, mut manifest: Value) -> Result<(Value, Vec<String>), Error> {
     let json = |value: &toml::Value| serde_json::to_value(value).map_err(Error::Json);
     let mut dropped = Vec::new();
-    for (name, value) in &table {
+    for (name, value) in table {
         match name.as_str() {
             "php-version" => {
                 if manifest.pointer("/require/php").is_none() {
@@ -1087,11 +1098,8 @@ pub fn move_mago_toml(workspace: &Path) -> Result<Vec<String>, Error> {
             name => dropped.push(format!("Dropped {name} from mago.toml. {}", setting_line(name, value))),
         }
     }
-    std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n")
-        .map_err(Error::ReadingComposerJson)?;
-    std::fs::remove_file(&file).map_err(|e| Error::ReadConfigFile { path: file, source: e })?;
 
-    Ok(dropped)
+    Ok((manifest, dropped))
 }
 
 /// Appends `entry` to the array `list`, which it makes when `list` holds none, unless the array holds it.

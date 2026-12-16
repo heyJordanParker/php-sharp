@@ -171,7 +171,7 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     } = arguments;
 
     let config_load_start = trace_enabled.then(Instant::now);
-    let configuration = match Configuration::load(
+    let configuration = Configuration::load(
         CliOverrides {
             workspace,
             php_version,
@@ -181,14 +181,7 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
             no_extensions,
         },
         process_environment(),
-    ) {
-        Err(refused @ Error::MagoTomlRefused(_)) => {
-            eprintln!("error: {refused}");
-
-            return Ok(ExitCode::FAILURE);
-        }
-        loaded => loaded?,
-    };
+    )?;
     let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
 
     // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.
@@ -315,7 +308,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     }
 
     let config_load_start = trace_enabled.then(Instant::now);
-    let configuration = match Configuration::load(
+    let configuration = Configuration::load(
         CliOverrides {
             workspace,
             php_version,
@@ -325,14 +318,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
             no_extensions,
         },
         process_environment(),
-    ) {
-        Err(refused @ Error::MagoTomlRefused(_)) => {
-            eprintln!("error: {refused}");
-
-            return Ok(ExitCode::FAILURE);
-        }
-        loaded => loaded?,
-    };
+    )?;
     let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
 
     // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.

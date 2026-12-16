@@ -290,35 +290,6 @@ fn migrations_add_writes_an_empty_migration_named_by_its_time() {
     assert!(source.contains(&format!("public override string id => \"{name}\";")), "{source}");
 }
 
-/// A project that still holds a `mago.toml`, its one setting `toml`: `sharp build` reads no `mago.toml`, so it exits 1
-/// and names where the setting moved, or that every rule runs for a rule setting.
-fn build_with_mago_toml(toml: &str) -> (Option<i32>, String) {
-    let directory = lint_workspace("file_get_contents($f)");
-    std::fs::write(directory.path().join("mago.toml"), toml).unwrap();
-
-    let output = run(directory.path(), "build", &[]);
-
-    (output.status.code(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
-}
-
-#[test]
-fn build_refuses_a_mago_toml_naming_where_its_setting_moved() {
-    for (toml, line) in [
-        ("[server]\nlisten = \"127.0.0.1:9000\"\n", "Move [server] to composer.json's extra.sharp.server."),
-        ("[source]\npaths = [\"src\"]\n", "Move source to composer.json's autoload.psr-4."),
-        ("[linter]\nexcludes = [\"src\"]\n", "Move excludes to composer.json's autoload.exclude-from-classmap."),
-        ("[formatter]\nprint-width = 80\n", "PHP# has no formatter setting: every rule runs."),
-        ("version = \"0.13\"\n", "PHP# reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer."),
-        ("threads = 4\n", "Set threads with --threads or MAGO_THREADS."),
-    ] {
-        let (code, printed) = build_with_mago_toml(toml);
-        let line = format!("error: mago.toml is no longer read. {line} Run sharp format to move it.");
-
-        assert_eq!(code, Some(1), "{toml}: {printed}");
-        assert!(printed.contains(&line), "{toml}: {printed}");
-    }
-}
-
 /// The project's sources are `composer.json`'s: each `autoload` and `autoload-dev` folder and file, less
 /// `autoload.exclude-from-classmap`, with no `mago.toml`.
 #[test]

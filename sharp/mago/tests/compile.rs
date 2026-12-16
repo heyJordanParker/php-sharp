@@ -6244,11 +6244,8 @@ fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops(
         .unwrap()
     };
 
-    let refused = sharp("build");
     let formatted = sharp("format");
 
-    assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
-    assert!(printed(&refused).contains("Run sharp format to move it."), "{}", printed(&refused));
     assert!(formatted.status.success(), "{}", printed(&formatted));
     assert!(!root.join("mago.toml").exists(), "{}", printed(&formatted));
     assert!(
@@ -6267,6 +6264,58 @@ fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops(
         "{manifest}"
     );
     assert!(sharp("build").status.success(), "{}", printed(&sharp("build")));
+}
+
+const CART_WITH_A_WARNING: &str = "namespace App.Shop;\n\npublic class Cart\n{\n    public int count()\n    {\n        let unused = 1;\n        return 2;\n    }\n}\n";
+
+/// A project builds the same from its `mago.toml` as from the `composer.json` `sharp format` moves it into: the build
+/// prints the same and writes the same compiled files.
+#[test]
+fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_moves_into() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let build = |root: &Path| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+                .env("MAGO_REPORTING_FORMAT", "medium")
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+    let project = || {
+        let directory = library_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", CART_WITH_A_WARNING)]);
+        write(
+            directory.path(),
+            "mago.toml",
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
+        );
+        directory
+    };
+    let toml = project();
+    let moved = project();
+    assert!(process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "format", "--verify-no-changes"])
+            .current_dir(moved.path())
+    )
+    .unwrap()
+    .status
+    .success());
+    assert!(!moved.path().join("mago.toml").exists());
+
+    let from_toml = build(toml.path());
+    let from_composer = build(moved.path());
+
+    let printed_in = |output: &Output, root: &Path| printed(output).replace(&root.display().to_string(), "<root>");
+    assert_eq!(printed_in(&from_toml, toml.path()), printed_in(&from_composer, moved.path()));
+    for file in ["app/Order.sharp", "app/Shop/Cart.sharp"] {
+        assert_eq!(
+            generation_file(&compiled(toml.path(), file)),
+            generation_file(&compiled(moved.path(), file)),
+            "{file}"
+        );
+    }
 }
 
 /// `sharp format` makes a whole caller chain `async` at once: a five-level chain whose last method `emit`s, each level

@@ -188,9 +188,6 @@ pub enum Error {
     /// failures.
     ReadingComposerJson(std::io::Error),
 
-    /// The project holds a `mago.toml`, which PHP# no longer reads, and this line says where its first setting goes.
-    MagoTomlRefused(String),
-
     /// Failed to read the baseline file at `path`.
     ///
     /// This error occurs when loading an existing baseline file for incremental issue
@@ -326,7 +323,6 @@ impl std::fmt::Display for Error {
             Self::WritingConfiguration(error) => write!(f, "Failed to write the configuration file: {error}"),
             Self::Sdk(error) => write!(f, "Failed to write the extension SDK to mago's cache: {error}"),
             Self::ReadingComposerJson(error) => write!(f, "Failed to read the `composer.json` file: {error}"),
-            Self::MagoTomlRefused(line) => write!(f, "mago.toml is no longer read. {line}"),
             Self::ParsingComposerJson(error) => write!(f, "Failed to parse the `composer.json` file: {error}"),
             Self::ReadingBaselineFile { path, source } => {
                 write!(f, "Failed to read the baseline file `{}`: {source}", path.display())
