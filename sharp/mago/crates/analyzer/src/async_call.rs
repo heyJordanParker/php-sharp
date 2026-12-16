@@ -342,8 +342,10 @@ pub(crate) struct AsyncRead {
     pub(crate) alias: bool,
 }
 
-/// The spans of `expression`'s arms, a conditional's two or a `match`'s, each of which gives the whole its value.
-fn async_arms(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
+/// The spans of `expression`'s parts that each give the whole its value or part of it: a conditional's two arms, a
+/// `match`'s arms, or an array's values.
+fn value_parts(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
+    use mago_syntax::cst::ArrayElement;
     use mago_syntax::cst::Expression;
     use mago_syntax::cst::MatchArm;
 
@@ -357,6 +359,15 @@ fn async_arms(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
             .map(|arm| match arm {
                 MatchArm::Expression(arm) => arm.expression.span(),
                 MatchArm::Default(arm) => arm.expression.span(),
+            })
+            .collect(),
+        Expression::Array(array) => array
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                ArrayElement::Value(element) => Some(element.value.span()),
+                ArrayElement::KeyValue(element) => Some(element.value.span()),
+                _ => None,
             })
             .collect(),
         _ => Vec::new(),
@@ -414,7 +425,7 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     };
     let Some(value) = async_value(context.codebase, read_type) else {
         let arms: Vec<AsyncRead> =
-            async_arms(expression).iter().filter_map(|arm| context.async_reads.get(arm).cloned()).collect();
+            value_parts(expression).iter().filter_map(|arm| context.async_reads.get(arm).cloned()).collect();
         if !arms.is_empty() {
             context.async_arm_reads.insert(expression.span(), arms);
         }
@@ -657,8 +668,8 @@ pub(crate) fn explain_async_issues(
                 && let Some(arms) = issue.primary_span().and_then(|span| arm_reads.get(&span))
                 && let Some((first, rest)) = arms.split_first()
             {
-                // An arm of a conditional or a `match` that gives an `Async` where the others give its value is
-                // awaited in place, each arm with its own `await`, and the method made `async` once.
+                // A part that gives an `Async` where the whole needs its value is awaited in place, each part with
+                // its own `await`, and the method made `async` once.
                 let (message, mut edits) =
                     needed_await(first, position_of(issue.code.as_deref().unwrap_or_default()), false, true);
                 for arm in rest {
