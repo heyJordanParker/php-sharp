@@ -3142,13 +3142,19 @@ fn lowering_refusals(errors: &HashMap<FileId, IssueCollection>) -> HashMap<FileI
         .collect()
 }
 
-/// Whether `issue`, by its code, says its file doesn't lower: an error of the parser or of the semantic checks, which
-/// says the code isn't PHP#, as `[1, , 2]` and a write to `PHP_INT_MAX` are, or an `unevaluated-code` error, after
-/// which the analysis reads no further statement of the block, so it types none of their expressions and PHP#
-/// compiles none, spec section 7.
-fn refuses_lowering(issue: &Issue) -> bool {
+/// Whether `issue`, by its code, says its file doesn't lower.
+///
+/// It does for an error of the parser or of the semantic checks, which says the code isn't PHP#, as `[1, , 2]` and a
+/// write to `PHP_INT_MAX` are, an `unevaluated-code` error, after which the analysis reads no further statement of the
+/// block, so it types none of their expressions and PHP# compiles none, spec section 7, and an `await-outside-async` or
+/// `async-not-awaited` error, whose `await` or `emit` waits in a method that isn't `async`, which the engine refuses to
+/// compile, spec section 34.
+#[must_use]
+pub fn refuses_lowering(issue: &Issue) -> bool {
     matches!(issue.code.as_deref(), Some(PARSE_ERROR_CODE | SYNTAX_ERROR_CODE | SEMANTICS_ISSUE_CODE))
-        || issue.code.as_deref() == Some(IssueCode::UnevaluatedCode.as_str())
+        || [IssueCode::UnevaluatedCode, IssueCode::AwaitOutsideAsync, IssueCode::AsyncNotAwaited]
+            .iter()
+            .any(|code| issue.code.as_deref() == Some(code.as_str()))
 }
 
 /// The code of the error a panic in the lowering of a file gives, a defect of the compiler.
