@@ -1071,13 +1071,15 @@ fn an_async_handler_awaits_an_https_call_through_php_http() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "profile ada"));
 }
 
-/// Spec section 34: a dashboard handler that awaits three upstream calls of 300 ms through `Async.parallel` answers in
-/// under 400 ms, since the three run at once, and gives each call's result at its own place.
+/// Spec section 34: a dashboard handler that awaits three upstream calls through `Async.parallel` runs them at once, as
+/// each of the three starts before any of them ends, and gives each call's result at its own place.
 #[test]
 fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
-    let upstream = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
-                    public class Web\n{\n    public Web(private Clock clock) {}\n\n    public async void main(HttpContext context)\n    {\n        \
-                    await this.clock.sleep(Duration.ofMilliseconds(300));\n        context.response.write(context.request.url);\n    }\n}\n";
+    let upstream = "namespace App;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+                    public class Web\n{\n    public Web(private Clock clock, private Console console) {}\n\n    public async void main(HttpContext context)\n    {\n        \
+                    this.console.writeLine(`hit ${context.request.url}`);\n        await this.clock.sleep(Duration.ofMilliseconds(300));\n        \
+                    this.console.writeLine(`done ${context.request.url}`);\n        \
+                    context.response.write(context.request.url);\n    }\n}\n";
     let upstream_project = https_project("parallel-upstream", "");
     upstream_project.write("app/Web.sharp", upstream);
     upstream_project.compile();
@@ -1099,23 +1101,30 @@ fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
     let certificate = certificate.to_str().expect("the certificate's path");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[("SSL_CERT_FILE", certificate)]);
 
-    let started = Instant::now();
     let reply = server.get("/", &[]);
-    let elapsed = started.elapsed();
 
-    let upstream = format!("https://localhost:{port}");
-    assert_eq!((reply.status, reply.body), (200, format!("{upstream}/users {upstream}/orders {upstream}/stock")));
-    assert!(elapsed < Duration::from_millis(400), "three 300 ms calls took {elapsed:?}");
+    let site = format!("https://localhost:{port}");
+    assert_eq!((reply.status, reply.body), (200, format!("{site}/users {site}/orders {site}/stock")));
+    let written = || upstream.stderr.lock().expect("the stderr buffer").clone();
+    let written =
+        within_two_seconds(written, |written| written.lines().filter(|line| line.starts_with("done ")).count() >= 3);
+    let calls: Vec<&str> =
+        written.lines().filter(|line| line.starts_with("hit ") || line.starts_with("done ")).collect();
+    assert!(
+        calls.len() >= 6 && calls[..3].iter().all(|line| line.starts_with("hit ")),
+        "the calls ran one after another: {written}"
+    );
 }
 
 /// Spec section 34: a `synchronized` page cache that hands each URL its own `synchronized` slot fetches two URLs at once,
-/// in under 400 ms for two 300 ms calls, and fetches a URL asked twice once, as the second call waits for the first's turn
-/// and reads its page.
+/// as both calls start before either ends, and fetches a URL asked twice once, as the second call waits for the first's
+/// turn and reads its page.
 #[test]
 fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
     let upstream = "namespace App;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
                     public class Web\n{\n    public Web(private Clock clock, private Console console) {}\n\n    public async void main(HttpContext context)\n    {\n        \
                     this.console.writeLine(`hit ${context.request.url}`);\n        await this.clock.sleep(Duration.ofMilliseconds(300));\n        \
+                    this.console.writeLine(`done ${context.request.url}`);\n        \
                     context.response.write(context.request.url);\n    }\n}\n";
     let upstream_project = https_project("cache-upstream", "");
     upstream_project.write("app/Web.sharp", upstream);
@@ -1149,19 +1158,18 @@ fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
     let certificate = certificate.to_str().expect("the certificate's path");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[("SSL_CERT_FILE", certificate)]);
 
-    let started = Instant::now();
     let reply = server.get("/", &[]);
-    let elapsed = started.elapsed();
 
     let site = format!("https://localhost:{port}");
-    let fetched = |path: &str| {
-        let written = upstream.stderr.lock().expect("the stderr buffer").clone();
-        written.lines().filter(|line| *line == format!("hit {site}{path}")).count()
-    };
+    let written = || upstream.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!((reply.status, reply.body), (200, format!("{site}/a {site}/b {site}/a")));
-    assert!(elapsed < Duration::from_millis(400), "two 300 ms calls took {elapsed:?}");
-    let hits = within_two_seconds(|| (fetched("/a"), fetched("/b")), |hits| hits.0 >= 1 && hits.1 >= 1);
-    assert_eq!(hits, (1, 1));
+    let written =
+        within_two_seconds(written, |written| written.lines().filter(|line| line.starts_with("done ")).count() >= 2);
+    let calls: Vec<&str> =
+        written.lines().filter(|line| line.starts_with("hit ") || line.starts_with("done ")).collect();
+    assert_eq!(calls.iter().filter(|line| **line == format!("hit {site}/a")).count(), 1, "{written}");
+    assert_eq!(calls.iter().filter(|line| **line == format!("hit {site}/b")).count(), 1, "{written}");
+    assert!(calls[..2].iter().all(|line| line.starts_with("hit ")), "the two calls ran one after the other: {written}");
 }
 
 /// Spec section 29: a request that runs a plain PHP file through `PhpGlobals.include` ends its worker's PHP request after

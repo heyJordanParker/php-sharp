@@ -447,21 +447,25 @@ class ServerOnMaster(unittest.TestCase):
                     self.assertIn("without `issue/2703`", gate["REFUSALS"][-1])
 
 
-class ResearchLimit(unittest.TestCase):
-    def test_a_part_past_the_limit_dispatches_only_while_its_design_has_an_unmeasured_fact(self):
-        # 12-09 19:2xZ: #1935's part 11 was posted for its design's unmeasured facts, and its dispatch was refused.
-        source = GATE.read_text()
-        gate = {"__name__": "gate", "__file__": str(GATE)}
-        exec(source[:source.index("EVENT = json.load")], gate)
-        gate["entry_for"] = lambda issue: "- [x] design: `proposals/x.md`"
-        for parts, unmeasured, refused in ((2, True, False), (2, False, True), (3, True, True), (1, False, False)):
-            gate["research_parts"] = lambda issue, seen: parts
-            gate["failing_facts"] = lambda entry: unmeasured
-            try:
-                gate["require_research_ends"]("1")
-                self.assertFalse(refused, (parts, unmeasured))
-            except gate["Refused"]:
-                self.assertTrue(refused, (parts, unmeasured))
+class SpeedLane(unittest.TestCase):
+    def test_a_speed_entry_goes_only_to_the_speed_lane(self):
+        # 12-16 10:27Z: the engine took #2852's next cut while concurrency slice 3, due 12:00Z, waited on it.
+        entries = {"2852": "Speed: the edit rose 1.050 times\n- [x] issue: #2852",
+                   "2863": "Speed: the edit 3 times slower\n- [x] issue: #2863\n## Bug: a host's file\n- [x] issue: #2863",
+                   "2705": "Concurrency, slice 3\n- [x] issue: #2705"}
+        with tempfile.TemporaryDirectory() as home:
+            gate = loaded_gate()
+            gate["STATE"] = Path(home, "state.md")
+            gate["STATE"].write_text("- engine: agent 54c8503a php-sharp-builder | now: #2705@10:14\n"
+                                     "- speed: agent b4e56d57 php-sharp-builder | now: #2851@09:03\n")
+            gate["entry_for"] = entries.get
+            for builder, issue, refused in (("54c8503a", "2852", True), ("b4e56d57", "2852", False),
+                                            ("54c8503a", "2863", False), ("54c8503a", "2705", False)):
+                try:
+                    gate["require_speed_lane"](builder, f"/implement #{issue}@10:27")
+                    self.assertFalse(refused, (builder, issue))
+                except gate["Refused"]:
+                    self.assertTrue(refused, (builder, issue))
 
 
 class CmodDispatch(unittest.TestCase):

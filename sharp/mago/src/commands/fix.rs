@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
+use mago_extension_api::WorkerError;
 use mago_hash::HashSet;
 use mago_hash::HashSetExt;
 use strum::Display;
@@ -107,6 +108,7 @@ impl FixCommand {
             ..BaselineReportingArgs::default()
         };
 
+        let mut configuration = configuration;
         run_until_stable(self.max_passes, |pass| {
             let mut outcome = CommandOutcome::from(ExitCode::SUCCESS);
             for (tool, disabled) in [
@@ -121,20 +123,21 @@ impl FixCommand {
 
                 tracing::info!("Running {tool} (fix pass {pass}).");
 
-                let configuration = configuration.clone();
-                let path = self.path.clone();
-                let baseline_reporting = baseline_reporting.clone();
-                let result = match tool {
-                    FixTool::Guard => GuardCommand { path, baseline_reporting, ..GuardCommand::default() }
-                        .execute(configuration, color_choice)?,
-                    FixTool::Analyze => AnalyzeCommand { path, baseline_reporting, ..AnalyzeCommand::default() }
-                        .execute(configuration, color_choice)?,
-                    FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
-                        .execute(configuration, color_choice)?,
-                    FixTool::Format => {
-                        FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)?
+                let result = without_failed_hosts(&mut configuration, |configuration| {
+                    let path = self.path.clone();
+                    let baseline_reporting = baseline_reporting.clone();
+                    match tool {
+                        FixTool::Guard => GuardCommand { path, baseline_reporting, ..GuardCommand::default() }
+                            .execute(configuration, color_choice),
+                        FixTool::Analyze => AnalyzeCommand { path, baseline_reporting, ..AnalyzeCommand::default() }
+                            .execute(configuration, color_choice),
+                        FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
+                            .execute(configuration, color_choice),
+                        FixTool::Format => {
+                            FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)
+                        }
                     }
-                };
+                })?;
 
                 if result.exit_code != ExitCode::SUCCESS {
                     outcome.exit_code = ExitCode::FAILURE;
@@ -146,6 +149,57 @@ impl FixCommand {
             Ok(outcome)
         })
     }
+}
+
+/// Runs one tool of a fix pass, `run`, with every extension host of `configuration` that starts. A host that fails to
+/// start or fails while the tool runs, as one that loads a file the compile refuses, is reported and left out of this
+/// pass and every later one, so the fix that would clear its failure still runs.
+///
+/// # Errors
+///
+/// Returns the tool's error when no host failed.
+fn without_failed_hosts(
+    configuration: &mut Configuration,
+    mut run: impl FnMut(Configuration) -> Result<CommandOutcome, Error>,
+) -> Result<CommandOutcome, Error> {
+    loop {
+        match run(configuration.clone()) {
+            Err(error) => {
+                let Some(host) = failed_host(&error).filter(|host| configuration.extension_hosts.contains_key(host))
+                else {
+                    return Err(error);
+                };
+                if !matches!(error, Error::FailedExtensionHost(_)) {
+                    tracing::error!("{error}");
+                }
+                tracing::warn!("Fixing without the extension host `{host}`, which failed.");
+                configuration.extension_hosts.remove(&host);
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// The extension host whose failure `error` holds, when it holds one.
+pub(crate) fn failed_host(error: &Error) -> Option<String> {
+    if let Error::FailedExtensionHost(host) = error {
+        return Some(host.clone());
+    }
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = cause {
+        if let Some(
+            WorkerError::Load { host, .. }
+            | WorkerError::Remote { host, .. }
+            | WorkerError::Failed { host, .. }
+            | WorkerError::Timeout { host, .. },
+        ) = current.downcast_ref::<WorkerError>()
+        {
+            return Some(host.clone());
+        }
+        cause = current.source();
+    }
+
+    None
 }
 
 fn run_until_stable(

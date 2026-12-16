@@ -2721,8 +2721,9 @@ fn failed_host(failure: Error, outcome: Outcome) -> Result<Outcome, Error> {
         return Err(failure);
     }
     tracing::error!("{failure}");
+    let failed_host = crate::commands::fix::failed_host(&failure);
 
-    Ok(Outcome { failed: true, refused: true, ..outcome })
+    Ok(Outcome { failed: true, refused: true, failed_host, ..outcome })
 }
 
 /// The server that analyzes the project as a compile does, with the settings and the extension hosts of
@@ -3902,6 +3903,9 @@ pub(crate) struct Outcome {
     /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
     /// reports the refusal alone.
     refused: bool,
+    /// The extension host whose failure refused the run, which a fix pass leaves out to fix what made it fail.
+    #[serde(skip)]
+    failed_host: Option<String>,
 }
 
 impl Outcome {
@@ -3923,12 +3927,17 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused: false }
+        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None }
     }
 
     /// Whether the compile refused the project before any analysis, which the run reports alone.
     pub(crate) fn refused(&self) -> bool {
         self.refused
+    }
+
+    /// The extension host whose failure refused the run, when a host's failure did.
+    pub(crate) fn failed_host(&self) -> Option<&str> {
+        self.failed_host.as_deref()
     }
 
     /// Prints a refusal, which the files named by its issues are in `root`, and gives the run's exit status.

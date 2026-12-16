@@ -9,13 +9,19 @@ if [[ -f "$root/.git" ]]; then
   common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"
   volumes+=(--volume "$common:$common")
 fi
+# The frozen project a lane counts, which SHARP_FROZEN names, mounts with its folder at its own path, since
+# benchmark/speed.php keeps its working copy beside the project.
+if [[ -n ${SHARP_FROZEN:-} ]]; then
+  frozen="$(dirname "$SHARP_FROZEN")"
+  volumes+=(--volume "$frozen:$frozen")
+fi
 # The image is tagged with the blob hash of its Dockerfile, the tools image's and closure.lean, then the import lines
 # sharp/docker/lean-imports prints, which the build takes as LEAN_IMPORTS, so a run whose tag exists uses it with
 # no network call. Otherwise it pulls the build base-images.yml pushes under that hash each day and on each change, and
 # uses it when it is built for the Docker server's architecture. A run that can't pull one, as without a login to
 # ghcr.io, builds the tools image, tagged php-sharp-tools, which the Dockerfile copies the pinned tools from, then the
 # image here. Docker pulls an image of one architecture onto any server, so an amd64 image pulled on arm64 failed every
-# command with "Exec format error". sharp/bin/bench runs php-sharp-linux by that name. The pull and the builds each run
+# command with "Exec format error". No tag names the image but its hash, so two trees on one machine each run the image of their own Dockerfiles. The pull and the builds each run
 # again when the network fails them, as sharp/bin/network explains, and a failed build prints its output. The Dockerfile
 # has two targets: build, which every build runs in, and test, the Lean a law reads and no Rust or Go, which a job that
 # sets SHARP_IMAGE=test runs in, named php-sharp-linux-test.
@@ -54,7 +60,6 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
   docker image prune --force > /dev/null
   docker builder prune --force --filter until=24h > /dev/null
 fi
-docker tag "$image" "$name"
 # The time the image is ready, on its own line, so a run's log splits the pull or build above from the command below
 # (#1249).
 echo "sharp/docker/run: $image ready at $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
@@ -138,6 +143,7 @@ docker run --rm --init \
   --env SHARP_RECORD_USAGE \
   --env SHARP_RECORD_FILE="$record_file" \
   --env SHARP_RECORD_TREE \
+  --env SHARP_FROZEN \
   --env CARGO_HOME=/src/sharp/build/cargo \
   --env XDG_CACHE_HOME=/src/sharp/build/cache \
   --env COMPOSER_HOME=/src/sharp/build/composer-home \

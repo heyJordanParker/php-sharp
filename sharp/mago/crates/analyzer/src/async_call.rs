@@ -338,6 +338,7 @@ pub(crate) enum Within {
 pub(crate) struct AsyncRead {
     pub(crate) origin: Span,
     pub(crate) call: String,
+    pub(crate) compound: bool,
     pub(crate) value: String,
     pub(crate) within: Within,
     pub(crate) from_variable: bool,
@@ -346,6 +347,7 @@ pub(crate) struct AsyncRead {
 /// A local that holds an `Async<T>` a call made, which an error at the local names if nothing reads it.
 pub(crate) struct AsyncStored {
     pub(crate) origin: Span,
+    pub(crate) compound: bool,
     pub(crate) variable: String,
     pub(crate) prefix: String,
     pub(crate) call: String,
@@ -374,10 +376,13 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     if let Some(origin) = origin {
         context.async_read_origins.insert(origin);
     }
+    let compound =
+        origin.map_or_else(|| is_compound(expression), |origin| context.compound_async_origins.contains(&origin));
     let origin = origin.unwrap_or_else(|| expression.span());
     let read = AsyncRead {
         origin,
         call: text(context, origin),
+        compound,
         value: display_type(context, &value),
         within: within(context, block_context),
         from_variable: variable.is_some(),
@@ -417,12 +422,17 @@ pub(crate) fn note_async_assignment<'ctx, 'arena>(
     }
     let origin = value.span();
     block_context.async_origins.insert(variable, origin);
+    let compound = is_compound(value);
+    if compound {
+        context.compound_async_origins.insert(origin);
+    }
     let contents = context.source_file.contents();
     let line_start =
         contents[..origin.start.offset as usize].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
     let prefix = String::from_utf8_lossy(&contents[line_start..origin.start.offset as usize]).trim_start().to_owned();
     let stored = AsyncStored {
         origin,
+        compound,
         variable: text(context, at),
         prefix,
         call: text(context, origin),
@@ -445,13 +455,7 @@ fn within(context: &Context<'_, '_>, block_context: &BlockContext<'_>) -> Within
 
 /// The error for `read` used where its `T` is needed, at the position `position` names, with its fix.
 fn needed_await(read: &AsyncRead, position: &str, wrap: bool, fix: bool) -> (String, Vec<TextEdit>) {
-    let awaited = || {
-        if wrap {
-            vec![TextEdit::insert(read.origin.start.offset, "(await "), TextEdit::insert(read.origin.end.offset, ")")]
-        } else {
-            vec![TextEdit::insert(read.origin.start.offset, "await ")]
-        }
-    };
+    let awaited = || await_edits(read.origin, read.compound, wrap);
     match &read.within {
         Within::Method { name, is_async: false, declaration: Some((_, insert_at)) } => {
             let callee = callee_name(&read.call);
@@ -467,12 +471,61 @@ fn needed_await(read: &AsyncRead, position: &str, wrap: bool, fix: bool) -> (Str
         _ => {
             let call = &read.call;
             let value = &read.value;
+            let written = awaited_text(call, read.compound);
             let message =
-                format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `await {call}`.");
+                format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `{written}`.");
 
             (message, if fix { awaited() } else { Vec::new() })
         }
     }
+}
+
+/// Whether `await` written before `expression` would await only a part of it, as the condition of `first ? a : b`, or
+/// would not parse, as before a `match`, so the fix awaits it in parentheses.
+fn is_compound(expression: &mago_syntax::cst::Expression<'_>) -> bool {
+    use mago_syntax::cst::Expression;
+
+    !matches!(
+        expression,
+        Expression::Parenthesized(_)
+            | Expression::Literal(_)
+            | Expression::CompositeString(_)
+            | Expression::Array(_)
+            | Expression::LegacyArray(_)
+            | Expression::ArrayAccess(_)
+            | Expression::Variable(_)
+            | Expression::ConstantAccess(_)
+            | Expression::Identifier(_)
+            | Expression::Call(_)
+            | Expression::Access(_)
+            | Expression::Instantiation(_)
+            | Expression::MagicConstant(_)
+            | Expression::Parent(_)
+            | Expression::Static(_)
+            | Expression::Self_(_)
+    )
+}
+
+/// The edits that await the expression at `origin`: `await` before it, around it in parentheses when it is `compound`,
+/// and the whole `await` in parentheses too when it is `wrapped`, as the receiver of a member read is.
+fn await_edits(origin: Span, compound: bool, wrapped: bool) -> Vec<TextEdit> {
+    let (open, close) = match (wrapped, compound) {
+        (false, false) => ("await ", ""),
+        (false, true) => ("await (", ")"),
+        (true, false) => ("(await ", ")"),
+        (true, true) => ("(await (", "))"),
+    };
+    let mut edits = vec![TextEdit::insert(origin.start.offset, open)];
+    if !close.is_empty() {
+        edits.push(TextEdit::insert(origin.end.offset, close));
+    }
+
+    edits
+}
+
+/// The text that awaits `call`, in parentheses when it is `compound`.
+fn awaited_text(call: &str, compound: bool) -> String {
+    if compound { format!("await ({call})") } else { format!("await {call}") }
 }
 
 /// The name a call text calls: `refresh` for `this.refresh()` and `get` for `this.http.get(url)`.
@@ -561,13 +614,16 @@ pub(crate) fn explain_async_issues(
     }
     for held in stored.iter().filter(|held| !read_origins.contains(&held.origin)) {
         let message = format!(
-            "`{}` holds an Async<{}> that is never awaited, so it never runs. Write `{}await {}`.",
-            held.variable, held.value, held.prefix, held.call
+            "`{}` holds an Async<{}> that is never awaited, so it never runs. Write `{}{}`.",
+            held.variable,
+            held.value,
+            held.prefix,
+            awaited_text(&held.call, held.compound)
         );
         let issue = Issue::error(message)
             .with_code(IssueCode::AsyncNotAwaited.to_string())
             .with_annotation(Annotation::primary(held.at).with_message("This `Async` never runs."))
-            .with_file_edits(file, vec![TextEdit::insert(held.origin.start.offset, "await ")]);
+            .with_file_edits(file, await_edits(held.origin, held.compound, false));
         result.push(issue);
     }
 
@@ -592,14 +648,16 @@ pub(crate) fn report_dropped<'arena>(
     };
     let call = text(context, expression.span());
     let value = display_type(context, &value);
+    let compound = is_compound(expression);
+    let awaited = awaited_text(&call, compound);
     let issue = Issue::error(format!(
-        "`{call}` is an Async<{value}> that is never awaited, so it never runs. Write `await {call}`."
+        "`{call}` is an Async<{value}> that is never awaited, so it never runs. Write `{awaited}`."
     ))
     .with_annotation(Annotation::primary(expression.span()).with_message("This `Async` never runs."));
-    let start = expression.span().start.offset;
+    let span = expression.span();
 
     context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
-        edits.push(TextEdit::insert(start, "await "));
+        edits.extend(await_edits(span, compound, false));
     });
 }
 
@@ -622,15 +680,21 @@ pub(crate) fn check_receiver<'ctx, 'arena>(
     if let Some(origin) = origin {
         context.async_read_origins.insert(origin);
     }
+    let compound =
+        origin.map_or_else(|| is_compound(object), |origin| context.compound_async_origins.contains(&origin));
     let read = AsyncRead {
         origin: origin.unwrap_or_else(|| object.span()),
         call: text(context, origin.unwrap_or_else(|| object.span())),
+        compound,
         value: display_type(context, &value),
         within: within(context, block_context),
         from_variable: origin.is_some(),
     };
     let member = format!("`.{}`", text(context, selector));
-    let (message, edits) = needed_await(&read, &member, origin.is_none(), true);
+    // The receiver a receiver of this one starts with is awaited by that one's fix first, since both would open their
+    // `(await` at one offset, and the analysis after it fixes this one.
+    let nested = origin.is_none() && !context.awaited_receiver_starts.insert(object.span().start.offset);
+    let (message, edits) = needed_await(&read, &member, origin.is_none(), !nested);
     let issue = Issue::error(message)
         .with_annotation(Annotation::primary(object.span()).with_message("This `Async` needs an `await`."));
 

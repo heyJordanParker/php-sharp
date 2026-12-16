@@ -97,6 +97,10 @@ pub struct Context<'ctx, 'arena> {
     pub(crate) async_stored: Vec<crate::async_call::AsyncStored>,
     /// The calls whose `Async<T>` some code reads through a local.
     pub(crate) async_read_origins: HashSet<Span>,
+    /// The values stored in a local as an `Async<T>` that `await` takes only in parentheses, by their spans.
+    pub(crate) compound_async_origins: HashSet<Span>,
+    /// Where each receiver whose `Async<T>` a fix awaits in parentheses starts.
+    pub(crate) awaited_receiver_starts: HashSet<u32>,
     /// The lambdas written as an argument of a function or method of plain PHP, by their spans, with the callee's name.
     pub(crate) plain_php_lambdas: Vec<(Span, mago_word::Word)>,
 }
@@ -142,6 +146,8 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             async_reads: HashMap::default(),
             async_stored: Vec::new(),
             async_read_origins: HashSet::default(),
+            compound_async_origins: HashSet::default(),
+            awaited_receiver_starts: HashSet::default(),
             plain_php_lambdas: Vec::new(),
         }
     }

@@ -1504,11 +1504,11 @@ jobs:
             the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
-            RUSTFLAGS="$ASAN_RUSTFLAGS" CFLAGS="$ASAN_CFLAGS" LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt sharp/bin/test
+            RUSTFLAGS="$ASAN_RUSTFLAGS" CFLAGS="$ASAN_CFLAGS" LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt:print_suppressions=0 sharp/bin/test
       - *upload-test-report
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for the failed nightly run
-        if: failure()
+        if: failure() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
         uses: ./.github/actions/red-master-issue
         with:
           title: The nightly ASAN run failed
@@ -1604,8 +1604,8 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
     steps:
       # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint, greps
-      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check
-      # reads sharp/mago/Cargo.toml.
+      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin and benchmark/speed.php's
+      # refusal of --project without --edit, and sharp/bin/check reads sharp/mago/Cargo.toml.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1614,6 +1614,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /.github/workflows/
+            /benchmark/speed.php
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/
