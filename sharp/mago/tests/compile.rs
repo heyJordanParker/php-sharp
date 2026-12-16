@@ -6257,7 +6257,10 @@ fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops(
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
     assert_eq!(manifest.pointer("/require/php").and_then(|php| php.as_str()), Some("^8.4"), "{manifest}");
-    assert!(manifest.pointer("/autoload/classmap").is_some_and(|paths| paths.to_string().contains("app/")), "{manifest}");
+    assert!(
+        manifest.pointer("/autoload/classmap").is_some_and(|paths| paths.to_string().contains("app/")),
+        "{manifest}"
+    );
     assert_eq!(
         manifest.pointer("/extra/sharp/extension-hosts/rules/file").and_then(|file| file.as_str()),
         Some("tools/host.php"),
@@ -6294,14 +6297,16 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
     };
     let toml = project();
     let moved = project();
-    assert!(process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--no-extensions", "--colors", "never", "format", "--verify-no-changes"])
-            .current_dir(moved.path())
-    )
-    .unwrap()
-    .status
-    .success());
+    assert!(
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "format", "--verify-no-changes"])
+                .current_dir(moved.path())
+        )
+        .unwrap()
+        .status
+        .success()
+    );
     assert!(!moved.path().join("mago.toml").exists());
 
     let from_toml = build(toml.path());

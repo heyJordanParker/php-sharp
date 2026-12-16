@@ -381,7 +381,6 @@ impl Configuration {
     /// and `extra.sharp`'s `server` and `extension-hosts`. A project that names no source builds the project shape,
     /// `app` and `tests`. A named path that doesn't exist is no source, as Composer skips it.
     fn read_composer_json(&mut self, workspace: &Path, manifest: &Value) -> Result<(), Error> {
-
         if let Some(version) = manifest.pointer("/require/php").and_then(Value::as_str).and_then(lowest_php_version) {
             self.php_version = version;
         }
@@ -1057,8 +1056,11 @@ pub fn move_mago_toml(workspace: &Path) -> Result<Vec<String>, Error> {
         return Ok(Vec::new());
     };
     let (manifest, dropped) = moved_manifest(workspace, &table, read_manifest(workspace)?)?;
-    std::fs::write(workspace.join("composer.json"), serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n")
-        .map_err(Error::ReadingComposerJson)?;
+    std::fs::write(
+        workspace.join("composer.json"),
+        serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n",
+    )
+    .map_err(Error::ReadingComposerJson)?;
     let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
     std::fs::remove_file(&file).map_err(|e| Error::ReadConfigFile { path: file, source: e })?;
 
