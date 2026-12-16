@@ -28,7 +28,7 @@ $classes = [
 foreach ($classes as $class => $method) {
     file_put_contents("$root/$class.php", "<?php\nnamespace Demo;\nclass $class extends Base\n{\n    $method\n}\n");
 }
-file_put_contents("$root/composer.json", '{"autoload": {"classmap": ["./"]}}');
+file_put_contents("$root/composer.json", '{"type": "library", "autoload": {"classmap": ["./"]}}');
 exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --colors never --workspace ' . escapeshellarg($root) . ' compile 2>&1', $output, $status);
 echo "mago compile exits $status\n";
 foreach ($output as $line) {

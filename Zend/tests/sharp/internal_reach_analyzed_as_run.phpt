@@ -109,7 +109,7 @@ foreach ($plain as $path => $contents) {
     is_dir(dirname("$root/$path")) || mkdir(dirname("$root/$path"), recursive: true);
     file_put_contents("$root/$path", $contents);
 }
-file_put_contents("$root/composer.json", '{"autoload": {"classmap": ["./"]}}');
+file_put_contents("$root/composer.json", '{"type": "library", "autoload": {"classmap": ["./"]}}');
 exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --colors never --workspace ' . escapeshellarg($root) . ' analyze 2>&1', $output, $status);
 echo "mago analyze exits $status\n";
 
