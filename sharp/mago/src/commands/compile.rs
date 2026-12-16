@@ -3684,9 +3684,10 @@ fn compiled(
         written.insert(compiled_files_path);
         // The analysis this compile ran, under the key of this compile's record, for the next compile to restore when
         // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
-        // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both.
+        // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both,
+        // unless a host failed to load, which refuses the run before that analysis, so the next edit restores this one.
         let stored = match record.as_ref() {
-            Some(record) if outcomes_kept && !matches!(keeping, Keeping::Hosts(_)) => {
+            Some(record) if outcomes_kept && (unloaded.is_some() || !matches!(keeping, Keeping::Hosts(_))) => {
                 let key = analysis_key(configuration, record.marker);
                 let hosts_folder = hosts_folder_of(configuration, &root)?;
                 store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, record.marker, stored_tree)?
