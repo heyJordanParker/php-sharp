@@ -322,7 +322,9 @@ def unread():
         ((now - datetime.datetime.fromisoformat(issue["comments"][-1]["createdAt"].replace("Z", "+00:00"))).total_seconds()
          / 3600, issue["number"]) for issue in issues
         if issue.get("comments")
-        and not issue["comments"][-1]["body"].startswith(AGENT_MARKERS))[::-1]
+        and not issue["comments"][-1]["body"].startswith(AGENT_MARKERS)
+        # A comment `.claude/loop/board_sync.py` copied from a Board thread was read on the Board, which is the tracker.
+        and "<!-- board: " not in issue["comments"][-1]["body"])[::-1]
     # A brief no lane holds waits forever, since no builder reads an issue it isn't sent: #1705's research part 3, posted
     # 12-04 13:24, was in no batch and found unanswered 18 h later (12-05 07:2xZ).
     with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
