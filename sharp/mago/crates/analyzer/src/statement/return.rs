@@ -3,10 +3,12 @@ use std::rc::Rc;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeKind;
+use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::property::PropertyMetadata;
 use mago_codex::metadata::property_hook::PropertyHookMetadata;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::comparator::ComparisonResult;
@@ -25,6 +27,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Return;
+use mago_text_edit::TextEdit;
 use mago_word::Word;
 use mago_word::concat_word;
 
@@ -680,7 +683,16 @@ pub fn handle_return_value<'ctx>(
             IssueCode::InvalidReturnStatement,
             (code, issue),
         );
-        context.collector.report_with_code(code, issue);
+        match retyped_return(context, block_context, function_like_metadata, return_value, &inferred_return_type) {
+            Some((declared, retyped)) => {
+                context.collector.propose_with_code(code, issue, |edits| {
+                    edits.push(TextEdit::replace(declared, retyped));
+                });
+            }
+            None => {
+                context.collector.report_with_code(code, issue);
+            }
+        }
     } else if require_return_value
         && !function_like_metadata.flags.has_yield()
         && !matches!(
@@ -1034,4 +1046,37 @@ fn get_generator_return_type(context: &Context<'_, '_>, return_type: &TUnion) ->
         Some(generator_return) => Some((generator_return, true)),
         None => Some((get_mixed(), false)),
     }
+}
+
+/// The declared return of the project method `function`, and its type rewritten as the `async` lambda `value` gives it,
+/// when `value` is a lambda whose call gives an `Async` where the method declares a function type that gives none, as
+/// `Function<int()>` becomes `Function<Async<int>()>`. A method that overrides or implements another keeps its type.
+fn retyped_return(
+    context: &Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    function: &FunctionLikeMetadata,
+    value: &Expression<'_>,
+    given: &TUnion,
+) -> Option<(Span, String)> {
+    if !context.dialect.is_sharp()
+        || !matches!(value.unparenthesized(), Expression::Closure(_) | Expression::ArrowFunction(_))
+        || function.kind != FunctionLikeKind::Method
+    {
+        return None;
+    }
+    let [TAtomic::Callable(TCallable::Signature(signature))] = given.types.as_ref() else {
+        return None;
+    };
+    signature.return_type.as_deref().and_then(|returned| crate::async_call::async_value(context.codebase, returned))?;
+    let overrides = block_context
+        .scope
+        .get_class_like()
+        .is_some_and(|class| class.overridden_method_ids.contains_key(&function.name));
+    if overrides {
+        return None;
+    }
+    let declared = function.return_type_declaration_metadata.as_ref()?.span;
+    let retyped = crate::async_lambda::async_function_hint(&crate::async_call::text(context, declared))?;
+
+    Some((declared, retyped))
 }
