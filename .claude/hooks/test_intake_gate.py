@@ -900,6 +900,27 @@ class FrozenBuilds(unittest.TestCase):
                 self.assertTrue(refused, box)
 
 
+    def test_a_head_that_changes_only_files_no_build_reads_needs_no_frozen_run(self):
+        # 12-16: PR #2983 changed only sharp/bin/spec's project template, and REVIEW asked for a frozen run of it.
+        gate = loaded_gate()
+        head = "0e94ac8ceb76a0ca4e1dbb7a3028ada155979ade"
+        build = {"body": f"{LINE}\n\n## Agent Brief\n\n4. The frozen project builds with the release's errors.\n"}
+        gate["issue_of"] = lambda issue: {"comments": [build]}
+        gate["entry_for"] = lambda issue: "## #2600\n- [x] issue: #2600\n"
+        for files, refused in (("sharp/bin/spec\n", False), ("sharp/bin/spec\nsharp/mago/src/config/mod.rs\n", True)):
+            outputs = iter(["issue/2600\n", files])
+
+            class Ran:
+                def __init__(self):
+                    self.stdout = next(outputs)
+
+            gate["subprocess"] = type("S", (), {"run": staticmethod(lambda argv, **kw: Ran())})
+            try:
+                gate["require_frozen_build"](head)
+                self.assertFalse(refused, files)
+            except gate["Refused"]:
+                self.assertTrue(refused, files)
+
 class LogStamps(unittest.TestCase):
     def refused(self, command: str) -> bool:
         gate = loaded_gate()
