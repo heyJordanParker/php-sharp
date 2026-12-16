@@ -31,6 +31,13 @@ use std::sync::atomic::Ordering;
 
 use memmap2::Mmap;
 
+mod error;
+
+pub use error::Operation;
+pub use error::OperationError;
+pub use error::at;
+pub use error::operation_error;
+
 /// The start of the name of a file [`Objects`] writes before it renames it to its object's name.
 const TEMPORARY_PREFIX: &str = "tmp_obj_";
 
@@ -250,6 +257,11 @@ struct Pack {
 impl Pack {
     /// The pack whose index is the file at `index`, beside the pack of the same name.
     fn open(index: &Path) -> io::Result<Self> {
+        Self::read_index(index).map_err(at(Operation::ReadFile, index))
+    }
+
+    /// The pack whose index is the file at `index`, whose errors name no path but a pack file's.
+    fn read_index(index: &Path) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, format!("{} is no index", index.display()));
         let bytes = fs::read(index)?;
         let version = PACK_VERSION.to_le_bytes();
@@ -264,16 +276,20 @@ impl Pack {
         let entries =
             ids.iter().zip(offsets).map(|(id, offset)| (ObjectId(*id), u64::from_le_bytes(*offset))).collect();
         let pack = index.with_extension("pack");
-        let file = fs::File::open(&pack)?;
+        let file = fs::File::open(&pack).map_err(at(Operation::ReadFile, &pack))?;
         // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack
         // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
-        let map = unsafe { Mmap::map(&file)? };
+        let map = unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? };
 
         Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
     fn read(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
+        self.read_entry(id).map_err(at(Operation::ReadFile, &self.paths[0]))
+    }
+
+    fn read_entry(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
         let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
             return Ok(None);
         };
@@ -413,17 +429,18 @@ impl Objects {
             return Ok(Arc::clone(packs));
         }
         let mut loaded = Vec::new();
-        match fs::read_dir(self.folder.join(PACK_FOLDER)) {
+        let folder = self.folder.join(PACK_FOLDER);
+        match fs::read_dir(&folder) {
             Ok(entries) => {
                 for entry in entries {
-                    let path = entry?.path();
+                    let path = entry.map_err(at(Operation::WalkFolder, &folder))?.path();
                     if path.extension().is_some_and(|extension| extension == "idx") {
                         loaded.push(Pack::open(&path)?);
                     }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(at(Operation::OpenFolder, &folder)(error)),
         }
         loaded.sort_by_key(|pack| (std::cmp::Reverse(pack.entries.len()), pack.paths[1].clone()));
         let loaded: Arc<[Pack]> = loaded.into();
@@ -442,13 +459,13 @@ impl Objects {
             return Ok(id);
         }
         let path = self.path(id);
-        fs::create_dir_all(path.parent().unwrap_or(&self.folder))?;
+        let folder = path.parent().unwrap_or(&self.folder);
+        fs::create_dir_all(folder).map_err(at(Operation::CreateFolder, folder))?;
         let temporary = self.temporary();
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(&header)?;
-        file.write_all(content)?;
+        let mut file = fs::File::create(&temporary).map_err(at(Operation::CreateFile, &temporary))?;
+        file.write_all(&header).and_then(|()| file.write_all(content)).map_err(at(Operation::WriteFile, &temporary))?;
         drop(file);
-        fs::rename(&temporary, &path)?;
+        fs::rename(&temporary, &path).map_err(at(Operation::RenameFile, &temporary))?;
 
         Ok(id)
     }
@@ -473,7 +490,8 @@ impl Objects {
                 return if found == kind { Ok(content) } else { Err(no_kind()) };
             }
         }
-        let mut bytes = fs::read(self.path(id))?;
+        let path = self.path(id);
+        let mut bytes = fs::read(&path).map_err(at(Operation::ReadFile, &path))?;
         let end = bytes.iter().position(|byte| *byte == 0);
         match end {
             Some(end) if bytes[..end] == header(kind, bytes.len() - end - 1)[..end] => {
@@ -541,15 +559,16 @@ impl Objects {
     /// [`GC_AUTO_SAMPLE`] estimate them, or more packs than its `gc.autoPackLimit`.
     fn over_gc_auto(&self) -> io::Result<bool> {
         let mut sampled = 0;
-        match fs::read_dir(self.folder.join(GC_AUTO_SAMPLE)) {
+        let sample = self.folder.join(GC_AUTO_SAMPLE);
+        match fs::read_dir(&sample) {
             Ok(entries) => {
                 for entry in entries {
-                    entry?;
+                    entry.map_err(at(Operation::WalkFolder, &sample))?;
                     sampled += 1;
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(at(Operation::OpenFolder, &sample)(error)),
         }
 
         Ok(sampled > GC_AUTO.div_ceil(256) || self.packs()?.len() > GC_AUTO_PACK_LIMIT)
@@ -576,34 +595,36 @@ impl Objects {
         let entries = match fs::read_dir(&self.folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
-            Err(error) => return Err(error),
+            Err(error) => return Err(at(Operation::OpenFolder, &self.folder)(error)),
         };
         let (mut deleted, mut loose) = (0, 0);
         for entry in entries {
-            let entry = entry?;
+            let entry = entry.map_err(at(Operation::WalkFolder, &self.folder))?;
+            let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(TEMPORARY_PREFIX) {
-                fs::remove_file(entry.path())?;
+                fs::remove_file(&path).map_err(at(Operation::DeleteFile, &path))?;
                 deleted += 1;
                 continue;
             }
-            if name.len() != 2 || !entry.file_type()?.is_dir() {
+            if name.len() != 2 || !entry.file_type().map_err(at(Operation::WalkFolder, &self.folder))?.is_dir() {
                 continue;
             }
             let mut kept = false;
-            for object in fs::read_dir(entry.path())? {
-                let object = object?;
+            for object in fs::read_dir(&path).map_err(at(Operation::OpenFolder, &path))? {
+                let object = object.map_err(at(Operation::WalkFolder, &path))?;
                 let id = ObjectId::from_hex(&format!("{name}{}", object.file_name().to_string_lossy()));
                 if id.is_some_and(|id| reached.contains(&id)) {
                     kept = true;
                     loose += 1;
                 } else {
-                    fs::remove_file(object.path())?;
+                    let object = object.path();
+                    fs::remove_file(&object).map_err(at(Operation::DeleteFile, &object))?;
                     deleted += 1;
                 }
             }
             if !kept {
-                fs::remove_dir(entry.path())?;
+                fs::remove_dir(&path).map_err(at(Operation::DeleteFolder, &path))?;
             }
         }
 
@@ -622,7 +643,7 @@ impl Objects {
         let mut deleted = self.sweep(&HashSet::new())?.0;
         for path in old {
             if path != pack_path && path != index_path {
-                fs::remove_file(path)?;
+                fs::remove_file(&path).map_err(at(Operation::DeleteFile, &path))?;
                 deleted += 1;
             }
         }
@@ -638,16 +659,17 @@ impl Objects {
         mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Vec<u8>)>,
     ) -> io::Result<(PathBuf, PathBuf)> {
         let written = self.temporary();
-        let mut pack = PackWriter::new(fs::File::create(&written)?);
-        pack.write_all(&pack_header(ids.len()))?;
+        let mut pack = PackWriter::new(fs::File::create(&written).map_err(at(Operation::CreateFile, &written))?);
+        pack.write_all(&pack_header(ids.len())).map_err(at(Operation::WriteFile, &written))?;
         let mut entries = Vec::with_capacity(ids.len());
         for id in ids {
             let (kind, content) = object(*id)?;
             entries.push((*id, pack.length));
-            pack.write_all(&entry_header(kind, content.len()))?;
-            pack.write_all(&content)?;
+            pack.write_all(&entry_header(kind, content.len()))
+                .and_then(|()| pack.write_all(&content))
+                .map_err(at(Operation::WriteFile, &written))?;
         }
-        let trailer = pack.finish()?;
+        let trailer = pack.finish().map_err(at(Operation::WriteFile, &written))?;
 
         self.install_pack(&written, &entries, trailer)
     }
@@ -679,13 +701,13 @@ impl Objects {
         index.extend_from_slice(&checksum);
 
         let folder = self.folder.join(PACK_FOLDER);
-        fs::create_dir_all(&folder)?;
+        fs::create_dir_all(&folder).map_err(at(Operation::CreateFolder, &folder))?;
         let name = format!("pack-{}", ObjectId(trailer));
         let (pack_path, index_path) = (folder.join(format!("{name}.pack")), folder.join(format!("{name}.idx")));
-        fs::rename(written, &pack_path)?;
+        fs::rename(written, &pack_path).map_err(at(Operation::RenameFile, written))?;
         let temporary = self.temporary();
-        fs::write(&temporary, &index)?;
-        fs::rename(&temporary, &index_path)?;
+        fs::write(&temporary, &index).map_err(at(Operation::WriteFile, &temporary))?;
+        fs::rename(&temporary, &index_path).map_err(at(Operation::RenameFile, &temporary))?;
 
         Ok((pack_path, index_path))
     }
@@ -733,11 +755,12 @@ impl Objects {
     ///
     /// Returns the error of creating the store's folder or the pack's file.
     pub fn batch(&self) -> io::Result<Batch<'_>> {
-        fs::create_dir_all(&self.folder)?;
+        fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
         let path = self.temporary();
-        let mut file = io::BufWriter::new(fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?);
+        let file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path);
+        let mut file = io::BufWriter::new(file.map_err(at(Operation::CreateFile, &path))?);
         let header = pack_header(0);
-        file.write_all(&header)?;
+        file.write_all(&header).map_err(at(Operation::WriteFile, &path))?;
 
         Ok(Batch {
             objects: self,
@@ -775,14 +798,14 @@ impl Batch<'_> {
             return Ok(id);
         }
         let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
-        let pack = guard.as_mut().ok_or_else(failed_batch)?;
+        let pack = guard.as_mut().ok_or_else(|| at(Operation::WriteFile, &self.path)(failed_batch()))?;
         if pack.entries.contains_key(&id) {
             return Ok(id);
         }
         let entry = entry_header(kind, content.len());
         if let Err(error) = pack.file.write_all(&entry).and_then(|()| pack.file.write_all(content)) {
             *guard = None;
-            return Err(error);
+            return Err(at(Operation::WriteFile, &self.path)(error));
         }
         pack.entries.insert(id, pack.length);
         pack.length += to_u64(entry.len() + content.len());
@@ -798,19 +821,30 @@ impl Batch<'_> {
     ///
     /// Returns the error of an earlier write of the batch, or of writing, reading or renaming the pack's files.
     pub fn finish(self) -> io::Result<()> {
-        let pack = self.pack.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or_else(failed_batch)?;
-        let mut file = pack.file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        let pack = self
+            .pack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| at(Operation::WriteFile, &self.path)(failed_batch()))?;
+        let written = at(Operation::WriteFile, &self.path);
+        let mut file = pack.file.into_inner().map_err(io::IntoInnerError::into_error).map_err(written)?;
         if pack.entries.is_empty() {
             drop(file);
-            return fs::remove_file(&self.path);
+            return fs::remove_file(&self.path).map_err(at(Operation::DeleteFile, &self.path));
         }
-        file.seek(io::SeekFrom::Start(0))?;
-        file.write_all(&pack_header(pack.entries.len()))?;
-        file.seek(io::SeekFrom::Start(0))?;
-        let mut hasher = blake3::Hasher::new();
-        io::copy(&mut file, &mut hasher)?;
-        let trailer = *hasher.finalize().as_bytes();
-        file.write_all(&trailer)?;
+        let trailer = (|| {
+            file.seek(io::SeekFrom::Start(0))?;
+            file.write_all(&pack_header(pack.entries.len()))?;
+            file.seek(io::SeekFrom::Start(0))?;
+            let mut hasher = blake3::Hasher::new();
+            io::copy(&mut file, &mut hasher)?;
+            let trailer = *hasher.finalize().as_bytes();
+            file.write_all(&trailer)?;
+
+            Ok(trailer)
+        })()
+        .map_err(at(Operation::WriteFile, &self.path))?;
         drop(file);
         let entries: Vec<(ObjectId, u64)> = pack.entries.into_iter().collect();
         self.objects.install_pack(&self.path, &entries, trailer)?;
@@ -899,9 +933,9 @@ pub fn read_ref(path: &Path) -> Option<ObjectId> {
 pub fn write_ref(path: &Path, id: ObjectId) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".lock");
-    fs::write(&temporary, format!("{id}\n"))?;
+    fs::write(&temporary, format!("{id}\n")).map_err(at(Operation::WriteFile, Path::new(&temporary)))?;
 
-    fs::rename(&temporary, path)
+    fs::rename(&temporary, path).map_err(at(Operation::RenameFile, Path::new(&temporary)))
 }
 
 #[cfg(test)]

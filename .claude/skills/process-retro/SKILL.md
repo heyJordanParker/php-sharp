@@ -9,7 +9,6 @@ description: Run PHP#'s 4-hourly process retro, a review of the orchestrator's o
 - It works backwards from results: what the Goal got in the window, then the orchestrator's behavior that produced it, then the SOP text or structure that produced the behavior.
 - Its precedent is Toyota's review of standard work: the result, then the work method that made it, then the written standard behind the method, each step checked for waste against the reference it copies.
 - The window starts at what `python3 .claude/hooks/maintain_tick.py retro-window` prints and ends at the dispatch, and each finding also reads the 24 hours before it.
-- It changes nothing: the orchestrator acts on each finding.
 
 ## 1. Read the results
 

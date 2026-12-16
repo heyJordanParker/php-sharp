@@ -2520,6 +2520,9 @@ fn main() -> ExitCode {
     control.block_on(first.started());
     if first.failed() {
         eprintln!("php-http: the app failed to start, so php-http does not listen");
+        drop(first);
+        drop(control);
+        shut_down();
         return ExitCode::FAILURE;
     }
     drop(first);
@@ -2553,23 +2556,27 @@ fn main() -> ExitCode {
     };
     let _ = std::net::TcpStream::connect(wake);
     let _ = accepting.join();
-    // A stop that let every request finish shuts the engine down: every generation's threads stop, each ending the PHP
-    // request it holds, then the engine's own request and its modules end on this thread, where it started. A stop that
-    // cut a request exits at once.
+    // A stop that let every request finish shuts the engine down. A stop that cut a request exits at once.
     let code = finish_in_flight(Instant::now(), settings.shutdown_timeout);
     if code == 0 {
         drop(control);
-        for generation in std::mem::take(&mut *lock(&GENERATIONS)) {
-            let runtime = lock(&generation.runtime).take();
-            drop(runtime);
-        }
-        for retired in std::mem::take(&mut *lock(&RETIRED)) {
-            let _ = retired.join();
-        }
-        // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
-        unsafe { php_embed_shutdown() };
+        shut_down();
     }
     std::process::exit(code)
+}
+
+/// Every generation's threads stop, each ending the PHP request it holds, then the engine's own request and its modules
+/// end on this thread, where it started.
+fn shut_down() {
+    for generation in std::mem::take(&mut *lock(&GENERATIONS)) {
+        let runtime = lock(&generation.runtime).take();
+        drop(runtime);
+    }
+    for retired in std::mem::take(&mut *lock(&RETIRED)) {
+        let _ = retired.join();
+    }
+    // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
+    unsafe { php_embed_shutdown() };
 }
 
 /// The connection's deadlines, each on tokio's paused clock, which a test advances by hand, so no test waits for real

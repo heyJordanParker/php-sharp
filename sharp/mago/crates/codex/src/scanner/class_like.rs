@@ -191,6 +191,7 @@ pub fn register_class<'arena>(
         context,
         scope,
     )?;
+    class_like_metadata.class_keyword_span = Some(class.class.span);
     if context.program.dialect.is_sharp()
         && (!class.modifiers.contains_abstract() || class_like_metadata.is_tagged())
         && !class.modifiers.contains_static()

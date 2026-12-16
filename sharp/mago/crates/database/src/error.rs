@@ -9,9 +9,11 @@ use globset::Error as GlobSetError;
 /// the `.sharp` folder. The message of an error names it, so it reads alone, with no word about the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IOAction {
+    CreateFile,
     ReadFile,
     WriteFile,
     DeleteFile,
+    RenameFile,
     OpenFolder,
     /// Reading the next entry of a folder that opened. An entry whose type can't be read is `ReadMetadata` on the
     /// entry's own path.
@@ -26,9 +28,11 @@ pub enum IOAction {
 impl std::fmt::Display for IOAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::CreateFile => "create the file",
             Self::ReadFile => "read the file",
             Self::WriteFile => "write the file",
             Self::DeleteFile => "delete the file",
+            Self::RenameFile => "rename the file",
             Self::OpenFolder => "open the folder",
             Self::WalkFolder => "walk the folder",
             Self::CreateFolder => "create the folder",

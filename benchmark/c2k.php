@@ -8,13 +8,16 @@ declare(strict_types=1);
  *   provider every `App\` method call asks. The host reads `App\Rules\Naming`'s message as it loads, a PHP# file with a
  *   checker error in a method the host never runs, as a project's host can load one and work.
  * - c2ks: c2k whose host also registers a codebase-scan hook and an after-analysis hook that reads every file's analysis.
+ * - c2kf: c2ks whose `App\Rules\Naming`, the class the host loads, also holds an `await emit` in a method that isn't
+ *   async, which the analysis refuses, so the host fails to load, as a project's host does while it waits on a language
+ *   change (#2939).
  * - c2kr: c2k whose host also reports each method body an earlier file in path order wrote, a whole-codebase rule, in
  *   two forms: tools/host.php gathers each file's bodies in an after-file hook and reports from its worker reducer,
  *   and tools/walked.php walks every file in an after-analysis hook. Naming tools/walked.php as the `amounts` host's
  *   `file` in composer.json's extra.sharp.extension-hosts runs the second.
  * - laws: the law corpus, each file of benchmark/laws under app/, with no host: one file per law shape a project hit.
  *
- * Usage: php benchmark/c2k.php c2k|c2ks|c2kr|laws <folder>
+ * Usage: php benchmark/c2k.php c2k|c2ks|c2kf|c2kr|laws <folder>
  *
  * The folder must not exist. Composer installs the package from this checkout and its two dependencies from Packagist,
  * at the versions composer.json pins.
@@ -39,6 +42,32 @@ const NAMING = <<<'SHARP'
 
         public static string count() => "amounts".length();
     }
+
+    SHARP;
+
+/** `App\Rules\Naming` of c2kf, whose `raise` waits outside async, which the analysis refuses. */
+const REFUSED_NAMING = <<<'SHARP'
+    namespace App.Rules;
+
+    public class Naming
+    {
+        public static string message() => "amounts";
+
+        public static string count() => "amounts".length();
+
+        internal void raise()
+        {
+            await emit new Happened(1);
+        }
+    }
+
+    SHARP;
+
+/** The event `raise` emits. */
+const HAPPENED = <<<'SHARP'
+    namespace App.Rules;
+
+    internal event Happened(int count);
 
     SHARP;
 
@@ -215,8 +244,8 @@ const WALKS = <<<'PHP'
     PHP;
 
 [$script, $kind, $folder] = $argv + [null, null, null];
-if (!in_array($kind, ['c2k', 'c2ks', 'c2kr', 'laws'], true) || $folder === null) {
-    fwrite(STDERR, "Usage: php {$script} c2k|c2ks|c2kr|laws <folder>\n");
+if (!in_array($kind, ['c2k', 'c2ks', 'c2kf', 'c2kr', 'laws'], true) || $folder === null) {
+    fwrite(STDERR, "Usage: php {$script} c2k|c2ks|c2kf|c2kr|laws <folder>\n");
     exit(2);
 }
 if (file_exists($folder)) {
@@ -244,11 +273,14 @@ if ($kind === 'laws') {
         write($folder, 'app/' . substr($file->getPathname(), strlen($corpus) + 1), file_get_contents($file->getPathname()));
     }
 } else {
-    write($folder, 'tools/host.php', host($kind === 'c2ks', $kind === 'c2kr' ? 'reduced' : null));
+    write($folder, 'tools/host.php', host($kind === 'c2ks' || $kind === 'c2kf', $kind === 'c2kr' ? 'reduced' : null));
     if ($kind === 'c2kr') {
         write($folder, 'tools/walked.php', host(false, 'walked'));
     }
-    write($folder, 'app/Rules/Naming.sharp', NAMING);
+    write($folder, 'app/Rules/Naming.sharp', $kind === 'c2kf' ? REFUSED_NAMING : NAMING);
+    if ($kind === 'c2kf') {
+        write($folder, 'app/Rules/Happened.sharp', HAPPENED);
+    }
     for ($module = 0; $module < MODULES; $module++) {
         foreach (module($module) as $name => $source) {
             write($folder, "app/M{$module}/{$name}.sharp", $source);

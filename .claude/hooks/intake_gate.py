@@ -1,5 +1,6 @@
 """Refuses a brief or a ready-for-agent label for an issue whose intake entry has a box left unchecked."""
 
+import collections
 import datetime
 import json
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 PROJECT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2]).resolve()
 sys.path.insert(0, str(Path(__file__).parent))
 LOOP = __import__("maintain_tick")
+RECORDS = LOOP.records
 INTAKE = Path(LOOP.LOOP) / "intake.md"
 STATE = INTAKE.parent / "state.md"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
@@ -74,8 +76,62 @@ def issue_of(issue: str) -> dict:
         deny(f"Reading #{issue} from GitHub failed: {(found.stderr or pages.stderr).strip()[:200]}")
     viewed = json.loads(found.stdout)
     return {"title": viewed["title"], "body": viewed.get("body") or "", "labels": viewed["labels"],
-            "comments": [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
-                         for page in json.loads(pages.stdout) for comment in page]}
+            "comments": sorted([{"createdAt": comment["created_at"], "body": comment["body"] or ""}
+                                for page in json.loads(pages.stdout) for comment in page
+                                if "<!-- board: " not in (comment["body"] or "")] + posts_of(thread_of(issue)),
+                               key=lambda comment: comment["createdAt"][:19])}
+
+
+# A post docs/agents/20261216-board-record/copy.py copied from the issue on 12-16 stands among the issue's own comments.
+COPIED = "before the Board held the record.</sub>"
+
+
+thread_of = RECORDS.thread_of
+
+
+def issue_in(thread: str) -> str | None:
+    record = RECORDS.synced()
+    return str(record[thread]["issue"]) if thread in record else None
+
+
+def read_thread(thread: str) -> dict:
+    read = subprocess.run(["cmod", "board", "read", thread, "--json"], capture_output=True, text=True, timeout=30)
+    if read.returncode:
+        deny(f"Reading Board thread {thread} failed: {read.stderr.strip()[:200]}")
+    return json.loads(read.stdout)
+
+
+def posts_of(thread: str | None) -> list:
+    if not thread:
+        return []
+    return [{"createdAt": reply["createdAt"], "body": reply["text"]} for reply in read_thread(thread)["replies"]
+            if COPIED not in reply["text"][-200:]]
+
+
+def wake_of(thread: str) -> str:
+    return read_thread(thread)["message"]["labels"].get("wake", "")[:8]
+
+
+def board_calls(command: str, verb: str) -> list:
+    """Each `cmod board <verb> <id> …` the shell runs in `command`, as its id and its text: the text argument, the file
+    `--file` names, or, for `--file -`, the command itself, which holds the heredoc it reads."""
+    try:
+        words = shlex.split(command, posix=True)
+    except ValueError:
+        return []
+    found = []
+    for at, word in enumerate(words):
+        if word != verb or words[max(at - 2, 0):at] != ["cmod", "board"] or at + 1 >= len(words):
+            continue
+        rest, text = words[at + 2:], ""
+        if "--file" in rest[:-1]:
+            named = rest[rest.index("--file") + 1]
+            text = command if named == "-" else (Path(named).expanduser().read_text(errors="replace")
+                                                 if Path(named).expanduser().is_file() else "")
+        elif rest and not rest[0].startswith("--"):
+            text = rest[0]
+        found.append((words[at + 1], text))
+    return found
 
 
 def each(*checks) -> None:
@@ -137,9 +193,14 @@ def body_of(command: str) -> str:
 
 
 def entries() -> str:
-    """Intake, then the archive an entry leaves for once every box is checked, which is when its brief is posted: on
-    12-06 #1982's dispatch found no ruling, and its pull request's REVIEW no diff box, both archived."""
-    return "\n".join(path.read_text() for path in (INTAKE, INTAKE.with_name("intake-archive.md")) if path.is_file())
+    """Every open record, then the archive a record leaves for once every box is checked, which is when its brief is
+    posted: on 12-06 #1982's dispatch found no ruling, and its pull request's REVIEW no diff box, both archived."""
+    return RECORDS.entries()
+
+
+def record_home(issue: str) -> str:
+    thread = thread_of(issue)
+    return f"the `## Triage record` of its Board thread {thread}" if thread else "$SHARP_LOOP/intake.md"
 
 
 def entry_for(issue: str) -> str | None:
@@ -188,25 +249,65 @@ def in_progress(text: str) -> int:
     return len(re.findall(r"^## .*\(in progress\)", text, re.MULTILINE))
 
 
-def require_one_in_progress(event: dict) -> None:
-    """Refuses an intake edit that leaves several entries in progress without lowering their count: on 11-24 three
-    were in progress at once, and the language owner's correction that morning was one entry at a time (loop.md section 2)."""
+def open_records(but: str = "") -> str:
+    return "".join(record for thread, record in RECORDS.thread_records().items() if thread != but)
+
+
+def require_intake_change(event: dict) -> None:
+    """Checks an Edit or Write of intake.md as a change of the open records, thread records included."""
     tool, given = event.get("tool_name"), event.get("tool_input", {})
     before = INTAKE.read_text() if INTAKE.is_file() else ""
     if tool == "Write":
-        after = given.get("content", "")
+        after = new = given.get("content", "")
+        old = before
     elif tool == "Edit":
         count = -1 if given.get("replace_all") else 1
         after = before.replace(given.get("old_string", ""), given.get("new_string", ""), count)
+        old, new = given.get("old_string", ""), given.get("new_string", "")
     else:
         return
+    require_threadless(before, after)
+    others = open_records()
+    require_record_change(others + before, others + after, old, new)
+
+
+def require_board_record(thread: str, text: str) -> None:
+    """Checks a `cmod board edit` of a thread's first message whose text holds a `## Triage record`, as an intake edit."""
+    new = RECORDS.record_of(text)
+    if not new:
+        return
+    old = RECORDS.thread_records().get(thread, "")
+    others = open_records(but=thread) + (INTAKE.read_text() if INTAKE.is_file() else "")
+    require_record_change(others + old, others + new, old, new)
+
+
+def require_threadless(before: str, after: str) -> None:
+    """Refuses an intake.md entry for an issue that has a Board thread, whose first message holds its record, as a Linear
+    issue's description holds its checklist (the language owner, 12-16: nothing waits only in a queue or loop file)."""
+    added = collections.Counter(RECORDS.ISSUE.findall(after)) - collections.Counter(RECORDS.ISSUE.findall(before))
+    for issue in sorted(added):
+        thread = thread_of(issue)
+        if thread:
+            deny(f"#{issue}'s record is the `## Triage record` of its Board thread {thread}: change it with "
+                 f"`cmod board edit {thread} --file <file>`.")
+
+
+def require_record_change(before: str, after: str, old: str, new: str) -> None:
+    """The checks of a change to the records: `before` and `after` hold every open record around it, and `old` and `new`
+    the text it replaces and the text it writes."""
+    require_generic_reasons("\n".join(set(new.splitlines()) - set(old.splitlines())))
+    require_one_in_progress(before, after, old, new)
+
+
+def require_one_in_progress(before: str, after: str, old: str, new: str) -> None:
+    """Refuses a records edit that leaves several entries in progress without lowering their count: on 11-24 three
+    were in progress at once, and the language owner's correction that morning was one entry at a time (loop.md section 2)."""
     if in_progress(after) > 1 and in_progress(after) >= in_progress(before):
         deny(f"This edit leaves {in_progress(after)} intake entries marked (in progress). One entry is worked at a time: "
              "mark the others (waiting on …) or (paused at …) with where each stopped (loop.md section 2).")
     # A ruling box carries its date and ten minutes, which ruling_age reads to order an issue's rulings.
     unread = r"^- \[x\] ruling (?!\d\d-\d\d \d\d:\dx\b).*$"
-    if set(re.findall(unread, given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE)) - set(
-            re.findall(unread, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
+    if set(re.findall(unread, new, re.MULTILINE)) - set(re.findall(unread, old, re.MULTILINE)):
         deny("Stamp a ruling box `ruling MM-DD HH:Mx`, the day and the ten minutes it was written in, as "
              "`ruling 12-09 10:1x`.")
     # A new ruling is stamped no later than the ten minutes it is written in, since a later stamp reads as newer than the
@@ -216,9 +317,7 @@ def require_one_in_progress(event: dict) -> None:
     # finding 3).
     now = datetime.datetime.now(datetime.timezone.utc)
     current = f"{now:%m-%d %H}:{now.minute // 10}"
-    old = given.get("old_string", "") if tool == "Edit" else before
-    for ruling in re.findall(r"^- \[x\] ruling (\d\d-\d\d \d\d:\d)x ?(\([^)\n]*\))?(.*)$",
-                             given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE):
+    for ruling in re.findall(r"^- \[x\] ruling (\d\d-\d\d \d\d:\d)x ?(\([^)\n]*\))?(.*)$", new, re.MULTILINE):
         if f"ruling {ruling[0]}x {ruling[1]}".rstrip() in old:
             continue
         if ruling[0] > current:
@@ -230,8 +329,8 @@ def require_one_in_progress(event: dict) -> None:
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
-    for ruling in re.findall(r"^- \[x\] ruling [^(\n]*\([^)\n]*red check[^\n]*", given.get("new_string", "") if tool == "Edit" else after, re.M):
-        if ruling not in (given.get("old_string", "") if tool == "Edit" else before) and " log" not in ruling.split("options:")[0]:
+    for ruling in re.findall(r"^- \[x\] ruling [^(\n]*\([^)\n]*red check[^\n]*", new, re.M):
+        if ruling not in old and " log" not in ruling.split("options:")[0]:
             deny("A red check's ruling reads the failed job's log first: name it in `read:` (`gh run view <run> --log-failed`, "
                  "or the job's log saved in docs/agents/) with the failed test's own line, before naming a cause.")
     if proposed_red_checks(after) > proposed_red_checks(before):
@@ -262,21 +361,12 @@ def proposed_red_checks(text: str) -> int:
 
 
 def main(event: dict) -> None:
-    # loop.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
-    # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
-    # Builders are addressed by name, "PHP# <lane> lane builder": on 12-04 every dispatch went to a name, which the agent
-    # ids this check matched never equal, so no dispatch was checked and lanes got one-issue batches and rulings over an
-    # hour old (retro 06:2xZ).
-    # A builder is also addressed by its socket, `uds:/tmp/cc-socks/<pid>.sock`, which no name check matches: on 12-08 every
-    # dispatch went that way and none was checked (retro 02:3xZ, finding 5). So every `/implement` message is a dispatch.
-    # Builders are dispatched by cmod mail, `cmod sessions send <builder> "/implement …"`, the channel they report back on:
-    # on 12-11 cmod's SendMessage route returned a string, every SendMessage failed, and a gate that counted only
-    # SendMessage refused every shell command for 30 minutes.
+    # A builder gets its work only in the work's Board thread (loop.md section 6), so no message to a builder carries any,
+    # by name, by socket or by agent id.
     if event.get("tool_name") == "SendMessage":
         given = event.get("tool_input", {})
         if re.search(r"\blane builder$", given.get("to", "")) or given.get("message", "").strip().startswith("/implement"):
-            deny("Dispatch a builder by cmod mail: `cmod sessions send <its session id> \"/implement #<issue>@<HH:MM>\"` "
-                 "(loop.md section 6).")
+            deny(HAND_THREAD)
         return
     path = event.get("tool_input", {}).get("file_path", "")
     # The language owner, 11-28: "Your SOPs are the ONLY source of truth." A memory file is gone or stale after the
@@ -295,8 +385,10 @@ def main(event: dict) -> None:
              "in docs/agents/<YYYYMMDD>-<slug>/.")
         return
     if path == str(INTAKE):
-        require_one_in_progress(event)
+        require_intake_change(event)
         return
+    if path == str(STATE):
+        require_generic_reasons(written_text(event))
     if path in (str(STATE), str(INTAKE.with_name("log.md"))):
         require_true_merges(written_text(event))
         return
@@ -341,31 +433,44 @@ def main(event: dict) -> None:
         require_true_merges(command)
     if re.search(r">>\s*\S*\blog\.md\b", command):
         require_clock_stamps(command)
-    # A builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and reads the ruling from the
-    # issue (the language owner, 11-28: "just submit your requests with implement"). A lane closes as a worker hands over
-    # its card: 12-07 the language owner cut four lanes to three, "be graceful, get them to hand off".
+    # Each piece of work's Board thread is its record, as a Linear issue is, and its GitHub issue is board_sync's
+    # one-way copy (the language owner, 12-16 09:00Z: the Board replaces GitHub issues as PHP#'s tracker). So every
+    # post goes in the thread, and a builder gets its work as the thread's `wake` label and the post `/implement`.
     builders = re.findall(r"agent ([0-9a-f]{8})", STATE.read_text()) if STATE.is_file() else []
     for match in re.finditer(r"\bcmod sessions send (\S+) ([\"']?)(.*?)\2(?:\s|$)", command):
         message = match.group(3).strip()
-        if match.group(1)[:8] not in builders or message == "/implement handoff":
+        if match.group(1)[:8] in builders and message.startswith("/implement") and message != "/implement handoff":
+            deny(HAND_THREAD)
+    for thread, text in board_calls(command, "edit"):
+        require_board_record(thread, text)
+    handed = dict(re.findall(r"\bcmod board label (\S+)\b[^\n;&|]*?\bwake=([0-9a-f]{8})", command))
+    for thread, body in board_calls(command, "reply"):
+        issue = issue_in(thread)
+        if not issue:
             continue
-        # A stamp held in a shell variable is refused with its own cause: from 12-15 09:58Z to 22:47Z eight dispatches
-        # sent `@$t` after posting their Brief update in the same command, and the reason below, which told the
-        # orchestrator to post a Brief update it had already written, sent it to retry each one (retro 22:47Z).
-        if re.fullmatch(r"/implement( #\d+@\$\{?\w+\}?)+", message):
-            deny("This gate reads a dispatch's stamp only when it is written out: `@$t` is a shell variable. Post the "
-                 "`Brief update:` in one command, then send `/implement #<issue>@<HH:MM>` with the time it printed.")
-        if not re.fullmatch(r"/implement( #\d+@\d\d:\d\d)+", message):
-            deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
-                 "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
-        require_dispatch(message)
-        require_speed_lane(match.group(1)[:8], message)
+        if body.strip() == "/implement":
+            builder = handed.get(thread) or wake_of(thread)
+            if builder not in builders:
+                deny(HAND_THREAD)
+            require_work(issue)
+            require_speed_lane(builder, f"#{issue}@")
+        else:
+            if re.search(r"^Brief update:", body, re.MULTILINE) and (handed.get(thread) or wake_of(thread)) not in builders:
+                deny(BRIEF_UPDATE_WAKE.format(thread=thread))
+            check(event, "comment", issue, body)
+    for _, _, result in re.findall(r"\bcmod board tasks complete (\S+) ([\"'])(.*?)\2", command, re.DOTALL):
+        require_shipped_close(event, result)
     for verb, issue, invocation in gh_issue_calls(command, ("create", "comment", "edit")):
+        if verb == "comment" and issue and thread_of(issue):
+            deny(f"#{issue}'s record is its Board thread {thread_of(issue)}: post it there with `cmod board reply "
+                 f"{thread_of(issue)} --file <file>`, and board_sync copies it to the issue.")
         check(event, verb, issue, body_of(invocation))
     # A comment posted through the REST API is a `gh issue comment` too: on 12-04 every brief and Brief update went
     # through `gh api …/issues/<n>/comments -f body=…`, which the line above never matched, so no brief met its intake
     # entry, its ruling or its research count (retro 06:2xZ, findings 1, 3 and 5 recurring).
     for match in re.finditer(r"\bgh api\b[^\n]*?\brepos/[^/\s]+/[^/\s]+/issues/(\d+)/comments\b", command):
+        if thread_of(match.group(1)) and re.search(r"\s-(?:f|F|-field|-raw-field|-input)\b|-X\s*POST", match.group(0) + command[match.end():].split("\n", 1)[0]):
+            deny(f"#{match.group(1)}'s record is its Board thread {thread_of(match.group(1))}: post it there.")
         check(event, "comment", match.group(1), api_body(command[match.start():]))
     # An edited comment is a post too, checked as its issue's: on 12-07 22:43Z #2034's Brief update was rewritten through
     # `gh api -X PATCH …/issues/comments/<id>`, which no check above read.
@@ -373,52 +478,50 @@ def main(event: dict) -> None:
         url = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/issues/comments/{match.group(1)}", "--jq",
                               ".issue_url"], capture_output=True, text=True, timeout=30).stdout.strip()
         check(event, "comment", url.rsplit("/", 1)[-1] or None, api_body(command[match.start():]))
-    for _, _, invocation in gh_issue_calls(command, ("close",)):
+    for _, issue, invocation in gh_issue_calls(command, ("close",)):
+        if issue and thread_of(issue):
+            deny(f"#{issue} closes with its Board thread: `cmod board tasks claim {thread_of(issue)}`, then `cmod board "
+                 f"tasks complete {thread_of(issue)} \"<what shipped, and the rerun>\"`, or `cmod board tasks cancel`.")
         require_printed(event, body_of(invocation))
-    # An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
-    # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
-    # (retro 12-07 06:24Z, finding 10).
-    for _, _, invocation in gh_issue_calls(command, ("close",)):
-        if re.search(r"not.planned|duplicate", invocation):
-            continue
-        # A CI, test, build or docs change acts once it merges, since workflows and tests run from master, so it closes
-        # naming its merged pull request: on 12-15 the tick listed #2831 (PR #2832, ci:) as shipped while this check
-        # demanded a release that no CI change ever reaches.
-        body = body_of(invocation)
-        if not re.search(r"v\d+\.\d+\.\d+|on master in PR #\d+", body) or "`" not in body:
-            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, or for a "
-                 "CI, test, build or docs change `on master in PR #<n>`, and the repro or count you reran on it, in "
-                 "backticks, with what it printed (loop.md section 8). Close one that never shipped with "
-                 "`--reason \"not planned\"` and why.")
+        if not re.search(r"not.planned|duplicate", invocation):
+            require_shipped_close(event, body_of(invocation))
 
 
-def require_dispatch(batch: str) -> None:
-    """Refuses a dispatch that breaks loop.md section 6's batch rules. A batch of one issue goes out: on 12-05 the
-    rule of two held a ready brief from an idle lane for an hour and made a red check filler (retro 14:2xZ, findings 1
-    and 4), and the next batch is briefed before this one returns instead."""
-    if not re.findall(r"#\d+@", batch):
-        deny("A dispatch names at least one issue as `/implement #<issue>@<HH:MM>`.")
-    # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
-    # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
-    # so a lane got `#1472@` and `#1476@` with no brief behind them.
-    if re.search(r"#\d+@(?!\d\d:\d\d\b)", batch):
-        deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
-             "one: post a brief in a command of its own, then dispatch.")
-    for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", batch):
-        require_work(issue, stamp)
+# A thread's posts reach only the session its `wake` names: on 12-16 two `Brief update:` posts in #2703's thread went
+# out while `wake` named the orchestrator, so the laws builder never read them and its push waited an hour.
+BRIEF_UPDATE_WAKE = ("Thread {thread}'s `wake` names no builder, so this Brief update reaches no one. Set it in the same "
+                     "command: `cmod board label {thread} wake=<builder session id>`, then the post, then "
+                     "`cmod board reply {thread} /implement`.")
+HAND_THREAD = ("Hand a builder its work in the work's Board thread: `cmod board label <thread> wake=<builder session id>`, "
+               "then `cmod board reply <thread> /implement` (loop.md section 6). A ruling or correction is a "
+               "`Brief update:` posted in the thread, which reaches the builder that holds its `wake`.")
+
+
+def require_shipped_close(event: dict, body: str) -> None:
+    """An issue closes as shipped only on the release that shipped it, its repro rerun there (loop.md section 8): #2025
+    closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
+    (retro 12-07 06:24Z, finding 10). A CI, test, build or docs change acts once it merges, so it names its merged pull
+    request: on 12-15 the tick listed #2831 (PR #2832, ci:) as shipped while this check demanded a release."""
+    if not re.search(r"v\d+\.\d+\.\d+|on master in PR #\d+", body) or not re.search(r"`|\b(?:test|count|rerun|printed)\b", body):
+        deny("Close shipped work naming the release that shipped it, `v<version>`, or for a CI, test, build or docs "
+             "change `on master in PR #<n>`, and the repro or count you reran on it, with what it printed (loop.md "
+             "section 8). Work that never shipped is cancelled with `cmod board tasks cancel <thread> \"<why>\"`.")
 
 
 def require_speed_lane(builder: str, batch: str) -> None:
-    """Refuses a `Speed:` issue to the engine or laws lane, since the speed lane owns every speed target (loop.md
+    """Refuses a speed issue to the engine or laws lane, since the speed lane owns every speed target (loop.md
     section 6): on 12-16 the engine built #2852, the edit's rise, from 04:12Z, and at 10:27Z took its next cut while
-    concurrency slice 3, due 12:00Z, held a criterion nothing blocked (retro 12-16 10:47Z, finding 1)."""
+    concurrency slice 3, due 12:00Z, held a criterion nothing blocked (retro 12-16 10:47Z, finding 1). An entry is a
+    speed entry by its `Speed:` heading or by its `source: SPEED` line, which the orchestrator can't retitle: at 11:40Z
+    #2946, SPEED's rise on #2937's wider host, went to the laws lane under a `CI:` heading (retro 12-16 15:00Z)."""
     lane = re.search(rf"(?m)^- (\w+): agent {builder}\b", STATE.read_text()) if STATE.is_file() else None
     if not lane or lane.group(1) == "speed":
         return
     for issue in re.findall(r"#(\d+)@", batch):
-        headings = [section.split("\n", 1)[0] for section in (entry_for(issue) or "").split("\n## ")]
-        if headings[0] and all(heading.startswith("Speed:") for heading in headings):
-            deny(f"#{issue}'s intake entry is a `Speed:` entry, which only the speed lane builds (loop.md section 6). "
+        sections = [section for section in (entry_for(issue) or "").split("\n## ") if section]
+        if sections and all(section.startswith("Speed:") or re.search(r"(?m)^source: SPEED\b", section)
+                            for section in sections):
+            deny(f"#{issue}'s intake entry is a speed entry, which only the speed lane builds (loop.md section 6). "
                  f"Put it in the speed lane's `next:`, and give the {lane.group(1)} lane its goal item or bug.")
 
 
@@ -570,24 +673,18 @@ def research_parts(issue: str, seen: frozenset) -> int:
     return parts
 
 
-def require_work(issue: str, stamp: str) -> None:
-  """Refuses a dispatch of an issue with no brief of mine: from 22:25Z to 02:27Z on 12-03 the lanes sat idle 253 of 960
+def require_work(issue: str) -> None:
+  """Refuses a hand-off of an issue with no brief of mine: from 22:25Z to 02:27Z on 12-03 the lanes sat idle 253 of 960
   lane-minutes, each batch one buildable issue beside an unbriefed one (#938, #1038, #1469) (retro 12-03 02:2xZ). A
   builder's own report on an issue it builds leaves the issue briefed: on 12-15 refusing it held the engine lane idle
-  from 04:08Z to 04:38Z (retro 06:47Z, finding 3). The dispatch's time is the newest comment's: on 12-07 #2034 went to
-  the laws lane three times in 2 minutes, two of them before the Brief update it needed (retro 12-08 02:3xZ, finding 5)."""
+  from 04:08Z to 04:38Z (retro 06:47Z, finding 3)."""
   comments = issue_of(issue)["comments"]
-  created = comments[-1]["createdAt"] if comments else ""
-  # Briefs posted before 12-08 03:1xZ opened with their heading and the triage line after it; `check` now refuses that.
   mine = [c["body"] for c in comments if "> *This was generated by AI during triage.*" in c["body"][:400]
           and re.search(r"## Agent Brief|## Research brief|Brief update:", c["body"])]
   if not any(re.search(r"## Agent Brief|## Research brief", text) for text in mine):
     deny(f"#{issue} holds no Agent Brief or Research brief of mine, so the lane has nothing of it to build. Brief it, or "
          "put a buildable issue in its place (loop.md section 6).")
   body = mine[-1]
-  if created[11:16] != stamp:
-    deny(f"#{issue}@{stamp} is not its newest comment's time, {created[11:16]}Z. Dispatch the brief the lane will read: "
-         f"`#{issue}@{created[11:16]}`.")
   # A count only the test host gives waits while it refuses ssh: on 12-09 #2138 cut 6 went to the engine lane at 03:04Z
   # during the outage monitor.sh logged at 23:45Z, and the lane sat idle to 06:30Z (retro 06:30Z, finding 3). A build
   # alone goes to CI (implement's test-host.md).
@@ -604,7 +701,7 @@ def require_ruling(issue: str, comments: list) -> None:
     and #1302 took a builder's offered option without reading the code it reached: two were withdrawn within the hour."""
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. A Brief update is a ruling: triage it there first (loop.md section 2).")
+        deny(f"#{issue} has no entry in {record_home(issue)}. A Brief update is a ruling: triage it there first (loop.md section 2).")
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     # A research brief since the Agent Brief took its own ruling too, so an update counts past it: on 12-05 #1859's
     # 12:26 update went out on the ruling of its 12:14 research brief.
@@ -955,7 +1052,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             deny(f"#{issue} is a speed issue: brief its change as an `## Agent Brief` whose first criterion is the profile "
                  "and whose keep rule names the counts, never a research part (loop.md section 5).")
         if entry_for(issue or "") is None:
-            deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md with its `issue:` box. Write it first (loop.md section 2).")
+            deny(f"#{issue} has no entry in {record_home(issue or '')} with its `issue:` box. Write it first (loop.md section 2).")
         # The limit holds when the part is posted, not only when it is dispatched: on 12-04 #1712's part 4 went out
         # past it, and only its dispatch was refused, so the lane's builder held a brief it could never get.
         # One part past the limit measures a fact the issue's design rests on and facts.py finds failing or unmeasured:
@@ -976,7 +1073,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         deny("A new issue is filed needs-triage. Brief it once its intake entry in $SHARP_LOOP/intake.md has every box checked (loop.md section 2).")
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. Write it first, and brief it once every box is checked (loop.md section 2).")
+        deny(f"#{issue} has no entry in {record_home(issue)}. Write it first, and brief it once every box is checked (loop.md section 2).")
     lines = [line.strip() for line in entry.splitlines()]
     missing = missing_boxes(entry)
     if missing:
@@ -1124,6 +1221,22 @@ def require_true_merges(text: str) -> None:
         if status not in ("behind", "identical"):
             deny(f"{sha} is not on master (GitHub compares it as `{status or 'unknown'}`), so nothing merged as it. "
                  "Name the commit `git log origin/master` holds.")
+
+
+REASONED = re.compile(r"^- (?:\[.\] (?:ruling|design|outcome|built on|consistent|precedent|api|root cause)\b|(?:engine|laws|speed):)",
+                      re.MULTILINE)
+ONE_CONSUMER = re.compile("|".join([r"\bconsumers?\b", r"\b" + "De" + r"nt\b"]), re.IGNORECASE)
+
+
+def require_generic_reasons(text: str) -> None:
+    """Refuses a ruling, design, outcome or lane line that rests on one consumer. The language owner, 12-16: one
+    consumer is never a reason for anything; PHP# is built for every consumer, and a bug one of them hits is triaged
+    and planned as a generic change. It followed #2703's library rule, split off because no consumer waiting on it
+    published a library. A `source:` line still names who reported a problem."""
+    for line in text.splitlines():
+        if REASONED.match(line) and ONE_CONSUMER.search(line):
+            deny("A ruling, design, outcome or lane line judges the change for every project, never one consumer: give "
+                 f"the reason any project that hits it has. This one names one: {line[:160]}")
 
 
 def written_text(event: dict) -> str:

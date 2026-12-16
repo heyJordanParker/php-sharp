@@ -1,22 +1,21 @@
 ---
 name: implement
-description: Build one PHP# issue from its agent brief, failing test first, and report each acceptance criterion with the command and its output. TRIGGER when a builder's task is `/implement #<issue>`. DO NOT TRIGGER for the maintainer's own work.
+description: Build one PHP# issue from its agent brief, failing test first, and report each acceptance criterion with the command and its output. TRIGGER when a builder gets the post `/implement` in a Board thread. DO NOT TRIGGER for the maintainer's own work.
 ---
 
 # Implement
 
-Build the work one issue's agent brief describes. The brief is the contract, and you make no call it didn't: a behavior, name, message, deleted test or cost it doesn't decide is a question on the issue, and that part waits.
+Build the work one issue's agent brief describes. The brief is the contract, and you make no call it didn't: a behavior, name, message, deleted test or cost it doesn't decide is a question in its thread, and that part waits.
 
-Invoke this skill with the Skill tool on each `/implement` message, before anything else: the maintainer changes it between dispatches.
+Invoke this skill with the Skill tool on each `/implement` post, before anything else: the maintainer changes it between hand-offs.
 
-## 1. Read the issues
+## 1. Read the thread
 
-The task is a batch of one or more issues. Build them in the order named, commit and push each as its criteria pass, then report once for the batch. Before you start, run `gh issue view <number> --comments` for each, and state its title and newest comment's time. The latest `## Agent Brief` comment is the contract, and each later comment that opens with `Brief update:` changes it. An issue with no `## Agent Brief` or `## Research brief` comment has no contract yet: report that and build nothing for it.
-A `/implement` that names the issue you're already building means a new comment arrived on it: run that `gh issue view` again the moment it arrives, stop each run the comment rules out, and follow it.
+Each piece of work is one Board thread, its record, and its GitHub issue is only a copy. The maintainer hands you a thread by setting its `wake` label to your session and posting `/implement` in it, so each post in it reaches you while you hold it. Run `cmod board read <thread id>` and state the issue its first post names and its newest post's time. The latest `## Agent Brief` post is the contract, and each later post that opens with `Brief update:` changes it. A thread with no `## Agent Brief` or `## Research brief` post has no contract yet: report that and build nothing. A new post means a ruling arrived: read the thread again the moment it arrives, stop each run the post rules out, and follow it.
 
-Name a public member the brief left unnamed with `/naming`. A private helper and a test fixture keep the plain name you first wrote, with no naming review.
+Name a public member the brief left unnamed with `/naming`, and nothing else.
 
-How your code meets the criteria is yours, from your runs, as a speed cut is from your profile (section 2). A call the brief left open is the maintainer's: report its code facts, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts and a file beyond its list. A named measurement that can't be met is replaced by the nearest one that can, with its spread. Post every finding and report on the issue itself, never to an inbox or another tracker.
+How your code meets the criteria is yours, from your runs, as a speed cut is from your profile (section 2). A call the brief left open is the maintainer's: report its code facts, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts and a file beyond its list. A named measurement that can't be met is replaced by the nearest one that can, with its spread. Post every finding and report in the thread, never on the GitHub issue, an inbox or by mail.
 
 ## 2. Build it test first
 
@@ -29,7 +28,7 @@ The frozen project a brief names is run, never read: a run reads only mago's out
 
 Finish each change to a commit, or revert it, before you start another: nothing stays staged, set aside or saved as a patch.
 
-Build the final version: no stopgap, no code marked "until X lands", and no narrowing of the problem to make the test pass. Write the code, then fix it.
+Build the final version: no stopgap, no code marked "until X lands", and no narrowing of the problem to make the test pass.
 
 IF the change reads time or waits on a deadline:
 ### Give the code its clock, and test it on a fake clock
@@ -48,7 +47,6 @@ Build, test and measure on the test host, and on CI while it refuses ssh, as [te
 - Make no branch but the brief's, `issue/<issue>`, and never make another copy of the repository beyond your lane's test host tree and one MacBook worktree, `worktrees/<lane>`, and leave the main checkout on `master`. Each issue reuses that worktree: push the last issue's work, then `git switch -c issue/<issue> origin/master` there, and `git switch issue/<other>` to fix an open pull request.
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
 - Never start a subagent. Never write a memory file, a rule or an SOP change: a rule the loop seems to need goes to the maintainer.
-- Read each file before you edit it.
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
 - Never use `git reset`, `git restore`, `git clean` or `git checkout` to undo work, nor `git read-tree --reset`, which does the same. A branch takes master's newer commits with `git merge origin/master`, never a rebase.
 - Delete only with plain `rm <literal path>`, or `/usr/bin/trash <literal path>` in a script, which move it to the Trash on both machines. Remove a worktree with `rm -r <literal path>`, then `git worktree prune`. Never `/bin/rm`, `git worktree remove`, `cargo clean` or any command that deletes outright.
@@ -70,4 +68,4 @@ IF the task is `/implement handoff`:
 ### Hand your lane over
 Finish your step, stop your processes, and write `$SHARP_LOOP/handoff-<lane>.md`: each open pull request, your trees, the batch left in order, and each item's next command. Report its path.
 
-When the batch is pushed, blocked, or waiting on another pull request, send the maintainer its one report with `cmod sessions send 345d8519 "<report>"`, opening with the issue. Open each issue comment with `> *Built by the <lane> lane builder.*` and a blank line. Then start the first `next:` issue you haven't reported on your lane's line in `$SHARP_LOOP/state.md`. End only when `next:` holds none. A blocked issue names the command that shows the block and its output. Per pushed issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
+When the work is pushed, blocked, or waiting on another pull request, hand the thread back and report in it: `cmod board label <thread id> wake=345d8519-d589-441b-947d-8f4fe33a0768`, then `cmod board reply <thread id> --file <report file>`, which wakes the maintainer. Open the report with `> *Built by the <lane> lane builder.*` and a blank line. A block names the command that shows it and its output. A pushed issue gives the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief you hit, with its command and output. Then end your turn: the maintainer hands you your next thread.

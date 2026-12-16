@@ -41,6 +41,7 @@ use mago_syntax::cst::UnaryPostfix;
 use mago_syntax::cst::UnaryPrefix;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::walker::MutWalker;
+use mago_text_edit::TextEdit;
 use mago_word::Word;
 
 use crate::artifacts::AnalysisArtifacts;
@@ -330,16 +331,37 @@ impl<'ctx, 'arena> Safety<'ctx, 'arena> {
             return;
         }
         self.changed.push(span.start.offset);
-        let class = object_display(self.codebase, self.class.name);
-        self.findings.push((
-            IssueCode::AsyncSharedState,
-            Issue::error(format!(
-                "`{}` changes `{key}` after an `await` on line {await_line}, so another call can run in between.",
-                self.method_name
-            ))
-            .with_annotation(Annotation::primary(span).with_message("Changed here."))
-            .with_help(format!("Declare `{class}` synchronized.")),
-        ));
+        let changed = match receiver {
+            Some(receiver) => self.class_of(receiver),
+            None => Some(self.class),
+        };
+        let class = match (changed, receiver) {
+            (Some(changed), _) => object_display(self.codebase, changed.name),
+            (None, Some(receiver)) => self.class_display(receiver),
+            (None, None) => object_display(self.codebase, self.class.name),
+        };
+        let mut issue = Issue::error(format!(
+            "`{}` changes `{key}` after an `await` on line {await_line}, so another call can run in between.",
+            self.method_name
+        ))
+        .with_annotation(Annotation::primary(span).with_message("Changed here."))
+        .with_help(format!("Declare `{class}` synchronized."));
+        if let Some(changed) = changed
+            && changed.flags.is_user_defined()
+            && let Some(keyword) = changed.class_keyword_span
+        {
+            issue =
+                issue.with_file_edits(keyword.file_id, vec![TextEdit::insert(keyword.start.offset, "synchronized ")]);
+        }
+        self.findings.push((IssueCode::AsyncSharedState, issue));
+    }
+
+    /// The class of the object `expression` holds, when it is one class-like the codebase declares.
+    fn class_of(&self, expression: &Expression<'_>) -> Option<&'ctx ClassLikeMetadata> {
+        self.artifacts.get_expression_type(expression)?.types.iter().find_map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) => self.codebase.get_class_like(named.name),
+            _ => None,
+        })
     }
 
     /// A change, written `written` at `span`, of the object the local `name` holds, when a field keeps that object.

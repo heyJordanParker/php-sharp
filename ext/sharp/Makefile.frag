@@ -2,9 +2,12 @@ $(builddir)/sharp.lo: $(srcdir)/sharp_unit.h $(srcdir)/sharp_native.h $(builddir
 
 # The crates the library depends on build from vendor/, which `cargo vendor` writes, so the engine's build reaches no
 # network. The source replacement is on the command line, since an untracked .cargo/config.toml holds a worktree's own
-# [patch], as .gitignore says.
+# [patch], as .gitignore says. SHARP_VENDOR names another folder of the same sources, as sharp/bin/build-mago's copy at a
+# path of its own, since a unit built from vendor/ holds its absolute path (#2940), and SHARP_PKG_CONFIG_PATH names the
+# one folder of the engine's SQLite that build-mago copies to a path of its own, for the same reason.
+SHARP_VENDOR ?= vendor
 $(builddir)/target/release/libsharp.a: sharp-always
-	+cd $(srcdir) && cargo=`$(RUSTUP) which cargo` && PATH="`dirname "$$cargo"`:$$PATH" CC="$(CC)" CFLAGS="$(CFLAGS_CLEAN)" "$$cargo" build --locked --release --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' --target-dir $(top_builddir)/$(builddir)/target
+	+cd $(srcdir) && cargo=`$(RUSTUP) which cargo` && PATH="`dirname "$$cargo"`:$$PATH" PKG_CONFIG_PATH="$${SHARP_PKG_CONFIG_PATH-$$PKG_CONFIG_PATH}" CC="$(CC)" CFLAGS="$(CFLAGS_CLEAN)" "$$cargo" build --locked --release --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="$(SHARP_VENDOR)"' --target-dir $(top_builddir)/$(builddir)/target
 
 # The engine's build ID names the commit, the change to the engine's sources since it, and the Rust library it links, so
 # a build of the same sources writes the same ID, and nothing that includes it compiles again. An edit outside the
