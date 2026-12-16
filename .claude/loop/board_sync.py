@@ -6,12 +6,15 @@ A thread's first message is the issue's title and body, each reply becomes a com
 or not planned. An open issue no thread copies, one CI or a person filed, gets a thread at triage whose `Source:` line
 links it, as /board files work that came from a GitHub issue, and that thread copies into the same issue, so every issue
 keeps its number. `$SHARP_LOOP/board-sync.json` records each thread's issue and the replies already copied, so a run that
-stops halfway copies nothing twice when it runs again.
+stops halfway copies nothing twice when it runs again. One run holds the record at a time, as cron's `flock -n` guards a
+job: a run that starts while another holds it exits, since on 12-16 two runs at once each filed what the other had just
+filed and the thread for #2940 got a second issue, #2941.
 
 Usage: python3 .claude/loop/board_sync.py
 """
 
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -120,6 +123,12 @@ def file_issues(record: dict) -> None:
 
 
 def main() -> None:
+    lock = RECORD.with_suffix(".lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("another run holds the record")
+        return
     record = json.loads(RECORD.read_text()) if RECORD.exists() else {}
     try:
         file_issues(record)
