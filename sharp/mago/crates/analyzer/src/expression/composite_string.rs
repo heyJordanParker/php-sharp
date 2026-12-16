@@ -16,7 +16,6 @@ use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
-use mago_span::Span;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::StringPart;
 use mago_word::Word;
@@ -87,6 +86,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for CompositeString<'arena> {
                     )
                 }
             };
+
+            // The value's `Async<T>` read is the part's too, so a template's error at the part gets its `await` fix.
+            let shown = match part {
+                StringPart::Expression(expression) => Some(expression.span()),
+                StringPart::BracedExpression(braced) => Some(braced.expression.span()),
+                StringPart::Literal(_) => None,
+            };
+            if let Some(read) = shown.and_then(|span| context.async_reads.get(&span)).cloned() {
+                context.async_reads.insert(part.span(), read);
+            }
 
             let Some(part_type) = part_type else {
                 all_literals = false;
@@ -320,7 +329,7 @@ fn check_to_string(context: &mut Context<'_, '_>, part: &StringPart<'_>, part_ty
             Issue::error(format!(
                 "A template shows `{name}` by the text its `toString()` returns, and its `toString()` is not `string toString()`."
             ))
-            .with_annotation(Annotation::primary(shown_span(part)).with_message(format!("This is `{name}`.")))
+            .with_annotation(Annotation::primary(part.span()).with_message(format!("This is `{name}`.")))
             .with_help("Show a value taken from it instead, such as a property or the result of a method."),
         );
     }
@@ -357,15 +366,6 @@ fn report_to_string_in_constant(
     true
 }
 
-/// The span of the value `part` shows, inside its braces, so an error there is at the expression a fix rewrites.
-fn shown_span(part: &StringPart<'_>) -> Span {
-    match part {
-        StringPart::Expression(expression) => expression.span(),
-        StringPart::BracedExpression(braced) => braced.expression.span(),
-        StringPart::Literal(_) => part.span(),
-    }
-}
-
 /// Refuses `part` of a PHP# template, whose type `part_type` the template does not show.
 fn report_unshown(context: &mut Context<'_, '_>, part: &StringPart<'_>, part_type: &TUnion) {
     let name = display_operand(context, part_type);
@@ -392,7 +392,7 @@ fn report_unshown(context: &mut Context<'_, '_>, part: &StringPart<'_>, part_typ
         Issue::error(format!(
             "A template shows `int`, `float`, `string`, `bool` or a type that declares `toString()`, and `{name}` is none of them."
         ))
-            .with_annotation(Annotation::primary(shown_span(part)).with_message(format!("This is `{name}`.")))
+            .with_annotation(Annotation::primary(part.span()).with_message(format!("This is `{name}`.")))
             .with_help(help),
     );
 }

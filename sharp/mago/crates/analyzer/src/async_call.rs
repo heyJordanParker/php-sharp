@@ -321,6 +321,7 @@ pub(crate) fn text(context: &Context<'_, '_>, span: Span) -> String {
 }
 
 /// The method an `Async<T>` expression is written in, as the errors about it name it.
+#[derive(Clone)]
 pub(crate) enum Within {
     /// A method, whether it is `async`, and its declaration with `async` written and where `async` goes.
     Method { name: String, is_async: bool, declaration: Option<(String, u32)> },
@@ -329,6 +330,7 @@ pub(crate) enum Within {
 }
 
 /// An expression of the type `Async<T>`, by its span, which an error at that span explains as the missing `await`.
+#[derive(Clone)]
 pub(crate) struct AsyncRead {
     pub(crate) origin: Span,
     pub(crate) call: String,
