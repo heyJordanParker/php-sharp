@@ -1672,13 +1672,6 @@ case $mode in
     if [[ $mode == test-run ]]; then
       built="$target/test-run/mago"
     fi
-    # The library's package checks what it autoloads, whose code from outside the package, psr/event-dispatcher and
-    # composer/composer among it, Composer installs into its vendor folder, as a project's comes (#2600).
-    library_autoload="$root/sharp/build/php-sharp-composer/vendor/autoload.php"
-    if [[ ! -f $library_autoload || "$root/sharp/composer/composer.json" -nt $library_autoload ]]; then
-      "$record" "composer update in sharp/composer" -- composer update --no-interaction --no-progress --quiet \
-        --no-plugins --no-scripts --working-dir="$root/sharp/composer"
-    fi
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
     # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside
