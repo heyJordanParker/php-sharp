@@ -9,7 +9,6 @@ require __DIR__ . '/Container.inc';
 $waits = fn (string $class) => "namespace App.Shop.Waits;\n\npublic class $class\n{\n"
     . "    public $class()\n    {\n        Pause.here();\n    }\n}\n";
 $root = container_project('scope-fibers-building', [
-    'mago.toml' => "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n",
     'app/Shop/Waits/Module.sharp' => "namespace App.Shop.Waits;\n\nmodule\n{\n"
         . "    scoped Visit = Visit;\n    transient Brief = Brief;\n    singleton Once = Once;\n    scoped Stuck = Stuck;\n}\n",
     'app/Shop/Waits/Pause.php' => "<?php\n\nnamespace App\\Shop\\Waits;\n\nfinal class Pause\n{\n"

@@ -19,16 +19,6 @@ pub const VERSION: &str = env!("MAGO_RELEASE");
 /// and compile again only when their own code changes.
 pub const BUILD_ID: [u8; 16] = mago_build_id::BUILD_ID.to_be_bytes();
 
-/// The `version` pin this binary satisfies. Below 1.0 a minor release may break the
-/// configuration, as in Cargo's caret rule, so the pin names the minor there.
-pub fn version_pin() -> String {
-    pin_for(env!("MAGO_RELEASE_MAJOR"), env!("MAGO_RELEASE_MINOR"))
-}
-
-fn pin_for(major: &str, minor: &str) -> String {
-    if major == "0" { format!("{major}.{minor}") } else { major.to_owned() }
-}
-
 /// The target triple for the current build.
 pub const TARGET: &str = env!("TARGET");
 
@@ -64,9 +54,6 @@ pub const ENVIRONMENT_PREFIX: &str = "MAGO";
 
 /// The name of the configuration file for mago.
 pub const CONFIGURATION_FILE_NAME: &str = "mago";
-
-/// The name of the distributed configuration file for mago.
-pub const CONFIGURATION_DIST_FILE_NAME: &str = "mago.dist";
 
 /// The minimum stack size for each thread (8 MB).
 pub const MINIMUM_STACK_SIZE: usize = 8 * 1024 * 1024;
@@ -108,20 +95,3 @@ pub static CURRENT_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
         std::process::exit(1);
     })
 });
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_version_pin_names_the_minor_below_one() {
-        assert_eq!(pin_for("0", "2"), "0.2");
-        assert_eq!(pin_for("0", "13"), "0.13");
-    }
-
-    #[test]
-    fn test_version_pin_names_only_the_major_from_one() {
-        assert_eq!(pin_for("1", "0"), "1");
-        assert_eq!(pin_for("2", "5"), "2");
-    }
-}

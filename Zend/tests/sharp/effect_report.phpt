@@ -6,9 +6,8 @@ require __DIR__ . '/project.inc';
 
 $library = 'libs/heyjordanparker/php-sharp-composer';
 $files = [
-    'mago.toml' => "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n",
     // The project installs its packages in libs/, as its config.vendor-dir says.
-    'composer.json' => '{"type": "library", "require": {"acme/libs": "*", "heyjordanparker/php-sharp-composer": "*"}, "config": {"vendor-dir": "libs"}}',
+    'composer.json' => '{"type": "library", "require": {"acme/libs": "*", "heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./"]}, "config": {"vendor-dir": "libs"}}',
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     'libs/acme/libs/src/Validator.php' => <<<'PHP'
         <?php

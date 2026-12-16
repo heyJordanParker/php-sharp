@@ -14,7 +14,7 @@ foreach ($fixtures as $file => $source) {
     try {
         program_project('shape-' . crc32($file), 'vendor', [
             $file => $source,
-            'mago.toml' => "[source]\npaths = [\"app\", \"src\"]\nincludes = [\"vendor\"]\n",
+            'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}, "classmap": ["src/"]}}',
         ]);
         echo "compiled\n";
     } catch (RuntimeException $e) {

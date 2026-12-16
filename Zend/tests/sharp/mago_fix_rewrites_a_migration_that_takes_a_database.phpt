@@ -28,7 +28,6 @@ $files = [
 $name = 'migration-fix';
 try {
     compile_project($name, CONTAINER_APP + $files + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
 } catch (RuntimeException $e) {
     echo "before the fix: refused\n";

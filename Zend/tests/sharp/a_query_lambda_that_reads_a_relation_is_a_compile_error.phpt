@@ -18,7 +18,6 @@ try {
             public async int ordered() => await this.data.users.sortedBy(user => user.posts).count();
         }
         SHARP) + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

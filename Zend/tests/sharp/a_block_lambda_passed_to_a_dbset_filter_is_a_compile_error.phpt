@@ -16,7 +16,6 @@ try {
             public async int blocked() => await this.data.users.filter(user => { return user.id == 1; }).count();
         }
         SHARP) + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

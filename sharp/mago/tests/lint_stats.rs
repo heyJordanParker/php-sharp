@@ -33,16 +33,7 @@ fn setup_workspace() -> tempfile::TempDir {
     let workspace = temp_dir.path();
 
     std::fs::create_dir(workspace.join("src")).unwrap();
-    std::fs::write(
-        workspace.join("mago.toml"),
-        r#"
-php-version = "8.4"
-[source]
-paths = ["src"]
-[linter]
-"#,
-    )
-    .unwrap();
+    std::fs::write(workspace.join("composer.json"), r#"{"autoload": {"classmap": ["src/"]}}"#).unwrap();
 
     let php = r#"<?php
 

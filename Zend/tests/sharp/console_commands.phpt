@@ -7,7 +7,6 @@ require __DIR__ . '/program.inc';
 $demo = static fn (string $name) => file_get_contents(__DIR__ . "/Demo/$name.sharp");
 $root = program_project('console-commands', 'vendor', [
     'composer.json' => '{"type": "project", "autoload": {"psr-4": {"Demo\\\\": "app/", "App\\\\Console\\\\": "app/Console/"}}}' . "\n",
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'app/OrdersCommands.sharp' => $demo('OrdersCommands'),
     'app/OrderPruner.sharp' => $demo('OrderPruner'),
     'app/PruneOptions.sharp' => $demo('PruneOptions'),

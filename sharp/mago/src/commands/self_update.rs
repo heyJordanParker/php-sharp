@@ -57,16 +57,10 @@ pub struct SelfUpdateCommand {
     #[arg(long, value_name = "VERSION_TAG", conflicts_with = "to_project_version")]
     pub tag: Option<String>,
 
-    /// Update to whatever version the project's `mago.toml` pins.
+    /// Update to the release the project pins.
     ///
-    /// Reads the `version` field from `mago.toml` and installs the matching release.
-    /// Fails if `mago.toml` has no `version` pin; add one (e.g. `version = "0.6"`) or
-    /// use `--tag` explicitly.
-    ///
-    /// For exact pins (`version = "1.2.3"`) this resolves to that exact release tag.
-    /// For non-exact pins (`version = "0"` or `version = "0.6"`) this installs the
-    /// latest published release that satisfies the pin, or fails with a clear error
-    /// if the latest release is on a different major/minor line.
+    /// Reads the version of `heyjordanparker/php-sharp-composer` in the project's `composer.lock` and installs that
+    /// release. Fails if the lock pins none; run `composer require heyjordanparker/php-sharp-composer` or use `--tag`.
     #[arg(long, conflicts_with = "tag")]
     pub to_project_version: bool,
 }
@@ -84,8 +78,7 @@ pub fn execute(command: SelfUpdateCommand, project_version_pin: Option<String>) 
             Some(pin) => pin,
             None => {
                 tracing::error!(
-                    "Add a pin to `mago.toml` (e.g. `version = \"{}\"` at the top of the file), or pass `--tag <VERSION>` instead.",
-                    version_pin()
+                    "Require heyjordanparker/php-sharp-composer in composer.json, or pass `--tag <VERSION>` instead."
                 );
 
                 return Err(Error::NoPinnedProjectVersion);
@@ -372,10 +365,10 @@ mod tests {
 
         assert_eq!(
             found.map(|release| release.version).map_err(|error| error.to_string()),
-            Err(format!(
-                "No published mago release satisfies the `version` pin `1` in mago.toml (most recent: `0.2.0`). Set `version = \"{}\"` in mago.toml to use this mago binary.",
-                version_pin()
-            ))
+            Err(
+                "No published release satisfies the pin `1` composer.lock holds for heyjordanparker/php-sharp-composer (most recent: `0.2.0`)."
+                    .to_owned()
+            )
         );
     }
 

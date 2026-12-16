@@ -24,12 +24,11 @@ foreach (['web', 'console'] as $kind) {
     $files = template_files($kind);
     $files += [
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n",
-        'mago.toml' => "[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
         'vendor/phpunit/Framework/TestCase.sharp' => "namespace PHPUnit.Framework;\n\npublic abstract class TestCase\n{\n    public TestCase(public string name { get; }) { }\n\n    public void assertSame<T>(T expected, T actual) { }\n}\n",
         'vendor/phpunit/Framework/Attributes/Test.sharp' => "namespace PHPUnit.Framework.Attributes;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_METHOD)]\npublic class Test\n{\n}\n",
     ];
     $root = program_project("template-$kind", 'vendor', $files);
-    echo $kind, ": ", count(array_filter(array_keys($files), fn ($name) => !str_starts_with($name, 'vendor/') && $name !== 'mago.toml')), " files compile\n";
+    echo $kind, ": ", count(array_filter(array_keys($files), fn ($name) => !str_starts_with($name, 'vendor/'))), " files compile\n";
     remove_project($root);
 }
 ?>

@@ -2,7 +2,7 @@
 A PHP# attribute argument creates plain PHP and PHP# objects, one inside another, in a list and in a Map, each time Reflection reads it
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $route = fn (Reflector $reflector) => $reflector->getAttributes(Lib\Route::class)[0]->newInstance();

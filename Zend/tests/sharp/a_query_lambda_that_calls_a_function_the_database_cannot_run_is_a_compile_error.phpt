@@ -17,7 +17,6 @@ try {
                 await this.data.users.filter(user => user.email.trim() == email).count();
         }
         SHARP) + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

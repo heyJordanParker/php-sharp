@@ -7,7 +7,7 @@ namespace Demo;
 use Lib\AuditedWallet;
 use Lib\Wallet;
 
-require __DIR__ . '/harness/Wallet.inc';
+require __DIR__ . '/harness/Wallet.php';
 require __DIR__ . '/vendor/autoload.php';
 
 // The checker never saw this subclass, and the extension runs on it all the same.

@@ -288,7 +288,7 @@ Zend/tests/sharp/
 ├── effect_console_process.phpt                                  Process.exit refuses a code outside 0 to 254 (decision 10)
 ├── CollectionMethods/Pantry.sharp, collection_methods*.{inc,phpt}  max, min, and count, remove, contains and clear on a List or another collection (decision 8)
 ├── environment.phpt                                             variables() (decision 9)
-├── harness/Witness.inc                                          say(), for the hook fixtures (decision 9)
+├── harness/Witness.php                                          say(), for the hook fixtures (decision 9)
 └── every fixture that called a replaced function through global., its PHP twin and its driver (decisions 7 and 9)
 ```
 

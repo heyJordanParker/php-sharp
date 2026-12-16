@@ -2,7 +2,7 @@
 A PHP# attribute target puts its list on the part of a declaration it names, and an accessor's attributes go on its hook, on every accessor form and on an event's and a data case's parameters, and PHP# reflection reads a static's accessors' attributes, which plain PHP can't reach
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $labels = fn (Reflector $reflector) => implode(',', array_map(

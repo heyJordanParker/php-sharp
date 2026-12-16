@@ -2,7 +2,7 @@
 Class<T>.fields() gives each field and auto-property's storage of a class, its own first and then those it inherits, with its name, the class value of its whole declared type, `?` included, and its attributes, every one of them for the root bound Object, Class<T>.properties() gives the properties and no field, and Class<T>.typeArguments() gives a type's type arguments as class values
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $report = new Declared\Report();

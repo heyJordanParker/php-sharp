@@ -13,7 +13,7 @@ $folder = sys_get_temp_dir() . '/sharp-plain-shaped-lists-preload-' . getmypid()
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-require TESTS . '/harness/Pivot.inc';
+require TESTS . '/harness/Pivot.php';
 require TESTS . '/ShapedLists/ShapedLists.sharp';
 SCRIPT);
 file_put_contents("$folder/request.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'

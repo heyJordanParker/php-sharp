@@ -13,7 +13,7 @@ $folder = sys_get_temp_dir() . '/sharp-collection-readers-preload-' . getmypid()
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-require TESTS . '/harness/Probe.inc';
+require TESTS . '/harness/Probe.php';
 require TESTS . '/vendor/autoload.php';
 
 // Subscriber and Withholder extend Eloquent's Model, which the autoloader loads, and, as the preload mago compile

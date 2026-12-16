@@ -86,7 +86,7 @@ if [ "${1:-}" = --built ]; then
     commit=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
 
     mkdir "$work/app"
-    cp "$here/runtime/composer.json" "$here/runtime/mago.toml" "$work"
+    cp "$here/runtime/composer.json" "$work"
     cp "$here/runtime/app/Module.sharp" "$work/app"
     front=app/Web.sharp
     url=http://127.0.0.1:8080/

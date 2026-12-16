@@ -15,6 +15,7 @@ use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_file_with_code;
 use crate::common::compiling::install_standard_library;
 use crate::common::compiling::newest_generation;
+use crate::common::compiling::release_library;
 
 const REPORT: &str = include_str!("fixtures/sharp/Report.sharp");
 
@@ -43,8 +44,11 @@ fn workspace(report: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("src/Demo")).unwrap();
     std::fs::create_dir_all(directory.path().join("src/Lib")).unwrap();
-    std::fs::write(directory.path().join("mago.toml"), include_str!("fixtures/sharp/mago.toml")).unwrap();
-    std::fs::write(directory.path().join("composer.json"), LIBRARY).unwrap();
+    std::fs::write(
+        directory.path().join("composer.json"),
+        "{\"type\": \"library\", \"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"classmap\": [\"src/\"]}}\n",
+    )
+    .unwrap();
     std::fs::write(directory.path().join("src/Lib/Calc.php"), include_str!("fixtures/sharp/Calc.php")).unwrap();
     std::fs::write(directory.path().join("src/Demo/Report.sharp"), report).unwrap();
     directory
@@ -162,8 +166,11 @@ fn issues_in(stdout: &str, file: &str) -> Vec<String> {
 #[test]
 fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
     let directory = workspace(&valid_report());
-    write(directory.path(), "composer.json", "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\"\n}\n");
-    write(directory.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"app\"]\n");
+    write(
+        directory.path(),
+        "composer.json",
+        r#"{"name": "acme/shop", "type": "project", "autoload": {"classmap": ["src/", "app/"]}}"#,
+    );
     std::fs::create_dir_all(directory.path().join("app/Demo")).unwrap();
     std::fs::rename(directory.path().join("src/Demo/Report.sharp"), directory.path().join("app/Demo/Report.sharp"))
         .unwrap();
@@ -248,8 +255,8 @@ fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
     std::fs::rename(directory.path().join("src/App/Page.sharp"), directory.path().join("app/App/Page.sharp")).unwrap();
     write(
         directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"app\", \"vendor/heyjordanparker\"]\nincludes = [\"vendor\"]\nextensions = [\"php\", \"sharp\"]\n",
+        "composer.json",
+        r#"{"name": "acme/shop", "type": "project", "autoload": {"classmap": ["src/", "app/"]}}"#,
     );
     write(
         &directory.path().join("vendor/heyjordanparker/php-sharp-composer"),
@@ -404,11 +411,10 @@ const ALWAYS_TRUE: &str = "namespace App.Shop;\n\npublic class Pick\n{\n    publ
 /// `ALWAYS_TRUE` once the `redundant-condition` fix keeps the `then` branch.
 const ALWAYS_TRUE_FIXED: &str = "namespace App.Shop;\n\npublic class Pick\n{\n    public static int first()\n    {\n        const on = true;\n        return 1;\n    }\n}\n";
 
-/// A project whose `app/Shop/Pick.sharp` is `ALWAYS_TRUE`, with `mago.toml`'s lines after its source paths.
-fn fix_workspace(settings: &str) -> tempfile::TempDir {
+/// A project whose `app/Shop/Pick.sharp` is `ALWAYS_TRUE`.
+fn fix_workspace() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", &format!("php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n{settings}"));
     write(root, "composer.json", LIBRARY);
     write(root, "app/Shop/Pick.sharp", ALWAYS_TRUE);
     directory
@@ -417,7 +423,7 @@ fn fix_workspace(settings: &str) -> tempfile::TempDir {
 /// `mago analyze --fix` applies a fix to a PHP# file, parsed as PHP#, and the fixed file compiles.
 #[test]
 fn analyze_fix_applies_a_fix_to_a_sharp_file() {
-    let directory = fix_workspace("");
+    let directory = fix_workspace();
     let root = directory.path();
 
     let output = run(root, "analyze", &["--fix", "--potentially-unsafe"]);
@@ -461,7 +467,6 @@ const PSR_LOG: [(&str, &str); 6] = [
 fn logging_workspace() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(
         root,
         "composer.json",
@@ -547,7 +552,7 @@ fn fix_adds_the_missing_extern_lines_to_the_declarations_file() {
 }
 
 /// The `composer.json` of the standard library's package.
-const LIBRARY_PACKAGE: &str = "{\n    \"name\": \"heyjordanparker/php-sharp-composer\"\n}\n";
+const LIBRARY_PACKAGE: &str = "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n";
 
 /// The `composer.json` of a workspace whose test is about something other than spec section 5's strict rules, which run
 /// on every package that does not say it is a library.
@@ -564,8 +569,7 @@ fn write(root: &Path, name: &str, contents: &str) {
 #[test]
 fn machine_prints_a_machine_s_graph_as_a_mermaid_state_diagram() {
     let directory = tempfile::tempdir().unwrap();
-    write(directory.path(), "mago.toml", include_str!("fixtures/sharp/mago.toml"));
-    write(directory.path(), "composer.json", LIBRARY);
+    write(directory.path(), "composer.json", r#"{"type": "library", "autoload": {"classmap": ["src/"]}}"#);
     write(
         directory.path(),
         "src/Shop/OrderStatus.sharp",
@@ -594,7 +598,6 @@ fn machine_prints_a_machine_s_graph_as_a_mermaid_state_diagram() {
 fn effects_workspace(report: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", LIBRARY);
     install_standard_library(root);
     write(
@@ -665,7 +668,6 @@ fn effects_passes_a_report_whose_lines_list_every_effect_their_calls_ran() {
 fn install_library(root: &Path) {
     let package = root.join("vendor/heyjordanparker/php-sharp-composer");
     write_library(&package);
-    write(&package, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"library\"]\n");
     let output = run(&package, "compile", &[]);
     assert!(
         output.status.success(),
@@ -700,10 +702,9 @@ fn workspace_with_library(page: &str, install: fn(&Path)) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     write(
         directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\nincludes = [\"vendor\"]\n",
+        "composer.json",
+        r#"{"name": "acme/app", "type": "library", "autoload": {"classmap": ["src/"]}}"#,
     );
-    write(directory.path(), "composer.json", "{\n    \"name\": \"acme/app\",\n    \"type\": \"library\"\n}\n");
     install(directory.path());
     write(directory.path(), "src/App/Page.sharp", page);
     directory
@@ -894,7 +895,6 @@ fn compile_inlines_a_vendored_library_form_into_a_project_caller() {
 fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_library() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n");
     write(
         root,
         "app/library/Sharp/Text/StringMembers.sharp",
@@ -1025,11 +1025,6 @@ fn a_member_read_through_data_is_no_string_fixed_at_compile_time() {
         "namespace App;\n\npublic enum Limit : string\n{\n    case Seats = \"seats\";\n}\n",
     );
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/app\",\n    \"type\": \"project\"\n}\n");
-    write(
-        directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
-    );
     std::fs::create_dir_all(directory.path().join("app/App")).unwrap();
     std::fs::rename(directory.path().join("src/App/Page.sharp"), directory.path().join("app/App/Page.sharp")).unwrap();
     write(
@@ -1086,8 +1081,12 @@ fn analyze_reports_a_type_class_of_the_standard_library_in_a_project_file() {
 #[test]
 fn only_the_standard_library_is_checked_against_the_engine_s_php_version() {
     let directory = tempfile::tempdir().unwrap();
-    write(directory.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"library\", \"example\"]\n");
     write_library(directory.path());
+    write(
+        directory.path(),
+        "composer.json",
+        r#"{"name": "heyjordanparker/php-sharp-composer", "require": {"php": "^8.4"}, "autoload": {"psr-4": {"Sharp\\": "library/Sharp/"}, "classmap": ["example/"]}}"#,
+    );
     write(directory.path(), "example/composer.json", "{\n    \"name\": \"acme/example\"\n}\n");
     write(
         directory.path(),
@@ -1127,8 +1126,7 @@ fn a_list_index_write_without_the_standard_library_is_refused() {
 fn compile_accepts_a_struct_that_renames_an_import_to_keep_the_short_name_free() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\n");
-    write(root, "composer.json", LIBRARY);
+    write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["src/"]}}"#);
     write(root, "src/Cache/Key.php", "<?php\n\nnamespace Cache;\n\nfinal class Key\n{\n}\n");
     write(
         root,
@@ -1154,8 +1152,7 @@ fn compile_accepts_a_struct_that_renames_an_import_to_keep_the_short_name_free()
 #[test]
 fn analyze_reports_a_sharp_attribute_on_a_target_its_flags_leave_out() {
     let directory = tempfile::tempdir().unwrap();
-    write(directory.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\n");
-    write(directory.path(), "composer.json", LIBRARY);
+    write(directory.path(), "composer.json", r#"{"type": "library", "autoload": {"classmap": ["src/"]}}"#);
     write(
         directory.path(),
         "src/App/Wraps.sharp",
@@ -1177,7 +1174,7 @@ fn analyze_reports_a_sharp_attribute_on_a_target_its_flags_leave_out() {
 #[test]
 fn analyze_reports_a_php_attribute_on_a_target_or_a_repeat_its_flags_leave_out() {
     let directory = tempfile::tempdir().unwrap();
-    write(directory.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\n");
+    write(directory.path(), "composer.json", r#"{"autoload": {"classmap": ["src/"]}}"#);
     write(
         directory.path(),
         "src/App/Clock.php",
@@ -1465,16 +1462,15 @@ fn sure_sharp(comment: &str) -> String {
     )
 }
 
-/// A workspace with `src/Demo/{name}`, whose `mago.toml` holds `analyzer` under `[analyzer]`.
-fn suppressed_workspace(name: &str, contents: &str, analyzer: &str) -> tempfile::TempDir {
+/// A workspace with `src/Demo/{name}`.
+fn suppressed_workspace(name: &str, contents: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("src/Demo")).unwrap();
     std::fs::write(
-        directory.path().join("mago.toml"),
-        format!("php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\n\n[analyzer]\n{analyzer}\n"),
+        directory.path().join("composer.json"),
+        "{\"type\": \"library\", \"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"classmap\": [\"src/\"]}}\n",
     )
     .unwrap();
-    std::fs::write(directory.path().join("composer.json"), LIBRARY).unwrap();
     std::fs::write(directory.path().join("src/Demo").join(name), contents).unwrap();
     directory
 }
@@ -1487,9 +1483,9 @@ fn a_mago_ignore_or_mago_expect_comment_hides_nothing_in_a_php_or_a_sharp_file()
     for pragma in ["@mago-ignore", "@mago-expect"] {
         let error = format!("// {pragma} analysis:invalid-return-statement");
         let warning = format!("// {pragma} analysis:redundant-condition");
-        let php = suppressed_workspace("Broken.php", &broken_php(&error), "");
-        let sharp = suppressed_workspace("Broken.sharp", &broken_sharp(&error), "");
-        let sure = suppressed_workspace("Sure.sharp", &sure_sharp(&warning), "");
+        let php = suppressed_workspace("Broken.php", &broken_php(&error));
+        let sharp = suppressed_workspace("Broken.sharp", &broken_sharp(&error));
+        let sure = suppressed_workspace("Sure.sharp", &sure_sharp(&warning));
 
         for (directory, reported) in [
             (&php, "src/Demo/Broken.php:10:16:error - invalid-return-statement:"),
@@ -1516,7 +1512,6 @@ fn stripe_stub(extra: &str) -> String {
 fn extern_workspace(stripe: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", "{\n    \"name\": \"acme/app\"\n}\n");
     install_standard_library(root);
     write(root, "app/Stubs/Stripe.sharp", stripe);
@@ -1559,7 +1554,6 @@ fn analyze_reports_only_the_second_extern_of_a_class() {
 fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_callable_anywhere_else() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", "{\n    \"name\": \"acme/hooks\",\n    \"type\": \"library\"\n}\n");
     install_standard_library(root);
     write(
@@ -1608,7 +1602,6 @@ const STOP_MEMBERS: &str = "\n    public static never halt(int code)\n    {\n   
 fn compile_refuses_a_file_with_a_statement_that_never_runs() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n");
     write(
         root,
         "app/Shop/Stop.sharp",
@@ -1631,7 +1624,6 @@ fn compile_refuses_a_file_with_a_statement_that_never_runs() {
 fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n");
     write(root, "composer.json", LIBRARY);
     write(
         root,
@@ -1693,8 +1685,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
 fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches_none() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"lib\"]\n");
-    write(root, "composer.json", LIBRARY);
+    write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["app/", "lib/"]}}"#);
     write(
         root,
         "lib/Pdf.php",
@@ -1747,7 +1738,6 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
 fn compile_proves_a_law_that_reads_a_field_of_a_case() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n");
     write(root, "composer.json", LIBRARY);
     write(
         root,
@@ -1767,7 +1757,6 @@ fn compile_proves_a_law_that_reads_a_field_of_a_case() {
 fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", LIBRARY);
     install_standard_library(root);
     write(
@@ -1785,7 +1774,7 @@ fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
 
 #[test]
 fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions() {
-    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), "");
+    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""));
 
     for command in ["compile", "analyze"] {
         let output = process::output(
@@ -1810,7 +1799,7 @@ fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions(
 
 #[test]
 fn compile_and_analyze_stop_on_a_mago_reporting_format_that_names_no_format() {
-    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""), "");
+    let directory = suppressed_workspace("Broken.sharp", &broken_sharp(""));
 
     for command in ["compile", "analyze"] {
         let output = process::output(
@@ -1829,27 +1818,6 @@ fn compile_and_analyze_stop_on_a_mago_reporting_format_that_names_no_format() {
         );
         assert!(!directory.path().join(".sharp").exists(), "{command}");
     }
-}
-
-#[test]
-fn analyze_refuses_a_pin_to_the_next_major_and_names_the_pin_of_this_binary() {
-    let directory = tempfile::tempdir().unwrap();
-    let next_major = env!("MAGO_RELEASE_MAJOR").parse::<u64>().unwrap() + 1;
-    std::fs::write(directory.path().join("mago.toml"), format!("version = \"{next_major}\"\n")).unwrap();
-
-    let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--colors", "never", "analyze"])
-            .env("MAGO_LOG", "info")
-            .current_dir(directory.path()),
-    )
-    .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let pin = concat!("version = \"", env!("MAGO_RELEASE_MAJOR"), ".", env!("MAGO_RELEASE_MINOR"), "\"");
-
-    assert!(!output.status.success(), "{stderr}");
-    assert!(stderr.contains(pin), "{stderr}");
-    assert!(!stderr.contains("--to-project-version"), "{stderr}");
 }
 
 /// The project `mago move` runs on: `App.Shop.Order`, which `Customer` reaches through its own namespace, two PHP#
@@ -1902,7 +1870,6 @@ class Exporter
 ];
 
 fn write_moved_project(root: &Path) {
-    std::fs::write(root.join("mago.toml"), include_str!("fixtures/sharp/mago.toml")).unwrap();
     for (path, code) in MOVED_PROJECT {
         std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
         std::fs::write(root.join(path), code).unwrap();
@@ -2021,7 +1988,6 @@ fn move_takes_a_namespace_with_its_module_and_deletes_the_folder_it_empties() {
 /// unlike their namespaces, and `App\` to `app/`, with 3 classes of `Database.Migrations.Platform` and a class of
 /// `Database.Migrations` that names one of them.
 fn write_psr4_project(root: &Path) {
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"database\", \"app\"]\n");
     write(
         root,
         "composer.json",
@@ -2103,7 +2069,6 @@ fn two_moves_leave_each_import_line_whole_in_either_order() {
     for order in [["App.Parts.X", "App.Parts.Y"], ["App.Parts.Y", "App.Parts.X"]] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        write(root, "mago.toml", include_str!("fixtures/sharp/mago.toml"));
         write(root, "composer.json", r#"{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}"#);
         write(root, "src/App/Parts/X.sharp", "namespace App.Parts;\n\npublic class X\n{\n}\n");
         write(root, "src/App/Parts/Z.sharp", "namespace App.Parts;\n\npublic class Z\n{\n}\n");
@@ -2140,16 +2105,16 @@ fn two_moves_leave_each_import_line_whole_in_either_order() {
 fn write_behavior_project(root: &Path, extra: &[(&str, &str)]) {
     write(
         root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"src\", \"vendor/heyjordanparker\"]\nincludes = [\"vendor\"]\nextensions = [\"php\", \"sharp\"]\n",
+        "composer.json",
+        r#"{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}, "classmap": ["src/Legacy/"]}}"#,
     );
-    write(root, "composer.json", r#"{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}"#);
     write(root, "vendor/heyjordanparker/php-sharp-composer/composer.json", LIBRARY_PACKAGE);
     write(
         root,
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Behavior.sharp",
         include_str!("../../composer/library/Sharp/Behavior.sharp"),
     );
+    release_library(&root.join("vendor/heyjordanparker/php-sharp-composer"));
     write(root, "src/App/Shop/Behavior.sharp", BEHAVIOR_CLASS);
     write(root, "src/App/Shop/Order.sharp", BEHAVIOR_ORDER);
     for (path, code) in extra {
@@ -2215,8 +2180,6 @@ fn move_imports_the_standard_class_a_bare_name_named_before_a_class_of_its_name_
 const ALIASED_ACCOUNT: &str = "namespace App.Data;\n\nimport App.Auth.Attributes.Access;\nimport App.Data.Access as AccessRow;\n\npublic final class Account\n{\n    public Account(public AccessRow row { get; }) { }\n}\n";
 
 fn write_aliased_project(root: &Path) {
-    let configuration = "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\nextensions = [\"php\", \"sharp\"]\n";
-    write(root, "mago.toml", configuration);
     write(root, "composer.json", r#"{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}"#);
     let auth = "namespace App.Auth.Attributes;\n\npublic final class Access { }\n";
     write(root, "src/App/Auth/Attributes/Access.sharp", auth);

@@ -13,8 +13,8 @@ $folder = sys_get_temp_dir() . '/sharp-collection-crossings-preload-' . getmypid
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-require TESTS . '/harness/Probe.inc';
-require TESTS . '/harness/Reach.inc';
+require TESTS . '/harness/Probe.php';
+require TESTS . '/harness/Reach.php';
 require TESTS . '/Crossings/Level.sharp';
 require TESTS . '/Crossings/Weather.sharp';
 require TESTS . '/Crossings/Holdings.sharp';
