@@ -15,8 +15,12 @@ use std::sync::atomic::Ordering;
 use ::redis::Value;
 use ::redis::aio::MultiplexedConnection;
 
-/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own.
-static CONNECTIONS: Mutex<Option<(u32, HashMap<u64, MultiplexedConnection>)>> = Mutex::new(None);
+/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own, and
+/// keeps each map its parents opened, which it never drops.
+static CONNECTIONS: Mutex<(Option<Opened>, Vec<Opened>)> = Mutex::new((None, Vec::new()));
+
+/// The process that opened the connections, and each one by its number.
+type Opened = (u32, HashMap<u64, MultiplexedConnection>);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn connections<T>(change: impl FnOnce(&mut HashMap<u64, MultiplexedConnection>) -> T) -> T {
@@ -24,13 +28,14 @@ fn connections<T>(change: impl FnOnce(&mut HashMap<u64, MultiplexedConnection>) 
     let mut held = CONNECTIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if held.as_ref().is_none_or(|(owner, _)| *owner != process) {
+    let (current, inherited) = &mut *held;
+    if current.as_ref().is_none_or(|(owner, _)| *owner != process) {
         // The parent's connections wake the parent's I/O thread when they drop, which a child doesn't have, so a child
-        // forgets them.
-        std::mem::forget(held.replace((process, HashMap::new())));
+        // keeps them, never dropped.
+        inherited.extend(current.replace((process, HashMap::new())));
     }
 
-    change(&mut held.get_or_insert_with(|| (process, HashMap::new())).1)
+    change(&mut current.get_or_insert_with(|| (process, HashMap::new())).1)
 }
 
 fn connection(id: u64) -> Result<MultiplexedConnection, Failure> {
