@@ -10,6 +10,9 @@ stops halfway copies nothing twice when it runs again. One run holds the record 
 job: a run that starts while another holds it exits, since on 12-16 two runs at once each filed what the other had just
 filed and the thread for #2940 got a second issue, #2941.
 
+A thread's `## Triage record` names this setup's machines and paths, so the copy leaves it out, and a completed or
+cancelled thread appends its record to `$SHARP_LOOP/intake-archive.md`, the history of finished records, once.
+
 Usage: python3 .claude/loop/board_sync.py
 """
 
@@ -19,11 +22,12 @@ import json
 import os
 import re
 import subprocess
-from pathlib import Path
+
+import records
 
 REPO = "heyJordanParker/php-sharp"
-CHANNEL = "php-sharp"
-RECORD = Path(os.environ["SHARP_LOOP"]) / "board-sync.json"
+CHANNEL = records.CHANNEL
+RECORD = records.SYNC
 LINKED = re.compile(rf"^Source: https://github\.com/{re.escape(REPO)}/issues/(\d+)", re.MULTILINE)
 OWNER = os.environ["CLAUDE_CODE_SESSION_ID"]
 STAGES = ("triage", "backlog", "plan", "review", "build", "verify", "release")
@@ -43,17 +47,6 @@ def github(method: str, path: str, fields: dict | None = None) -> dict:
                           given=json.dumps(fields) if fields is not None else None) or "{}")
 
 
-def threads() -> list[dict]:
-    found, cursor = [], None
-    while True:
-        page = json.loads(run("cmod", "board", "read", CHANNEL, "--json", "--limit", "100",
-                              *(["--before", cursor] if cursor else [])))
-        found += [thread["message"] for thread in page["threads"]]
-        cursor = page.get("older")
-        if not cursor:
-            return found
-
-
 def stamp(message: dict) -> str:
     return f"\n\n---\n*Copied from the Board's `{CHANNEL}` thread `{message['thread']}`, the record of this work. " \
            f"Comments here aren't read.* <!-- board: {message['id']} -->"
@@ -66,7 +59,18 @@ def withheld(message: dict) -> bool:
     return False
 
 
+def archive(message: dict, record: dict) -> None:
+    entry = record.get(message["id"])
+    finished = records.record_of(message["text"])
+    if not entry or entry.get("archived") or records.is_open(message) or not finished:
+        return
+    with records.ARCHIVE.open("a", encoding="utf-8") as fh:
+        fh.write(finished)
+    entry["archived"] = True
+
+
 def copy(message: dict, record: dict) -> None:
+    message = {**message, "text": records.without_record(message["text"])}
     if withheld(message):
         return
     entry = record.setdefault(message["id"], {"issue": None, "revision": None, "replies": []})
@@ -132,8 +136,9 @@ def main() -> None:
     record = json.loads(RECORD.read_text()) if RECORD.exists() else {}
     try:
         file_issues(record)
-        for message in threads():
+        for message in records.threads():
             copy(message, record)
+            archive(message, record)
     finally:
         RECORD.write_text(json.dumps(record, indent=1) + "\n")
 

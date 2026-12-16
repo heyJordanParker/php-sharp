@@ -1,5 +1,6 @@
 """Refuses a brief or a ready-for-agent label for an issue whose intake entry has a box left unchecked."""
 
+import collections
 import datetime
 import json
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 PROJECT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2]).resolve()
 sys.path.insert(0, str(Path(__file__).parent))
 LOOP = __import__("maintain_tick")
+RECORDS = LOOP.records
 INTAKE = Path(LOOP.LOOP) / "intake.md"
 STATE = INTAKE.parent / "state.md"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
@@ -80,19 +82,15 @@ def issue_of(issue: str) -> dict:
                                key=lambda comment: comment["createdAt"][:19])}
 
 
-SYNC = INTAKE.parent / "board-sync.json"
 # A post docs/agents/20261216-board-record/copy.py copied from the issue on 12-16 stands among the issue's own comments.
 COPIED = "before the Board held the record.</sub>"
 
 
-def thread_of(issue: str) -> str | None:
-    """The Board thread whose record `issue` copies, from board_sync's record."""
-    record = json.loads(SYNC.read_text()) if SYNC.is_file() else {}
-    return next((thread for thread, synced in record.items() if str(synced["issue"]) == str(issue)), None)
+thread_of = RECORDS.thread_of
 
 
 def issue_in(thread: str) -> str | None:
-    record = json.loads(SYNC.read_text()) if SYNC.is_file() else {}
+    record = RECORDS.synced()
     return str(record[thread]["issue"]) if thread in record else None
 
 
@@ -114,16 +112,16 @@ def wake_of(thread: str) -> str:
     return read_thread(thread)["message"]["labels"].get("wake", "")[:8]
 
 
-def board_replies(command: str) -> list:
-    """Each `cmod board reply <thread> …` the shell runs in `command`, as its thread and its text: the text argument,
-    the file `--file` names, or, for `--file -`, the command itself, which holds the heredoc it reads."""
+def board_calls(command: str, verb: str) -> list:
+    """Each `cmod board <verb> <id> …` the shell runs in `command`, as its id and its text: the text argument, the file
+    `--file` names, or, for `--file -`, the command itself, which holds the heredoc it reads."""
     try:
         words = shlex.split(command, posix=True)
     except ValueError:
         return []
     found = []
     for at, word in enumerate(words):
-        if word != "reply" or words[max(at - 2, 0):at] != ["cmod", "board"] or at + 1 >= len(words):
+        if word != verb or words[max(at - 2, 0):at] != ["cmod", "board"] or at + 1 >= len(words):
             continue
         rest, text = words[at + 2:], ""
         if "--file" in rest[:-1]:
@@ -195,9 +193,14 @@ def body_of(command: str) -> str:
 
 
 def entries() -> str:
-    """Intake, then the archive an entry leaves for once every box is checked, which is when its brief is posted: on
-    12-06 #1982's dispatch found no ruling, and its pull request's REVIEW no diff box, both archived."""
-    return "\n".join(path.read_text() for path in (INTAKE, INTAKE.with_name("intake-archive.md")) if path.is_file())
+    """Every open record, then the archive a record leaves for once every box is checked, which is when its brief is
+    posted: on 12-06 #1982's dispatch found no ruling, and its pull request's REVIEW no diff box, both archived."""
+    return RECORDS.entries()
+
+
+def record_home(issue: str) -> str:
+    thread = thread_of(issue)
+    return f"the `## Triage record` of its Board thread {thread}" if thread else "$SHARP_LOOP/intake.md"
 
 
 def entry_for(issue: str) -> str | None:
@@ -246,25 +249,65 @@ def in_progress(text: str) -> int:
     return len(re.findall(r"^## .*\(in progress\)", text, re.MULTILINE))
 
 
-def require_one_in_progress(event: dict) -> None:
-    """Refuses an intake edit that leaves several entries in progress without lowering their count: on 11-24 three
-    were in progress at once, and the language owner's correction that morning was one entry at a time (loop.md section 2)."""
+def open_records(but: str = "") -> str:
+    return "".join(record for thread, record in RECORDS.thread_records().items() if thread != but)
+
+
+def require_intake_change(event: dict) -> None:
+    """Checks an Edit or Write of intake.md as a change of the open records, thread records included."""
     tool, given = event.get("tool_name"), event.get("tool_input", {})
     before = INTAKE.read_text() if INTAKE.is_file() else ""
     if tool == "Write":
-        after = given.get("content", "")
+        after = new = given.get("content", "")
+        old = before
     elif tool == "Edit":
         count = -1 if given.get("replace_all") else 1
         after = before.replace(given.get("old_string", ""), given.get("new_string", ""), count)
+        old, new = given.get("old_string", ""), given.get("new_string", "")
     else:
         return
+    require_threadless(before, after)
+    others = open_records()
+    require_record_change(others + before, others + after, old, new)
+
+
+def require_board_record(thread: str, text: str) -> None:
+    """Checks a `cmod board edit` of a thread's first message whose text holds a `## Triage record`, as an intake edit."""
+    new = RECORDS.record_of(text)
+    if not new:
+        return
+    old = RECORDS.thread_records().get(thread, "")
+    others = open_records(but=thread) + (INTAKE.read_text() if INTAKE.is_file() else "")
+    require_record_change(others + old, others + new, old, new)
+
+
+def require_threadless(before: str, after: str) -> None:
+    """Refuses an intake.md entry for an issue that has a Board thread, whose first message holds its record, as a Linear
+    issue's description holds its checklist (the language owner, 12-16: nothing waits only in a queue or loop file)."""
+    added = collections.Counter(RECORDS.ISSUE.findall(after)) - collections.Counter(RECORDS.ISSUE.findall(before))
+    for issue in sorted(added):
+        thread = thread_of(issue)
+        if thread:
+            deny(f"#{issue}'s record is the `## Triage record` of its Board thread {thread}: change it with "
+                 f"`cmod board edit {thread} --file <file>`.")
+
+
+def require_record_change(before: str, after: str, old: str, new: str) -> None:
+    """The checks of a change to the records: `before` and `after` hold every open record around it, and `old` and `new`
+    the text it replaces and the text it writes."""
+    require_generic_reasons("\n".join(set(new.splitlines()) - set(old.splitlines())))
+    require_one_in_progress(before, after, old, new)
+
+
+def require_one_in_progress(before: str, after: str, old: str, new: str) -> None:
+    """Refuses a records edit that leaves several entries in progress without lowering their count: on 11-24 three
+    were in progress at once, and the language owner's correction that morning was one entry at a time (loop.md section 2)."""
     if in_progress(after) > 1 and in_progress(after) >= in_progress(before):
         deny(f"This edit leaves {in_progress(after)} intake entries marked (in progress). One entry is worked at a time: "
              "mark the others (waiting on …) or (paused at …) with where each stopped (loop.md section 2).")
     # A ruling box carries its date and ten minutes, which ruling_age reads to order an issue's rulings.
     unread = r"^- \[x\] ruling (?!\d\d-\d\d \d\d:\dx\b).*$"
-    if set(re.findall(unread, given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE)) - set(
-            re.findall(unread, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
+    if set(re.findall(unread, new, re.MULTILINE)) - set(re.findall(unread, old, re.MULTILINE)):
         deny("Stamp a ruling box `ruling MM-DD HH:Mx`, the day and the ten minutes it was written in, as "
              "`ruling 12-09 10:1x`.")
     # A new ruling is stamped no later than the ten minutes it is written in, since a later stamp reads as newer than the
@@ -274,9 +317,7 @@ def require_one_in_progress(event: dict) -> None:
     # finding 3).
     now = datetime.datetime.now(datetime.timezone.utc)
     current = f"{now:%m-%d %H}:{now.minute // 10}"
-    old = given.get("old_string", "") if tool == "Edit" else before
-    for ruling in re.findall(r"^- \[x\] ruling (\d\d-\d\d \d\d:\d)x ?(\([^)\n]*\))?(.*)$",
-                             given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE):
+    for ruling in re.findall(r"^- \[x\] ruling (\d\d-\d\d \d\d:\d)x ?(\([^)\n]*\))?(.*)$", new, re.MULTILINE):
         if f"ruling {ruling[0]}x {ruling[1]}".rstrip() in old:
             continue
         if ruling[0] > current:
@@ -288,8 +329,8 @@ def require_one_in_progress(event: dict) -> None:
     # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
     # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
     # made (retro 06:2x-10:2x).
-    for ruling in re.findall(r"^- \[x\] ruling [^(\n]*\([^)\n]*red check[^\n]*", given.get("new_string", "") if tool == "Edit" else after, re.M):
-        if ruling not in (given.get("old_string", "") if tool == "Edit" else before) and " log" not in ruling.split("options:")[0]:
+    for ruling in re.findall(r"^- \[x\] ruling [^(\n]*\([^)\n]*red check[^\n]*", new, re.M):
+        if ruling not in old and " log" not in ruling.split("options:")[0]:
             deny("A red check's ruling reads the failed job's log first: name it in `read:` (`gh run view <run> --log-failed`, "
                  "or the job's log saved in docs/agents/) with the failed test's own line, before naming a cause.")
     if proposed_red_checks(after) > proposed_red_checks(before):
@@ -343,11 +384,11 @@ def main(event: dict) -> None:
              "stdin (`gh issue comment <n> --body-file -`), write a design in proposals/, and put a probe or download "
              "in docs/agents/<YYYYMMDD>-<slug>/.")
         return
-    if path in (str(INTAKE), str(STATE)):
-        require_generic_reasons(written_text(event))
     if path == str(INTAKE):
-        require_one_in_progress(event)
+        require_intake_change(event)
         return
+    if path == str(STATE):
+        require_generic_reasons(written_text(event))
     if path in (str(STATE), str(INTAKE.with_name("log.md"))):
         require_true_merges(written_text(event))
         return
@@ -400,8 +441,10 @@ def main(event: dict) -> None:
         message = match.group(3).strip()
         if match.group(1)[:8] in builders and message.startswith("/implement") and message != "/implement handoff":
             deny(HAND_THREAD)
+    for thread, text in board_calls(command, "edit"):
+        require_board_record(thread, text)
     handed = dict(re.findall(r"\bcmod board label (\S+)\b[^\n;&|]*?\bwake=([0-9a-f]{8})", command))
-    for thread, body in board_replies(command):
+    for thread, body in board_calls(command, "reply"):
         issue = issue_in(thread)
         if not issue:
             continue
@@ -658,7 +701,7 @@ def require_ruling(issue: str, comments: list) -> None:
     and #1302 took a builder's offered option without reading the code it reached: two were withdrawn within the hour."""
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. A Brief update is a ruling: triage it there first (loop.md section 2).")
+        deny(f"#{issue} has no entry in {record_home(issue)}. A Brief update is a ruling: triage it there first (loop.md section 2).")
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     # A research brief since the Agent Brief took its own ruling too, so an update counts past it: on 12-05 #1859's
     # 12:26 update went out on the ruling of its 12:14 research brief.
@@ -1009,7 +1052,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             deny(f"#{issue} is a speed issue: brief its change as an `## Agent Brief` whose first criterion is the profile "
                  "and whose keep rule names the counts, never a research part (loop.md section 5).")
         if entry_for(issue or "") is None:
-            deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md with its `issue:` box. Write it first (loop.md section 2).")
+            deny(f"#{issue} has no entry in {record_home(issue or '')} with its `issue:` box. Write it first (loop.md section 2).")
         # The limit holds when the part is posted, not only when it is dispatched: on 12-04 #1712's part 4 went out
         # past it, and only its dispatch was refused, so the lane's builder held a brief it could never get.
         # One part past the limit measures a fact the issue's design rests on and facts.py finds failing or unmeasured:
@@ -1030,7 +1073,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         deny("A new issue is filed needs-triage. Brief it once its intake entry in $SHARP_LOOP/intake.md has every box checked (loop.md section 2).")
     entry = entry_for(issue)
     if entry is None:
-        deny(f"#{issue} has no entry in $SHARP_LOOP/intake.md. Write it first, and brief it once every box is checked (loop.md section 2).")
+        deny(f"#{issue} has no entry in {record_home(issue)}. Write it first, and brief it once every box is checked (loop.md section 2).")
     lines = [line.strip() for line in entry.splitlines()]
     missing = missing_boxes(entry)
     if missing:
