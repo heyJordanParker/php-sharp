@@ -19,6 +19,7 @@ HEADING = "## Triage record"
 SECTION = re.compile(rf"(?m)^{HEADING}[ \t]*$")
 ISSUE = re.compile(r"(?m)^\s*- \[[ x]\] issue: #(\d+)")
 CLOSED = ("complete", "completed", "canceled", "failed")
+LIMIT = 10_000
 
 
 def record_of(text: str) -> str:
@@ -30,8 +31,41 @@ def without_record(text: str) -> str:
     return SECTION.split(text, 1)[0].rstrip()
 
 
-def with_record(text: str, record: str) -> str:
-    return f"{without_record(text)}\n\n{HEADING}\n\n{record.strip(chr(10))}\n"
+def with_record(text: str, record: str) -> tuple[str, str]:
+    """The message `text` ending in `record`, and the boxes it leaves for intake-archive.md. A Board message holds at
+    most LIMIT characters, so a record too long keeps each entry's heading, `source:` and `issue:` lines and its newest
+    boxes, and its older boxes go to the archive under the entry's heading and `issue:` line, in their order, as Git's
+    shallow history keeps the newest commits whole and points at the rest."""
+    kept = [Entry(entry) for entry in split(record.strip("\n") + "\n")[1]]
+    while len(message := f"{without_record(text)}\n\n{HEADING}\n\n{''.join(map(str, kept)).strip(chr(10))}\n") > LIMIT:
+        widest = max((entry for entry in kept if entry.kept), key=lambda entry: len(str(entry)), default=None)
+        if widest is None:
+            raise ValueError(f"the message stays over {LIMIT} characters with no box in its record")
+        widest.kept -= 1
+    return message, "".join(entry.archived() for entry in kept)
+
+
+class Entry:
+    def __init__(self, text: str):
+        self.heading, *lines = text.rstrip("\n").split("\n")
+        self.fixed = {at for at, line in enumerate(lines) if line.startswith("source:") or ISSUE.match(line)}
+        self.lines = lines
+        self.boxes = [at for at in range(len(lines)) if at not in self.fixed]
+        self.kept = len(self.boxes)
+
+    def dropped(self) -> list:
+        return self.boxes[:len(self.boxes) - self.kept]
+
+    def __str__(self) -> str:
+        shown = [line for at, line in enumerate(self.lines) if at not in self.dropped()]
+        pointer = [f"- [x] earlier boxes: intake-archive.md, under {self.heading[3:]}"] if self.dropped() else []
+        return "\n".join([self.heading, *shown, *pointer]) + "\n"
+
+    def archived(self) -> str:
+        if not self.dropped():
+            return ""
+        issue = [line for at, line in enumerate(self.lines) if at in self.fixed and ISSUE.match(line)]
+        return "\n".join([self.heading, *issue, *(self.lines[at] for at in self.dropped())]) + "\n"
 
 
 def issue_of(entry: str) -> str | None:

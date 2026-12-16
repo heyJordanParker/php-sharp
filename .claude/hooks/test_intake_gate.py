@@ -562,6 +562,28 @@ class ThreadRecords(unittest.TestCase):
         self.assertEqual(printed, f"# Intake\n\n{self.RECORD}## Retro 12-16: findings\n- [x] finding 1: fixed\n\n"
                                   "## Finished: an old entry (#1)\n- [x] issue: #1\n")
 
+    def test_a_record_over_the_message_limit_keeps_its_newest_boxes_and_archives_the_rest(self):
+        # 12-16: #2600's record put its thread's first message past the Board's 10,000 characters.
+        boxes = "".join(f"- [x] ruling 12-{day:02} 10:0x (#2600): {'read the code; ' * 40}\n" for day in range(1, 31))
+        record = f"## Refactor: settings from composer.json (#2600)\nsource: a run\n- [x] issue: #2600\n{boxes}"
+        script = (f"import sys, json; sys.path.insert(0, {str(GATE.parent.parent / 'loop')!r}); import records; "
+                  f"print(json.dumps(records.with_record('Settings from composer.json\\n\\nProblem: x.', {record!r})))")
+        with tempfile.TemporaryDirectory() as home:
+            message, archived = json.loads(subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                                                          check=True, timeout=60,
+                                                          env={**os.environ, "SHARP_LOOP": home}).stdout)
+        kept = [line for line in boxes.splitlines() if line in message]
+        self.assertTrue(0 < len(kept) < 30, len(kept))
+        self.assertLessEqual(len(message), 10_000)
+        self.assertTrue(message.startswith("Settings from composer.json\n\nProblem: x.\n\n## Triage record\n\n"
+                                           "## Refactor: settings from composer.json (#2600)\nsource: a run\n"
+                                           "- [x] issue: #2600\n"))
+        self.assertEqual(kept, boxes.splitlines()[-len(kept):])
+        self.assertTrue(message.endswith("- [x] earlier boxes: intake-archive.md, under Refactor: settings from "
+                                         "composer.json (#2600)\n"))
+        self.assertEqual(archived, "## Refactor: settings from composer.json (#2600)\n- [x] issue: #2600\n"
+                                   + "".join(f"{line}\n" for line in boxes.splitlines()[:-len(kept)]))
+
     def test_an_intake_entry_for_an_issue_with_a_thread_is_refused(self):
         with tempfile.TemporaryDirectory() as home:
             home = os.path.realpath(home)
