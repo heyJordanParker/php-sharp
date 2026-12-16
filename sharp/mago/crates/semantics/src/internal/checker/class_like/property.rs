@@ -313,6 +313,7 @@ pub fn check_property(
             | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
+            | Modifier::Synchronized(_)
             | Modifier::Ref(_) => {}
         }
     }

@@ -28,6 +28,7 @@ pub mod scanner;
 pub mod signature;
 pub mod signature_builder;
 pub mod symbol;
+pub mod this_field;
 pub mod ttype;
 pub mod visibility;
 

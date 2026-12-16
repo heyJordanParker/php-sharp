@@ -150,6 +150,7 @@ pub fn check_class<'ast, 'arena>(class: &'ast Class<'arena>, context: &mut Conte
             | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
+            | Modifier::Synchronized(_)
             | Modifier::Ref(_) => {}
             Modifier::Public(keyword)
             | Modifier::Protected(keyword)
@@ -1238,6 +1239,7 @@ pub fn check_anonymous_class<'ast, 'arena>(
             | Modifier::Async(_)
             | Modifier::Internal(_)
             | Modifier::Effect(_)
+            | Modifier::Synchronized(_)
             | Modifier::Ref(_) => {}
             Modifier::Static(_)
             | Modifier::Abstract(_)

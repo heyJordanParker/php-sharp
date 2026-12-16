@@ -1323,8 +1323,16 @@ third_party_crates() {
   # build's inputs alike.
   # Every mode's recipe adds its own cargo line to these inputs, which are hashed once: the recipes of the three modes
   # tell which packages the tree keeps.
+  hashed=("$root/sharp/mago/Cargo.toml" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}")
+  # A file left out of a checkout would leave the hash, so the name would miss what the file changes.
+  for path in "${hashed[@]}"; do
+    if [[ ! -f $path ]]; then
+      echo "build-mago: $path is missing, and the crates package's name hashes it. Check it out." >&2
+      exit 1
+    fi
+  done
   shared="$({
-      for path in "$root/sharp/mago/Cargo.toml" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}"; do
+      for path in "${hashed[@]}"; do
         if [[ $path == "${CARGO_HOME:-$HOME/.cargo}"/* ]]; then
           name=CARGO_HOME/${path#"${CARGO_HOME:-$HOME/.cargo}"/}
         else

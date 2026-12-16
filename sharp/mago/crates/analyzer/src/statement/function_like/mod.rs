@@ -713,6 +713,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
         }
     }
 
+    crate::async_safety::check_method(context, block_context, &artifacts, function_like_metadata, &body);
     check_return_type_width(context, block_context, &mut artifacts, function_like_metadata);
     check_thrown_types(context, block_context, &mut artifacts, function_like_metadata);
 
