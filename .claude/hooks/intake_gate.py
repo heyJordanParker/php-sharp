@@ -335,6 +335,7 @@ def main(event: dict) -> None:
     for head in re.findall(passing, command):
         require_shippable(head)
         require_rules_run(event, head)
+        require_frozen_build(head)
     # The log and state.md are written by shell as often as by Edit, so a command that names either is read too.
     if re.search(r"\b(?:log|state)\.md\b", command):
         require_true_merges(command)
@@ -474,6 +475,33 @@ def require_shippable(head: str) -> None:
         deny(f"#{out} is a change users run ({pr.get('title', '').split(':')[0]}) with no `## Changelog` section, so "
              "its merge releases nothing. Send it back with a Brief update before REVIEW (loop.md section 5's criterion).")
     require_breaking_title(out, pr.get("title", ""))
+
+
+FROZEN_BUILD = re.compile(r"\b(?:compil|build)\w*\b[^.\n]{0,40}\bfrozen project\b|\bfrozen project\b[^.\n]{0,40}"
+                          r"\b(?:compil|build)\w*\b", re.IGNORECASE)
+
+
+def require_frozen_build(head: str) -> None:
+    """Refuses REVIEW of a head whose brief asks for a build of the frozen project until the diff box naming that head
+    quotes the run: on 12-15 S2 (#2703, PR #2734) passed REVIEW at 23:13Z and 01:02Z with "The frozen project compiles"
+    unrun, and v0.16.107 shipped a build that refused the frozen project (retro 12-16 06:47Z, finding 1)."""
+    branch = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/commits/{head}/pulls", "--jq",
+                             f'([.[] | select(.head.sha | startswith("{head}"))] + .)[0].head.ref'],
+                            capture_output=True, text=True, timeout=30).stdout.strip()
+    built = re.fullmatch(r"(?:issue|blocking)/(\d+)", branch)
+    if not built:
+        return
+    comments = issue_of(built.group(1))["comments"]
+    last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=0)
+    if not any(FROZEN_BUILD.search(comment["body"]) for comment in comments[last:]
+               if "## Agent Brief" in comment["body"] or is_update(comment)):
+        return
+    boxes = [line for line in (entry_for(built.group(1)) or "").splitlines() if head[:11] in line]
+    if not any(re.search(r"measure-release|SHARP_FROZEN|speed\.php\b.*--project|\bssh\b.*frozen", span)
+               for line in boxes for span in re.findall(r"`([^`]+)`", line)):
+        deny(f"#{built.group(1)}'s brief asks for a build of the frozen project, and no intake line naming {head[:11]} "
+             "quotes that build's command on this head. Run it, or have the lane run it, and quote the command and what "
+             "it printed in the diff box before REVIEW (loop.md section 7).")
 
 
 def require_breaking_title(number: str, title: str) -> None:
@@ -969,13 +997,13 @@ def missing_boxes(entry: str) -> list:
     """Each box `REQUIRED` names that the entry leaves out or unchecked. A speed or CI change adds no API a PHP# program
     calls: 95 of the 116 Speed and CI entries on 12-15 held `api: none` (retro 06:47Z, finding 5)."""
     lines = [line.strip() for line in entry.splitlines()]
-    # A defect's or a speed target's design is its brief's first criterion, the root cause or the profile, which the
-    # builder finds: on 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates
-    # (retro 14:51Z, finding 4).
+    # A defect's or a speed target's design and root cause are its brief's first criterion, which the builder finds: on
+    # 12-15 #2840's design box held a guessed cause, and it took 9 dispatches and 7 Brief updates (retro 14:51Z, finding
+    # 4), and on 12-16 the root cause boxes of #2703 and #2884 named causes the builders' runs disproved (retro 06:47Z).
     found_by_builder = re.match(r"(?:Speed|CI|Consumer defect|Consumer speed|Bug): ", entry)
     required = tuple(key for key in REQUIRED
                      if not (key == "api" and re.match(r"(?:Speed|CI): ", entry))
-                     and not (key == "design" and found_by_builder))
+                     and not (key in ("design", "root cause") and found_by_builder))
     checked = {key for key in required if any(line.startswith(f"- [x] {key}") for line in lines)}
     # A `verified:` box quotes a command this session ran: another agent's comment or report is a claim to verify.
     verified = next((line for line in lines if line.startswith("- [x] verified")), "")
