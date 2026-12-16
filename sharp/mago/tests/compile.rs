@@ -4058,6 +4058,31 @@ fn compile_writes_files_with_the_mode_of_a_new_file() {
     }
 }
 
+/// A build whose object store refuses writes names the file it could not create, in the store's folder, and not the
+/// folder, which exists.
+#[cfg(unix)]
+#[test]
+fn a_build_whose_object_store_refuses_writes_names_the_pack_file_it_could_not_create() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let objects = root.join(".sharp/objects");
+    let chmod = |mode: &str| {
+        let status = process::status(Command::new("chmod").args(["-R", mode]).arg(&objects)).unwrap();
+        assert!(status.success());
+    };
+    chmod("a-w");
+    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
+
+    let output = compile(root);
+    chmod("u+w");
+
+    let shown = printed(&output);
+    assert!(!output.status.success(), "{shown}");
+    let objects = objects.canonicalize().unwrap();
+    assert!(shown.contains(&format!("can't create the file `{}/tmp_obj_", objects.display())), "{shown}");
+}
+
 /// A compile leaves every compiled file current, as the engine checks it, a file whose namespace holds a class named
 /// like a default class included: its compiled file stamps the PHP file that class's name could name as an input.
 #[test]
@@ -6478,6 +6503,116 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
     assert!(upgraded.contains("await emit new Happened(1);"), "{upgraded}\n{}", printed(&formatted));
     assert!(built.status.success(), "{}", printed(&built));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
+}
+
+/// `sharp format` declares a class `synchronized` when one of its async methods changes a field after an `await`, so the
+/// next build compiles it with no `async-shared-state` error.
+#[test]
+fn format_declares_a_class_synchronized_that_changes_a_field_after_an_await() {
+    let directory = library_project(&[
+        ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
+        (
+            "app/Counter.sharp",
+            "namespace App;\n\ninternal class Counter\n{\n    public Counter(private Feed feed, private int total) {}\n\n    internal async void add()\n    {\n        let count = await this.feed.next();\n        this.total = this.total + count;\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(
+        printed(&refused).contains("`add` changes `this.total` after an `await` on line 9, so another call can run in between. Declare `Counter` synchronized."),
+        "{}",
+        printed(&refused)
+    );
+    let counter = std::fs::read_to_string(root.join("app/Counter.sharp")).unwrap();
+    assert!(counter.contains("internal synchronized class Counter"), "{counter}\n{}", printed(&formatted));
+    assert!(built.status.success(), "{}", printed(&built));
+}
+
+/// `sharp format` writes `synchronized` once on a class that has two such errors, one in each of two async methods,
+/// and the next build prints no `async-shared-state` error.
+#[test]
+fn format_declares_a_class_synchronized_once_for_every_error_it_has() {
+    let directory = library_project(&[
+        ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
+        (
+            "app/Counter.sharp",
+            "namespace App;\n\ninternal class Counter\n{\n    public Counter(private Feed feed, private int total, private int calls) {}\n\n    internal async void add()\n    {\n        let count = await this.feed.next();\n        this.total = this.total + count;\n    }\n\n    internal async void count()\n    {\n        let count = await this.feed.next();\n        this.calls = this.calls + count;\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let counter = std::fs::read_to_string(root.join("app/Counter.sharp")).unwrap();
+    assert_eq!(counter.matches("synchronized").count(), 1, "{counter}\n{}", printed(&formatted));
+    assert!(counter.contains("internal synchronized class Counter"), "{counter}");
+    assert!(!printed(&built).contains("async-shared-state"), "{}", printed(&built));
+    assert!(built.status.success(), "{}", printed(&built));
+}
+
+/// When an async method changes, after an `await`, the object a field holds through a call, the error names that
+/// object's class, and `sharp format` declares that class `synchronized`, not the method's own, so the next build
+/// prints no `async-shared-state` error.
+#[test]
+fn format_declares_the_class_of_a_fields_object_synchronized() {
+    let directory = library_project(&[
+        ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
+        (
+            "app/Tally.sharp",
+            "namespace App;\n\ninternal class Tally\n{\n    public Tally(private int total) {}\n\n    internal void add(int count)\n    {\n        this.total = this.total + count;\n    }\n}\n",
+        ),
+        (
+            "app/Counter.sharp",
+            "namespace App;\n\ninternal class Counter\n{\n    public Counter(private Feed feed, private Tally tally) {}\n\n    internal async void add()\n    {\n        let count = await this.feed.next();\n        this.tally.add(count);\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(printed(&refused).contains("Declare `Tally` synchronized."), "{}", printed(&refused));
+    let tally = std::fs::read_to_string(root.join("app/Tally.sharp")).unwrap();
+    let counter = std::fs::read_to_string(root.join("app/Counter.sharp")).unwrap();
+    assert!(tally.contains("internal synchronized class Tally"), "{tally}\n{}", printed(&formatted));
+    assert!(!counter.contains("synchronized"), "{counter}");
+    assert!(!printed(&built).contains("async-shared-state"), "{}", printed(&built));
 }
 
 /// `sharp format` makes a whole caller chain `async` at once: a five-level chain whose last method `emit`s, each level

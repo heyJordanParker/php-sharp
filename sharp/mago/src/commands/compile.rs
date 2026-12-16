@@ -88,6 +88,7 @@ use mago_objects::Batch;
 use mago_objects::Kind;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
+use mago_objects::Operation;
 use mago_objects::read_ref;
 use mago_objects::write_ref;
 use mago_orchestrator::Autoloader;
@@ -382,7 +383,7 @@ fn store_analysis(
         }
     };
     if stored != Some(root) {
-        write_ref(&path, root).map_err(|error| DatabaseError::io(IOAction::WriteFile, &path, error))?;
+        write_ref(&path, root).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
     }
     if let Err(error) = objects.collect(&[root]) {
         tracing::warn!(
@@ -2243,8 +2244,7 @@ impl<'objects> Generation<'objects> {
         let root = read_ref(&current);
         let held = generation_files(objects, &current, root)?;
         let seen = held.iter().map(|_| AtomicBool::new(false)).collect();
-        let batch =
-            objects.batch().map_err(|error| DatabaseError::io(IOAction::CreateFolder, objects.folder(), error))?;
+        let batch = objects.batch().map_err(|error| store_error(error, IOAction::WriteFile, objects.folder()))?;
 
         Ok(Self { objects, batch, current, root, held, seen, changed: Mutex::default(), inputs: Mutex::default() })
     }
@@ -2271,7 +2271,7 @@ impl<'objects> Generation<'objects> {
         if unchanged {
             self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
         } else {
-            self.batch.write_blob(bytes).map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
+            self.batch.write_blob(bytes).map_err(|error| store_error(error, IOAction::WriteFile, path))?;
             self.changed.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_vec(), id);
         }
 
@@ -2370,10 +2370,33 @@ impl<'objects> Generation<'objects> {
             .map(|(path, id)| (path, Some(id)))
             .chain(gone.map(|(path, _)| (path, None)));
         sharp::publish_generation(objects, batch, compiled_folder, root, changes)
-            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &compiled_folder.join(unit::GENERATIONS), error))?;
+            .map_err(|error| store_error(error, IOAction::ReadFile, objects.folder()))?;
         collect_generations(objects, compiled_folder)?;
 
         Ok((list, unit::source_hash(&listed)))
+    }
+}
+
+/// The error of an operation of the store: the file operation and the path its error names, or else, for a store's
+/// object that doesn't decode, `action` on `path`.
+fn store_error(error: std::io::Error, action: IOAction, path: &Path) -> DatabaseError {
+    match mago_objects::operation_error(error) {
+        Ok(failed) => {
+            let action = match failed.operation {
+                Operation::CreateFile => IOAction::CreateFile,
+                Operation::ReadFile => IOAction::ReadFile,
+                Operation::WriteFile => IOAction::WriteFile,
+                Operation::RenameFile => IOAction::RenameFile,
+                Operation::DeleteFile => IOAction::DeleteFile,
+                Operation::OpenFolder => IOAction::OpenFolder,
+                Operation::WalkFolder => IOAction::WalkFolder,
+                Operation::CreateFolder => IOAction::CreateFolder,
+                Operation::DeleteFolder => IOAction::DeleteFolder,
+            };
+
+            DatabaseError::io(action, &failed.path, failed.source)
+        }
+        Err(error) => DatabaseError::io(action, path, error),
     }
 }
 
@@ -2391,7 +2414,7 @@ fn generation_files(
     let mut held = HashMap::default();
     let mut trees: Vec<(Vec<u8>, ObjectId)> = root.map(|root| (Vec::new(), root)).into_iter().collect();
     while let Some((folder, tree)) = trees.pop() {
-        let read = objects.read_tree(tree).map_err(|error| DatabaseError::io(IOAction::ReadFile, current, error))?;
+        let read = objects.read_tree(tree).map_err(|error| store_error(error, IOAction::ReadFile, current))?;
         for (name, kind, id) in read.iter() {
             let mut path = folder.clone();
             if !path.is_empty() {
@@ -2556,7 +2579,7 @@ fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), 
         std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
         drop(held);
     }
-    objects.collect(&roots).map_err(|error| DatabaseError::io(IOAction::DeleteFile, objects.folder(), error))?;
+    objects.collect(&roots).map_err(|error| store_error(error, IOAction::DeleteFile, objects.folder()))?;
 
     Ok(())
 }

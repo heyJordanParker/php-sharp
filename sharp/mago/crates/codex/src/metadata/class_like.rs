@@ -99,6 +99,10 @@ pub struct ClassLikeMetadata {
     /// running call to end.
     #[cfg_attr(feature = "serde", serde(default))]
     pub is_synchronized: bool,
+    /// The span of the `class` keyword of a class's declaration, where `synchronized` goes, and none for any other
+    /// class-like.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub class_keyword_span: Option<Span>,
     /// The key of each method the class-like declares, as `exact_names` says.
     pub methods: WordSet,
     pub pseudo_methods: WordSet,
@@ -287,6 +291,7 @@ impl ClassLikeMetadata {
             name_span,
             exact_names: flags.is_sharp(),
             is_synchronized: false,
+            class_keyword_span: None,
             methods: WordSet::default(),
             pseudo_methods: WordSet::default(),
             static_pseudo_methods: WordSet::default(),

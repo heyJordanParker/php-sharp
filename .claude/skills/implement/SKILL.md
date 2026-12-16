@@ -13,7 +13,7 @@ Invoke this skill with the Skill tool on each `/implement` post, before anything
 
 Each piece of work is one Board thread, its record, and its GitHub issue is only a copy. The maintainer hands you a thread by setting its `wake` label to your session and posting `/implement` in it, so each post in it reaches you while you hold it. Run `cmod board read <thread id>` and state the issue its first post names and its newest post's time. The latest `## Agent Brief` post is the contract, and each later post that opens with `Brief update:` changes it. A thread with no `## Agent Brief` or `## Research brief` post has no contract yet: report that and build nothing. A new post means a ruling arrived: read the thread again the moment it arrives, stop each run the post rules out, and follow it.
 
-Name a public member the brief left unnamed with `/naming`. A private helper and a test fixture keep the plain name you first wrote, with no naming review.
+Name a public member the brief left unnamed with `/naming`, and nothing else.
 
 How your code meets the criteria is yours, from your runs, as a speed cut is from your profile (section 2). A call the brief left open is the maintainer's: report its code facts, with commands, and stop: no options. So is everything else the brief doesn't name: the order of its parts and a file beyond its list. A named measurement that can't be met is replaced by the nearest one that can, with its spread. Post every finding and report in the thread, never on the GitHub issue, an inbox or by mail.
 
@@ -28,7 +28,7 @@ The frozen project a brief names is run, never read: a run reads only mago's out
 
 Finish each change to a commit, or revert it, before you start another: nothing stays staged, set aside or saved as a patch.
 
-Build the final version: no stopgap, no code marked "until X lands", and no narrowing of the problem to make the test pass. Write the code, then fix it.
+Build the final version: no stopgap, no code marked "until X lands", and no narrowing of the problem to make the test pass.
 
 IF the change reads time or waits on a deadline:
 ### Give the code its clock, and test it on a fake clock
@@ -47,7 +47,6 @@ Build, test and measure on the test host, and on CI while it refuses ssh, as [te
 - Make no branch but the brief's, `issue/<issue>`, and never make another copy of the repository beyond your lane's test host tree and one MacBook worktree, `worktrees/<lane>`, and leave the main checkout on `master`. Each issue reuses that worktree: push the last issue's work, then `git switch -c issue/<issue> origin/master` there, and `git switch issue/<other>` to fix an open pull request.
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
 - Never start a subagent. Never write a memory file, a rule or an SOP change: a rule the loop seems to need goes to the maintainer.
-- Read each file before you edit it.
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
 - Never use `git reset`, `git restore`, `git clean` or `git checkout` to undo work, nor `git read-tree --reset`, which does the same. A branch takes master's newer commits with `git merge origin/master`, never a rebase.
 - Delete only with plain `rm <literal path>`, or `/usr/bin/trash <literal path>` in a script, which move it to the Trash on both machines. Remove a worktree with `rm -r <literal path>`, then `git worktree prune`. Never `/bin/rm`, `git worktree remove`, `cargo clean` or any command that deletes outright.

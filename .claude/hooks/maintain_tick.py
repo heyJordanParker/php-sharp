@@ -22,6 +22,8 @@ def private(key):
 
 
 LOOP = private("SHARP_LOOP")
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "loop"))
+import records
 HOST = private("SHARP_HOST")
 FROZEN = private("SHARP_FROZEN")
 STATE = os.path.join(LOOP, "state.md")
@@ -636,7 +638,7 @@ def lanes():
 
 
 def targets():
-    """The orchestration and speed targets, each measured now, from targets.py. A run that passes 30 s keeps running and
+    """The orchestration and speed targets, each measured now, from targets.py. A run that passes 20 s keeps running and
     writes the next snapshot, and the tick shows the last finished one with its time, as a dashboard shows its newest
     sample: at load 200 to 350 on 12-14 from 21:00Z, another project's 220 browser processes on this MacBook, every
     tick lost its targets and goal board to TICK INPUT MISSING, and the language owner saw the goals disappear."""
@@ -650,7 +652,9 @@ def targets():
         run = subprocess.Popen(["/bin/sh", "-c", f'"$0" "$1" > "$2" 2> "$2.err" && mv "$2" "$3"',
                                 sys.executable, script, part, snapshot], start_new_session=True)
         try:
-            run.wait(timeout=30)
+            # 20 s, not 30: the tick's other reads take 12 to 18 s at load 100 to 170, and on 12-16 17:07Z a 30 s wait
+            # pushed tick.py past hook.py's 50 s, so the tick lost its whole report instead of showing older targets.
+            run.wait(timeout=20)
         except subprocess.TimeoutExpired:
             pass
         if run.returncode not in (None, 0):
@@ -663,7 +667,7 @@ def targets():
     age = (time.time() - os.path.getmtime(snapshot)) / 60
     if age > 1:
         stamp = datetime.datetime.fromtimestamp(os.path.getmtime(snapshot), datetime.timezone.utc)
-        out = (f"TARGETS AS OF {stamp:%H:%M}Z, {age:.0f} min old: this tick's run passed 30 s and writes the next one. "
+        out = (f"TARGETS AS OF {stamp:%H:%M}Z, {age:.0f} min old: this tick's run passed 20 s and writes the next one. "
                f"Find what slows it.\n" + out)
     return out
 
@@ -676,9 +680,8 @@ SPEED_TARGETS = ("edit to feedback", "edit peak memory", "CI run, pull request",
 
 def speed_entries(measured):
     """Each speed target that `measured`, targets.py's output, shows off its goal with no intake entry for it."""
-    with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
-        entries = fh.read().split("\n## ")
-    speed = [entry for entry in entries if entry.startswith("Speed: ")]
+    entries = records.open_entries().split("\n## ")
+    speed =[entry for entry in entries if entry.startswith("Speed: ")]
     headings = ["## " + entry.split("\n", 1)[0] for entry in speed]
     # A speed design is checked against the ledger of experiments first, so none is tried twice (loop.md section 2).
     unsearched = [entry.split("\n", 1)[0] for entry in speed
@@ -725,12 +728,15 @@ def upstream_engine():
     newest = max(patches)
     if newest <= int(ours.group(3)):
         return f"UPSTREAM ENGINE: the engine is php {minor}.{ours.group(3)}, upstream's newest patch release."
-    with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
-        entered = re.search(rf"^## .*\b{re.escape(minor)}\.{newest}\b", fh.read(), re.M)
+    entered = re.search(rf"^## .*\b{re.escape(minor)}\.{newest}\b", records.open_entries(), re.M)
     if entered:
         return f"UPSTREAM ENGINE: php {minor}.{newest} is released and in intake; the engine is {minor}.{ours.group(3)}."
     return (f"UPSTREAM ENGINE, ACT FIRST: upstream released php {minor}.{newest}; the engine is {minor}.{ours.group(3)}. "
             f"Enter an intake entry that merges its tag, as #785 merges 8.5.13.")
+
+
+def threaded_issues():
+    return {str(entry["issue"]) for entry in records.synced().values()}
 
 
 def archive_finished():
@@ -740,10 +746,12 @@ def archive_finished():
     heading marks no entry still being worked. An entry that names an issue leaves only once its issues close, as
     backlog() moves it: a brief needs every box checked, so on 12-11 03:5xZ this moved #2323, #2325, #2326, #2329 and
     #2333 out while their pull requests waited for REVIEW, and the gate checks only intake's edits, so their diff boxes and
-    Brief update rulings would have been written into the archive unchecked."""
+    Brief update rulings would have been written into the archive unchecked. An entry whose issue has a Board thread
+    is that thread's record, which board_sync archives when the thread completes."""
     intake = os.path.join(LOOP, "intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
+    threaded = threaded_issues()
     # Any state word anywhere in the heading, as "(in progress, waiting on …)": on 12-01 that heading matched none and
     # #1407 was archived, and on 12-04 "(red check: …, waiting on the CI lane's fix)" took #1681 out of intake.
     working = ("in progress", "waiting", "paused", "red check")
@@ -751,6 +759,8 @@ def archive_finished():
     def finished(entry):
         heading, boxes = entry.split("\n", 1)[0], re.findall(r"(?m)^\s*- \[([ x])\]", entry)
         names_issue = re.search(r"(?m)^\s*- \[[ x]\] issue: [^\n]*#\d", entry)
+        if records.issue_of(entry) in threaded:
+            return False
         return "(left intake" in heading or (not names_issue and bool(boxes) and " " not in boxes
                                              and not any(w in heading for w in working))
 
@@ -770,8 +780,8 @@ def backlog():
     for #1026, and 22 open issues sat at needs-triage."""
     intake = os.path.join(LOOP, "intake.md")
     try:
-        with open(intake, encoding="utf-8") as fh:
-            entries = re.split(r"(?m)^(?=## )", fh.read())[1:]
+        entries = re.split(r"(?m)^(?=## )", records.open_entries())[1:]
+        threaded = threaded_issues()
         listed = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
                                  "--limit", "500", "--json", "number,labels"], capture_output=True, text=True, timeout=30)
         issues = {item["number"]: [label["name"] for label in item["labels"]] for item in json.loads(listed.stdout)}
@@ -785,7 +795,8 @@ def backlog():
         # run archived the longest local loop's entry because its old issue had closed).
         box = re.search(r"(?m)^\s*- \[[ x]\] issue: ([^\n]*)", entry)
         numbers = {int(n) for n in re.findall(r"#(\d+)", box.group(1))} if box else set()
-        if numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:")):
+        if (numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:"))
+                and records.issue_of(entry) not in threaded):
             closed.append(entry)
             continue
         # Each target keeps its own entry, as the speed check reads them by target, so two targets one issue moves are
@@ -833,18 +844,13 @@ def retro_starts():
     # 00:50Z one on 12-11 left "RETRO LATE 12.8 h" (retro 12-10 22:00Z, finding 1). Each retro's intake entry is headed
     # `## Retro <from> to <to>`, and its `to` is when it ran.
     now = datetime.datetime.now(datetime.timezone.utc)
-    for name in ("intake.md", "intake-archive.md"):
-        path = os.path.join(LOOP, name)
-        if not os.path.exists(path):
-            continue
-        with open(path, encoding="utf-8") as fh:
-            headers = re.findall(r"(?m)^## Retro (\d\d)-(\d\d) (\d\d:\d\d)Z to (?:(\d\d)-(\d\d) )?(\d\d):(\d\d)Z", fh.read())
-        for month, day, begin, to_month, to_day, hour, minute in headers:
-            at = now.replace(month=int(to_month or month), day=int(to_day or day), hour=int(hour), minute=int(minute),
-                             second=0, microsecond=0)
-            if not to_month and f"{hour}:{minute}" < begin:
-                at += datetime.timedelta(days=1)
-            starts.append(at if at <= now else at.replace(year=now.year - 1))
+    headers = re.findall(r"(?m)^## Retro (\d\d)-(\d\d) (\d\d:\d\d)Z to (?:(\d\d)-(\d\d) )?(\d\d):(\d\d)Z", records.entries())
+    for month, day, begin, to_month, to_day, hour, minute in headers:
+        at = now.replace(month=int(to_month or month), day=int(to_day or day), hour=int(hour), minute=int(minute),
+                         second=0, microsecond=0)
+        if not to_month and f"{hour}:{minute}" < begin:
+            at += datetime.timedelta(days=1)
+        starts.append(at if at <= now else at.replace(year=now.year - 1))
     return starts
 
 
@@ -903,9 +909,7 @@ def retro():
     if stale is None or stale > 300:
         lines.append("MONITOR, ACT FIRST: monitor.sh's beat is " + ("missing" if stale is None else f"{stale / 60:.0f} min old")
                      + ". Start the Monitor of $SHARP_LOOP/monitor.sh now (loop.md section 1 step 4).")
-    with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
-        intake = fh.read()
-    for entry in re.split(r"(?m)^(?=## )", intake):
+    for entry in re.split(r"(?m)^(?=## )", records.open_entries()):
         heading = entry.split("\n", 1)[0]
         open_boxes = len(re.findall(r"(?m)^\s*- \[ \]", entry))
         if heading.startswith("## Retro") and open_boxes:
@@ -920,8 +924,7 @@ def retro():
     # entries were archived showed as never entered. A `## Retro <from> to <to>` entry is its own start's entry, since
     # retro_starts reads the start from its `to`: on 12-12 the entry `## Retro 12-12 00:10Z to 03:05Z` showed its own
     # 03:05Z start as never entered.
-    with open(os.path.join(LOOP, "intake-archive.md"), encoding="utf-8") as fh:
-        headings = re.findall(r"(?m)^## Retro .*$", intake + fh.read())
+    headings = re.findall(r"(?m)^## Retro .*$", records.entries())
     for at in starts:
         stamps = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
         stamps.add(f"to {at:%H:%M}Z")
@@ -1202,8 +1205,7 @@ def main():
                     "branch and open its chore(loop) pull request with auto-merge.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
-        with open(os.path.join(LOOP, "intake.md"), encoding="utf-8") as fh:
-            entries = re.split(r"(?m)^(?=## )", fh.read())
+        entries = re.split(r"(?m)^(?=## )", records.open_entries())
         # Nor while a consumer's report sits unfiled: the migrator's request of 07:24Z on 12-07 sat with every box open for
         # 3.2 h while two lanes built speed work (retro 10:3xZ, finding 9).
         for entry in entries:
