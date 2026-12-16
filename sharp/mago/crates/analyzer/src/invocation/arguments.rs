@@ -479,6 +479,24 @@ pub fn verify_argument_type<'arena>(
         return false;
     }
 
+    if context.dialect.is_sharp()
+        && crate::async_call::takes_any_value(parameter_type)
+        && let Some(value) = crate::async_call::async_value(context.codebase, input_type)
+    {
+        let target_name_str = invocation_target.guess_name(context);
+        context.collector.report_with_code(
+            IssueCode::InvalidArgument,
+            Issue::error(format!(
+                "{argument_subject} passed to {target_kind_str} `{target_name_str}` is `{}`, and it takes the `{}`.",
+                input_type.get_id(),
+                value.get_id(),
+            ))
+            .with_annotation(Annotation::primary(input_expression.span()).with_message("This needs an `await`.")),
+        );
+
+        return false;
+    }
+
     if input_type.is_never() {
         let target_name_str = invocation_target.guess_name(context);
         // PHP# code writes `never` only as a return type, so its error says what the code does: the argument's

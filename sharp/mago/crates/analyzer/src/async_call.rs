@@ -39,6 +39,16 @@ pub(crate) fn async_of(value: TUnion) -> TUnion {
 
 /// The value `await` gives for `awaited`: the union of the `T` of each `Async<T>` it holds, and `None` when a part of it
 /// is no `Async`.
+/// Whether `parameter` takes any value, as `mixed` or an unbounded generic parameter does, so an `Async<T>` passed to it
+/// is taken where its value was meant.
+pub(crate) fn takes_any_value(parameter: &TUnion) -> bool {
+    parameter.types.iter().all(|atomic| match atomic {
+        TAtomic::Mixed(_) => true,
+        TAtomic::GenericParameter(generic) => generic.constraint.is_mixed(),
+        _ => false,
+    })
+}
+
 pub(crate) fn async_value(codebase: &CodebaseMetadata, awaited: &TUnion) -> Option<TUnion> {
     let mut value: Option<TUnion> = None;
     for atomic in awaited.types.iter() {

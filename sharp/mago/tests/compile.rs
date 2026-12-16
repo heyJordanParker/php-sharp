@@ -6660,6 +6660,36 @@ fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
     assert!(compiled.status.success(), "{shown}");
 }
 
+/// A local that holds an `Async<T>` and goes to an `assertSame` whose `actual` takes any value and asserts its type,
+/// as PHPUnit's does, is awaited by one `sharp format`, so the assertion compares the value and compiles.
+#[test]
+fn format_awaits_a_local_an_assertion_reads() {
+    let report = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    /**\n     * @template ExpectedType\n     * @param ExpectedType $expected\n     * @psalm-assert =ExpectedType $actual\n     */\n    final public static function assertSame(mixed $expected, mixed $actual, string $message = ''): void\n    {\n    }\n}\n";
+    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop\n{\n    internal void check()\n    {\n        const seen = this.count();\n\n        Report.assertSame(1, seen);\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory =
+        dev_package_project("library", &[("vendor/acme/report/src/Report.php", report), ("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("const seen = await this.count();"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
 /// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
 /// the error names both ways to await its calls: all at once with `Async.parallel`, or one at a time in a loop.
 #[test]
