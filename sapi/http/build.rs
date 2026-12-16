@@ -48,6 +48,10 @@ fn main() {
     // only with `--export-dynamic`, as `sharp/bin/build-mago` links bin/php (#2120).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic");
+        println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
+        let exports = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("exports.map");
+        std::fs::write(&exports, "{ global: *; local: _ZN*; _R*; };\n").expect("OUT_DIR is writable");
+        println!("cargo:rustc-link-arg-bins=-Wl,--version-script={}", exports.display());
     }
     // libphp.a holds every library the engine's extensions need, and system-libs names those the system provides.
     if let Ok(system) = std::fs::read_to_string(library.join("system-libs")) {
