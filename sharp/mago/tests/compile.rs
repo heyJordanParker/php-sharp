@@ -6765,6 +6765,34 @@ fn format_awaits_each_use_of_a_method_it_makes_async() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// A method whose lambda calls a method `sharp format` makes `async` stays plain: only its lambda becomes `async`, and
+/// the method's declared return becomes the lambda's new type, so the project then compiles.
+#[test]
+fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal Function<int()> later() => () => this.twice(this.count());\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("MAGO_LOG", "info")
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = format!("{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+    assert!(
+        upgraded.contains("internal Function<Async<int>()> later() => async () => this.twice(await this.count());"),
+        "{shown}"
+    );
+    assert!(compiled.status.success(), "{shown}");
+}
+
 /// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
 /// the error names both ways to await its calls: all at once with `Async.parallel`, or one at a time in a loop.
 #[test]
