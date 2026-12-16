@@ -213,9 +213,7 @@ publish_packages() {
             grep -F "package" "$log" >&2 || true
             problem="$package: a clean copy of this checkout didn't install it"
           else
-            # libsqlite3-sys finds the engine's SQLite through the checkout's own deps folder, and rusqlite builds on it, so a
-            # copy in a folder of its own builds both again, as every copy of the same folder builds neither.
-            first="$(grep -E '^ *Compiling [^ ]+ v[^ ]+$' "$log" | grep -vE '^ *Compiling (libsqlite3-sys|rusqlite) ' | head -n 1 || true)"
+            first="$(grep -E '^ *Compiling [^ ]+ v[^ ]+$' "$log" | head -n 1 || true)"
             [[ -z $first ]] || problem="$package: a clean copy of this checkout installed it and still compiled${first}"
           fi
           ;;
@@ -281,6 +279,27 @@ crates_vendor() {
   fi
   printf '%s\n' "$copy"
 }
+# The same holds for the engine's SQLite, which libsqlite3-sys finds through PKG_CONFIG_PATH or SQLITE3_LIB_DIR: its build
+# script reads that path, so a package built beside one checkout's deps folder built again beside another's, with the
+# crate that builds on it. So it takes the archive and headers of the folder `source` holds to a copy at a path that names
+# the archive's content, with a pkg-config file for it, and the cargo builds read that copy.
+crates_sqlite() {
+  local source=$1 key copy version
+  key="$(shasum -a 256 < "$source/lib/libsqlite3.a" | cut -c1-16)"
+  copy="/tmp/sharp-sqlite/$key"
+  if [[ ! -d $copy ]]; then
+    mkdir -p /tmp/sharp-sqlite "$copy.part.$$/lib/pkgconfig" "$copy.part.$$/include"
+    temporaries+=("$copy.part.$$")
+    cp -p "$source/lib/libsqlite3.a" "$copy.part.$$/lib/"
+    cp -p "$source/include/sqlite3.h" "$source/include/sqlite3ext.h" "$copy.part.$$/include/"
+    version="$(sed -n 's/^#define SQLITE_VERSION *"\(.*\)"$/\1/p' "$source/include/sqlite3.h")"
+    printf 'prefix=%s\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: SQLite\nDescription: SQL database engine\nVersion: %s\nLibs: -L${libdir} -lsqlite3\nLibs.private: -lm -lz\nCflags: -I${includedir}\n' \
+      "$copy" "$version" > "$copy.part.$$/lib/pkgconfig/sqlite3.pc"
+    find "$copy.part.$$" -exec touch -h -t 200001010000 {} +
+    mv "$copy.part.$$" "$copy"
+  fi
+  printf '%s\n' "$copy"
+}
 # The third-party crates of the two cargo builds the engine's build makes outside sharp/mago's workspace, ext/sharp's
 # release library, which make builds, and php-http's tests, are a package each, as third_party_crates' packages hold the
 # workspace's: they compiled from source on every run, 330 registry crates in the engine step of run 49777528563 against
@@ -293,14 +312,15 @@ crates_vendor() {
 # refuses the member's compile, so the build ends at the first unit that needs it with every unit it needs built. A
 # staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built, which build_engine's end does together.
 engine_crates_pending=()
+sqlite_copy=
 engine_crates() {
   local name=$1 folder=$2 target_dir=$3 profile=$4 member=$5 flags recipe package file url found path line wrapper errors
   shift 5
   # shellcheck disable=SC2016 # The variables are make's, which make expands.
   flags="$(make -s -C "$engine" -f Makefile -f - print-crate-flags <<< 'print-crate-flags: ; @echo $(CC) $(CFLAGS_CLEAN)')"
   recipe="$({
-      printf 'name=%s\nprofile=%s\nplatform=%s\nflags=%s\nRUSTFLAGS=%s\nvendor=%s\n' "$name" "$profile" "$upstream_target" \
-        "$flags" "${RUSTFLAGS:-}" "$(crates_vendor "$folder")"
+      printf 'name=%s\nprofile=%s\nplatform=%s\nflags=%s\nRUSTFLAGS=%s\nvendor=%s\nsqlite=%s\n' "$name" "$profile" "$upstream_target" \
+        "$flags" "${RUSTFLAGS:-}" "$(crates_vendor "$folder")" "$sqlite_copy"
       for path in "$folder/Cargo.toml" "$folder/Cargo.lock" "$root/rust-toolchain.toml"; do
         printf '%s\n' "${path#"$root"/}"
         cat "$path"
@@ -1073,6 +1093,8 @@ build_engine() {
       package_build_notice objects "$started_wall" "$started_cpu"
     fi
   fi
+  sqlite_copy="$(crates_sqlite "$deps/install")"
+  export SHARP_PKG_CONFIG_PATH="$sqlite_copy/lib/pkgconfig"
   engine_crates ext-sharp "$root/ext/sharp" "$engine/ext/sharp/target" release sharp \
     env CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" make -C "$engine" ext/sharp/target/release/libsharp.a
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
@@ -1291,7 +1313,8 @@ fi
 # libsqlite3-sys links the engine's SQLite in every crate that links the engine, php-http and mago, as build_engine
 # installs it. Its build script reads these, and without SQLITE3_STATIC it names the library as -lsqlite3, which no
 # Rust archive bundles, so the final link resolves it against the engine's archive alone.
-export SQLITE3_LIB_DIR="${MAGO_ENGINE:-$install}/lib" SQLITE3_INCLUDE_DIR="${MAGO_ENGINE:-$install}/include"
+sqlite_copy="$(crates_sqlite "${MAGO_ENGINE:-$install}")"
+export SQLITE3_LIB_DIR="$sqlite_copy/lib" SQLITE3_INCLUDE_DIR="$sqlite_copy/include"
 
 # php-http, sapi/http, serves a PHP# app from inside the engine's process, so it links the debug engine's thread-safe
 # libphp, the one the suites run on, with its own vendored sources and the toolchain rust-toolchain.toml pins, as make builds
@@ -1306,7 +1329,8 @@ build_php_http() {
   local -a cargo_env cargo_options
   http_cargo="$(cd "$root/sapi/http" && rustup which cargo)"
   mkdir -p "$engine/sapi/http"
-  cargo_env=(env PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")")
+  cargo_env=(env PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")"
+    PKG_CONFIG_PATH="$sqlite_copy/lib/pkgconfig")
   cargo_options=(--locked --config 'source.crates-io.replace-with="vendored-sources"'
     --config "source.vendored-sources.directory=\"$(crates_vendor "$root/sapi/http")\"" --target-dir "$engine/sapi/http/target")
   # cargo test has no --keep-going, so the package's build is cargo build of the same targets, whose units are the
