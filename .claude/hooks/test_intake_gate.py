@@ -61,10 +61,10 @@ class RulingStamps(unittest.TestCase):
                                                "no line of precedents.md")):
                 ruling = (f"- [x] ruling {stamp:%m-%d %H}:{stamp.minute // 10}x (#1): read: `git log` a; options: a; "
                           f"precedent: {precedent}; copied: a\n")
-                event = {"tool_name": "Edit", "tool_input": {"old_string": "- [x] issue: #1\n",
-                                                             "new_string": f"- [x] issue: #1\n{ruling}"}}
+                before = gate["INTAKE"].read_text()
+                old, new = "- [x] issue: #1\n", f"- [x] issue: #1\n{ruling}"
                 try:
-                    gate["require_one_in_progress"](event)
+                    gate["require_one_in_progress"](before, before.replace(old, new), old, new)
                     self.assertIsNone(refused, ruling)
                 except gate["Refused"]:
                     self.assertIn(refused or "no refusal", gate["REFUSALS"][-1], ruling)
@@ -501,6 +501,78 @@ class BoardHandOff(unittest.TestCase):
         self.assertEqual(seen, [("comment", "2863", "Brief update: x")])
 
 
+class ThreadRecords(unittest.TestCase):
+    """Each open thread's first message ends in its `## Triage record`, as a Linear issue's description holds its
+    checklist, and intake.md keeps only the entries whose issue has no thread (the language owner, 12-16)."""
+
+    RECORD = "## Bug: a build names the wrong file (#2956) (in progress)\nsource: a run\n- [x] issue: #2956\n"
+
+    def loop(self, home: str, intake: str = "# Intake\n") -> dict:
+        """A loop folder whose Board holds thread t-1 for #2956, its first message ending in RECORD, and a `cmod` on PATH
+        that prints it, so no test reads the real Board."""
+        Path(home, "board-sync.json").write_text(json.dumps({"t-1": {"issue": 2956, "revision": 1, "replies": []}}))
+        Path(home, "intake.md").write_text(intake)
+        Path(home, "intake-archive.md").write_text("## Finished: an old entry (#1)\n- [x] issue: #1\n")
+        message = {"id": "t-1", "labels": {"board.task": "ready"},
+                   "text": f"A build names the wrong file\n\nProblem: a description.\n\n## Triage record\n\n{self.RECORD}"}
+        Path(home, "channel.json").write_text(json.dumps({"threads": [{"message": message}], "older": None}))
+        Path(home, "bin").mkdir()
+        cmod = Path(home, "bin", "cmod")
+        cmod.write_text(f"#!/bin/sh\ncat {Path(home, 'channel.json')}\n")
+        cmod.chmod(0o755)
+        return {**os.environ, "HOME": home, "SHARP_LOOP": home, "SHARP_HOST": "host", "SHARP_FROZEN": home,
+                "PATH": f"{Path(home, 'bin')}:{os.environ['PATH']}"}
+
+    def reason(self, event: dict, env: dict) -> str:
+        out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                             timeout=60, env=env).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def test_entries_read_each_open_threads_record_then_intake_then_the_archive(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.loop(home, "# Intake\n\n## Retro 12-16: findings\n- [x] finding 1: fixed\n"
+                                  "## Bug: the old copy (#2956)\n- [x] issue: #2956\n")
+            script = (f"import sys; sys.path.insert(0, {str(GATE.parent.parent / 'loop')!r}); import records; "
+                      "print(records.entries(), end='')")
+            printed = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True,
+                                     timeout=60, env=env).stdout
+        self.assertEqual(printed, f"# Intake\n\n{self.RECORD}## Retro 12-16: findings\n- [x] finding 1: fixed\n\n"
+                                  "## Finished: an old entry (#1)\n- [x] issue: #1\n")
+
+    def test_an_intake_entry_for_an_issue_with_a_thread_is_refused(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = os.path.realpath(home)
+            env = self.loop(home)
+            entry = "## Bug: a build names the wrong file (#2956)\n- [x] issue: #2956\n"
+            for tool_input in ({"file_path": str(Path(home, "intake.md")), "old_string": "# Intake\n",
+                                "new_string": f"# Intake\n\n{entry}"},
+                               {"file_path": str(Path(home, "intake.md")), "content": f"# Intake\n\n{entry}"}):
+                self.assertEqual(self.reason({"tool_name": "Edit" if "old_string" in tool_input else "Write",
+                                              "tool_input": tool_input}, env),
+                                 "#2956's record is the `## Triage record` of its Board thread t-1: change it with "
+                                 "`cmod board edit t-1 --file <file>`.")
+            other = {"file_path": str(Path(home, "intake.md")), "old_string": "# Intake\n",
+                     "new_string": "# Intake\n\n## Retro 12-16: findings\n- [ ] finding 1: open\n"}
+            self.assertEqual(self.reason({"tool_name": "Edit", "tool_input": other}, env), "")
+
+    def test_a_board_edit_of_a_record_runs_the_intake_checks(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.loop(home, "# Intake\n\n## Retro 12-16: findings (in progress)\n- [ ] finding 1: open\n")
+            body = Path(home, "body.md")
+            for added, refused in (
+                    ("- [x] ruling 12-16 14:5x (#2956): splits off, since no consumer waiting on it uses it\n",
+                     "judges the change for every project, never one consumer"),
+                    ("", "leaves 2 intake entries marked (in progress)"),
+                    ("- [x] outcome: Agent Brief, engine lane\n", "leaves 2 intake entries marked (in progress)")):
+                body.write_text(f"A build names the wrong file\n\nProblem: a description.\n\n## Triage record\n\n"
+                                f"{self.RECORD}{added}")
+                event = {"tool_name": "Bash", "tool_input": {"command": f"cmod board edit t-1 --file {body}"}}
+                self.assertIn(refused, self.reason(event, env), added)
+            body.write_text(f"A build names the wrong file\n\n## Triage record\n\n{self.RECORD.replace(' (in progress)', '')}")
+            self.assertEqual(self.reason({"tool_name": "Bash", "tool_input": {"command": f"cmod board edit t-1 --file {body}"}},
+                                         env), "")
+
+
 class GenericReasons(unittest.TestCase):
     def test_a_ruling_or_lane_line_never_rests_on_one_consumer(self):
         # 12-16: #2703's library rule was split off because no consumer waiting on the change published a library.
@@ -631,12 +703,14 @@ class ReviewStatus(unittest.TestCase):
 
 
 class ArchiveFinished(unittest.TestCase):
-    def archived(self, entry: str) -> str:
-        """What maintain_tick.py's archive_finished moves out of an intake holding `entry`."""
+    def archived(self, entry: str, synced: dict | None = None) -> str:
+        """What maintain_tick.py's archive_finished moves out of an intake holding `entry`, with board_sync's record
+        `synced`."""
         with tempfile.TemporaryDirectory() as home:
             intake = Path(home, "loop", "intake.md")
             intake.parent.mkdir(parents=True)
             intake.write_text(f"# Intake\n\n{entry}")
+            intake.with_name("board-sync.json").write_text(json.dumps(synced or {}))
             script = (f"import sys; sys.path.insert(0, {str(GATE.parent)!r}); import maintain_tick; "
                       "maintain_tick.archive_finished()")
             subprocess.run([sys.executable, "-c", script], check=True, timeout=60,
@@ -650,6 +724,11 @@ class ArchiveFinished(unittest.TestCase):
 
     def test_a_finished_retro_entry_leaves(self):
         self.assertIn("## Retro", self.archived("## Retro 12-11: findings\n- [x] finding 1: fixed\n"))
+
+    def test_an_entry_whose_issue_has_a_thread_waits_for_its_thread(self):
+        entry = "## Bug: a build names the wrong file (left intake 12-16)\n- [x] issue: #2956\n"
+        self.assertIn("## Bug", self.archived(entry))
+        self.assertEqual(self.archived(entry, {"t-1": {"issue": 2956, "revision": 1, "replies": []}}), "")
 
 
 def loaded_gate() -> dict:
