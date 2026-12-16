@@ -299,9 +299,7 @@ impl Configuration {
         let mut manifest = read_manifest(&workspace_dir)?;
         let mut source = None;
         if let Some(table) = read_mago_toml(&workspace_dir)? {
-            if table.contains_key("php-version")
-                && let Some(require) = manifest.get_mut("require").and_then(Value::as_object_mut)
-            {
+            if let Some(require) = manifest.get_mut("require").and_then(Value::as_object_mut) {
                 require.remove("php");
             }
             if let Some(threads) = table.get("threads").and_then(toml::Value::as_integer) {
