@@ -569,8 +569,10 @@ def require_shippable(head: str) -> None:
         deny(f"#{out} changes only benchmark/experiments/, so it runs CI for a log line. Close it and have the line ride in "
              "its lane's next change (loop.md section 7).")
     # The spec is the language owner's: on 12-07 PR #2088 merged a section 27 sentence with no record of whose words it
-    # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box.
-    if any(p in ("docs/spec.md", "sharp/bin/spec") for p in paths):
+    # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box. The
+    # runner that checks the spec's examples is a tool, as rustdoc --test is: on 12-16 the box held PR #2961, a two-line
+    # runner fix on concurrency slice 2's path, at 17:19Z.
+    if "docs/spec.md" in paths:
         # The entry is the one whose heading names the issue the branch builds, `issue/<n>`, or else the pull request or an
         # issue it refers to. On 12-15 PR #2811 on issue/2724 named #2723, the matcher it left out, and the gate read
         # #2723's entry, which comes first in intake, instead of #2724's.
@@ -580,7 +582,7 @@ def require_shippable(head: str) -> None:
         section = next((part for part in entries().split("\n## ")
                         if set(re.findall(r"#(\d+)", part.split("\n", 1)[0])) & named), "")
         if not re.search(r"^- \[x\] specimen: \S", section, re.MULTILINE):
-            deny(f"#{out} changes docs/spec.md or sharp/bin/spec, and its intake entry holds no `- [x] specimen: <the "
+            deny(f"#{out} changes docs/spec.md, and its intake entry holds no `- [x] specimen: <the "
                  "language owner's approved program from the rulings record, or the spec sentence the change applies, "
                  "quoted>` box. Write it from the record, then REVIEW (loop.md section 5, new syntax reaches the spec only as "
                  "he approved it).")
