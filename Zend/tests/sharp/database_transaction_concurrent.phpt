@@ -3,6 +3,10 @@ Two processes that each read a stock count in a Database.transaction and write i
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--SKIPIF--
+<?php
+if (getenv('SKIP_ASAN')) die('skip LeakSanitizer writes to each forked child\'s output, so the ASAN leak check of forked children covers this fork');
+?>
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
