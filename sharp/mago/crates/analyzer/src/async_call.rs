@@ -343,7 +343,7 @@ pub(crate) struct AsyncRead {
 }
 
 /// The spans of `expression`'s parts that each give the whole its value or part of it: a conditional's two arms, a
-/// `match`'s arms, or an array's values.
+/// `match`'s arms, an array's values, or each operand of a chain of `??`.
 fn value_parts(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
     use mago_syntax::cst::ArrayElement;
     use mago_syntax::cst::Expression;
@@ -370,6 +370,17 @@ fn value_parts(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
                 _ => None,
             })
             .collect(),
+        Expression::Binary(binary) if binary.operator.is_null_coalesce() => {
+            let mut parts = vec![binary.lhs.span()];
+            let rest = value_parts(binary.rhs);
+            if rest.is_empty() {
+                parts.push(binary.rhs.span())
+            } else {
+                parts.extend(rest)
+            }
+
+            parts
+        }
         _ => Vec::new(),
     }
 }
@@ -423,7 +434,12 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     let Some(read_type) = artifacts.get_expression_type(expression) else {
         return;
     };
-    let Some(value) = async_value(context.codebase, read_type) else {
+    let coalesced = matches!(
+        expression.unparenthesized(),
+        mago_syntax::cst::Expression::Binary(binary) if binary.operator.is_null_coalesce()
+    );
+    let value = async_value(context.codebase, read_type).filter(|_| !coalesced);
+    let Some(value) = value else {
         let arms: Vec<AsyncRead> =
             value_parts(expression).iter().filter_map(|arm| context.async_reads.get(arm).cloned()).collect();
         if !arms.is_empty() {
