@@ -52,6 +52,10 @@ fn main() {
         let exports = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("exports.map");
         std::fs::write(&exports, "{ global: *; local: _ZN*; _R*; };\n").expect("OUT_DIR is writable");
         println!("cargo:rustc-link-arg-bins=-Wl,--version-script={}", exports.display());
+        let order = Path::new(&manifest).join("text-order.txt");
+        println!("cargo:rerun-if-changed={}", order.display());
+        println!("cargo:rustc-link-arg-bins=-Wl,--symbol-ordering-file={}", order.display());
+        println!("cargo:rustc-link-arg-bins=-Wl,--no-warn-symbol-ordering");
     }
     // libphp.a holds every library the engine's extensions need, and system-libs names those the system provides.
     if let Ok(system) = std::fs::read_to_string(library.join("system-libs")) {
