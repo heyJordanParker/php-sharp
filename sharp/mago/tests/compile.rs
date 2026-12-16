@@ -3509,6 +3509,21 @@ fn a_statement_that_never_runs_refuses_its_file_in_the_hosts_folder_without_a_pa
     assert_eq!(host, "not compiled\n", "{}", printed(&output));
 }
 
+/// The analysis types no call of a function an imported namespace lacks, so the hosts' compile refuses
+/// `app/Runner.sharp` by its `non-existent-function` error, as it refuses a file that doesn't lower (spec section 27),
+/// where its lowering panicked on the untyped call that is an operand of `Runner`'s `operator -`.
+#[test]
+fn a_call_of_a_missing_namespace_function_refuses_its_file_in_the_hosts_folder_without_a_panic() {
+    let (output, host) = compile_runner_with_a_host(
+        "namespace App;\n\nimport Vendor.Pdf;\n\npublic class Runner\n{\n    public Runner(public int n { get; }) { }\n\n    public static Runner operator -(Runner a, Runner b) => new Runner(a.n - b.n);\n\n    public Runner run(Runner other) => Pdf.missing() - other;\n}\n",
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_eq!(printed(&output).matches("non-existent-function").count(), 1, "{}", printed(&output));
+    assert!(!printed(&output).contains("panicked"), "{}", printed(&output));
+    assert_eq!(host, "not compiled\n", "{}", printed(&output));
+}
+
 /// A host's rule reports on no file of `includes`, outside a Composer package or in one, as on no `.php` include: the
 /// compile lowers the project's `lib/Shop/Report.sharp` too, so the run succeeds, with no error of the host, and the
 /// file compiles.

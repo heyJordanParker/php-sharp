@@ -11,9 +11,9 @@ declare(strict_types=1);
  *
  * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]
  *
- * <sharp> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
+ * <sharp> is the test-run build, which behaves as the release users run. It writes c2ks, c2kf and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
- * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks in
+ * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
  * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
  * --baseline, it prints each rise it finds, and exits 0, since a rise opens an issue for the maintainer and holds no
@@ -170,7 +170,7 @@ function rises(array $measured, array $baseline, bool $project): array
         printf("The baseline's instructions were counted on %s, so this run on %s compares none.\n", $before['platform'],
             $now['platform']);
     } else {
-        foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit'] as $run => $named) {
+        foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit', 'refused_edit' => 'The edit of a project with refused files'] as $run => $named) {
             if (isset($before[$run], $now[$run]) && $now[$run] > INSTRUCTION_GROWTH * $before[$run]) {
                 $rises[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
                     $now[$run] / $before[$run], number_format($before[$run]));
@@ -188,8 +188,8 @@ function rises(array $measured, array $baseline, bool $project): array
 }
 
 /**
- * What the SPEED job measures: c2ks and the law corpus, written with benchmark/c2k.php and compiled from cold, and the
- * edit of c2ks's app/M66/Score.sharp, as the header explains.
+ * What the SPEED job measures: c2ks, c2kf and the law corpus, written with benchmark/c2k.php and compiled from cold, and the
+ * edits of c2ks's and c2kf's app/M66/Score.sharp, as the header explains.
  */
 function measure_generated(string $mago, string $root): array
 {
@@ -204,7 +204,7 @@ function measure_generated(string $mago, string $root): array
     // left in the user's cache: a shared folder held every earlier round's object packs, and the edit's count rose with
     // each round and once by 12.7% (#2852).
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    foreach (['c2ks', 'laws'] as $kind) {
+    foreach (['c2ks', 'c2kf', 'laws'] as $kind) {
         $started = microtime(true);
         $project = "{$root}/{$kind}";
         run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project], getcwd());
@@ -223,16 +223,19 @@ function measure_generated(string $mago, string $root): array
             $score = "{$project}/app/M66/Score.sharp";
             file_put_contents($score, str_replace('line.doubled() * tier.weight()', 'tier.weight() * line.doubled()', file_get_contents($score)));
             $edit = counted($mago, ['--threads', '1', 'build'], $project, 'edit', HEAP_STATS + $environment);
-            $measured['instructions'] = [
-                'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
-                'edit' => $edit['instructions'],
-            ];
-            $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
+            $measured['instructions']['platform'] = PHP_OS_FAMILY . '-' . php_uname('m');
+            if ($kind === 'c2kf') {
+                $measured['instructions']['refused_edit'] = $edit['instructions'];
+            } else {
+                $measured['instructions']['edit'] = $edit['instructions'];
+                $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
+            }
         }
         printf("%s: %d laws, %.1f s\n", $kind, count($laws), microtime(true) - $started);
     }
-    printf("edit %s instructions, %s peak RSS bytes, corpus %s thousand heartbeats\n",
-        number_format($measured['instructions']['edit']), number_format($measured['peak_rss_bytes'] ?? 0),
+    printf("edit %s instructions, refused edit %s, %s peak RSS bytes, corpus %s thousand heartbeats\n",
+        number_format($measured['instructions']['edit']), number_format($measured['instructions']['refused_edit']),
+        number_format($measured['peak_rss_bytes'] ?? 0),
         number_format($measured['corpus_heartbeats']));
 
     return $measured;

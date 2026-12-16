@@ -1364,14 +1364,12 @@ def main():
     if sys.argv[1:] == ["dispatched"]:
         # A builder's Skill call answers "already loaded" when the skill is in its context, and on 12-09 11:18Z the laws
         # builder took that as the whole answer and never read #2126's brief (retro 13:2xZ, finding 5). So each call of
-        # `implement` is followed by the reads its step 1 asks for, one per issue the dispatch names.
+        # `implement` is followed by the read its step 1 asks for: the Board thread the `/implement` post came in.
         given = event.get("tool_input", {})
-        dispatched = re.findall(r"#(\d+)@(\d\d:\d\d)", given.get("args", "")) if given.get("skill") == "implement" else []
-        if dispatched:
-            reads = "; ".join(f"`gh issue view {issue} --repo heyJordanParker/php-sharp --comments`, whose newest "
-                              f"comment is from {at}" for issue, at in dispatched)
+        if given.get("skill") == "implement" and given.get("args", "").strip() != "handoff":
             print(json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext":
-                  f"This dispatch is new work, whatever the Skill call answered. Run /implement step 1 now: {reads}."}}))
+                  "This hand-off is new work, whatever the Skill call answered. Run /implement step 1 now: "
+                  "`cmod board read <the thread id the /implement post came in>`, whole."}}))
         return 0
     return 0
 
