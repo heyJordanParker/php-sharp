@@ -40,8 +40,9 @@ composer install --no-interaction --no-progress --quiet --working-dir="$root/sha
 cp -R "$(dirname "$0")/project/." "$project"
 cd "$project" || exit 1
 # BSD and GNU sed both take -i with a suffix joined to it.
-sed -i.plain -e "s|\"../../../../../composer\"|\"$root/sharp/composer\"|" -e "s|\"../../../..\"|\"$root/sharp/mago\"|" composer.json
-rm composer.json.plain
+sed -i.plain "s|\"../../../../../composer\"|\"$root/sharp/composer\"|" composer.json
+sed -i.plain "s|\"../../../../composer/|\"$root/sharp/mago/composer/|" mago.toml
+rm composer.json.plain mago.toml.plain
 composer install --quiet --no-interaction || fail "composer install"
 git init --quiet
 git add --all
