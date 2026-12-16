@@ -47,7 +47,16 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
   const newest = pull.statusCheckRollup
     .filter((check) => (check.name ?? check.context) === 'CI_PASSED')
     .sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))[0]
-  const passed = (newest?.conclusion ?? newest?.state) === 'SUCCESS'
+  // Any other check whose newest run on the head failed blocks the merge too: on 12-16 #2961's head passed CI_PASSED while
+  // SPEC_GUARD, a workflow of its own, failed it, and the push of its fix was refused.
+  const newestOf = new Map<string, (typeof pull.statusCheckRollup)[number]>()
+  for (const check of pull.statusCheckRollup) {
+    const name = check.name ?? check.context ?? ''
+    const kept = newestOf.get(name)
+    if (!kept || (check.completedAt ?? '') > (kept.completedAt ?? '')) newestOf.set(name, check)
+  }
+  const anyFailed = [...newestOf.values()].some((check) => (check.conclusion ?? check.state) === 'FAILURE')
+  const passed = (newest?.conclusion ?? newest?.state) === 'SUCCESS' && !anyFailed
   // A head whose REVIEW the maintainer set to failure never lands either: on 12-05 23:2xZ #1923's head passed its own run,
   // failed MAC_TESTS in a staging batch with #1919, and its fix waited on the queue testing it alone again.
   const reviewFailed = pull.statusCheckRollup.some(
