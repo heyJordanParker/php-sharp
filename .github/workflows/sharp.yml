@@ -93,6 +93,7 @@ jobs:
           # folders sharp/baseline/seconds names sources in, and finds each .phpt and .sh file it lists.
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/baseline/
             /sharp/docker/
@@ -200,6 +201,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/baseline/
             /sharp/docker/run
@@ -420,6 +422,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -466,6 +469,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/runtime/configure-options
             /sharp/engine-deps/curl-8.11.1.tar.xz
@@ -555,6 +559,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /.gitignore
             /sharp/.gitignore
@@ -655,6 +660,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /.gitignore
             /sharp/.gitignore
@@ -770,6 +776,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/mago/
             /sharp/composer/
@@ -838,6 +845,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/run
             /sharp/docker/Dockerfile
@@ -1056,6 +1064,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/baseline/
             /sharp/docker/run
@@ -1217,6 +1226,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/run
             /sharp/docker/Dockerfile
@@ -1522,6 +1532,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/composer/
             /sharp/harness/
@@ -1585,6 +1596,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /.github/workflows/
+            /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/
             /sharp/mago/Cargo.toml
@@ -1777,6 +1789,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
+            /rust-toolchain.toml
             /sharp/bin/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1949,6 +1962,7 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /rust-toolchain.toml
             /sharp/bin/
       - name: Open an issue when the landed runs cost more than the ones before them
         env:
