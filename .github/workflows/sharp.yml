@@ -601,9 +601,12 @@ jobs:
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/build-mago --test-run
+      # The sharp is stripped here, once: the image copies it from this tar as it is, and release.yml's archive ships it
+      # from the same tar, kept as long as a release can read it, so the two hold one binary (#2825).
       - name: Pack the standard library's code and sharp
         run: |
           install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
+          strip --strip-all sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
           tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/sharp
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -611,10 +614,8 @@ jobs:
           name: library-code-linux-${{ matrix.architecture }}
           path: ${{ runner.temp }}/library-code.tar.zst
           compression-level: 0
-          retention-days: 1
           if-no-files-found: error
-      # The test-run sharp this job built for the engine it links, as MAGO_CHECKS uploads the x86_64 one, for BOOT_IMAGE
-      # and for release.yml, whose aarch64 archive ships it, so it is kept as long as a release can read it (#2825).
+      # The test-run sharp this job built for the engine it links, as MAGO_CHECKS uploads the x86_64 one, for BOOT_IMAGE.
       - name: Upload the test-run sharp for BOOT_IMAGE
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -622,6 +623,7 @@ jobs:
           path: |
             sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp
             sharp/build/linux-${{ matrix.architecture }}/mago/test-run/library-code
+          retention-days: 1
           if-no-files-found: error
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -739,9 +741,12 @@ jobs:
       # The test-run mago above links BUILD_MAGO_ENGINE's engine and wrote the standard library's code for it into that
       # engine's bin, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
       # The image's bin holds this build's sharp too, which its libexec/sharp/library-code serves through bin/library-code.
+      # The sharp is stripped here, once, as LIBRARY_CODE strips the aarch64 one: the image and release.yml's archive take
+      # it from this tar, kept as long as a release can read it (#2825).
       - name: Pack the standard library's code and sharp
         run: |
           install -m 755 sharp/build/linux-x86_64/mago/test-run/sharp sharp/build/linux-x86_64-engine/install/bin/sharp
+          strip --strip-all sharp/build/linux-x86_64-engine/install/bin/sharp
           tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install bin/library-code bin/sharp
       - name: Upload the standard library's code
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -749,7 +754,6 @@ jobs:
           name: library-code-linux-x86_64
           path: ${{ runner.temp }}/library-code.tar.zst
           compression-level: 0
-          retention-days: 1
           if-no-files-found: error
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -1501,7 +1505,7 @@ jobs:
       - *upload-test-report
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for the failed nightly run
-        if: failure()
+        if: failure() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
         uses: ./.github/actions/red-master-issue
         with:
           title: The nightly ASAN run failed

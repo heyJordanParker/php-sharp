@@ -140,5 +140,33 @@ class LandedCi(unittest.TestCase):
         self.assertNotIn("#2772", told)
 
 
+class ReleaseBlockers(unittest.TestCase):
+    def test_a_failed_release_run_is_named_only_by_an_open_blocking_issue(self):
+        # 12-16: the bot's #2910 named run 49715835694 and was closed as a duplicate of #2825, which had no `blocking`
+        # label, so RELEASE BLOCKED called the run named while queue.yml held the release from 05:47Z to 06:12Z (retro
+        # 06:47Z).
+        bot = {"state": "closed", "labels": [], "text": "run 49715835694 failed"}
+        fix = {"state": "open", "labels": ["blocking"], "text": "fixed in PR #2911; run 49715835694"}
+
+        def named(issues: list) -> bool:
+            def run(command, **_):
+                state = command[command.index("--state") + 1]
+                label = command[command.index("--label") + 1] if "--label" in command else None
+                found = [issue for issue in issues if state in ("all", issue["state"])
+                         and label in (None, *issue["labels"]) and "49715835694" in issue["text"]]
+                return subprocess.CompletedProcess(command, 0, f"{len(found)}\n", "")
+
+            with tempfile.TemporaryDirectory() as home:
+                tick = loaded_tick(home)
+                tick.subprocess.run, real = run, tick.subprocess.run
+                try:
+                    return tick.issue_names("49715835694")
+                finally:
+                    tick.subprocess.run = real
+
+        self.assertFalse(named([bot]))
+        self.assertTrue(named([bot, fix]))
+
+
 if __name__ == "__main__":
     unittest.main()
