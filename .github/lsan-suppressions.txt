@@ -2,3 +2,16 @@ leak:acommon::DictInfoList::elements
 leak:timer_create
 leak:netsnmp_init_mib_internals
 leak:isc_attach_database
+# A child that pcntl_fork made holds a copy of its parent's I/O runtime threads, which POSIX doesn't copy, so no thread
+# in the child reaches their state and the system takes it back at the child's exit. ASAN run 49721629099 counted it
+# in the three forking tests of Zend/tests/sharp, each stack two frames deep:
+# malloc, then std::thread spawn_unchecked of the I/O thread's closure in sharp::io::start.
+leak:5sharp2io5starts_0
+# malloc, then std::thread spawn_unchecked of tokio's blocking-pool Spawner::spawn_thread, the runtime's blocking threads.
+leak:7runtime8blocking4poolNtB14_7Spawner12spawn_thread
+# calloc, then glibc's __cxa_thread_atexit_impl, the thread-local destructor list of those threads.
+leak:__cxa_thread_atexit_impl
+# malloc, then hashbrown's RawTable<Arc<Mutex<mysql_async::Conn>>>::reserve_rehash, the MySQL driver's connections.
+leak:11mysql_async4conn4ConnEEEE14reserve_rehash
+# malloc, then sqlite3MemMalloc, the SQLite driver's connection on a blocking thread.
+leak:sqlite3MemMalloc
