@@ -6,7 +6,6 @@ require __DIR__ . '/Container.inc';
 
 try {
     compile_project('migration-column-type', CONTAINER_APP + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         'app/Migrations/M20261214180000_CreateNotes.sharp' => <<<'SHARP'
             namespace App.Migrations;
 

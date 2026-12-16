@@ -15,7 +15,5 @@ pub fn main() {
         "MAGO_RELEASE is {release}, where a version is <major>.<minor>.<patch>."
     );
     println!("cargo:rustc-env=MAGO_RELEASE={release}");
-    println!("cargo:rustc-env=MAGO_RELEASE_MAJOR={}", parts[0]);
-    println!("cargo:rustc-env=MAGO_RELEASE_MINOR={}", parts[1]);
     println!("cargo:rerun-if-env-changed=MAGO_RELEASE");
 }

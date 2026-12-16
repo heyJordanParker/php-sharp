@@ -2565,24 +2565,6 @@ fn compile_proves_a_package_law_and_writes_nothing_under_vendor() {
     assert_eq!(files_under(&root.join("vendor")), vendor, "nothing is written under vendor/");
 }
 
-#[test]
-fn compile_refuses_an_unproven_law_whatever_ignore_entry_targets_it() {
-    let broken =
-        LAWFUL_MONEY.replace("this.amount + other.amount, this.currency", "this.amount + other.amount, other.currency");
-    let directory = lawful_project(&[("app/Shared/Money.sharp", &broken)]);
-    write(
-        directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n\n[analyzer]\nignore = [\"law-unproven\"]\n",
-    );
-
-    let output = compile_lines(directory.path());
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(printed(&output).contains("error - law-unproven: law addKeepsCurrency"), "{}", printed(&output));
-    assert!(generation_file(&compiled(directory.path(), "app/Shared/Money.sharp")).is_none());
-}
-
 /// Compiles `source` as `app/Shared/Shape.sharp`, in a project that installs the standard library and so the members of
 /// a `List`, and checks that the compile refuses it with the unmodeled-construct error `message`, before any Lean
 /// process starts.

@@ -365,10 +365,10 @@ mod tests {
 
         assert_eq!(
             found.map(|release| release.version).map_err(|error| error.to_string()),
-            Err(format!(
-                "No published mago release satisfies the `version` pin `1` in mago.toml (most recent: `0.2.0`). Set `version = \"{}\"` in mago.toml to use this mago binary.",
-                version_pin()
-            ))
+            Err(
+                "No published release satisfies the pin `1` composer.lock holds for heyjordanparker/php-sharp-composer (most recent: `0.2.0`)."
+                    .to_owned()
+            )
         );
     }
 

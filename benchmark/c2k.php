@@ -8,9 +8,9 @@ declare(strict_types=1);
  *   provider every `App\` method call asks.
  * - c2ks: c2k whose host also registers a codebase-scan hook and an after-analysis hook that reads every file's analysis.
  * - c2kr: c2k whose host also reports each method body an earlier file in path order wrote, a whole-codebase rule, in
- *   two forms: mago.toml's host gathers each file's bodies in an after-file hook and reports from its worker reducer,
- *   and mago-walked.toml's host walks every file in an after-analysis hook. `mago --config mago-walked.toml analyze`
- *   runs the second.
+ *   two forms: tools/host.php gathers each file's bodies in an after-file hook and reports from its worker reducer,
+ *   and tools/walked.php walks every file in an after-analysis hook. Naming tools/walked.php as the `amounts` host's
+ *   `file` in composer.json's extra.sharp.extension-hosts runs the second.
  * - laws: the law corpus, each file of benchmark/laws under app/, with no host: one file per law shape a project hit.
  *
  * Usage: php benchmark/c2k.php c2k|c2ks|c2kr|laws <folder>
@@ -190,9 +190,6 @@ if (file_exists($folder)) {
 }
 
 $package = realpath(__DIR__ . '/../sharp/composer');
-$configuration = static fn (string $host): string => "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n"
-    . ($host === '' ? '' : "\n[extension-hosts.amounts]\nfile = \"tools/{$host}\"\n");
-write($folder, 'mago.toml', $configuration($kind === 'laws' ? '' : 'host.php'));
 write($folder, 'composer.json', json_encode([
     'type' => 'library',
     'repositories' => [['type' => 'path', 'url' => $package, 'options' => ['symlink' => false]]],
@@ -203,7 +200,8 @@ write($folder, 'composer.json', json_encode([
     ],
     'autoload' => ['psr-4' => ['App\\' => 'app/']],
     'config' => ['allow-plugins' => ['heyjordanparker/php-sharp-composer' => true]],
-], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+] + ($kind === 'laws' ? [] : ['extra' => ['sharp' => ['extension-hosts' => ['amounts' => ['file' => 'tools/host.php']]]]]),
+    JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 if ($kind === 'laws') {
     $corpus = __DIR__ . '/laws';
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($corpus, FilesystemIterator::SKIP_DOTS));
@@ -214,7 +212,6 @@ if ($kind === 'laws') {
     write($folder, 'tools/host.php', host($kind === 'c2ks', $kind === 'c2kr' ? 'reduced' : null));
     if ($kind === 'c2kr') {
         write($folder, 'tools/walked.php', host(false, 'walked'));
-        write($folder, 'mago-walked.toml', $configuration('walked.php'));
     }
     for ($module = 0; $module < MODULES; $module++) {
         foreach (module($module) as $name => $source) {

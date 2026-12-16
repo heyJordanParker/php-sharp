@@ -5,7 +5,7 @@ PHP# throws ArithmeticError when ++, -- or += overflows a property
 
 namespace Demo;
 
-require __DIR__ . '/harness/Overflow.inc';
+require __DIR__ . '/harness/Overflow.php';
 
 final class MagicCounter extends Cell
 {

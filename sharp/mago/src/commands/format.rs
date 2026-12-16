@@ -15,7 +15,7 @@
 //!
 //! # Configuration
 //!
-//! Formatting style is configured in `mago.toml` under the `[formatter]` section:
+//! Formatting runs one style, with no settings:
 //!
 //! - **print-width**: Maximum line length
 //! - **tab-width**: Number of spaces per indentation level
@@ -114,7 +114,7 @@ pub struct FormatCommand {
     /// When provided alongside `--stdin-input`, the formatter treats the
     /// piped content as if it lived at this path. The path is used to:
     ///
-    /// - Honor `source.excludes` and `formatter.excludes` from `mago.toml`.
+    /// - Honor `autoload.exclude-from-classmap` from `composer.json`.
     ///   If the path matches an exclude pattern, the input is written back
     ///   to STDOUT unchanged.
     /// - Improve diagnostic messages by referencing the real filepath.

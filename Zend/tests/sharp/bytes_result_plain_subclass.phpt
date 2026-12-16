@@ -2,7 +2,7 @@
 A PHP# method that returns a Bytes declares \Sharp\Bytes|string, so a plain PHP subclass may return PHP's string of the bytes, which a plain PHP caller gets from either class and a PHP# caller reads as the Bytes, and a PHP# override of a plain PHP method keeps its type: a string under mixed, and the Bytes under object
 --FILE--
 <?php
-require __DIR__ . '/harness/Streams.inc';
+require __DIR__ . '/harness/Streams.php';
 require __DIR__ . '/vendor/autoload.php';
 
 use BytesCrossings\Digest;

@@ -101,7 +101,7 @@ pub enum Error {
 
     /// Failed to deserialize TOML configuration.
     ///
-    /// This error occurs when parsing `mago.toml` or global configuration files fails due to
+    /// This error occurs when parsing a baseline file fails due to
     /// syntax errors, type mismatches, or invalid TOML structure.
     DeserializingToml(toml::de::Error),
 
@@ -257,7 +257,7 @@ pub enum Error {
     /// An unknown formatter preset was requested.
     UnknownFormatterPreset(String),
 
-    /// The `version` pin in `mago.toml` could not be parsed, or the
+    /// The project's pin could not be parsed, or the
     /// installed mago binary's own version string could not be parsed.
     /// The wrapped error carries both the offending string and the reason.
     InvalidProjectVersionPin(VersionPinParseError),
@@ -358,13 +358,15 @@ impl std::fmt::Display for Error {
             Self::InvalidArgument(message) => write!(f, "{message}"),
             Self::InvalidProjectVersionPin(error) => write!(f, "{error}"),
             Self::NoPinnedProjectVersion => {
-                write!(f, "`self-update --to-project-version` reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer, and it pins none")
+                write!(
+                    f,
+                    "`self-update --to-project-version` reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer, and it pins none"
+                )
             }
             Self::LatestReleaseDoesNotSatisfyPin(pinned, latest) => {
                 write!(
                     f,
-                    "No published mago release satisfies the `version` pin `{pinned}` in mago.toml (most recent: `{latest}`). Set `version = \"{}\"` in mago.toml to use this mago binary.",
-                    crate::consts::version_pin()
+                    "No published release satisfies the pin `{pinned}` composer.lock holds for heyjordanparker/php-sharp-composer (most recent: `{latest}`)."
                 )
             }
         }

@@ -54,6 +54,7 @@ use crate::common::compiling::read;
 use crate::common::compiling::release_library;
 use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
+use crate::common::compiling::sharp_settings;
 use crate::common::compiling::source_lean_files;
 use crate::common::compiling::unwritable_cache;
 use crate::common::compiling::write;
@@ -66,7 +67,6 @@ use crate::common::compiling::write;
 fn compile_names_the_installed_standard_library_in_its_generation() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
     write(root, "composer.json", "{\"type\": \"library\"}\n");
     let library = "vendor/heyjordanparker/php-sharp-composer";
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
@@ -129,7 +129,6 @@ fn compile_names_the_installed_standard_library_in_its_generation() {
 fn compile_refuses_a_standard_library_of_another_release() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
     write(root, "composer.json", "{\"type\": \"library\"}\n");
     let library = "vendor/heyjordanparker/php-sharp-composer";
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
@@ -449,11 +448,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     };
     write(root, "app/Word.sharp", &word("first"));
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
 
     compile_succeeds(root);
     let compiled_by_compile = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
@@ -537,11 +532,7 @@ fn project_with_a_host_counting_word_methods(word: &str) -> tempfile::TempDir {
         "namespace App;\n\npublic class Caller\n{\n    public static string call() => \"caller\";\n}\n",
     );
     write(root, "tools/host.php", HOST_COUNTING_WORD_METHODS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.counter]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"counter": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -612,7 +603,7 @@ fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_non
 
     compile_counting_analyzed(root);
     let hosted = code();
-    std::fs::remove_file(root.join("mago.toml")).unwrap();
+    sharp_settings(root, "{}");
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
     compile_counting_analyzed(root);
     let alone = code();
@@ -648,8 +639,7 @@ fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
 }
 
 /// The extension hosts run only on the sources: `mago analyze` counts the two files under `app` and the host's own
-/// file, which is a source of the project that runs it, and no `.sharp` file under `includes`, in a Composer package or
-/// beside the project in `lib`, and the host's hook sees only those three, though the compile checks and compiles every
+/// file, which is a source of the project that runs it, and no `.sharp` file of a Composer package, and the host's hook sees only those three, though the compile checks and compiles every
 /// one.
 #[test]
 fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_under_includes() {
@@ -666,16 +656,12 @@ fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_
     for name in ["First", "Second", "Third"] {
         write(
             root,
-            &format!("lib/Shop/{name}.sharp"),
+            &format!("vendor/acme/shop/Shop/{name}.sharp"),
             &format!("namespace Shop;\n\npublic class {name}\n{{\n    public static int one() => 1;\n}}\n"),
         );
     }
     write(root, "tools/host.php", HOST_COUNTING_WORD_METHODS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\", \"lib\"]\n\n[extension-hosts.counter]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"counter": {"file": "tools/host.php"}}}"#);
 
     let (_, analyzed) = analyze_counting_hosted(root);
     let log = std::fs::read_to_string(root.join("host.log")).unwrap();
@@ -1007,11 +993,7 @@ fn project_with_a_host_narrowing_make(maker_comment: &str) -> tempfile::TempDir 
         "namespace App;\n\npublic class Reader\n{\n    public static Function<int()> later() => () => Maker.make().at();\n}\n",
     );
     write(root, "tools/host.php", HOST_NARROWING_MAKE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.narrower]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"narrower": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -1097,11 +1079,7 @@ fn project_with_a_host_refining_make_to_other() -> tempfile::TempDir {
         "namespace App;\n\npublic class Reader\n{\n    public static Ticking read() => Maker.make();\n}\n",
     );
     write(root, "tools/host.php", &HOST_NARROWING_MAKE.replace("'App\\Still'", "'App\\Other'"));
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.narrower]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"narrower": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -1212,11 +1190,7 @@ fn project_with_a_host_listing_the_owners() -> tempfile::TempDir {
     write(root, "app/CartReport.sharp", &report("CartReport", "owners: App.Cart"));
     write(root, "app/InvoiceReport.sharp", &report("InvoiceReport", "owners: App.Invoice"));
     write(root, "tools/host.php", HOST_LISTING_THE_OWNERS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.owners]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"owners": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -1387,11 +1361,7 @@ fn every_file_a_host_class_answer_reached_runs_again_when_the_class_changes_pare
     write(root, "app/Billing.sharp", &report("Billing", "extends: App.Shipment App.Base"));
     write(root, "app/Packing.sharp", &report("Packing", "extends: App.Shipment App.Base"));
     write(root, "tools/host.php", HOST_READING_THE_PARENTS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.parents]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"parents": {"file": "tools/host.php"}}}"#);
     compile_counting_analyzed(root);
     host_log(root);
 
@@ -1473,11 +1443,7 @@ fn an_extension_host_requests_a_url_through_curl() {
     let root = directory.path();
     write(root, "tools/host.php", HOST_REQUESTING_A_URL);
     write(root, "tools/url.txt", &format!("http://{address}/"));
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.requester]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"requester": {"file": "tools/host.php"}}}"#);
 
     let analyzed = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
@@ -1518,11 +1484,7 @@ new Sharp\IO\SystemFiles();
 /// A project that installs the standard library, with the host [`HOST_CONSTRUCTING_SYSTEM_FILES`].
 fn project_with_a_host_constructing_system_files() -> tempfile::TempDir {
     let directory = library_project(&[("app/Order.sharp", ORDER), ("tools/host.php", HOST_CONSTRUCTING_SYSTEM_FILES)]);
-    write(
-        directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.files]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(directory.path(), r#"{"extension-hosts": {"files": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -1612,11 +1574,7 @@ fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
         ("app/Rules/Naming.sharp", &naming("first")),
         ("tools/host.php", HOST_ASKING_A_RULE_AS_IT_LOADS),
     ]);
-    write(
-        directory.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(directory.path(), r#"{"extension-hosts": {"rules": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -1730,13 +1688,11 @@ fn project_with_a_host_scanning(host: &str, rules: &str, root: &str) -> tempfile
         ("app/Rules/Spacing.sharp", &naming("second").replace("Naming", "Spacing")),
         (host, &host_scanning(rules, root)),
     ]);
-    write(
-        directory.path(),
-        "mago.toml",
-        &format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\nexcludes = [\"{host}\"]\n\n[extension-hosts.rules]\nfile = \"{host}\"\n"
-        ),
-    );
+    let path = directory.path().join("composer.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["autoload"]["exclude-from-classmap"] = serde_json::json!([host]);
+    manifest["extra"]["sharp"] = serde_json::json!({"extension-hosts": {"rules": {"file": host}}});
+    write(directory.path(), "composer.json", &manifest.to_string());
     directory
 }
 
@@ -1811,7 +1767,7 @@ fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_ma
 }
 
 /// Spec section 35: a PHP# file of an application beside an extension host's file is that host's code, which the host loads from its own
-/// folder, so its `project-shape` refusal names the move of the folder whole and of the host's `file` in mago.toml, and a
+/// folder, so its `project-shape` refusal names the move of the folder whole and of the host's `file` in composer.json, and a
 /// project moved so builds cold with `sharp build`, the host loading its code. The host's plain PHP file is the rule's
 /// one use, and a use from plain PHP counts, spec section 5, so it counts too when `excludes` lists the host's file.
 #[test]
@@ -1823,20 +1779,20 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         .replace("'App\\\\' => '/app/'", "'App\\\\Mago\\\\' => '/Mago/'");
     let rule = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
     for excluded in [false, true] {
-        let hosts = |file: &str| {
-            let excludes = if excluded { format!("excludes = [\"{file}\"]\n") } else { String::new() };
-            format!(
-                "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n{excludes}\n[extension-hosts.rules]\nfile = \"{file}\"\n"
-            )
+        let hosts = |root: &Path, file: &str| {
+            let excludes = if excluded { format!("\"{file}\"") } else { String::new() };
+            write(
+                root,
+                "composer.json",
+                &format!(
+                    r#"{{"type": "project", "autoload": {{"psr-4": {{"App\\": "app/"}}, "classmap": ["tools/"],
+                        "exclude-from-classmap": [{excludes}]}}, "extra": {{"sharp": {{"extension-hosts": {{"rules": {{"file": "{file}"}}}}}}}}}}"#
+                ),
+            );
         };
         let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
         let root = directory.path();
-        write(root, "mago.toml", &hosts("tools/Mago/worker.php"));
-        write(
-            root,
-            "composer.json",
-            "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
-        );
+        hosts(root, "tools/Mago/worker.php");
         let build = |cache: &Path| {
             process::output(
                 Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -1851,13 +1807,13 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         let refused = build(cache.path());
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::rename(root.join("tools/Mago"), root.join("app/Mago")).unwrap();
-        write(root, "mago.toml", &hosts("app/Mago/worker.php"));
+        hosts(root, "app/Mago/worker.php");
         let moved_cache = tempfile::tempdir().unwrap();
         let moved = build(moved_cache.path());
 
         assert!(
         printed(&refused).contains(
-            "`tools/Mago/Naming.sharp` is host code outside app/ and tests/. Move `tools/Mago/`, the host's file with its code, to `app/Mago/`, and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml."
+            "`tools/Mago/Naming.sharp` is host code outside app/ and tests/. Move `tools/Mago/`, the host's file with its code, to `app/Mago/`, and set `file = \"app/Mago/worker.php\"` in composer.json's extra.sharp.extension-hosts."
         ),
         "excluded: {excluded}: {}",
         printed(&refused)
@@ -1889,16 +1845,16 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
     ]);
     let root = directory.path();
     let configuration = |file: &str| {
-        format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
-        )
+        write(
+            root,
+            "composer.json",
+            &format!(
+                r#"{{"type": "project", "autoload": {{"psr-4": {{"App\\": "app/"}}, "classmap": ["tools/"]}},
+                    "extra": {{"sharp": {{"extension-hosts": {{"rules": {{"file": "{file}"}}}}}}}}}}"#
+            ),
+        );
     };
-    write(root, "mago.toml", &configuration("tools/mago/worker.php"));
-    write(
-        root,
-        "composer.json",
-        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
-    );
+    configuration("tools/mago/worker.php");
     let build = |cache: &Path| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -1916,7 +1872,7 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
     let (file, _) = refusal.split_once('"').unwrap();
     std::fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
     std::fs::rename(root.join(from), root.join(to)).unwrap();
-    write(root, "mago.toml", &configuration(file));
+    configuration(file);
     let moved = build(tempfile::tempdir().unwrap().path());
 
     assert!(moved.status.success(), "{}", printed(&moved));
@@ -1946,16 +1902,16 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     ]);
     let root = directory.path();
     let configuration = |file: &str| {
-        format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tools\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"{file}\"\n"
-        )
+        write(
+            root,
+            "composer.json",
+            &format!(
+                r#"{{"type": "project", "autoload": {{"psr-4": {{"App\\": "app/"}}, "classmap": ["tools/"]}},
+                    "extra": {{"sharp": {{"extension-hosts": {{"rules": {{"file": "{file}"}}}}}}}}}}"#
+            ),
+        );
     };
-    write(root, "mago.toml", &configuration("tools/mago/worker.php"));
-    write(
-        root,
-        "composer.json",
-        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
-    );
+    configuration("tools/mago/worker.php");
     let build = |cache: &Path| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -1967,7 +1923,7 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     };
 
     let refused = printed(&build(tempfile::tempdir().unwrap().path()));
-    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename its folder `words/` to `Words/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` under `[extension-hosts]` in mago.toml.";
+    let expected = "`tools/mago/Naming.sharp` declares namespace `Acme.Tools.Rules`, outside the app's `App`. Move `tools/mago/` to `app/Mago/`, rename its folder `words/` to `Words/`, rename namespace `Acme.Tools.Rules` to `App.Mago` in its 2 files and in the plain PHP that names it (`tools/mago/worker.php`), and set `file = \"app/Mago/worker.php\"` in composer.json's extra.sharp.extension-hosts.";
     assert!(refused.contains(expected), "{refused}");
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::rename(root.join("tools/mago"), root.join("app/Mago")).unwrap();
@@ -1983,7 +1939,7 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
         "app/Mago/worker.php",
         &text.replace("Acme\\Tools\\Rules", "App\\Mago").replace("Acme\\\\Tools\\\\Rules", "App\\\\Mago"),
     );
-    write(root, "mago.toml", &configuration("app/Mago/worker.php"));
+    configuration("app/Mago/worker.php");
     let moved = build(tempfile::tempdir().unwrap().path());
 
     assert!(moved.status.success(), "{}", printed(&moved));
@@ -2024,11 +1980,7 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
         "vendor/composer/autoload_files.php",
         &format!("{maps}    'framework' => $vendorDir . '/acme/framework/helpers.php',\n);\n"),
     );
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"rules": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
 
     let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
@@ -2067,14 +2019,10 @@ fn a_hosts_file_with_an_error_prints_its_error_before_the_host_starts() {
         let root = directory.path();
         write(
             root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
-        );
-        write(
-            root,
             "composer.json",
             "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
         );
+        sharp_settings(root, r#"{"extension-hosts": {"rules": {"file": "app/Mago/worker.php"}}}"#);
         let cache = tempfile::tempdir().unwrap();
         let build = || {
             process::output(
@@ -2108,11 +2056,7 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
         process::output(
@@ -2220,11 +2164,7 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
     };
     write(root, "app/Word.sharp", &word("first"));
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE_TWICE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     write(root, "hold", "");
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
@@ -2304,11 +2244,7 @@ fn project_with_a_host_logging(expression: &str) -> tempfile::TempDir {
         "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
     );
     write(root, "tools/host.php", &HOST_LOGGING_AN_EXPRESSION.replace("EXPRESSION", expression));
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.logger]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -2448,11 +2384,7 @@ fn project_with_a_host_requiring_its_rule(marker: &str) -> tempfile::TempDir {
     let (entry, rule) = host_with_its_rule_in_another_file(marker);
     write(root, "tools/host.php", &entry);
     write(root, "tools/rule.php", &rule);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
     directory
 }
 
@@ -2528,11 +2460,7 @@ fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() 
     );
     write(root, "tools/host.php", &host_loading_each_rule_of_a_folder());
     write(root, "tools/rules/quiet.php", &rule_file("QuietRule", "quiet", "never-written-anywhere"));
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
     let reports = tempfile::NamedTempFile::new().unwrap();
     let watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
@@ -2607,11 +2535,7 @@ fn a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_le
     common::require_php_sdk(repository);
     let with_host = |root: &Path| {
         write(root, "tools/host.php", HOST_DELETING_A_SOURCE);
-        write(
-            root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.deleter]\nfile = \"tools/host.php\"\n",
-        );
+        sharp_settings(root, r#"{"extension-hosts": {"deleter": {"file": "tools/host.php"}}}"#);
     };
     let directory = project(ORDER, MONEY);
     let root = directory.path();
@@ -2641,11 +2565,7 @@ fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     for file in 0..64 {
         write(root, &format!("vendor/acme/torn/src/Torn{file}.php"), "<?php\n\nfunction torn( {\n");
     }
@@ -2730,11 +2650,7 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     );
     write(root, "app/Plain.php", "<?php\n\nnamespace App;\n\nfinal class Plain {}\n");
     write(root, "tools/host.php", LINT_HOST_READING_THE_COMPILED_FILE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
 
     let linted = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
@@ -2806,11 +2722,7 @@ fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
     };
     write(root, "app/Word.sharp", &word("first"));
     write(root, "tools/host.php", HOST_LOGGING_ITS_PROCESS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.logger]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
@@ -2892,11 +2804,7 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     };
     write(root, "app/Word.sharp", &word("first"));
     write(root, "tools/host.php", HOST_LOADING_ONLY_ITS_RULE);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rule]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"rule": {"file": "tools/host.php"}}}"#);
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
@@ -2933,7 +2841,6 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
 fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_creates_renames_and_edits() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(
         root,
         "vendor/composer/autoload_psr4.php",
@@ -3017,11 +2924,7 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
         "namespace App;\n\npublic class Cart\n{\n    public int total(Price price)\n    {\n        return price.cents();\n    }\n}\n",
     );
     write(root, "tools/host.php", HOST_LOGGING_ITS_PROCESS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.logger]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
 
     // The watch's reports, outside the watched project, so a failure shows what the watch saw.
     let reports = tempfile::NamedTempFile::new().unwrap();
@@ -3069,11 +2972,7 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
     };
     write(root, "app/Word.sharp", &word("first"));
     write(root, "tools/host.php", HOST_LOGGING_ITS_PROCESS);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.logger]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
@@ -3156,11 +3055,7 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
         "<?php\n\nnamespace App\\Helpers;\n\nfunction untyped()\n{\n    return 'typed by the host';\n}\n",
     );
     write(root, "tools/host.php", TYPING_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.typing]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"typing": {"file": "tools/host.php"}}}"#);
 
     for run in ["fresh", "again"] {
         let output = printed(&compile(root));
@@ -3239,11 +3134,7 @@ fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_fil
         "<?php\n\nnamespace App;\n\nfunction read_label(Box $box): int\n{\n    return $box->label();\n}\n",
     );
     write(root, "tools/host.php", BOX_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.boxes]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"boxes": {"file": "tools/host.php"}}}"#);
 
     let whole = analyze(root, &[]);
     let every_file = analyze(root, &["app"]);
@@ -3317,11 +3208,7 @@ fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_e
             "<?php\n\nnamespace App;\n\n// host-error-here\nfunction stubbed_name(\\Stubbed $stubbed): int\n{\n    return $stubbed->name();\n}\n",
         );
         write(root, "tools/host.php", host);
-        write(
-            root,
-            "mago.toml",
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.host]\nfile = \"tools/host.php\"\n",
-        );
+        sharp_settings(root, r#"{"extension-hosts": {"host": {"file": "tools/host.php"}}}"#);
 
         let whole = analyze(root, &[]);
         let every_file = analyze(root, &["app"]);
@@ -3382,37 +3269,6 @@ final class MarkerRule implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule()])))->run();
 "#;
 
-/// `mago compile` hides what `mago analyze` hides: an error of a host's rule that an `ignore` entry targets refuses no
-/// file, as `tsc` and `tsc --noEmit` report the same errors.
-#[test]
-fn compile_hides_the_host_errors_an_ignore_entry_hides_from_analyze() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(
-        root,
-        "app/Marked.sharp",
-        "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
-    );
-    write(root, "tools/host.php", MARKER_HOST);
-    let config = |analyzer: &str| {
-        format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\n{analyzer}\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n"
-        )
-    };
-
-    write(root, "mago.toml", &config(""));
-    let output = compile(root);
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(printed(&output).contains("acme/no-marker"), "{}", printed(&output));
-
-    write(root, "mago.toml", &config("ignore = [\"acme/no-marker\"]"));
-    let output = compile(root);
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some());
-}
-
 /// A host's rule reports only on the project's own files, never on a Composer package's `.sharp` file the compile checks
 /// beside them: its error there is left out, while its error on a project file fails the run. The hosts' rules only
 /// report (spec section 27), so both files compile.
@@ -3428,11 +3284,7 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
         "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
     );
     write(root, "tools/host.php", MARKER_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
 
     let output = compile(root);
 
@@ -3501,11 +3353,7 @@ fn compile_runner_with_a_host(runner: &str) -> (Output, String) {
     let root = directory.path();
     write(root, "app/Runner.sharp", runner);
     write(root, "tools/host.php", HOST_LOOKING_FOR_THE_COMPILED_RUNNER);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
 
     let output = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
 
@@ -3523,35 +3371,6 @@ fn a_statement_that_never_runs_refuses_its_file_in_the_hosts_folder_without_a_pa
     assert_eq!(printed(&output).matches("unevaluated-code").count(), 1, "{}", printed(&output));
     assert!(!printed(&output).contains("panicked"), "{}", printed(&output));
     assert_eq!(host, "not compiled\n", "{}", printed(&output));
-}
-
-/// A host's rule reports on no file of `includes`, outside a Composer package or in one, as on no `.php` include: the
-/// compile lowers the project's `lib/Shop/Report.sharp` too, so the run succeeds, with no error of the host, and the
-/// file compiles.
-#[test]
-fn compile_reports_no_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(
-        root,
-        "lib/Shop/Report.sharp",
-        "namespace Shop;\n\npublic class Report\n{\n    public static string text() => \"host-error-here\";\n}\n",
-    );
-    write(root, "tools/host.php", MARKER_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\", \"lib\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
-    );
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
-    assert!(!printed(&output).contains("acme/no-marker"), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "lib/Shop/Report.sharp")).is_some(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some(), "{}", printed(&output));
 }
 
 /// The typing host of [`a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree`]: it gives
@@ -3679,11 +3498,7 @@ fn a_missing_collection_method_names_the_collection_type_when_a_host_signs_metho
         "namespace App;\n\npublic class Shelf\n{\n    public static void touch(List<int> sizes, Map<string, int> counts, Set<string> tags, Iterable<int> stream)\n    {\n        sizes.values();\n        counts.items();\n        tags.items();\n        stream.items();\n    }\n}\n",
     );
     write(root, "tools/host.php", SIGNING_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.signing]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"signing": {"file": "tools/host.php"}}}"#);
 
     let output = compile(root);
 
@@ -3736,7 +3551,6 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
 fn compile_writes_no_sharp_folder_in_a_project_without_php_sharp_files() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n");
     write(root, "app/Legacy.php", LEGACY);
 
     let output = compile(root);
@@ -3813,8 +3627,7 @@ fn inputs_of(root: &Path, name: &str) -> Vec<Input> {
 fn a_generation_lists_each_input_a_standard_library_file_names() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
-    write(root, "composer.json", "{\"type\": \"library\"}\n");
+    write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["./"]}}"#);
     let library = "vendor/heyjordanparker/php-sharp-composer";
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}");
     let words = format!("{library}/library/Sharp/Text/Words.sharp");
@@ -4083,45 +3896,6 @@ fn every_compiled_file_is_current_after_a_compile() {
             !inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &inputs_of(root, name)).unwrap(),
             "{name}"
         );
-    }
-}
-
-/// A compiled file goes stale when a file it reads changes, and stays current when a file it never reads changes:
-/// here the files of an included folder outside `vendor/` that declare class aliases apart from their classes, as
-/// WordPress's bundled libraries declare theirs. `Lib\Pace` is an alias of `Lib\Rapid`, an alias of `Lib\Rate`.
-#[test]
-fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\", \"public/wp\"]\n",
-    );
-    write(
-        root,
-        "public/wp/Rate.php",
-        "<?php\n\nnamespace Lib;\n\nfinal class Rate\n{\n    public static function percent(): int\n    {\n        return 5;\n    }\n}\n",
-    );
-    write(root, "public/wp/rapid.php", "<?php\n\nclass_alias(\\Lib\\Rate::class, 'Lib\\\\Rapid');\n");
-    write(root, "public/wp/aliases.php", "<?php\n\nclass_alias('Lib\\\\Rapid', 'Lib\\\\Pace');\n");
-    write(
-        root,
-        "app/Paced.sharp",
-        "namespace App;\n\nimport Lib.Pace;\nimport Lib.Rate;\n\nextern Rate uses none;\n\npublic class Paced\n{\n    public int percent()\n    {\n        return Pace.percent();\n    }\n}\n",
-    );
-    let root = std::fs::canonicalize(root).unwrap();
-    let stale = |name: &str| inputs_changed(&Stamps::new(&root), &inputs_of(&root, name)).unwrap();
-
-    for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
-        compile_succeeds(&root);
-        assert!(!stale("app/Order.sharp") && !stale("app/Paced.sharp"));
-
-        let aliases = std::fs::read_to_string(root.join(alias_file)).unwrap();
-        write(&root, alias_file, &format!("{aliases}\n// An edit.\n"));
-
-        assert!(stale("app/Paced.sharp"), "app/Paced.sharp reads the alias {alias_file} declares");
-        assert!(!stale("app/Order.sharp"), "app/Order.sharp reads nothing of {alias_file}");
     }
 }
 
@@ -4441,25 +4215,22 @@ fn a_module_file_that_appears_at_the_root_outside_the_paths_leaves_each_compiled
     assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
-/// php-http's settings change no compiled file, so a compile after an edit of `[server]` alone compiles nothing, and
+/// php-http's settings change no compiled file, so a compile after an edit of `extra.sharp.server` alone compiles nothing, and
 /// publishes a build whose `server.json` holds the new settings, each one the table leaves out at its default.
 #[test]
 fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
-    let configured = |listen: &str| {
-        format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nlisten = \"{listen}\"\n"
-        )
-    };
+    let configured =
+        |listen: &str| sharp_settings(root, &serde_json::json!({"server": {"listen": listen}}).to_string());
     let settings = || -> serde_json::Value {
         serde_json::from_slice(&generation_file(&newest_generation(root).join("server.json")).unwrap()).unwrap()
     };
-    write(root, "mago.toml", &configured("127.0.0.1:9000"));
+    configured("127.0.0.1:9000");
     compile_succeeds(root);
     let written = compiled_bytes(root, "app/Order.sharp");
 
-    write(root, "mago.toml", &configured("127.0.0.1:9001"));
+    configured("127.0.0.1:9001");
     compile_succeeds(root);
 
     assert_eq!(settings()["listen"], "127.0.0.1:9001");
@@ -4892,8 +4663,11 @@ fn compile_records_each_module_under_the_namespace_it_serves() {
 fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_namespace() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "composer.json", "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(root, "mago.toml", "[source]\npaths = [\"src\", \"library\"]\nextensions = [\"sharp\"]\n");
+    write(
+        root,
+        "composer.json",
+        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"psr-4": {"App\\": "src/App/", "Sharp\\": "library/Sharp/"}}}"#,
+    );
     write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
     write(root, "src/App/Ledger.sharp", "namespace App;\n\npublic class Ledger\n{\n}\n");
     write(root, "src/App/Module.sharp", "namespace App;\n\nmodule\n{\n    transient Ledger = Ledger;\n}\n");
@@ -4903,13 +4677,16 @@ fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_name
 }
 
 /// The standard library's own package keeps a plain `current` folder, no generation, so a compile of it with nothing
-/// else to do publishes none, whatever its `[server]` table holds.
+/// else to do publishes none, whatever its `extra.sharp.server` holds.
 #[test]
 fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "composer.json", "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(root, "mago.toml", "[source]\npaths = [\"src\", \"library\"]\nextensions = [\"sharp\"]\n");
+    write(
+        root,
+        "composer.json",
+        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"psr-4": {"App\\": "src/App/", "Sharp\\": "library/Sharp/"}}}"#,
+    );
     write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
     compile_succeeds(root);
 
@@ -4924,11 +4701,6 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
 fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
-    );
     write(
         root,
         "composer.json",
@@ -5185,11 +4957,6 @@ fn compile_quotes_each_input_path_of_the_listener_table() {
     let root = directory.path();
     write(
         root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"it's\\\\here\"]\nincludes = [\"vendor\"]\n",
-    );
-    write(
-        root,
         "composer.json",
         "{\n    \"type\": \"library\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"it's\\\\here/\"\n        }\n    }\n}\n",
     );
@@ -5316,7 +5083,6 @@ fn a_second_compile_leaves_the_compiled_file_byte_identical_and_starts_no_lean_p
 fn a_second_compile_of_the_whole_workspace_reads_no_source_through_the_sharp_folder() {
     let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
     let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\".\"]\n");
     compile_succeeds(root);
 
     let output = compile_lines(root);
@@ -5409,11 +5175,6 @@ fn compile_reports_an_unavailable_law_checker_on_each_file_that_needs_it_and_who
 fn dev_package_project(kind: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
-    );
     write(
         root,
         "composer.json",
@@ -5801,7 +5562,6 @@ fn a_call_only_a_magic_method_answers_is_refused_in_a_library_and_a_project() {
     for kind in ["library", "project"] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\n");
         write(
             root,
             "composer.json",
@@ -5988,11 +5748,7 @@ fn a_compile_after_an_edit_reads_the_hosts_files_it_wrote_itself() {
     write(root, "app/Bridge.sharp", BRIDGE);
     write(root, "app/Paced.sharp", PACED);
     write(root, "tools/host.php", HOST_LISTING_THE_OWNERS_FIRST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.owners]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"owners": {"file": "tools/host.php"}}}"#);
     compile_succeeds(root);
 
     write(root, "app/Cart.sharp", &cart("\n    public static int total() => 2;\n"));
@@ -6040,16 +5796,16 @@ final class ReachesTheUnusedClass implements Plugin, BeforeAnalysisHook
 fn project_with_an_unused_class(hosted: bool) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let host = "\n[extension-hosts.framework]\nfile = \"tools/host.php\"\n";
+    let hosts = if hosted {
+        r#", "extra": {"sharp": {"extension-hosts": {"framework": {"file": "tools/host.php"}}}}"#
+    } else {
+        ""
+    };
     write(
         root,
-        "mago.toml",
-        &format!(
-            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n{}",
-            if hosted { host } else { "" }
-        ),
+        "composer.json",
+        &format!("{{\"type\": \"project\", \"autoload\": {{\"psr-4\": {{\"App\\\\\": \"app/\"}}}}{hosts}}}\n"),
     );
-    write(root, "composer.json", "{\"type\": \"project\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
     write(root, "composer.lock", "{}\n");
     write(root, "tools/host.php", HOST_REACHING_THE_UNUSED_CLASS);
     unused_class_returning(root, 1);
@@ -6157,11 +5913,7 @@ fn a_compile_with_a_host_keeps_the_root_its_store_is_collected_by() {
     common::require_php_sdk(repository);
     let hosted = project(ORDER, MONEY);
     write(hosted.path(), "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    write(
-        hosted.path(),
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(hosted.path(), r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
     let compiled = process::output(command(hosted.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
     assert!(compiled.status.success(), "{}", printed(&compiled));
@@ -6199,11 +5951,7 @@ fn a_scan_only_run_after_a_compile_restores_the_stored_analysis_and_gives_its_ho
         ("tools/host.php", HOST_RECORDING_THE_PARENTS),
     ]);
     let root = directory.path();
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.parents]\nfile = \"tools/host.php\"\n",
-    );
+    sharp_settings(root, r#"{"extension-hosts": {"parents": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
     let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
     assert!(root.join(".sharp/analysis").is_file(), "the compile kept no analysis: {}", printed(&compiled));

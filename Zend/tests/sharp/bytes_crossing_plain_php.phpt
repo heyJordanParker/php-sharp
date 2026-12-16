@@ -2,7 +2,7 @@
 A Bytes reaches plain PHP as PHP's string of its bytes: an argument to a parameter that takes mixed, a returned value, an element of a List or a Map, and a property plain PHP reads, while a string plain PHP writes into a Bytes property arrives as Bytes, and an extern line may state a plain PHP string result as Bytes, which keeps every byte
 --FILE--
 <?php
-require __DIR__ . '/harness/Streams.inc';
+require __DIR__ . '/harness/Streams.php';
 require __DIR__ . '/vendor/autoload.php';
 
 use BytesCrossings\Archive;

@@ -3,7 +3,7 @@ A PHP# enum runs from PHP# and plain PHP, and a PHP# class runs a plain PHP enum
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\CheckoutState;

@@ -137,8 +137,7 @@ function compile_project(string $name, array $files): string
     remove_project($root);
     mkdir($root);
     $root = realpath($root);
-    file_put_contents("$root/mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\"]\n");
-    file_put_contents("$root/composer.json", '{"type": "library", "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n");
+    file_put_contents("$root/composer.json", '{"type": "library", "autoload": {"classmap": ["./"]}, "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n");
     foreach ($files as $path => $contents) {
         is_dir(dirname("$root/$path")) || mkdir(dirname("$root/$path"), recursive: true);
         file_put_contents("$root/$path", $contents);

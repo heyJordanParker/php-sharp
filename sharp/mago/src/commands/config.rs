@@ -10,9 +10,8 @@
 //!
 //! 1. **Command-line arguments** (highest precedence)
 //! 2. **Environment variables** (prefixed with `MAGO_`)
-//! 3. **Project config** (`./mago.toml`)
-//! 4. **Global config** (`~/.config/mago/config.toml`)
-//! 5. **Built-in defaults** (lowest precedence)
+//! 3. **Project config** (`./composer.json`)
+//! 4. **Built-in defaults** (lowest precedence)
 //!
 //! # Output Format
 //!
@@ -57,7 +56,7 @@ enum ConfigSection {
 /// Display the final, merged configuration that Mago is using.
 ///
 /// This command is useful for debugging your setup. It prints the fully resolved
-/// configuration, showing the combined result of your `mago.toml` file, any
+/// configuration, showing the combined result of your `composer.json`, any
 /// environment variables, and the built-in default values.
 #[derive(Parser, Debug)]
 #[command(
@@ -67,8 +66,7 @@ enum ConfigSection {
                   This command is invaluable for debugging your setup. It shows you the\n\
                   complete configuration that results from combining:\n\
                   • Built-in default values\n\
-                  • Global configuration from ~/.mago.toml or $XDG_CONFIG_HOME/mago.toml\n\
-                  • Project configuration from ./mago.toml\n\
+                  • Project configuration from ./composer.json\n\
                   • Environment variables (MAGO_*)\n\
                   • Command-line overrides\n\n\
                   Use --show to focus on a specific section, or --default to see\n\

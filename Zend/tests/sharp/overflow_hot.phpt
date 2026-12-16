@@ -19,7 +19,7 @@ function attempt(callable $call): void
         echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
     }
 }
-require __DIR__ . '/harness/Overflow.inc';
+require __DIR__ . '/harness/Overflow.php';
 require __DIR__ . '/vendor/autoload.php';
 
 foreach ([

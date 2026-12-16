@@ -646,7 +646,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
-      # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
+      # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer.
       # Cargo lists the root package's files through git, which reads each .gitignore above sharp/mago, and mago-engine
       # depends on ext/sharp's crate, which sharp/bin/build-mago builds with the repository's rust-toolchain.toml. sharp/bin/check checks
       # sapi/http's lockfile and spelling, which read none of its vendored sources.
@@ -1515,8 +1515,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # As CHANGES' checkout explains: the action, sharp/bin/package-library, the library the action builds, and the
-      # sharp/harness interfaces its mago.toml includes.
+      # As CHANGES' checkout explains: the action, sharp/bin/package-library and the library the action builds.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

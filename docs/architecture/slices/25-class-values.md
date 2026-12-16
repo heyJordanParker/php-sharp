@@ -78,7 +78,7 @@ public static Badge made() => Factory.make(typeof(GoldBadge));                //
 public static Badge remade(Badge badge) => Factory.make(Class.of(badge));    // receives the class of the object badge holds
 ```
 
-`Zend/tests/sharp/class_value_to_plain_php.phpt` proves it with `Zend/tests/sharp/harness/Factory.inc`, a plain PHP factory that runs `new $class()`. The checker reads `Factory.make`'s `@param class-string<T> $class` and `@return T`, so `Factory.make(typeof(GoldBadge))` is a `GoldBadge` with no cast. After #102, a row passes a `Class<Badge>` parameter the same way: #102 interns a class value with type arguments as its plain class name, so plain PHP reads `Classes\GoldBadge` for it too.
+`Zend/tests/sharp/class_value_to_plain_php.phpt` proves it with `Zend/tests/sharp/harness/Factory.php`, a plain PHP factory that runs `new $class()`. The checker reads `Factory.make`'s `@param class-string<T> $class` and `@return T`, so `Factory.make(typeof(GoldBadge))` is a `GoldBadge` with no cast. After #102, a row passes a `Class<Badge>` parameter the same way: #102 interns a class value with type arguments as its plain class name, so plain PHP reads `Classes\GoldBadge` for it too.
 
 ## Existing work
 
@@ -224,7 +224,7 @@ Zend/tests/sharp/
 ├── class_value_to_plain_php.phpt        NEW: plain PHP takes a class value as its name
 ├── class_attributes.phpt                NEW: type.attributes<Listen>() runs, subclasses of
 │                                        the attribute included, the class's own only
-├── harness/Factory.inc                  NEW: a plain PHP factory that takes a class name
+├── harness/Factory.php                  NEW: a plain PHP factory that takes a class name
 └── self_return.phpt, SelfReturn.sharp   NEW: new Self(…) and Self.m() create and call the
                                          subclass, below a required constructor
 sharp/harness/app/

@@ -15,7 +15,7 @@
 //!
 //! # Guard Rules
 //!
-//! Rules are defined in `mago.toml` under the `[guard]` section and specify:
+//! Guard rules specify:
 //!
 //! - Which namespaces/layers exist
 //! - What dependencies are allowed between them
@@ -78,14 +78,12 @@ use crate::utils::skip_sharp_files;
 /// • Allowed symbol types for specific dependencies
 /// • Namespace isolation and architectural constraints
 ///
-/// You can define rules in your `mago.toml` file to specify which namespaces can
-/// depend on others and what types of symbols are allowed.
 #[derive(Parser, Debug, Default)]
 #[command(name = "guard")]
 pub struct GuardCommand {
     /// Specific files or directories to check instead of using configuration.
     ///
-    /// When provided, these paths override the source configuration in mago.toml.
+    /// When provided, these paths override the sources composer.json names.
     /// The guard will focus only on the specified files or directories.
     ///
     /// This is useful for targeted checking, testing changes, or integrating

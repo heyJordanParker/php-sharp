@@ -51,7 +51,6 @@ remove_project($root);
 
 try {
     compile_project('required-late-missing', CONTAINER_APP + $entities + $creator('public Post make() => new Post(title: "t");') + install_library('vendor') + [
-        'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

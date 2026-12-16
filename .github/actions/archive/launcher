@@ -39,7 +39,7 @@ else
   (cd "$archives" && shasum -a 256 ./*.tar.gz) | sed 's# \./# #' > "$package/composer/sha256sums.txt"
 fi
 echo 0.0.1 > "$package/composer/bin/version"
-cp -R "$project/app" "$project/mago.toml" "$launcher/project/"
+cp -R "$project/app" "$launcher/project/"
 cat > "$launcher/project/composer.json" << JSON
 {
     "type": "library",

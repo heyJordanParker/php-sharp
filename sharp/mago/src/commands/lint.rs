@@ -114,14 +114,14 @@ use crate::utils::skip_sharp_files;
             mago lint --explain no-empty
             mago lint --only no-empty,constant-condition
 
-        By default, it lints all source paths defined in your `mago.toml` file. You can
+        By default, it lints every source path your `composer.json` autoloads. You can
         also provide specific file or directory paths to lint a subset of your project.
     "}
 )]
 pub struct LintCommand {
     /// Specific files or directories to lint instead of using configuration.
     ///
-    /// When provided, these paths override the source configuration in mago.toml.
+    /// When provided, these paths override the sources composer.json names.
     /// You can specify individual files or entire directories to lint.
     #[arg()]
     pub path: Vec<PathBuf>,
@@ -175,7 +175,7 @@ pub struct LintCommand {
     /// Run only specific rules, ignoring the configuration file.
     ///
     /// Provide a comma-separated list of rule codes to run only those rules.
-    /// This overrides your mago.toml configuration and is useful for targeted
+    /// This is useful for targeted
     /// analysis or testing specific rules.
     #[arg(short, long, conflicts_with = "semantics", value_delimiter = ',')]
     pub only: Vec<String>,

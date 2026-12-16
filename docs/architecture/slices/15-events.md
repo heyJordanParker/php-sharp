@@ -427,7 +427,7 @@ php-sharp (feat/events-engine)
 │   └── Sharp/Psr/ListenerProvider.php      <- new: a copy of sharp/composer/src/Psr/ListenerProvider.php
 ├── sharp/baseline/spec/§15/    <- deleted: listeners and scoped-listener pass
 ├── Zend/tests/sharp/
-│   ├── OrderEvent.sharp … Shipping.sharp, harness/JobFailed.inc, events.inc,
+│   ├── OrderEvent.sharp … Shipping.sharp, harness/JobFailed.php, events.inc,
 │   │   events.phpt, events_jit_function.phpt, events_jit_tracing.phpt
 │   │                           <- from 6970c355a8; events.inc reads the library's module, and
 │   │                              Shipping keeps each object it ships from

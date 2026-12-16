@@ -3,7 +3,7 @@ PHP# lambdas capture the variables themselves, give each loop pass its own let, 
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Probe.inc';
+require __DIR__ . '/harness/Probe.php';
 require __DIR__ . '/vendor/autoload.php';
 
 // Each call runs twice, so the JIT variants compile the methods and closures before the second run.

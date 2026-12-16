@@ -4,7 +4,6 @@
 //! `heyjordanparker/php-sharp-composer`. This module reads that pin, parses release pins, and
 //! compares them to the running binary's version.
 
-
 /// Outcome of comparing a project version pin against the installed binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionCheck {
@@ -167,17 +166,17 @@ pub enum VersionPinParseError {
 impl std::fmt::Display for VersionPinParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyPin => f.write_str("`version` pin in mago.toml must not be empty"),
+            Self::EmptyPin => f.write_str("the pin must not be empty"),
             Self::InvalidPinComponent { pin, component } => {
                 write!(
                     f,
-                    "Invalid `version` pin `{pin}` in mago.toml: `{component}` is not a valid version component (expected a non-negative integer)"
+                    "Invalid pin `{pin}`: `{component}` is not a valid version component (expected a non-negative integer)"
                 )
             }
             Self::TooManyPinComponents(pin) => {
                 write!(
                     f,
-                    "Invalid `version` pin `{pin}` in mago.toml: must be `<major>`, `<major>.<minor>`, or `<major>.<minor>.<patch>` (at most three components)"
+                    "Invalid pin `{pin}`: must be `<major>`, `<major>.<minor>`, or `<major>.<minor>.<patch>` (at most three components)"
                 )
             }
             Self::InvalidInstalledVersion(version) => {

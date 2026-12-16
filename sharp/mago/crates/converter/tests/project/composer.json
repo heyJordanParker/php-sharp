@@ -7,6 +7,9 @@
         "acme/format": "*@dev",
         "heyjordanparker/php-sharp-composer": "*@dev"
     },
+    "require-dev": {
+        "heyjordanparker/mago-sharp": "*@dev"
+    },
     "repositories": [
         {
             "type": "path",
@@ -15,6 +18,16 @@
                 "symlink": false,
                 "versions": {
                     "acme/format": "dev-master"
+                }
+            }
+        },
+        {
+            "type": "path",
+            "url": "../../../..",
+            "options": {
+                "symlink": true,
+                "versions": {
+                    "heyjordanparker/mago-sharp": "dev-master"
                 }
             }
         },
@@ -32,6 +45,18 @@
     "autoload": {
         "psr-4": {
             "Proof\\": "src/"
+        },
+        "classmap": [
+            "run.php"
+        ]
+    },
+    "extra": {
+        "sharp": {
+            "extension-hosts": {
+                "proof": {
+                    "file": "vendor/heyjordanparker/mago-sharp/composer/tests/Sdk/Fixtures/analyzer-refinement-worker.php"
+                }
+            }
         }
     },
     "config": {

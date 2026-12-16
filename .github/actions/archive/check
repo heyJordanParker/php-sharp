@@ -3,7 +3,7 @@ set -euo pipefail
 
 # .github/actions/archive/check <install> <repository> <library> <project>: what a user does with the install an archive
 # unpacks, with nothing but that install on the machine. <install> is the folder the archive action laid out,
-# <repository> a checkout holding sharp/composer, sharp/harness and sharp/bin/package-library, <library> a folder holding
+# <repository> a checkout holding sharp/composer and sharp/bin/package-library, <library> a folder holding
 # sharp/composer as git archive writes it, and <project> a folder holding the project's composer.json and its
 # app/Web.sharp. It builds the standard library with the install's sharp and packages it as a release does, restores
 # the project's packages with the install's bundled Composer, builds the project, starts the install's php-http on it and
@@ -14,6 +14,8 @@ if (($# != 4)); then
 fi
 install=$1 repository=$2 library=$3 project=$4
 
+# The library's package checks what it autoloads, with the packages it requires in its vendor folder (#2600).
+composer update --no-interaction --no-progress --quiet --no-plugins --no-scripts --working-dir="$repository/sharp/composer"
 (cd "$repository/sharp/composer" && "$install/bin/sharp" --no-version-check build)
 "$repository/sharp/bin/package-library" "$library"
 cd "$project"
@@ -39,7 +41,6 @@ done
 
 # A project whose lock pins another release is refused with the release to install, and the exit code is 1.
 pinned="$(mktemp -d)"
-cp mago.toml "$pinned/"
 mkdir "$pinned/app"
 cat > "$pinned/composer.lock" << 'JSON'
 { "packages": [ { "name": "heyjordanparker/php-sharp-composer", "version": "0.0.1" } ], "packages-dev": [] }

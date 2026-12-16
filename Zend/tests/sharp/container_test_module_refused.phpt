@@ -7,7 +7,6 @@ require __DIR__ . '/program.inc';
 try {
     program_project('container-test-module-refused', 'vendor', [
         'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n",
-        'mago.toml' => "[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
         'app/Shared/Runtime.sharp' => "namespace App.Shared;\n\npublic class Runtime\n{\n}\n",
         'app/Module.sharp' => "namespace App;\n\nimport App.Shared.Runtime;\n\nmodule\n{\n    singleton Runtime = Runtime;\n}\n",
         'tests/lib/Link.sharp' => <<<'SHARP'

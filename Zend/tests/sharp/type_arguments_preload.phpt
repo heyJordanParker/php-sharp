@@ -24,8 +24,8 @@ require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.
 require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp';
 require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp';
 require TESTS . '/Demo/Stamp.sharp';
-require TESTS . '/harness/Probe.inc';
-require TESTS . '/harness/Reach.inc';
+require TESTS . '/harness/Probe.php';
+require TESTS . '/harness/Reach.php';
 require TESTS . '/Structs/Pair.sharp';
 require TESTS . '/Structs/Wrapped.sharp';
 require TESTS . '/Structs/Structs.sharp';

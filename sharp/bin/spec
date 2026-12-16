@@ -900,7 +900,7 @@ function harness_files(string $root): array
 /**
  * Writes a project folder: the harness without the files whose names $files declare, the standard library, and $files.
  * The library's package is a symbolic link to sharp/composer, as Composer's path repository links a local package, with
- * the compiled files and codex of its .sharp folder, and mago.toml includes vendor/, so the project's compile reads the
+ * the compiled files and codex of its .sharp folder, in vendor/, which the project's compile includes, so it reads the
  * library compiled, as a consumer project's does (#373). Its composer.json says it
  * is a library, so section 5's strict rules, which an application's code meets, leave an example whose classes nothing
  * else uses alone.
@@ -917,8 +917,7 @@ function write_project(string $root, string $folder, array $harness, array $file
         mkdir(dirname("$folder/" . PACKAGE_FOLDER), 0777, true);
     }
     symlink("$root/" . PACKAGE, "$folder/" . PACKAGE_FOLDER);
-    put("$folder/mago.toml", "[source]\npaths = [\".\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\", \"sharphtml\", \"php\"]\n");
-    put("$folder/composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n");
+    put("$folder/composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}, \"classmap\": [\"./\"]}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n");
     foreach ($files as $file) {
         put("$folder/$file[path]", $file['contents']);
     }

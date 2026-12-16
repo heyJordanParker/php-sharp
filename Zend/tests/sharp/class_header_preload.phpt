@@ -13,8 +13,8 @@ $folder = sys_get_temp_dir() . '/sharp-class-header-preload-' . getmypid();
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-require TESTS . '/harness/Header.inc';
-require TESTS . '/harness/Traits.inc';
+require TESTS . '/harness/Header.php';
+require TESTS . '/harness/Traits.php';
 require TESTS . '/vendor/autoload.php';
 
 // Preloading keeps the classes its script declares, so the script loads every file of each fixture, and, as the

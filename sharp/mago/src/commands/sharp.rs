@@ -411,8 +411,7 @@ impl SharpArguments {
     /// This method is called during configuration loading in [`run()`](crate::run).
     /// If a version is provided via CLI, it overrides the version from:
     /// - `MAGO_PHP_VERSION` environment variable
-    /// - `php-version` in `mago.toml`
-    /// - PHP version detected from `composer.json`
+    /// - `require.php` in `composer.json`
     /// - Default version
     ///
     /// # Returns

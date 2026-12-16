@@ -358,8 +358,9 @@ impl Configuration {
 
     /// Reads the project's settings from its `composer.json`, as Composer reads them: the PHP version `require.php`
     /// names, each folder and file of `autoload` and `autoload-dev` as the sources, `autoload.exclude-from-classmap` as
-    /// what the sources leave out, the vendor folder as code the sources call, and `extra.sharp`'s `server` and
-    /// `extension-hosts`. A project that names no source builds the project shape, `app` and `tests`.
+    /// what the sources leave out, the vendor folder, when it exists and no source holds it, as code the sources call,
+    /// and `extra.sharp`'s `server` and `extension-hosts`. A project that names no source builds the project shape,
+    /// `app` and `tests`. A named path that doesn't exist is no source, as Composer skips it.
     fn read_composer_json(&mut self, workspace: &Path) -> Result<(), Error> {
         let path = workspace.join("composer.json");
         let manifest: Value = match std::fs::read(&path) {
@@ -376,23 +377,43 @@ impl Configuration {
                 continue;
             };
             for standard in ["psr-4", "psr-0"] {
-                for folders in autoload.get(standard).and_then(Value::as_object).into_iter().flat_map(|map| map.values()) {
+                for folders in
+                    autoload.get(standard).and_then(Value::as_object).into_iter().flat_map(|map| map.values())
+                {
                     match folders {
                         Value::String(folder) => paths.push(folder.clone()),
-                        Value::Array(folders) => paths.extend(folders.iter().filter_map(Value::as_str).map(str::to_owned)),
+                        Value::Array(folders) => {
+                            paths.extend(folders.iter().filter_map(Value::as_str).map(str::to_owned))
+                        }
                         _ => {}
                     }
                 }
             }
             for list in ["classmap", "files"] {
-                paths.extend(autoload.get(list).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+                paths.extend(
+                    autoload
+                        .get(list)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
             }
         }
-        let paths: Vec<String> =
-            paths.into_iter().map(|path| path.trim_end_matches('/').to_owned()).filter(|path| !path.is_empty()).collect();
-        self.source.paths = if paths.is_empty() { vec!["app".to_owned(), "tests".to_owned()] } else { paths };
+        if paths.is_empty() {
+            paths = vec!["app".to_owned(), "tests".to_owned()];
+        }
+        let found: Vec<String> = paths
+            .iter()
+            .map(|path| path.trim_end_matches('/').to_owned())
+            .filter(|path| !path.is_empty() && workspace.join(path).exists())
+            .collect();
+        self.source.paths = if found.is_empty() { vec!["app".to_owned()] } else { found };
+        let vendor = manifest.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor");
+        let sourced = self.source.paths.iter().any(|path| path == "." || Path::new(vendor).starts_with(path));
         self.source.includes =
-            vec![manifest.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor").to_owned()];
+            if workspace.join(vendor).is_dir() && !sourced { vec![vendor.to_owned()] } else { Vec::new() };
         self.source.excludes = manifest
             .pointer("/autoload/exclude-from-classmap")
             .and_then(Value::as_array)
@@ -751,8 +772,9 @@ mod tests {
         let (_directory, directory) = folder();
 
         for no_extensions in [false, true] {
-            let error = load_manifest(&directory, r#"{"extra": {"sharp": {"extension-hosts": {"php": {}}}}}"#, no_extensions)
-                .expect_err("enabled extension without a file should fail, under --no-extensions too");
+            let error =
+                load_manifest(&directory, r#"{"extra": {"sharp": {"extension-hosts": {"php": {}}}}}"#, no_extensions)
+                    .expect_err("enabled extension without a file should fail, under --no-extensions too");
 
             assert!(matches!(error, Error::InvalidExtensionHostConfiguration(_)));
             assert!(
@@ -853,7 +875,10 @@ mod tests {
     #[test]
     fn the_sources_and_the_php_version_are_composer_json_s() {
         let (_directory, directory) = folder();
-        fs::create_dir(directory.join("vendor")).unwrap();
+        for path in ["vendor", "app", "lib", "more", "legacy", "tests"] {
+            fs::create_dir(directory.join(path)).unwrap();
+        }
+        fs::write(directory.join("helpers.php"), "<?php\n").unwrap();
 
         let configuration = load_manifest(
             &directory,
@@ -874,6 +899,9 @@ mod tests {
     #[test]
     fn a_project_with_no_autoload_builds_app_and_tests() {
         let (_directory, directory) = folder();
+        for path in ["vendor", "app", "tests"] {
+            fs::create_dir(directory.join(path)).unwrap();
+        }
 
         let configuration = load_manifest(&directory, "{}", false).unwrap();
 

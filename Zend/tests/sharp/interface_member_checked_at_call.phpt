@@ -78,7 +78,7 @@ abstract class TextModel
 }
 PHP);
 file_put_contents("$root/Contact.php", "<?php\nnamespace Demo;\nclass Contact extends \\Acme\\Model implements Taggable\n{\n}\n");
-file_put_contents("$root/mago.toml", "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n");
+file_put_contents("$root/composer.json", '{"autoload": {"classmap": ["./"]}}');
 run_mago($root);
 echo "mago compile links Contact\n";
 

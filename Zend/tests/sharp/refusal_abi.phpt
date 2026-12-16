@@ -17,7 +17,6 @@ remove_project($root);
 // the standard library's dispatcher.
 $package = dirname(__DIR__, 3) . '/sharp/composer';
 $files = [
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
     'app/Paid.sharp' => "namespace Demo;\n\npublic event Paid(int orderId);\n",
     'app/Payer.sharp' => "namespace Demo;\n\npublic class Payer\n{\n    public async void pay() { await emit new Paid(1); }\n}\n",

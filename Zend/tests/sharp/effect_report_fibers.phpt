@@ -6,7 +6,6 @@ require __DIR__ . '/project.inc';
 
 $library = 'vendor/heyjordanparker/php-sharp-composer';
 $files = [
-    'mago.toml' => "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n",
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     'vendor/acme/jobs/src/Step.php' => <<<'PHP'
         <?php

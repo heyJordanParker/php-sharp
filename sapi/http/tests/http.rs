@@ -319,7 +319,6 @@ impl Project {
         }
         project.write(&format!("{LIBRARY}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
         project.write("composer.json", "{\"type\": \"project\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
-        project.write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
         project.write("vendor/composer/autoload_sharp.php", "<?php return [];");
         project.write("vendor/composer/autoload_sharp_exports.php", "<?php\n\ndeclare(strict_types=1);\n");
         // A dev version names no release, so mago compiles against it.
@@ -344,6 +343,33 @@ impl Project {
         }
         project.compile();
         project
+    }
+
+    /// Writes the project's `composer.json` with `server`, lines of `key = value` and an optional
+    /// `[server.certificate]` table, as its `extra.sharp.server`.
+    fn server(&self, server: &str) {
+        let mut settings = serde_json::Map::new();
+        let mut certificate = serde_json::Map::new();
+        let mut in_certificate = false;
+        for line in server.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if line == "[server.certificate]" {
+                in_certificate = true;
+                continue;
+            }
+            let (key, value) = line.split_once(" = ").expect("a `key = value` line");
+            let value = serde_json::from_str(value).expect("a JSON value");
+            let table = if in_certificate { &mut certificate } else { &mut settings };
+            table.insert(key.to_owned(), value);
+        }
+        if !certificate.is_empty() {
+            settings.insert("certificate".to_owned(), serde_json::Value::Object(certificate));
+        }
+        let manifest = serde_json::json!({
+            "type": "project",
+            "autoload": {"psr-4": {"App\\": "app/"}},
+            "extra": {"sharp": {"server": settings}},
+        });
+        self.write("composer.json", &manifest.to_string());
     }
 
     fn write(&self, path: &str, contents: &str) {
@@ -830,23 +856,23 @@ public class Web
 }
 "#;
 
-/// A project whose front controller is SPINNING, compiled with `server`, the `[server]` table of its mago.toml.
+/// A project whose front controller is SPINNING, compiled with `server`, its `extra.sharp.server`.
 fn project_serving_with(name: &str, server: &str) -> Project {
     let project = Project::new(name, &[("app/Php.sharp", PHP), ("app/Web.sharp", SPINNING)]);
-    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.server(server);
     project.compile();
     project
 }
 
-/// A project whose front controller's `main` runs `statement`, compiled with `server`, the `[server]` table of its
-/// mago.toml.
+/// A project whose front controller's `main` runs `statement`, compiled with `server`, its
+/// `extra.sharp.server`.
 fn project_running(name: &str, statement: &str, server: &str) -> Project {
     let index = format!(
         "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{{\n    \
          public void main(HttpContext context)\n    {{\n        {statement}\n    }}\n}}\n"
     );
     let project = Project::new(name, &[("app/Web.sharp", &index)]);
-    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.server(server);
     project.compile();
     project
 }
@@ -861,7 +887,7 @@ fn https_project(name: &str, statement: &str) -> Project {
     https_project_with(name, statement, "")
 }
 
-/// https_project with `limits`, keys of mago.toml's `[server]` table, set beside its certificate.
+/// https_project with `limits`, keys of its `extra.sharp.server`, set beside its certificate.
 fn https_project_with(name: &str, statement: &str, limits: &str) -> Project {
     let project = project_running(
         name,
@@ -981,7 +1007,7 @@ fn an_https_requests_url_has_the_https_scheme() {
 }
 
 /// The client address a request's handler sees, for a request from this machine, which php-http's peers are, sent with
-/// `forwarded` as its `X-Forwarded-For`, on a server whose `[server]` table is `server`.
+/// `forwarded` as its `X-Forwarded-For`, on a server whose `extra.sharp.server` is `server`.
 fn client_address(name: &str, server: &str, forwarded: &str) -> String {
     let project = project_running(name, "context.response.write(context.request.remoteAddress);", server);
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
@@ -1249,11 +1275,7 @@ fn a_flushed_response_streams_on_http2() {
                  public void main(HttpContext context)\n    {\n        context.response.write(\"first\\n\");\n        \
                  context.response.flush();\n        Php.sleep(1);\n        context.response.write(\"second\\n\");\n    }\n}\n";
     let project = Project::new("h2-flush", &[("app/Php.sharp", php), ("app/Web.sharp", index)]);
-    project.write(
-        "mago.toml",
-        "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server.certificate]\npath = \"certs/site.pem\"\n\
-         key-path = \"certs/site.key\"\n",
-    );
+    project.server("[server.certificate]\npath = \"certs/site.pem\"\nkey-path = \"certs/site.key\"\n");
     project.write("certs/site.pem", CERTIFICATE);
     project.write("certs/site.key", KEY);
     project.compile();
@@ -1382,8 +1404,7 @@ const BLOCKED_READ: Duration = Duration::from_secs(3);
 /// reads wait [`BLOCKED_READ`].
 fn serving_blocked(name: &str) -> (Project, Server, TcpStream) {
     let project = Project::new(name, &[("app/Web.sharp", SLEEPING)]);
-    project
-        .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nrequest-timeout = 1\n");
+    project.server("request-timeout = 1\n");
     project.compile();
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
     let stream = server.connection();
@@ -2553,15 +2574,12 @@ public class Web
 }
 "#;
 
-/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget, `[server]`'s
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget, `extra.sharp.server`'s
 /// `heap-hard-limit`.
 #[test]
 fn a_request_past_the_memory_budget_answers_500_with_problem_details_and_the_server_keeps_serving() {
     let project = Project::new("memory-budget", &[("app/Web.sharp", GROWING)]);
-    project.write(
-        "mago.toml",
-        "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nheap-hard-limit = 67108864\n",
-    );
+    project.server("heap-hard-limit = 67108864\n");
     project.compile();
     let mut server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
@@ -3281,8 +3299,7 @@ public class Web
 #[test]
 fn sigterm_waits_its_shutdown_timeout_for_a_request_in_flight() {
     let project = Project::new("shutdown-timeout", &[("app/Php.sharp", DRAINING_PHP), ("app/Web.sharp", DRAINING)]);
-    project
-        .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nshutdown-timeout = 3\n");
+    project.server("shutdown-timeout = 3\n");
     project.compile();
 
     for (target, code) in [("/", 0), ("/?long", 1)] {

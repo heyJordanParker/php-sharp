@@ -3520,9 +3520,7 @@ fn compiled(
         compiled_files.forget_law_refusals();
     }
     let codex_bytes = match released_sources {
-        Some(sources) => {
-            Some(server.library_codex(|issues| issues)?.encode(VERSION, sources)?)
-        }
+        Some(sources) => Some(server.library_codex(|issues| issues)?.encode(VERSION, sources)?),
         None => None,
     };
     let write_phase = Phase::start("write");
@@ -5295,7 +5293,7 @@ mod tests {
     fn project() -> (tempfile::TempDir, PathBuf, Configuration) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        write(&root, "composer.json", "{\"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "composer.json", "{\"require\": {\"php\": \"^8.4\"}, \"autoload\": {\"classmap\": [\"app/\"]}}\n");
         write(&root, "composer.lock", "{}\n");
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("int"));
         write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 1;\n}\n");
@@ -5305,11 +5303,7 @@ mod tests {
             "namespace App;\n\nimport Acme.Rate;\n\npublic class Paced\n{\n    public int percent() => Rate.percent();\n}\n",
         );
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -5428,15 +5422,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         write(
             &root,
             "composer.json",
-            r#"{"require": {"php": "^8.4"}, "autoload": {"psr-4": {"App\\": "app/"}},
+            r#"{"require": {"php": "^8.4"}, "autoload": {"classmap": ["app/"]},
                 "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "tools/host.php"}}}}}"#,
         );
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -5587,15 +5577,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         write(
             &root,
             "composer.json",
-            r#"{"require": {"php": "^8.3"}, "autoload": {"psr-4": {"App\\": "app/"}},
+            r#"{"require": {"php": "^8.3"}, "autoload": {"classmap": ["app/"]},
                 "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "tools/host.php"}}}}}"#,
         );
         let second = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -6286,11 +6272,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let mut environment = test_environment();
         environment.insert("XDG_CACHE_HOME".into(), cache.as_os_str().to_owned());
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
             environment,
         )
         .unwrap();

@@ -37,7 +37,6 @@ pub struct BaselineReportingArgs {
     /// A baseline file contains a list of known issues that should be ignored
     /// in future runs. This is useful for gradually improving code quality by
     /// focusing on new issues while suppressing existing ones.
-    /// Can be overridden by configuration in mago.toml.
     #[arg(long, value_name = "PATH")]
     pub baseline: Option<PathBuf>,
 

@@ -20,6 +20,7 @@ use mago_orchestrator::OrchestratorConfiguration;
 use mago_reporting::ColorChoice as ReportingColorChoice;
 
 use crate::config::Configuration;
+use crate::config::source::EXTENSIONS;
 use crate::consts::MARKUP_EXTENSION;
 use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
@@ -112,9 +113,9 @@ pub(crate) fn create_orchestrator<'a>(
         use_colors: should_use_colors(color_choice),
         paths: configuration.source.paths.clone(),
         excludes: configuration.source.excludes.iter().map(|p| p.as_ref()).collect(),
-        extensions: configuration.source.extensions.iter().map(|e| e.as_ref()).collect(),
+        extensions: EXTENSIONS.to_vec(),
         includes: configuration.source.includes.clone(),
-        patches: configuration.source.patches.clone(),
+        patches: Vec::new(),
         glob,
     };
 

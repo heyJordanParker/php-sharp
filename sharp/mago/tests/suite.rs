@@ -87,8 +87,8 @@ fn verify_baseline(bin: &Path, cmd: &str, dir: &Path, name: &str) -> Result<(), 
 fn run(bin: &Path, dir: &Path) -> Result<(), String> {
     let name = dir.file_name().unwrap().to_str().unwrap();
 
-    if !dir.join("mago.toml").exists() {
-        panic!("[{name}] missing required mago.toml");
+    if !dir.join("composer.json").exists() {
+        panic!("[{name}] missing required composer.json");
     }
 
     if env::var("MAGO_UPDATE_SNAPSHOTS").is_ok() {
