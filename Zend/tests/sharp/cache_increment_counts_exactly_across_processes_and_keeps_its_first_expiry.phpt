@@ -3,6 +3,10 @@ Cache.increment adds to a stored number in one step, so two processes on one Sys
 --EXTENSIONS--
 pdo_sqlite
 pcntl
+--SKIPIF--
+<?php
+if (getenv('SKIP_ASAN')) die('skip LeakSanitizer writes to each forked child\'s output, so the ASAN leak check of forked children covers this fork');
+?>
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
