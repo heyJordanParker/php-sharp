@@ -452,19 +452,20 @@ build_engine() {
       adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349 \
       sh -c "./configure --prefix='$deps/install' --disable-shared --enable-static --with-pic \
         && make -j\$jobs && make install"
-    # From https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz, whose SHA3-256 the download page publishes, with
-    # Homebrew's sqlite options. The system's libsqlite3 logs through os_log, which crashed a child process that forked
-    # after its parent opened a database (#1203). The sqlite3 shell builds without readline, as the engine links only
-    # the library.
-    static_library sqlite 3.54.1 sqlite-autoconf-3540100.tar.gz \
-      926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e \
-      sh -c "CPPFLAGS='-DSQLITE_ENABLE_API_ARMOR=1 -DSQLITE_ENABLE_COLUMN_METADATA=1 -DSQLITE_ENABLE_DBSTAT_VTAB=1 \
-        -DSQLITE_ENABLE_FTS3=1 -DSQLITE_ENABLE_FTS3_PARENTHESIS=1 -DSQLITE_ENABLE_FTS5=1 -DSQLITE_ENABLE_GEOPOLY=1 \
-        -DSQLITE_ENABLE_JSON1=1 -DSQLITE_ENABLE_MEMORY_MANAGEMENT=1 -DSQLITE_ENABLE_RTREE=1 -DSQLITE_ENABLE_STAT4=1 \
-        -DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
-        ./configure --prefix='$deps/install' --disable-shared --enable-static --enable-session --disable-readline \
-        --disable-editline && make -j\$jobs && make install"
   fi
+  # From https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz, whose SHA3-256 the download page publishes, with
+  # Homebrew's sqlite options, on every platform, so every engine holds this one SQLite: PHP's sqlite extensions and
+  # ext/sharp's driver all link it, and the engine links no second copy and no system SQLite (#2703). macOS's libsqlite3
+  # logs through os_log, which crashed a child process that forked after its parent opened a database (#1203). The
+  # sqlite3 shell builds without readline, as the engine links only the library.
+  static_library sqlite 3.54.1 sqlite-autoconf-3540100.tar.gz \
+    926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e \
+    sh -c "CPPFLAGS='-DSQLITE_ENABLE_API_ARMOR=1 -DSQLITE_ENABLE_COLUMN_METADATA=1 -DSQLITE_ENABLE_DBSTAT_VTAB=1 \
+      -DSQLITE_ENABLE_FTS3=1 -DSQLITE_ENABLE_FTS3_PARENTHESIS=1 -DSQLITE_ENABLE_FTS5=1 -DSQLITE_ENABLE_GEOPOLY=1 \
+      -DSQLITE_ENABLE_JSON1=1 -DSQLITE_ENABLE_MEMORY_MANAGEMENT=1 -DSQLITE_ENABLE_RTREE=1 -DSQLITE_ENABLE_STAT4=1 \
+      -DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
+      ./configure --prefix='$deps/install' --disable-shared --enable-static --enable-session --disable-readline \
+      --disable-editline && make -j\$jobs && make install"
   # From https://curl.se/download/curl-8.11.1.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
   # build skips the curl tool with BUILD_CURL_EXE=OFF, where its autotools build compiled the tool's 44 C files and
   # linked it beside libcurl's 170, though the engine links libcurl alone (#999).
@@ -1111,6 +1112,11 @@ build_engine() {
     mv "$library/system-libs.part.$$" "$library/system-libs"
     mv "$library/libphp.a.part.$$" "$library/libphp.a"
   fi
+  # The SQLite libphp.a holds, as an archive and headers of its own, which ext/sharp's driver links by name in a crate
+  # that links the engine: its -lsqlite3 finds this archive, whose objects are the ones libphp.a holds, so the link
+  # takes SQLite from whichever comes first and no binary holds a second copy or the system's (#2703).
+  cp -p "$deps/install/lib/libsqlite3.a" "$library/libsqlite3.a"
+  cp -p "$deps/install/include/sqlite3.h" "$deps/install/include/sqlite3ext.h" "$install/include/"
 
   # bin/php of a release engine, linked as PHP links it: every object of the engine and the CLI's own, so a shared
   # extension finds each symbol it needs in bin/php, which exports them, then the libraries libphp.a holds, ext/sharp's
@@ -1152,6 +1158,10 @@ build_engine() {
 if [[ $mode == engine || -z ${MAGO_ENGINE:-} ]]; then
   build_engine
 fi
+# libsqlite3-sys links the engine's SQLite in every crate that links the engine, php-http and mago, as build_engine
+# installs it. Its build script reads these, and without SQLITE3_STATIC it names the library as -lsqlite3, which no
+# Rust archive bundles, so the final link resolves it against the engine's archive alone.
+export SQLITE3_LIB_DIR="${MAGO_ENGINE:-$install}/lib" SQLITE3_INCLUDE_DIR="${MAGO_ENGINE:-$install}/include"
 
 # php-http, sapi/http, serves a PHP# app from inside the engine's process, so it links the debug engine's thread-safe
 # libphp, the one the suites run on, with its own vendored sources and the toolchain rust-toolchain.toml pins, as make builds
