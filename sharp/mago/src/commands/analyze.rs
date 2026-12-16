@@ -50,12 +50,15 @@ use notify::RecursiveMode;
 
 use mago_analyzer::code::IssueCode;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::reference::ReferenceOrigin;
+use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::reference::SymbolReferences;
 use mago_composer::autoload::MAPS;
 use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::DatabaseReader;
+use mago_database::change::ChangeLog;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
@@ -64,6 +67,8 @@ use mago_database::membership::WorkspaceMatcher;
 use mago_database::watcher::DatabaseWatcher;
 use mago_database::watcher::WatchOptions;
 use mago_database::watcher::start_watcher;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::phase::Phase;
@@ -499,17 +504,33 @@ impl AnalyzeCommand {
                 (server, issues)
             }
         };
+        let awaited_files = if self.baseline_reporting.reporting.fix {
+            self.await_whole_chains(
+                &orchestrator,
+                &configuration,
+                color_choice,
+                &mut server,
+                &mut issues,
+                scope.as_ref(),
+            )?
+        } else {
+            Vec::new()
+        };
         // A whole project's compile ran the law checks, whose refusals its outcome holds below, so only a run with no
         // compile of its own checks the laws here.
         if compiled.is_none() {
             issues.extend(server.law_refusals()?);
         }
         let report = Phase::start("report");
-        // Each issue that refused a file of the compile and that the analysis did not report, as a law left unproven.
+        // Each issue that refused a file of the compile and that the analysis did not report, as a law left unproven. A
+        // file the async fixes changed was analyzed again, so what the compile found in it no longer holds.
         let refused: Vec<Issue> = match &compiled {
-            Some((refused, _)) => {
-                refused.iter().filter(|issue| !issues.iter().any(|held| held == *issue)).cloned().collect()
-            }
+            Some((refused, _)) => refused
+                .iter()
+                .filter(|issue| !issues.iter().any(|held| held == *issue))
+                .filter(|issue| !issue.primary_span().is_some_and(|span| awaited_files.contains(&span.file_id)))
+                .cloned()
+                .collect(),
             None => Vec::new(),
         };
         issues.extend(refused);
@@ -535,7 +556,12 @@ impl AnalyzeCommand {
             &configuration.source.workspace,
         );
 
-        let (mut exit_code, changed_file_ids) = processor.process_issues(&orchestrator, database, issues)?;
+        let (mut exit_code, mut changed_file_ids) = processor.process_issues(&orchestrator, database, issues)?;
+        for file in awaited_files {
+            if !changed_file_ids.contains(&file) {
+                changed_file_ids.push(file);
+            }
+        }
         // Each other error of the compile, as a PHP file someone wrote where a source's PHP file goes, fails the run.
         for error in compiled.iter().flat_map(|(_, errors)| errors) {
             tracing::error!("{error}");
@@ -859,6 +885,149 @@ fn scope_to(
     orchestrator.config.paths.extend(named.iter().map(|path| path.to_string_lossy().into_owned()));
 
     Ok(scope)
+}
+
+/// The codes of the async fixes, whose edits make a method `async` and await what it calls or emits, so the methods that
+/// call it need the same fixes in turn.
+const CHAIN_CODES: [IssueCode; 3] =
+    [IssueCode::AwaitOutsideAsync, IssueCode::AsyncNotAwaited, IssueCode::AsyncNeedsAwait];
+
+impl AnalyzeCommand {
+    /// Applies the async fixes of `issues` and rechecks the files they change, until no async fix is left, so one fix
+    /// pass makes a whole chain of callers `async`: each method its callee's new `async` reaches is awaited and made
+    /// `async` in the same run. `issues` becomes the analysis after the last change. Returns the files it changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of writing a fix or of the analysis.
+    fn await_whole_chains(
+        &self,
+        orchestrator: &Orchestrator<'_>,
+        configuration: &Configuration,
+        color_choice: ColorChoice,
+        server: &mut Server,
+        issues: &mut IssueCollection,
+        scope: Option<&WorkspaceMatcher>,
+    ) -> Result<Vec<FileId>, Error> {
+        let codes = CHAIN_CODES.map(|code| code.to_string());
+        let ignore_set = self.compile_ignore_set(configuration);
+        let processor = self.baseline_reporting.get_processor(
+            color_choice,
+            None,
+            BaselineVariant::default(),
+            configuration.editor_url.clone(),
+            configuration.analyzer.minimum_fail_level,
+            self.staged || !self.path.is_empty() || self.stdin_input,
+            &configuration.source.workspace,
+        );
+        let mut changed = Vec::new();
+        let mut last = Vec::new();
+        loop {
+            let mut chain: IssueCollection = issues
+                .iter()
+                .filter(|issue| !issue.edits.is_empty() && issue.code.as_ref().is_some_and(|code| codes.contains(code)))
+                .cloned()
+                .collect();
+            let database = server.database_mut();
+            chain.filter_out_ignored(&ignore_set, |file_id| {
+                database.get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
+            });
+            if let Some(scope) = scope {
+                chain = fixes_only_in(scope, database, chain);
+            }
+            let mut found: Vec<(Option<String>, String)> =
+                chain.iter().map(|issue| (issue.code.clone(), issue.message.clone())).collect();
+            found.sort();
+            // A fix the analysis after it reports again would only repeat, so the chain is as settled as it gets.
+            if chain.is_empty() || found == last {
+                return Ok(changed);
+            }
+            last = found;
+            let (_, mut written) = processor.process_issues(orchestrator, database, chain)?;
+            if written.is_empty() {
+                return Ok(changed);
+            }
+            let before = async_methods(server.codebase());
+            *issues = server.analyze_incremental(&written)?.issues;
+            let callers = make_callers_async(server, &before)?;
+            if !callers.is_empty() {
+                *issues = server.analyze_incremental(&callers)?.issues;
+                written.extend(callers);
+            }
+            for file in written {
+                if !changed.contains(&file) {
+                    changed.push(file);
+                }
+            }
+        }
+    }
+}
+
+/// The methods of `codebase` declared `async`.
+fn async_methods(codebase: &CodebaseMetadata) -> HashSet<(Word, Word)> {
+    codebase.function_likes.iter().filter(|(_, method)| method.is_async).map(|(key, _)| *key).collect()
+}
+
+/// Declares `async` each method of the project that calls, from its body, a method the last fixes made `async`, then
+/// each method that calls one of those, up the whole chain, so the next analysis awaits every call of the chain at once.
+/// `before` holds the methods that were `async` before those fixes. Returns the files it changed.
+///
+/// # Errors
+///
+/// Returns the error of writing a file.
+fn make_callers_async(server: &mut Server, before: &HashSet<(Word, Word)>) -> Result<Vec<FileId>, Error> {
+    let codebase = server.codebase();
+    let mut callers: HashMap<(Word, Word), Vec<(Word, Word)>> = HashMap::default();
+    server.symbol_references().for_each_reference(|origin, target, kind| {
+        if let (ReferenceOrigin::Symbol(caller), SymbolReferenceKind::Body) = (origin, kind)
+            && !caller.1.is_empty()
+        {
+            callers.entry(target).or_default().push(caller);
+        }
+    });
+    let mut reached: HashSet<(Word, Word)> = async_methods(codebase).difference(before).copied().collect();
+    let mut frontier: Vec<(Word, Word)> = reached.iter().copied().collect();
+    let mut insertions: HashMap<FileId, Vec<u32>> = HashMap::default();
+    while let Some(callee) = frontier.pop() {
+        for caller in callers.get(&callee).into_iter().flatten() {
+            let Some(method) = codebase.function_likes.get(caller) else {
+                continue;
+            };
+            // A method that overrides or implements another keeps that one's declaration, which the analysis fixes.
+            let overrides = codebase
+                .get_class_like(caller.0)
+                .is_some_and(|class| class.overridden_method_ids.contains_key(&caller.1));
+            if method.is_async || overrides || !reached.insert(*caller) {
+                continue;
+            }
+            let Some(returned) = method.return_type_declaration_metadata.as_ref() else {
+                continue;
+            };
+            insertions.entry(returned.span.file_id).or_default().push(returned.span.start.offset);
+            frontier.push(*caller);
+        }
+    }
+    let database = server.database_mut();
+    let change_log = ChangeLog::new();
+    for (file_id, mut offsets) in insertions {
+        let Ok(file) = database.get_ref(&file_id) else {
+            continue;
+        };
+        if file.path.is_none() || file.file_type != FileType::Host {
+            continue;
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+        let mut contents = file.contents().to_vec();
+        for offset in offsets.into_iter().rev() {
+            contents.splice(offset as usize..offset as usize, *b"async ");
+        }
+        change_log.update(file_id, Cow::Owned(contents))?;
+    }
+    let changed = change_log.changed_file_ids()?;
+    database.commit(change_log, true)?;
+
+    Ok(changed)
 }
 
 /// `issues`, each one reported outside `scope` without its edits, so `--fix` writes only the named files.

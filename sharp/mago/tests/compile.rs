@@ -6416,3 +6416,102 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
     assert!(built.status.success(), "{}", printed(&built));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
 }
+
+/// `sharp format` makes a whole caller chain `async` at once: a five-level chain whose last method `emit`s, each level
+/// calling the one below and none `async`, is upgraded by one `sharp format`, every level `async` and every call
+/// awaited, in one pass of fixes, not one pass per level.
+#[test]
+fn format_makes_a_five_level_caller_chain_async_in_one_run() {
+    let mut files =
+        vec![("app/Happened.sharp".to_owned(), "namespace App;\n\ninternal event Happened(int count);\n".to_owned())];
+    files.push((
+        "app/Level0.sharp".to_owned(),
+        "namespace App;\n\ninternal class Level0\n{\n    internal void run()\n    {\n        emit new Happened(0);\n    }\n}\n"
+            .to_owned(),
+    ));
+    for level in 1..5 {
+        let below = level - 1;
+        files.push((
+            format!("app/Level{level}.sharp"),
+            format!(
+                "namespace App;\n\ninternal class Level{level}\n{{\n    public Level{level}(private Level{below} below) {{}}\n\n    internal void run()\n    {{\n        this.below.run();\n    }}\n}}\n"
+            ),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, code)| (path.as_str(), code.as_str())).collect();
+    let directory = library_project(&files);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("MAGO_LOG", "info")
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    for level in 0..5 {
+        let upgraded = std::fs::read_to_string(root.join(format!("app/Level{level}.sharp"))).unwrap();
+        assert!(upgraded.contains("internal async void run()"), "level {level}: {upgraded}\n{}", printed(&formatted));
+        let awaited = if level == 0 { "await emit new Happened(0);" } else { "await this.below.run();" };
+        assert!(upgraded.contains(awaited), "level {level}: {upgraded}\n{}", printed(&formatted));
+    }
+    assert!(
+        printed(&formatted).contains("No more fixes available at the selected safety level after 2 pass(es)."),
+        "{}",
+        printed(&formatted)
+    );
+}
+
+/// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
+/// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
+/// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
+/// rejected as invalid syntax.
+#[test]
+fn format_writes_async_fixes_that_parse_in_every_construct() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal async int load() => 1;\n\n    internal async int save() => 2;\n\n    internal async Store next() => this;\n\n    internal static async void run(Function<int()> work)\n    {\n        work();\n    }\n}\n";
+    let cases = [
+        (
+            "internal async int pick(bool first)\n    {\n        return match (first) {\n            true => this.store.load(),\n            default => this.store.save(),\n        };\n    }",
+            "return await (match (first) {",
+        ),
+        (
+            "internal async int pick(bool first)\n    {\n        return first ? this.store.load() : this.store.save();\n    }",
+            "return await (first ? this.store.load() : this.store.save());",
+        ),
+        (
+            "internal async void pick()\n    {\n        this.store.next().next().load();\n    }",
+            "await (await (await this.store.next()).next()).load();",
+        ),
+        (
+            "internal async void pick()\n    {\n        try {\n            Store.run(() => 1);\n        } catch (Exception failure) {\n        }\n    }",
+            "await Store.run(() => 1);",
+        ),
+        (
+            "internal static async int count() => 1;\n\n    internal static async void begin()\n    {\n        Self.count();\n    }",
+            "await Self.count();",
+        ),
+    ];
+    for (method, fixed) in cases {
+        let user = format!(
+            "namespace App;\n\ninternal class User\n{{\n    public User(private Store store) {{}}\n\n    {method}\n}}\n"
+        );
+        let directory = library_project(&[("app/Store.sharp", store), ("app/User.sharp", &user)]);
+        let root = directory.path();
+        let cache = tempfile::tempdir().unwrap();
+
+        let formatted = process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "format"])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap();
+
+        let upgraded = std::fs::read_to_string(root.join("app/User.sharp")).unwrap();
+        assert!(!printed(&formatted).contains("was rejected"), "{upgraded}\n{}", printed(&formatted));
+        assert!(upgraded.contains(fixed), "{upgraded}\n{}", printed(&formatted));
+    }
+}

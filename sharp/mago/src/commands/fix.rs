@@ -123,19 +123,21 @@ impl FixCommand {
 
                 tracing::info!("Running {tool} (fix pass {pass}).");
 
-                let path = self.path.clone();
-                let baseline_reporting = baseline_reporting.clone();
-                let result = match tool {
-                    FixTool::Guard => GuardCommand { path, baseline_reporting, ..GuardCommand::default() }
-                        .execute(configuration.clone(), color_choice)?,
-                    FixTool::Analyze => {
-                        analyze_without_failed_hosts(&mut configuration, path, baseline_reporting, color_choice)?
+                let result = without_failed_hosts(&mut configuration, |configuration| {
+                    let path = self.path.clone();
+                    let baseline_reporting = baseline_reporting.clone();
+                    match tool {
+                        FixTool::Guard => GuardCommand { path, baseline_reporting, ..GuardCommand::default() }
+                            .execute(configuration, color_choice),
+                        FixTool::Analyze => AnalyzeCommand { path, baseline_reporting, ..AnalyzeCommand::default() }
+                            .execute(configuration, color_choice),
+                        FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
+                            .execute(configuration, color_choice),
+                        FixTool::Format => {
+                            FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)
+                        }
                     }
-                    FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
-                        .execute(configuration.clone(), color_choice)?,
-                    FixTool::Format => FormatCommand { path, ..FormatCommand::default() }
-                        .execute(configuration.clone(), color_choice)?,
-                };
+                })?;
 
                 if result.exit_code != ExitCode::SUCCESS {
                     outcome.exit_code = ExitCode::FAILURE;
@@ -149,26 +151,19 @@ impl FixCommand {
     }
 }
 
-/// Runs the analyzer's fix pass with every extension host of `configuration` that starts. A host that fails to start or
-/// fails while the analysis runs, as one that loads a file the compile refuses, is reported and left out of this pass
-/// and every later one, so the fix that would clear its failure still runs.
+/// Runs one tool of a fix pass, `run`, with every extension host of `configuration` that starts. A host that fails to
+/// start or fails while the tool runs, as one that loads a file the compile refuses, is reported and left out of this
+/// pass and every later one, so the fix that would clear its failure still runs.
 ///
 /// # Errors
 ///
-/// Returns the analysis's error when no host failed.
-fn analyze_without_failed_hosts(
+/// Returns the tool's error when no host failed.
+fn without_failed_hosts(
     configuration: &mut Configuration,
-    path: Vec<PathBuf>,
-    baseline_reporting: BaselineReportingArgs,
-    color_choice: ColorChoice,
+    mut run: impl FnMut(Configuration) -> Result<CommandOutcome, Error>,
 ) -> Result<CommandOutcome, Error> {
     loop {
-        let analyze = AnalyzeCommand {
-            path: path.clone(),
-            baseline_reporting: baseline_reporting.clone(),
-            ..AnalyzeCommand::default()
-        };
-        match analyze.execute(configuration.clone(), color_choice) {
+        match run(configuration.clone()) {
             Err(error) => {
                 let Some(host) = failed_host(&error).filter(|host| configuration.extension_hosts.contains_key(host))
                 else {
