@@ -22,7 +22,7 @@ public class Unions
 }
 
 SHARP);
-refusal("$root/Unions.sharp", ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build']);
+refusal("$root/Unions.sharp", ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' build']);
 remove_project($root);
 ?>
 --EXPECT--

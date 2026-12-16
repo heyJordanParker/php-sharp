@@ -5287,7 +5287,7 @@ mod tests {
             "namespace App;\n\nimport Acme.Rate;\n\npublic class Paced\n{\n    public int percent() => Rate.percent();\n}\n",
         );
         let configuration = Configuration::load(
-            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
+            CliOverrides { workspace: Some(root.clone()), ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -5410,7 +5410,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
                 "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "tools/host.php"}}}}}"#,
         );
         let configuration = Configuration::load(
-            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
+            CliOverrides { workspace: Some(root.clone()), ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -5565,7 +5565,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
                 "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "tools/host.php"}}}}}"#,
         );
         let second = Configuration::load(
-            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
+            CliOverrides { workspace: Some(root.clone()), ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -6122,14 +6122,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("source", |changed| changed.source.excludes.push("legacy".to_owned())),
             ("parser", |changed| changed.parser.enable_short_tags ^= true),
         ];
-        let unwritten: [(&str, Change); 8] = [
+        let unwritten: [(&str, Change); 7] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
             }),
             ("threads", |changed| changed.threads += 1),
             ("stack-size", |changed| changed.stack_size += 1),
             ("allow-unsupported-php-version", |changed| changed.allow_unsupported_php_version ^= true),
-            ("no-version-check", |changed| changed.no_version_check ^= true),
             ("server", |changed| changed.server.request_timeout = Some(30)),
             ("editor-url", |changed| changed.editor_url = Some("phpstorm://open?file=%file%".to_owned())),
             ("cli-overrides", |changed| changed.cli_overrides.threads = Some(4)),
@@ -6252,11 +6251,9 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (directory, root, _) = project();
         let mut environment = test_environment();
         environment.insert("XDG_CACHE_HOME".into(), cache.as_os_str().to_owned());
-        let configuration = Configuration::load(
-            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
-            environment,
-        )
-        .unwrap();
+        let configuration =
+            Configuration::load(CliOverrides { workspace: Some(root.clone()), ..Default::default() }, environment)
+                .unwrap();
 
         (directory, root, configuration)
     }

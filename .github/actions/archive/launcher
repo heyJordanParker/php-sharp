@@ -73,7 +73,7 @@ JSON
     echo "::error::vendor/bin/sharp's second run printed '$second' and '$(cat "$launcher/second.log")', where it prints '$expected' and downloads nothing."
     exit 1
   fi
-  vendor/bin/sharp --no-version-check build
+  vendor/bin/sharp build
   tree=vendor/heyjordanparker/mago-sharp/composer/bin/$triple
   touch "$tree/left-by-the-old-tree"
   echo 0.0.2 > vendor/heyjordanparker/mago-sharp/composer/bin/version

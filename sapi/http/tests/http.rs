@@ -404,7 +404,7 @@ impl Project {
     fn mago_compile(&self) -> std::process::Output {
         let mago = std::env::var("TEST_SHARP_EXECUTABLE").expect("TEST_SHARP_EXECUTABLE names the mago that compiles");
         Command::new(mago)
-            .args(["--no-version-check", "--colors", "never", "--workspace"])
+            .args(["--colors", "never", "--workspace"])
             .arg(&self.root)
             .arg("build")
             .output()

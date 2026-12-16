@@ -33,7 +33,7 @@ try {
     echo "before the fix: refused\n";
 }
 $root = sys_get_temp_dir() . "/sharp-test-$name-" . getmypid();
-exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' fix --no-guard --no-lint --no-fmt 2>&1', $output, $status);
+exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --workspace ' . escapeshellarg($root) . ' fix --no-guard --no-lint --no-fmt 2>&1', $output, $status);
 echo rtrim(file_get_contents("$root/$path")), "\n";
 run_mago($root);
 container_load($root);

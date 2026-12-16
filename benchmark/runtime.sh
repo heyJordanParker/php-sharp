@@ -100,7 +100,7 @@ if [ "${1:-}" = --built ]; then
         cd "$work"
         composer config --json repositories.library "{\"type\":\"path\",\"url\":\"$here/../sharp/composer\",\"options\":{\"symlink\":false}}"
         composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
-        "$mago" --no-version-check compile >&2
+        "$mago" compile >&2
     )
     # The instructions a request retires, from one php-http under callgrind on the first CPU: 200 requests on one connection
     # start it, callgrind_control dumps its counts, 3,000 more requests follow, and a second dump holds only what those

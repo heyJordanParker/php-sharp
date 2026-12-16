@@ -57,7 +57,7 @@ fn workspace(report: &str) -> tempfile::TempDir {
 fn run(workspace: &Path, command: &str, arguments: &[&str]) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", command])
+            .args(["--colors", "never", command])
             .args(arguments)
             .env("MAGO_LOG", "info")
             .current_dir(workspace),
@@ -1779,7 +1779,7 @@ fn compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions(
     for command in ["compile", "analyze"] {
         let output = process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", command])
+                .args(["--colors", "never", command])
                 .env("GITHUB_ACTIONS", "true")
                 .env("MAGO_REPORTING_FORMAT", "json")
                 .current_dir(directory.path()),
@@ -1804,7 +1804,7 @@ fn compile_and_analyze_stop_on_a_mago_reporting_format_that_names_no_format() {
     for command in ["compile", "analyze"] {
         let output = process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", command])
+                .args(["--colors", "never", command])
                 .env("MAGO_REPORTING_FORMAT", "jsno")
                 .current_dir(directory.path()),
         )

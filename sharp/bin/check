@@ -1825,7 +1825,7 @@ SHARP
     echo "sharp --version printed \"$output\", not \"sharp $version\"." >&2
     return 1
   fi
-  "$mago" --no-version-check build
+  "$mago" build
 }
 # Plain PHP prints a .sharp file's source, and PHPUnit includes the fixture's .sharp test file itself, past the
 # plugin's loader. The fixture's bootstrap, sharp/composer/require-engine.php, stops the run before it does.

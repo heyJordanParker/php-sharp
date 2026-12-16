@@ -1530,16 +1530,16 @@ case $mode in
         --no-plugins --no-scripts --working-dir="$root/sharp/composer"
     fi
     (cd "$root/sharp/composer" \
-      && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
+      && "$record" "mago compile of the standard library" -- "$built" --threads "$jobs" compile)
     # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside
     # its own executable: mago's embedded engine from library-code beside the mago, and the engine's php and php-http
     # from library-code in its install's bin, which the CLI, phpdbg and php-http's test binaries in the build folder's
     # sapi folders reach through a link, since the suites run those and not the installed copy.
     (cd "$root/sharp/composer" \
-      && "$record" "mago library-code beside mago" -- "$built" --no-version-check --threads "$jobs" library-code \
+      && "$record" "mago library-code beside mago" -- "$built" --threads "$jobs" library-code \
         "$(dirname "$built")/library-code")
     (cd "$root/sharp/composer" \
-      && "$record" "mago library-code beside the engine's php" -- "$built" --no-version-check --threads "$jobs" \
+      && "$record" "mago library-code beside the engine's php" -- "$built" --threads "$jobs" \
         library-code "${MAGO_ENGINE:-$install}/bin/library-code")
     engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
     for sapi in cli phpdbg http; do

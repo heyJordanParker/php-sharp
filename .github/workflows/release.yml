@@ -760,7 +760,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/published/sharp-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/release-install" --strip-components 1
           composer update --no-interaction --no-progress --quiet --no-plugins --no-scripts \
             --working-dir="$RUNNER_TEMP/release/sharp/composer"
-          (cd "$RUNNER_TEMP/release/sharp/composer" && "$RUNNER_TEMP/release-install/bin/sharp" --no-version-check build)
+          (cd "$RUNNER_TEMP/release/sharp/composer" && "$RUNNER_TEMP/release-install/bin/sharp" build)
       # A release's tag here becomes the plugin release of the same version: the split plus a commit that adds the
       # release's docs/spec.md as spec.md, so a project reads the spec its version follows at
       # vendor/heyjordanparker/php-sharp-composer/spec.md, and the library the step above compiled, as the release's

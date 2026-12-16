@@ -24,7 +24,7 @@ use common::compiling::write;
 fn publish(root: &Path) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "publish"])
+            .args(["--colors", "never", "publish"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))

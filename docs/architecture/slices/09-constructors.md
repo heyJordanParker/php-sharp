@@ -43,7 +43,7 @@ team-lead approved decisions 1, 3, 4, 5 and 8, the public names tree, and the PR
 
 ## How the states were observed
 
-Every state below comes from the `mago` built from #131's branch, `~/Developer/sharp-worktrees/5/mago-sharp/target/debug/mago`, run on one scratch project, `~/.claude/jobs/6affb5f6/tmp/slice-constructors/ws`. Its `composer.json` maps `Demo\` to `app/`, and its `mago.toml` has `paths = ["app"]`. Every example file's code is shown where its state is given. Some are shown with one line per class, so a quoted line and column refer to the file on disk.
+Every state below comes from the `mago` built from #131's branch, `~/Developer/sharp-worktrees/5/mago-sharp/target/debug/mago`, run on one scratch project, `~/.claude/jobs/6affb5f6/tmp/slice-constructors/ws`. Its `composer.json` maps `Demo\` to `app/`. Every example file's code is shown where its state is given. Some are shown with one line per class, so a quoted line and column refer to the file on disk.
 
 ```sh
 MAGO=~/Developer/sharp-worktrees/5/mago-sharp/target/debug/mago

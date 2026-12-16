@@ -28,7 +28,7 @@ fn project(root: &Path, files: &[(&str, &str)]) {
 fn convert(root: &Path, environment: &[(&str, &str)]) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "convert", "--dry-run", "src"])
+            .args(["--colors", "never", "convert", "--dry-run", "src"])
             .env("MAGO_LOG", "info")
             .envs(environment.iter().copied())
             .current_dir(root),

@@ -1481,11 +1481,7 @@ mod tests {
         commit_all(root);
 
         Configuration::load(
-            CliOverrides {
-                workspace: Some(root.to_path_buf()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.to_path_buf()), ..Default::default() },
             test_environment(),
         )
         .unwrap()
@@ -1750,11 +1746,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         std::fs::write(root.join("composer.json"), manifest.to_string()).unwrap();
 
         Configuration::load(
-            CliOverrides {
-                workspace: Some(root.to_path_buf()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.to_path_buf()), ..Default::default() },
             test_environment(),
         )
         .unwrap()
@@ -2023,11 +2015,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         )
         .unwrap();
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -2089,11 +2077,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         )
         .unwrap();
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), ..Default::default() },
             test_environment(),
         )
         .unwrap();
@@ -2608,11 +2592,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         .unwrap();
         commit_all(&root);
         let configuration = Configuration::load(
-            CliOverrides {
-                workspace: Some(root.clone()),
-                no_version_check: true,
-                ..Default::default()
-            },
+            CliOverrides { workspace: Some(root.clone()), ..Default::default() },
             test_environment(),
         )
         .unwrap();

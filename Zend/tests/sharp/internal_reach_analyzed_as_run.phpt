@@ -110,7 +110,7 @@ foreach ($plain as $path => $contents) {
     file_put_contents("$root/$path", $contents);
 }
 file_put_contents("$root/composer.json", '{"autoload": {"classmap": ["./"]}}');
-exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --colors never --workspace ' . escapeshellarg($root) . ' analyze 2>&1', $output, $status);
+exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --colors never --workspace ' . escapeshellarg($root) . ' analyze 2>&1', $output, $status);
 echo "mago analyze exits $status\n";
 
 // Each reach mago refuses, by its file and line, as the engine's Error reads: no backticks and no closing period.

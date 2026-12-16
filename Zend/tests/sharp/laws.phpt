@@ -42,7 +42,7 @@ public enum Payment
 
 SHARP);
 run_mago($root);
-$settings = ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build'];
+$settings = ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' build'];
 refusal("$root/app/Shared/Payment.sharp", $settings);
 refusal("$root/app/Shared/Money.sharp", $settings);
 

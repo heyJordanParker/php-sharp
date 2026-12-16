@@ -8445,7 +8445,7 @@ Log.info("charged", ["class": typeof(Order)]);                   // compiles: re
 - A call through a function value gives the position of the parameter's declaration, because the compile fills the default with the caller's position only at a direct call, where it sees the function called.
 - The parameter takes the whole position, or one field of it, as `int line = Position.current().line`. A default that computes from it, as `int next = Position.current().line + 1`, is a compile error.
 
-**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
+**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. A project can't turn a rule off or hide one of its findings: every rule runs on every file.
 
 <!-- example a-comment-hides-no-error: members -->
 ```csharp

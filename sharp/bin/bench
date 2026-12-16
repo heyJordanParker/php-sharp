@@ -84,7 +84,7 @@ cp -R "$root/sharp/bench" "$root/sharp/composer" "$workspace/sharp/"
 cat > "$workspace/composer.json" << 'JSON'
 {"type": "library", "autoload": {"classmap": ["sharp/bench/Loops.sharp", "sharp/bench/Base.php", "sharp/composer/library/"]}}
 JSON
-"$record" "sharp build" -- "$mago_dir/debug/sharp" --no-version-check --colors never --workspace "$workspace" \
+"$record" "sharp build" -- "$mago_dir/debug/sharp" --colors never --workspace "$workspace" \
   build >/dev/null
 
 modes=("no JIT" "function JIT" "tracing JIT")

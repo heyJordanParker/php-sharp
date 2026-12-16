@@ -266,7 +266,6 @@ fn stdin_input_reports_the_error_its_content_causes_in_a_reader() {
     let compiled = process::output(Command::new(mago_bin()).args([
         "--workspace",
         workspace.to_str().unwrap(),
-        "--no-version-check",
         "compile",
     ]))
     .unwrap();
@@ -325,7 +324,6 @@ fn a_stdin_check_writes_nothing_of_its_content() {
         process::output(Command::new(mago_bin()).args([
             "--workspace",
             workspace.to_str().unwrap(),
-            "--no-version-check",
             "compile",
         ]))
         .unwrap()

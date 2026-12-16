@@ -296,7 +296,7 @@ A worker or scheduler container resolves `-w /srv/www/app/current` once, when it
 An edit to a `.sharp` file, or to a plain PHP file whose signature a unit read, such as a base model's, makes the unit out of date, and the engine refuses it until the next `sharp build`. A dev container compiles it when it loads instead, with this line in its `php.ini`, or in a file in `conf.d`:
 
 ```ini
-sharp.compile_command = "vendor/bin/sharp --no-version-check --no-extensions build"
+sharp.compile_command = "vendor/bin/sharp --no-extensions build"
 ```
 
 - **The engine runs the command at most once per request,** when a `.sharp` file it loads isn't compiled or is out of date, then loads what it wrote. FrankenPHP, its worker mode and `php` on the command line all run it.

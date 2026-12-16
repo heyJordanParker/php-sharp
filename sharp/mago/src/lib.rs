@@ -63,7 +63,9 @@ use crate::commands::sharp::SharpArguments;
 use crate::commands::sharp::SharpCommand;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
+use crate::config::move_mago_toml;
 use crate::config::process_environment;
+use crate::consts::CURRENT_DIR;
 use crate::utils::configure_colors;
 use crate::utils::logger::initialize_logger;
 
@@ -158,26 +160,11 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
         if trace_enabled { main_start.elapsed() - clap_duration - logger_duration } else { Duration::ZERO };
 
     let php_version = arguments.get_php_version()?;
-    let CliArguments {
-        workspace,
-        threads,
-        allow_unsupported_php_version,
-        no_version_check,
-        no_extensions,
-        command,
-        ..
-    } = arguments;
+    let CliArguments { workspace, threads, allow_unsupported_php_version, no_extensions, command, .. } = arguments;
 
     let config_load_start = trace_enabled.then(Instant::now);
     let configuration = match Configuration::load(
-        CliOverrides {
-            workspace,
-            php_version,
-            threads,
-            allow_unsupported_php_version,
-            no_version_check,
-            no_extensions,
-        },
+        CliOverrides { workspace, php_version, threads, allow_unsupported_php_version, no_extensions },
         process_environment(),
     ) {
         Err(refused @ Error::MagoTomlRefused(_)) => {
@@ -295,26 +282,20 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         if trace_enabled { main_start.elapsed() - clap_duration - logger_duration } else { Duration::ZERO };
 
     let php_version = arguments.get_php_version()?;
-    let SharpArguments {
-        workspace,
-        threads,
-        allow_unsupported_php_version,
-        no_version_check,
-        no_extensions,
-        command,
-        ..
-    } = arguments;
+    let SharpArguments { workspace, threads, allow_unsupported_php_version, no_extensions, command, .. } = arguments;
+
+    if let SharpCommand::Build(build) = &command
+        && build.fix
+    {
+        let folder = workspace.clone().unwrap_or_else(|| CURRENT_DIR.to_path_buf());
+        for line in move_mago_toml(&folder)? {
+            eprintln!("{line}");
+        }
+    }
 
     let config_load_start = trace_enabled.then(Instant::now);
     let configuration = match Configuration::load(
-        CliOverrides {
-            workspace,
-            php_version,
-            threads,
-            allow_unsupported_php_version,
-            no_version_check,
-            no_extensions,
-        },
+        CliOverrides { workspace, php_version, threads, allow_unsupported_php_version, no_extensions },
         process_environment(),
     ) {
         Err(refused @ Error::MagoTomlRefused(_)) => {

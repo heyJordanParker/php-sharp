@@ -72,7 +72,7 @@ The review's fixes, each with a test seen failing first:
 - `Sharp\Listening` owns its listener's function and reports it to the cycle collector, so a handle kept in a property of the object its listener uses is collected with it, and the listener stops.
 - `namespace Sharp` and every namespace under it are refused outside the standard library, with `reserved-name-outside-library`.
 - Exactly one app module binds `Sharp.Dispatcher`, the top one, and spec section 15 says so with the example `one-dispatcher` (team-lead's Option A).
-- A dropped `Events.on` handle is reported in PHP# words. A table naming a class or method the code lacks says it is out of date. `Events.on(e => { })` gives one error. The prelude declares `listenersFor`, and `sharp/composer/mago.toml` analyzes `src/Psr/ListenerProvider.php`.
+- A dropped `Events.on` handle is reported in PHP# words. A table naming a class or method the code lacks says it is out of date. `Events.on(e => { })` gives one error. The prelude declares `listenersFor`, and `sharp/composer/composer.json`'s autoload analyzes `src/Psr/ListenerProvider.php`.
 
 Known follow-up, approved as its own pull request after this one: `write_project` in `sharp/bin/spec` copies all of `sharp/composer` into an example's project, as a Composer install does, and the harness's `Sharp/Psr/ListenerProvider.php` copy is deleted.
 
@@ -384,7 +384,6 @@ php-sharp (feat/events-engine)
 │                                  sharp_container_execute
 ├── sharp/composer/
 │   ├── composer.json           <- requires psr/event-dispatcher
-│   ├── mago.toml               <- analyzes src/Psr/ListenerProvider.php, with the harness's PSR-14 interfaces
 │   ├── src/Psr/ListenerProvider.php   <- new: Sharp\Psr\ListenerProvider, PSR-14 over the engine's listeners
 │   └── library/Sharp/
 │       ├── Dispatcher.sharp    <- new: interface Dispatcher, dispatch uses Events

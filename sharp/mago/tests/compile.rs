@@ -383,7 +383,7 @@ fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
 
     let analyzed = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--colors", "never", "analyze"])
             .current_dir(root),
     )
     .unwrap();
@@ -455,7 +455,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     write(root, "app/Word.sharp", &word("second"));
     let analyzed = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--colors", "never", "analyze"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -467,7 +467,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     assert_ne!(compiled_by_analyze, compiled_by_compile, "analyze compiled the edit into the `.sharp` folder");
     let without_hosts = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+            .args(["--colors", "never", "--no-extensions", "compile"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -616,7 +616,7 @@ fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_non
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     let output = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--colors", "never", "analyze"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -699,7 +699,7 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
     write(root, "app/Word.sharp", &word("        const unread = 1;\n"));
     let without_hosts = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+            .args(["--colors", "never", "--no-extensions", "compile"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -719,7 +719,7 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
 fn analyze_logged(root: &Path) -> (String, String) {
     let output = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--colors", "never", "analyze"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -1003,7 +1003,7 @@ fn compiled_from_scratch_without_hosts(root: &Path) -> (Vec<String>, Vec<(PathBu
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
     let output = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+            .args(["--colors", "never", "--no-extensions", "compile"])
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -1447,7 +1447,7 @@ fn an_extension_host_requests_a_url_through_curl() {
 
     let analyzed = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--colors", "never", "analyze"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -1582,7 +1582,7 @@ fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
 fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .args(["--colors", "never", "analyze"])
             .env("XDG_CACHE_HOME", cache)
             .current_dir(root),
     )
@@ -1791,7 +1791,7 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         let build = |cache: &Path| {
             process::output(
                 Command::new(env!("CARGO_BIN_EXE_sharp"))
-                    .args(["--no-version-check", "--colors", "never", "build"])
+                    .args(["--colors", "never", "build"])
                     .env("XDG_CACHE_HOME", cache)
                     .current_dir(root),
             )
@@ -1853,7 +1853,7 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
     let build = |cache: &Path| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
+                .args(["--colors", "never", "build"])
                 .env("XDG_CACHE_HOME", cache)
                 .current_dir(root),
         )
@@ -1910,7 +1910,7 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     let build = |cache: &Path| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
+                .args(["--colors", "never", "build"])
                 .env("XDG_CACHE_HOME", cache)
                 .current_dir(root),
         )
@@ -2001,7 +2001,7 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
     let analyze = || {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "analyze"])
+                .args(["--colors", "never", "analyze"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -2110,7 +2110,7 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
     let analyze = || {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "analyze"])
+                .args(["--colors", "never", "analyze"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -2339,7 +2339,7 @@ fn a_watch_reports_a_new_rule_saved_into_a_file_a_host_requires_after_the_save()
     let reports = tempfile::NamedTempFile::new().unwrap();
     let watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .args(["--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2404,7 +2404,7 @@ fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() 
     let reports = tempfile::NamedTempFile::new().unwrap();
     let watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .args(["--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2594,7 +2594,7 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
 
     let linted = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "lint"])
+            .args(["--colors", "never", "lint"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -2667,7 +2667,7 @@ fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
 
     let watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .args(["--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
@@ -2749,7 +2749,7 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
 
     let watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .args(["--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
@@ -2801,7 +2801,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     let analyze = |watch: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
         command
-            .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "rich"])
+            .args(["--colors", "never", "analyze", "--reporting-format", "rich"])
             .args(watch.then_some("--watch"))
             .env("MAGO_LOG", "info")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2870,7 +2870,7 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
     let reports = tempfile::NamedTempFile::new().unwrap();
     let mut watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .args(["--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2918,7 +2918,7 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
 
     let watch = Watch::start(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+            .args(["--colors", "never", "analyze", "--watch"])
             .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
             .env("XDG_CACHE_HOME", cache.path())
             .current_dir(root)
@@ -2945,7 +2945,7 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
         write(root, "app/Word.sharp", &word("second"));
         process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "analyze"])
+                .args(["--colors", "never", "analyze"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -3943,7 +3943,7 @@ fn compiles_with_different_threads_share_one_compile() {
     let compile_on = |threads: &str| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "--threads", threads, "compile"])
+                .args(["--colors", "never", "--threads", threads, "compile"])
                 .env("MAGO_REPORTING_FORMAT", "medium")
                 .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
                 .current_dir(root),
@@ -4046,7 +4046,7 @@ fn compiles_of_one_tree_write_the_same_record_on_any_number_of_threads() {
     let record_on = |threads: &str| {
         let output = process::output(
             Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "--threads", threads, "compile"])
+                .args(["--colors", "never", "--threads", threads, "compile"])
                 .env("MAGO_REPORTING_FORMAT", "medium")
                 .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
                 .current_dir(root),
@@ -5835,7 +5835,7 @@ final class RecordsTheParents implements Plugin, BeforeAnalysisHook
 fn scan_only(root: &Path, cache: &Path) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--scan-only"])
+            .args(["--colors", "never", "analyze", "--scan-only"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", cache)

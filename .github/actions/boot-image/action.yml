@@ -42,7 +42,7 @@ runs:
         git -C "$GITHUB_WORKSPACE" archive HEAD sharp/composer | tar -x -C "$library" --strip-components 2
         composer update --no-interaction --no-progress --quiet --no-plugins --no-scripts \
           --working-dir="$GITHUB_WORKSPACE/sharp/composer"
-        (cd "$GITHUB_WORKSPACE/sharp/composer" && "$SHARP" --no-version-check build)
+        (cd "$GITHUB_WORKSPACE/sharp/composer" && "$SHARP" build)
         "$GITHUB_WORKSPACE/sharp/bin/package-library" "$library"
         # Copied, not linked, so the app's image holds it.
         cat > "$app/composer.json" << JSON
@@ -57,7 +57,7 @@ runs:
         }
         JSON
         composer install --working-dir="$app" --no-interaction --no-progress
-        (cd "$app" && "$SHARP" --no-version-check build)
+        (cd "$app" && "$SHARP" build)
         # Where the image keeps php-http: /usr/local/libexec/sharp, as the release archive lays it out, or on the PATH in a
         # release before the image took that layout, which a pull request's run boots.
         php_http="$(docker run --rm "$IMAGE" sh -c 'command -v php-http || echo /usr/local/libexec/sharp/php-http')"

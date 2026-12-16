@@ -184,8 +184,7 @@ sharp/composer/
 └── src/Plugin.php                       composer run-script post-autoload-dump leaves the class map as it is
 sharp/phpunit/
 ├── extension-host.php                   new: mago's extension host, which loads vendor/autoload.php
-├── mago.toml                            starts it
-└── composer.json, composer.lock         revolt/event-loop, which the SDK's worker runs on
+└── composer.json, composer.lock         starts it in extra.sharp.extension-hosts, and revolt/event-loop, which the SDK's worker runs on
 sharp/bin/test                           --phpunit compiles from nothing compiled, and runs composer run-script
 Zend/tests/sharp/
 ├── library_autoload.inc                 uncompiled: requires autoload.php before mago compiles
@@ -266,18 +265,14 @@ Each fixture is a Composer project that requires `heyjordanparker/php-sharp-comp
 
 ### The first compile
 
-`app/Greeting.sharp` holds one class. `mago.toml`:
+`app/Greeting.sharp` holds one class. `composer.json`:
 
-```toml
-php-version = "8.5"
-
-[source]
-paths = ["app"]
-includes = ["vendor"]
-
-[extension-hosts.local]
-workers = 1
-command = ["php", "tools/worker.php"]
+```json
+{
+    "require": {"php": "^8.5"},
+    "autoload": {"classmap": ["app/"]},
+    "extra": {"sharp": {"extension-hosts": {"local": {"workers": 1, "command": ["php", "tools/worker.php"]}}}}
+}
 ```
 
 `tools/worker.php` requires `vendor/autoload.php`, writes what happened to `worker-result.txt`, and exits with status 1.

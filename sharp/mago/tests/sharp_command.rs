@@ -27,7 +27,7 @@ fn workspace(report: &str) -> tempfile::TempDir {
 fn run(workspace: &Path, command: &str, arguments: &[&str]) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", command])
+            .args(["--colors", "never", command])
             .args(arguments)
             .env("MAGO_LOG", "info")
             .current_dir(workspace),
@@ -90,7 +90,7 @@ fn flags_of(command: &str) -> Vec<String> {
 fn build_lists_only_the_flags_a_user_needs() {
     let flags = flags_of("build");
 
-    for kept in ["--staged", "--stdin-input", "--watch", "--reporting-format"] {
+    for kept in ["--staged", "--stdin-input", "--watch", "--reporting-format", "--fix"] {
         assert!(flags.iter().any(|flag| flag == kept), "{kept} is missing: {flags:?}");
     }
     for deleted in [
@@ -105,7 +105,6 @@ fn build_lists_only_the_flags_a_user_needs() {
         "--semantics",
         "--pedantic",
         "--stats",
-        "--fix",
     ] {
         assert!(!flags.iter().any(|flag| flag == deleted), "{deleted} is listed: {flags:?}");
     }
@@ -310,12 +309,14 @@ fn build_refuses_a_mago_toml_naming_where_its_setting_moved() {
         ("[formatter]\nprint-width = 80\n", "PHP# has no formatter setting: every rule runs."),
         ("version = \"0.13\"\n", "PHP# reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer."),
         ("threads = 4\n", "Set threads with --threads or MAGO_THREADS."),
+        ("no-version-check = true\n", "PHP# has no no-version-check setting: the pin check always runs."),
     ] {
         let (code, printed) = build_with_mago_toml(toml);
         let line = format!("error: mago.toml is no longer read. {line}");
 
         assert_eq!(code, Some(1), "{toml}: {printed}");
         assert!(printed.contains(&line), "{toml}: {printed}");
+        assert!(printed.trim_end().ends_with("Run sharp build --fix to move it."), "{toml}: {printed}");
     }
 }
 
@@ -342,4 +343,33 @@ fn build_reads_the_sources_composer_json_autoloads() {
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(0), "{printed}");
     assert!(!printed.contains("no-error-control-operator"), "{printed}");
+}
+
+/// `sharp build --fix` moves a project's `mago.toml` into its `composer.json` once, and deletes it: the sources go to
+/// `autoload`, `[server]` and `extension-hosts` to `extra.sharp`, and a rule setting, which has no place there, is
+/// dropped with a line naming it.
+#[test]
+fn build_fix_moves_mago_toml_into_composer_json_and_deletes_it() {
+    let directory = lint_workspace("file_get_contents($f)");
+    std::fs::write(directory.path().join("composer.json"), "{\"type\": \"library\"}\n").unwrap();
+    std::fs::write(
+        directory.path().join("mago.toml"),
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"src\"]\nexcludes = [\"src/Legacy\"]\n\n\
+         [server]\nlisten = \"127.0.0.1:9000\"\n\n[extension-hosts.acme]\nenabled = false\n\n[analyzer]\nfind-unused-definitions = true\n",
+    )
+    .unwrap();
+
+    let output = run(directory.path(), "build", &["--fix"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.path().join("composer.json")).unwrap()).unwrap();
+
+    assert!(!directory.path().join("mago.toml").exists(), "{printed}");
+    assert_eq!(manifest["type"], "library", "{manifest}");
+    assert_eq!(manifest["require"]["php"], "^8.4", "{manifest}");
+    assert_eq!(manifest["autoload"]["classmap"], serde_json::json!(["app/", "src/"]), "{manifest}");
+    assert_eq!(manifest["autoload"]["exclude-from-classmap"], serde_json::json!(["src/Legacy"]), "{manifest}");
+    assert_eq!(manifest["extra"]["sharp"]["server"], serde_json::json!({"listen": "127.0.0.1:9000"}), "{manifest}");
+    assert_eq!(manifest["extra"]["sharp"]["extension-hosts"], serde_json::json!({"acme": {"enabled": false}}));
+    assert!(printed.contains("Dropped analyzer from mago.toml. PHP# has no analyzer setting: every rule runs."), "{printed}");
 }

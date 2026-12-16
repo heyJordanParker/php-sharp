@@ -30,7 +30,7 @@ The command takes a file when it is under a PSR-4 folder of `composer.json`'s `a
 
 ### Where the types come from
 
-The command runs the project's analysis as `mago analyze` runs it, with the project's `mago.toml` and its extension hosts, and reads each declaration's type from the codebase after `analyze()`. Each `TypeMetadata` carries one of five origins, and the converter writes four:
+The command runs the project's analysis as `mago analyze` runs it, with the project's `composer.json` and its extension hosts, and reads each declaration's type from the codebase after `analyze()`. Each `TypeMetadata` carries one of five origins, and the converter writes four:
 
 - a native declaration: `from_docblock: false, inferred: false`
 - a PHPDoc tag, as `@var list<T>`: `from_docblock: true`

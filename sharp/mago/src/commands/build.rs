@@ -34,6 +34,10 @@ pub struct BuildCommand {
     #[arg(long)]
     pub watch: bool,
 
+    /// Move the project's `mago.toml` into its `composer.json` and delete it, then build.
+    #[arg(long, conflicts_with_all = ["stdin_input", "watch", "staged"])]
+    pub fix: bool,
+
     /// Choose the output format for issue reports.
     #[arg(
         long,

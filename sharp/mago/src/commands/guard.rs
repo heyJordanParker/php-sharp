@@ -232,17 +232,6 @@ impl GuardCommand {
         let result = service.run()?;
         let guard_run_duration = guard_run_start.map(|s| s.elapsed());
 
-        // Emit warnings for skipped guards
-        if result.missing_perimeter_configuration {
-            tracing::warn!("Perimeter guard checks were skipped due to missing configuration.");
-            tracing::warn!("Please define perimeter rules in your mago.toml to enable these checks.");
-        }
-
-        if result.missing_structural_configuration {
-            tracing::warn!("Structural guard checks were skipped based on the current configuration.");
-            tracing::warn!("Please review your mago.toml guard settings to enable structural checks.");
-        }
-
         let report_start = trace_enabled.then(Instant::now);
         let baseline = None;
         let baseline_variant = BaselineVariant::default();

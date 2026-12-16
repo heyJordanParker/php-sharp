@@ -66,7 +66,7 @@ function remove_install(string $root): void
 // The command line of `sharp $arguments` in the project at $root.
 function sharp_command(string $root, string $arguments): string
 {
-    return 'cd ' . escapeshellarg($root) . ' && exec ' . escapeshellarg("$root-install/bin/sharp") . " --no-version-check --colors never $arguments";
+    return 'cd ' . escapeshellarg($root) . ' && exec ' . escapeshellarg("$root-install/bin/sharp") . " --colors never $arguments";
 }
 
 // Runs `sharp $arguments` in the project at $root to its end, and returns what it wrote and its status.

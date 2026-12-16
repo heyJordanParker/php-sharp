@@ -103,7 +103,7 @@ public class Refusals
 }
 
 SHARP);
-refusal(["$root/Coupon.sharp", "$root/Refusals.sharp"], ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check build']);
+refusal(["$root/Coupon.sharp", "$root/Refusals.sharp"], ['sharp.compile_command' => escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' build']);
 remove_project($root);
 ?>
 --EXPECT--

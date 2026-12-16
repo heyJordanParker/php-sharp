@@ -74,7 +74,7 @@ Section 12 says "A `List` index is a place, so a change through it changes the e
 
 ## How the states were observed
 
-Every state below comes from the `mago` built from mago-sharp `master` at `8818f9550` in slot 1, `~/Developer/sharp-worktrees/1/mago-sharp/target/debug/mago`, built at 01:19 on 2026-10-12 (`stat -f "%Sm"`) with `git status --short` empty. It ran on one scratch project, `~/.claude/jobs/6affb5f6/tmp/slice-collection-methods/ws`, whose `composer.json` maps `App\` to `app/` and whose `mago.toml` has `paths = ["app"]`.
+Every state below comes from the `mago` built from mago-sharp `master` at `8818f9550` in slot 1, `~/Developer/sharp-worktrees/1/mago-sharp/target/debug/mago`, built at 01:19 on 2026-10-12 (`stat -f "%Sm"`) with `git status --short` empty. It ran on one scratch project, `~/.claude/jobs/6affb5f6/tmp/slice-collection-methods/ws`, whose `composer.json` maps `App\` to `app/`.
 
 ```sh
 MAGO=~/Developer/sharp-worktrees/1/mago-sharp/target/debug/mago

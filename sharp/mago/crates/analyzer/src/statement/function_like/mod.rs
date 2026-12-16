@@ -2210,7 +2210,7 @@ pub(crate) fn report_undefined_type(context: &mut Context<'_, '_>, name: Word, s
             Annotation::primary(span).with_message(format!("`{name}` is not defined in the current codebase")),
         )
         .with_note("This error occurs when a type is referenced but not found in any analyzed source files or stubs.")
-        .with_note("If this type comes from an optional dependency or extension, add `non-existent-class-like` to the analyzer's `ignore` list in `mago.toml`, scoped to the files that name it.")
+        .with_note("Write the class, or the `use` statement that imports it from the package that declares it.")
         .with_help("Verify the type name is spelled correctly, the file containing it is included in analysis, and any required `use` statements are present.");
     context.collector.report_with_code(IssueCode::NonExistentClassLike, issue);
 }

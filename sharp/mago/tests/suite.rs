@@ -36,7 +36,7 @@ fn invoke(bin: &Path, cmd: &str, dir: &Path, name: &str, extra_args: &[&str]) ->
 
     process::output(
         Command::new(bin)
-            .args(["--no-version-check", "--colors", "never", "--threads", "4", cmd, "--baseline", &baseline])
+            .args(["--colors", "never", "--threads", "4", cmd, "--baseline", &baseline])
             .args(extra_args)
             .current_dir(dir),
     )

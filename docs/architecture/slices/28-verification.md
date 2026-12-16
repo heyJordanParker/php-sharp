@@ -42,7 +42,7 @@ compile() { env XDG_CACHE_HOME=$P/cache MAGO_REPORTING_FORMAT=emacs MAGO_LOG=err
   $MAGO --no-version-check --colors never --threads 2 --workspace $P/$1 compile; }
 ```
 
-Each project has `mago.toml` with `paths = ["app"]`, a `composer.json` mapping `App\` to `app/`, and these files:
+Each project has a `composer.json` mapping `App\` to `app/`, and these files:
 
 - `p1`: spec section 28's `app/Shared/Money.sharp`, and the `Status` enum with its `…` filled in as `tests/compile.rs` fills it, beside an enum `Payment`.
 - `p1-gap`: `p1` with a second law `addKeepsAmount` that does not hold, and the `refundedIsFinal` law deleted while `Status.lean` keeps its proof.
