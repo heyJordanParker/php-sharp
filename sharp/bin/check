@@ -1598,6 +1598,19 @@ speed_project_needs_edit() {
     return 1
   fi
 }
+# No script runs the Linux image by the bare name php-sharp-linux: sharp/docker/run tags each tree's image by its hash
+# alone, so a run by the bare name would use the image of whichever tree left it.
+bare_image_name() {
+  local uses
+  uses="$(git -C "$root" grep -nE 'php-sharp-linux([^-:A-Za-z0-9_./]|$)' -- sharp/bin benchmark .github \
+    ':!sharp/bin/check' ':!benchmark/experiments' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  if [[ -n $uses ]]; then
+    echo "These lines run the Linux image by the bare name php-sharp-linux, which names the image of whichever tree ran last. Run it through sharp/docker/run:" >&2
+    echo "$uses" >&2
+    return 1
+  fi
+}
+
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -1630,6 +1643,7 @@ gate_workflows() {
   step relocation
   step build_mago_keeps_one_crates_package
   step build_mago_holds_one_copy_of_a_unit
+  step bare_image_name
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
