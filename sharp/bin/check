@@ -461,31 +461,6 @@ queue_lost_runner() {
     fi
   done
 }
-# The try dispatches the queue's next batch waits for, on runs a fake gh answers: runs 1001 and 1002 have not ended, so the
-# queue waits for both, and once every run ended it waits for none (#2772).
-queue_waits_for_a_running_try_dispatch() {
-  local fixtures="$root/sharp/bin/fixtures/queue-try" printed
-  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log" \
-    | tr '\n' ' ')" || {
-    echo "sharp/bin/queue-try failed on the saved runs:" >&2
-    cat "$TMPDIR/queue-try.log" >&2
-    return 1
-  }
-  if [[ $printed != "1001 1002 " ]]; then
-    echo "sharp/bin/queue-try printed '$printed' for the saved runs, where runs 1001 and 1002 have not ended." >&2
-    return 1
-  fi
-  printed="$(cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_RUNS="$fixtures/ended.json" \
-    sharp/bin/queue-try running 2> "$TMPDIR/queue-try.log")" || {
-    echo "sharp/bin/queue-try failed on the ended runs:" >&2
-    cat "$TMPDIR/queue-try.log" >&2
-    return 1
-  }
-  if [[ -n $printed ]]; then
-    echo "sharp/bin/queue-try printed '$printed' for runs that all ended." >&2
-    return 1
-  fi
-}
 # A try dispatch held while a staging run is going, on a fake gh: held run 1003 is dispatched again once staging's run ended, and
 # not while it goes, so no try's MAC_TESTS queues ahead of staging's (#2772).
 queue_dispatches_a_held_try_only_after_staging_ends() {
@@ -572,7 +547,7 @@ release_takes_its_staging_run_as_input() {
 # master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
 # script's usage line (#2805).
 queue_batch_runs_master_scripts() {
-  local fixtures="$root/sharp/bin/fixtures/queue-batch" folder="$TMPDIR/queue-batch" base head step
+  local fixtures="$root/sharp/bin/fixtures/queue-batch" folder="$TMPDIR/queue-batch" base head step started
   mkdir -p "$folder/runner" "$folder/seed/sharp/bin"
   cp "$root/sharp/bin/network" "$root/sharp/bin/next-version" "$root/sharp/bin/queue-try" "$folder/seed/sharp/bin/"
   git init -q "$folder/seed"
@@ -595,12 +570,13 @@ queue_batch_runs_master_scripts() {
     running { sub(/^          /, ""); print }
   ' "$root/.github/workflows/queue.yml" > "$folder/step.sh"
   step="$folder/step.sh"
+  : > "$folder/output"
   if [[ ! -s $step ]]; then
     echo "queue_batch_runs_master_scripts: .github/workflows/queue.yml has no step that merges the ready pull requests." >&2
     return 1
   fi
   if ! (cd "$folder/workspace" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository GITHUB_WORKSPACE="$folder/workspace" \
-    GITHUB_STEP_SUMMARY="$folder/summary" RUNNER_TEMP="$folder/runner" GH_TOKEN=check QUEUE_BATCH_HEAD="$head" QUEUE_BATCH_BASE="$base" \
+    GITHUB_STEP_SUMMARY="$folder/summary" GITHUB_OUTPUT="$folder/output" RUNNER_TEMP="$folder/runner" GH_TOKEN=check QUEUE_BATCH_HEAD="$head" QUEUE_BATCH_BASE="$base" \
     bash -eo pipefail "$step" > "$folder/step.log" 2>&1); then
     echo "queue_batch_runs_master_scripts: queue.yml's merge step failed with master's sharp/bin and a pull request that changes sharp/bin/network, and printed:" >&2
     tail -n 12 "$folder/step.log" >&2
@@ -609,6 +585,27 @@ queue_batch_runs_master_scripts() {
   if ! git -C "$folder/origin.git" rev-parse -q --verify refs/heads/staging > /dev/null; then
     echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed no staging, and printed:" >&2
     tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  started="$(sed -n 's/^started=//p' "$folder/output")"
+  if [[ $started != true ]]; then
+    echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed staging and reported started='$started', not true." >&2
+    return 1
+  fi
+  : > "$folder/dispatched"
+  (cd "$root" && PATH="$root/sharp/bin/fixtures/queue-try/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_DISPATCHED="$folder/dispatched" \
+    QUEUE_TRY_STAGING="$root/sharp/bin/fixtures/queue-try/staging-ended.json" BATCH_STARTED="$started" \
+    sharp/bin/queue-try again > "$folder/try.log" 2>&1) || {
+    echo "queue_batch_runs_master_scripts: sharp/bin/queue-try again failed after the batch started, and printed:" >&2
+    tail -n 12 "$folder/try.log" >&2
+    return 1
+  }
+  if [[ -s $folder/dispatched ]]; then
+    echo "queue_batch_runs_master_scripts: a batch started and queue-try dispatched '$(tr '\n' ' ' < "$folder/dispatched")', where an approved merge builds before any try." >&2
+    return 1
+  fi
+  if ! grep -qF 'BATCH_STARTED: ${{ needs.BATCH.outputs.started }}' "$root/.github/workflows/queue.yml"; then
+    echo "queue_batch_runs_master_scripts: queue.yml's TRY doesn't give queue-try again the batch's started output." >&2
     return 1
   fi
 }
@@ -1504,7 +1501,6 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
-  step queue_waits_for_a_running_try_dispatch
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
