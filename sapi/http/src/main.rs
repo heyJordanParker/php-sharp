@@ -37,7 +37,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::io::{Read, Write};
-use std::mem::ManuallyDrop;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -1205,6 +1205,9 @@ fn has_token(value: &[u8], token: &[u8]) -> bool {
     value.split(|byte| *byte == b',').any(|part| part.trim_ascii().eq_ignore_ascii_case(token))
 }
 
+/// The header slots `parse` keeps on the stack, as many as `max-request-header-count` defaults to.
+const HEADERS_ON_STACK: usize = 100;
+
 /// Parses the head at the start of `buffer` into `head`, with hyper's limits and framing rules: a `Transfer-Encoding`
 /// whose last coding isn't `chunked`, or one on HTTP/1.0, two different `Content-Length`s, two `Host`s, and an HTTP/1.1
 /// head with no `Host` are malformed, and a
@@ -1215,9 +1218,16 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     if line > settings.max_request_line_size {
         return Parsed::LineTooLong;
     }
-    let mut headers = vec![httparse::EMPTY_HEADER; settings.max_request_header_count];
-    let mut request = httparse::Request::new(&mut headers);
-    let length = match request.parse(buffer) {
+    let mut on_stack = [const { MaybeUninit::<httparse::Header>::uninit() }; HEADERS_ON_STACK];
+    let mut on_heap = Vec::new();
+    let slots = if settings.max_request_header_count <= HEADERS_ON_STACK {
+        &mut on_stack[..settings.max_request_header_count]
+    } else {
+        on_heap.resize_with(settings.max_request_header_count, MaybeUninit::uninit);
+        &mut on_heap[..]
+    };
+    let mut request = httparse::Request::new(&mut []);
+    let length = match request.parse_with_uninit_headers(buffer, slots) {
         Ok(httparse::Status::Complete(length)) => length,
         Ok(httparse::Status::Partial) => {
             return if buffer.len() > settings.max_request_headers_total_size {
