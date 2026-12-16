@@ -18,10 +18,13 @@ use mago_span::Span;
 /// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
 /// `app_namespace` is the namespace whose folder is `app/`, as the project's PSR-4 entry for it says: under it, a
 /// folder's namespace is its path, so the host's folder moves to the folder of the namespace its code declares.
+/// `listed` holds each file path `composer.json`'s autoload names, with the key that names it: a refused file it names
+/// gets that entry's change beside its move, since `composer dump-autoload` fails on an entry naming a moved file.
 pub(crate) fn files_outside_the_shape(
     database: &impl DatabaseReader,
     hosts: &[String],
     app_namespace: Option<&str>,
+    listed: &[(String, String)],
 ) -> Vec<Issue> {
     let mut outside: Vec<_> = database
         .files()
@@ -58,7 +61,15 @@ pub(crate) fn files_outside_the_shape(
                         }
                     }
                 }
-                None => format!("`{name}` is outside app/ and tests/. Move it to app/{}.", beside_app(name)),
+                None => {
+                    let moved = format!("app/{}", beside_app(name));
+                    match listed.iter().find(|(path, _)| path == name) {
+                        Some((_, key)) => format!(
+                            "`{name}` is outside app/ and tests/. Move it to {moved}, and change `{name}` to `{moved}` in composer.json's {key}."
+                        ),
+                        None => format!("`{name}` is outside app/ and tests/. Move it to {moved}."),
+                    }
+                }
             };
             let start = Position::new(0);
 
