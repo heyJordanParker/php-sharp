@@ -50,7 +50,7 @@ A speed change or a defect goes out as an Agent Brief whose first criterion is t
 
 ## 6. Run builders
 
-Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws rank a red check, `blocking` issue or bug first, then the async capabilities and the unified `sharp` command, and last plain PHP run through PHP#. Speed owns every speed target, CI's included. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, kept full. A thread goes to a builder as Linear delegates an issue: `wake` set to the builder, then the post `/implement`. Its report sets `wake` back, which wakes the orchestrator to hand the lane its next thread. How builders work lives in `.claude/skills/implement/SKILL.md`.
+Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Agent. Engine and laws rank a red check, `blocking` issue or bug first, then the async capabilities and the unified `sharp` command, and last plain PHP run through PHP#. Speed owns every speed target, CI's included. The orchestrator keeps the backlog in intake.md and state.md, and the language owner's words never reach a builder. Each lane's state.md line holds `next: #<issue>@<HH:MM>, …`, its ready column of briefed issues, kept full. A thread goes to a builder as Linear delegates an issue: `wake` set to the builder, then the post `/implement`. The builder reports in the thread, sets `wake` back, and takes its oldest unreported thread. How builders work lives in `.claude/skills/implement/SKILL.md`.
 
 ## 7. Verify a return
 
