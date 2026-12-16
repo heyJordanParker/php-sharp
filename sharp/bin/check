@@ -1587,11 +1587,23 @@ build_mago_holds_one_copy_of_a_unit() {
     fi
   done
 }
+# speed.php's --project edits the file --edit names and nothing else, so a run without it stops before measuring (#2852).
+speed_project_needs_edit() {
+  local folder="$TMPDIR/speed-project-needs-edit" printed status=0
+  mkdir -p "$folder/project"
+  printed="$(php "$root/benchmark/speed.php" /bin/sh --project "$folder/project" 2>&1)" || status=$?
+  if [[ $status != 2 || $printed != "--project needs --edit <path>, the file each round edits" ]]; then
+    echo "speed_project_needs_edit: benchmark/speed.php --project without --edit exited $status and printed:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
   step lint_workflows
   step queue_lost_runner
+  step speed_project_needs_edit
   step queue_dispatches_a_held_try_only_after_staging_ends
   step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
