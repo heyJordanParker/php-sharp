@@ -483,6 +483,56 @@ queue_dispatches_a_held_try_only_after_staging_ends() {
     fi
   done
 }
+# A step that opens an issue for a red run files for a run on master or staging: a push, a schedule or a run of master's ref. ASAN's
+# step filed #2914 for a workflow_dispatch of a builder's branch, which is a try run whose result stays on the run and its pull
+# request (#2772). A fixture step with only a workflow_dispatch job condition must be found, and no step of the repository's
+# workflows may be.
+red_master_issue_files_only_for_master_runs() {
+  local folder="$TMPDIR/red-master-issue" found
+  mkdir -p "$folder"
+  printf '%s\n' 'jobs:' '  JOB:' "    if: github.event_name == 'workflow_dispatch'" '    steps:' '      - name: Open an issue' '        if: failure()' \
+    '        uses: ./.github/actions/red-master-issue' > "$folder/fixture.yml"
+  found="$(steps_that_file_for_any_run "$folder/fixture.yml")"
+  if [[ -z $found ]]; then
+    echo "A step that opens an issue under a workflow_dispatch job condition and failure() wasn't found." >&2
+    return 1
+  fi
+  found="$(cd "$root" && steps_that_file_for_any_run .github/workflows/*.yml)"
+  if [[ -n $found ]]; then
+    echo "A step opens an issue for a run of any ref, where a run of a builder's branch files nothing (add github.ref == 'refs/heads/master', or a push or a schedule, to its job's or its own if):" >&2
+    echo "$found" >&2
+    return 1
+  fi
+}
+steps_that_file_for_any_run() {
+  awk '
+    function resolve(value, name) {
+      if (value ~ /^&/) { name = value; sub(/^&/, "", name); sub(/ .*/, "", name); sub(/^&[^ ]+ /, "", value); named[name] = value }
+      else if (value ~ /^[*]/) { name = value; sub(/^[*]/, "", name); value = named[name] }
+      return value
+    }
+    function flush() {
+      if (filing && (job_if " " step_if) !~ /github[.]ref|github[.]event_name == .push.|github[.]event_name == .schedule./) print file ":" filing
+      if (anchor != "") { named[anchor] = step_if; if (filing) files[anchor] = 1 }
+      filing = 0; step_if = ""; anchor = ""
+    }
+    FNR == 1 { flush(); file = FILENAME; job_if = "" }
+    /^  [A-Za-z_][A-Za-z0-9_-]*:[ ]*$/ { flush(); job_if = ""; next }
+    /^    if: / { value = $0; sub(/^    if: */, "", value); job_if = resolve(value); next }
+    /^      - / {
+      flush()
+      if ($0 ~ /^      - [*]/) {
+        value = $0; sub(/^      - /, "", value); step_if = resolve(value)
+        name = value; sub(/^[*]/, "", name); if (files[name]) filing = FNR
+        next
+      }
+      if ($0 ~ /^      - &/) { anchor = $0; sub(/^      - &/, "", anchor); sub(/ .*/, "", anchor) }
+    }
+    /^        if: / { value = $0; sub(/^        if: */, "", value); step_if = resolve(value); next }
+    /uses: [.]\/[.]github\/actions\/red-master-issue/ { filing = FNR }
+    END { flush() }
+  ' "$@"
+}
 # Each `sparse-checkout:` of a checkout step that leaves actions/checkout's cone mode on, which `sparse-checkout-cone-mode: false`
 # turns off, is what `git sparse-checkout set --cone` takes: folder names, with no leading slash. A HOLD job that gave it
 # `/sharp/bin/` failed at its checkout with "specify directories rather than patterns (no leading slash)", so no try dispatch
@@ -1508,6 +1558,7 @@ gate_workflows() {
   step closing_cancels_only_runs_created_before_the_close
   step release_failure_deletes_only_its_own_draft
   step release_ships_one_sharp
+  step red_master_issue_files_only_for_master_runs
   step image_leaves_sharp_as_given
   step land_master
   step next_version
