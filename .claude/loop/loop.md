@@ -15,10 +15,10 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
 5. `du -xsh` and `docker system df` both machines whole, then delete all the loop made that no open pull request or running build uses, a merged or closed pull request's worktree included, Docker's images and cache too, and empty the Trash, as a hosted runner deletes a job's workspace when it ends.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
-7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed, and opened as a `chore(loop)` pull request that tick.
+7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout stays on `master` with every `origin/master` commit, and a process change is edited there, committed, and opened as a `chore:` pull request that tick.
 8. `state.md` updated.
 
-A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one `chore(loop)` pull request.
+A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one `chore:` pull request.
 
 ## 2. Triage
 
@@ -58,7 +58,7 @@ Read the diff against each criterion, from a run after the last edit. The correc
 
 ## 8. Ship
 
-Changes reach `master` through `queue.yml` once auto-merge, the pull request's Linux checks and `REVIEW` are on its head. Staging runs every check and `LAND` moves `master`. A red staging run is fixed forward at its root, never rerun. A run hung past its limit is cancelled that tick. After a release, verify its assets, images and mirror tags, rerun each shipped repro, close each issue naming `v<version>`, and tell each consumer what changed for it.
+Changes reach `master` through `queue.yml` once auto-merge, the pull request's Linux checks and `REVIEW` are on its head. Staging runs every check and `LAND` moves `master`. A red staging run is fixed forward at its root, never rerun. A run hung past its limit is cancelled that tick. After a release, verify its assets, images and mirror tags, and count it on `$SHARP_FROZEN`: a rise reverts it, else rerun each shipped repro, close each issue naming `v<version>`, and tell each consumer what changed.
 
 ## 9. Report
 

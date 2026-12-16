@@ -110,5 +110,35 @@ class WorstRose(unittest.TestCase):
         self.assertIn("the speed lane holds no `now` issue, and CI CPU, staging is the worst ROSE target", told)
 
 
+class LandedCi(unittest.TestCase):
+    def shipped(self, state: str) -> str:
+        merged = [{"number": 2642, "title": "ci: sharp/bin/check workflows fails a download of an artifact no job uploads",
+                   "headRefName": "issue/2636", "mergedAt": "2026-12-14T07:25:30Z", "mergeCommit": {"oid": "a" * 40}},
+                  {"number": 2818, "title": "ci: a try dispatch's HOLD job checks out its folder in cone mode",
+                   "headRefName": "issue/2772", "mergedAt": "2026-12-15T08:10:22Z", "mergeCommit": {"oid": "b" * 40}}]
+        printed = {"pr": json.dumps(merged), "release": "2026-12-16T01:24:00Z v0.16.102", "issue": "2636\n2772\n"}
+
+        def run(command, **_):
+            return subprocess.CompletedProcess(command, 1, printed.get(command[1], ""), "")
+
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, "state.md").write_text(state)
+            tick = loaded_tick(home)
+            tick.subprocess.run, real = run, tick.subprocess.run
+            try:
+                return tick.shipped_open()
+            finally:
+                tick.subprocess.run = real
+
+    def test_a_merged_ci_issue_a_lane_only_parks_is_closed(self):
+        # 12-14 to 12-16: #2636, #2637 and #2718 sat open up to 43 h after their ci pull requests landed, since the speed
+        # line's parked list named them, and #2805 since its `next:` field kept a note of its merged PR #2809. A builder
+        # found each done only when it pulled it (retro 02:47Z, finding 3).
+        told = self.shipped("- speed: agent b4e56d57 php-sharp-builder | files: x | now: #2841@00:34 | next: "
+                            "#2772@02:39 | parked by the 12-14 focus: #2600, #2636\n")
+        self.assertIn("merged CI, test or docs changes: #2636", told)
+        self.assertNotIn("#2772", told)
+
+
 if __name__ == "__main__":
     unittest.main()
