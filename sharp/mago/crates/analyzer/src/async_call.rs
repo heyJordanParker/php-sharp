@@ -5,6 +5,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::function_like::FunctionLikeKind;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::combine_union_types;
@@ -337,6 +338,30 @@ pub(crate) struct AsyncRead {
     pub(crate) from_variable: bool,
 }
 
+/// A `List<Async<T>>` read where a value is needed, as a `List` method's lambda that calls an async method gives one.
+pub(crate) struct AsyncListRead {
+    pub(crate) list: String,
+    pub(crate) value: String,
+}
+
+/// The `T` of `list` when it is a `List<Async<T>>`.
+fn listed_async_value(codebase: &CodebaseMetadata, list: &TUnion) -> Option<TUnion> {
+    let [TAtomic::Array(TArray::List(list))] = list.types.as_ref() else {
+        return None;
+    };
+
+    async_value(codebase, &list.element_type)
+}
+
+/// The error for `read`, a `List<Async<T>>` where {position} needs a `List<T>`, naming both ways to await its calls.
+fn needed_list_await(read: &AsyncListRead, position: &str) -> String {
+    let AsyncListRead { list, value } = read;
+
+    format!(
+        "`{list}` is a List<Async<{value}>>, and {position} needs the List<{value}>. Await its calls all at once with `await Async.parallel(...{list})`, or one at a time in a loop: `List<{value}> results = []; for (const call of {list}) {{ results.add(await call); }}`."
+    )
+}
+
 /// A local that holds an `Async<T>` a call made, which an error at the local names if nothing reads it.
 pub(crate) struct AsyncStored {
     pub(crate) origin: Span,
@@ -359,9 +384,15 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     if !context.dialect.is_sharp() {
         return;
     }
-    let Some(value) =
-        artifacts.get_expression_type(expression).and_then(|awaited| async_value(context.codebase, awaited))
-    else {
+    let Some(read_type) = artifacts.get_expression_type(expression) else {
+        return;
+    };
+    let Some(value) = async_value(context.codebase, read_type) else {
+        if let Some(element) = listed_async_value(context.codebase, read_type) {
+            let read = AsyncListRead { list: text(context, expression.span()), value: display_type(context, &element) };
+            context.async_list_reads.insert(expression.span(), read);
+        }
+
         return;
     };
     let variable = get_direct_variable_id(expression, context.resolved_names);
@@ -528,7 +559,8 @@ fn callee_name(call: &str) -> &str {
     head.rsplit(['.', ':']).next().unwrap_or(head)
 }
 
-const MISMATCH_CODES: [&str; 8] = [
+const MISMATCH_CODES: [&str; 9] = [
+    "invalid-destructuring-source",
     "invalid-argument",
     "possibly-invalid-argument",
     "invalid-return-statement",
@@ -546,6 +578,8 @@ fn position_of(code: &str) -> &'static str {
         "this `return`"
     } else if code.contains("assignment") {
         "this assignment"
+    } else if code.contains("destructuring") {
+        "this unpacking"
     } else {
         "this operand"
     }
@@ -556,11 +590,12 @@ fn position_of(code: &str) -> &'static str {
 pub(crate) fn explain_async_issues(
     issues: mago_reporting::IssueCollection,
     reads: &mago_hash::HashMap<Span, AsyncRead>,
+    list_reads: &mago_hash::HashMap<Span, AsyncListRead>,
     stored: &[AsyncStored],
     read_origins: &mago_hash::HashSet<Span>,
     file: mago_database::file::FileId,
 ) -> mago_reporting::IssueCollection {
-    if reads.is_empty() && stored.is_empty() {
+    if reads.is_empty() && list_reads.is_empty() && stored.is_empty() {
         return issues;
     }
     let mut total: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
@@ -586,6 +621,13 @@ pub(crate) fn explain_async_issues(
             .filter(|_| is_mismatch(&issue))
             .and_then(|span| reads.get(&span).map(|read| (span, read)));
         let Some((span, read)) = read else {
+            if is_mismatch(&issue)
+                && let Some(listed) = issue.primary_span().and_then(|span| list_reads.get(&span))
+            {
+                issue.message = needed_list_await(listed, position_of(issue.code.as_deref().unwrap_or_default()));
+                issue.notes.clear();
+                issue.help = None;
+            }
             result.push(issue);
             continue;
         };
