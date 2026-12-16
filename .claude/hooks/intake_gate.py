@@ -359,6 +359,7 @@ def main(event: dict) -> None:
             deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
                  "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
         require_dispatch(message)
+        require_speed_lane(match.group(1)[:8], message)
     for verb, issue, invocation in gh_issue_calls(command, ("create", "comment", "edit")):
         check(event, verb, issue, body_of(invocation))
     # A comment posted through the REST API is a `gh issue comment` too: on 12-04 every brief and Brief update went
@@ -404,8 +405,21 @@ def require_dispatch(batch: str) -> None:
         deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
              "one: post a brief in a command of its own, then dispatch.")
     for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", batch):
-        require_research_ends(issue)
         require_work(issue, stamp)
+
+
+def require_speed_lane(builder: str, batch: str) -> None:
+    """Refuses a `Speed:` issue to the engine or laws lane, since the speed lane owns every speed target (loop.md
+    section 6): on 12-16 the engine built #2852, the edit's rise, from 04:12Z, and at 10:27Z took its next cut while
+    concurrency slice 3, due 12:00Z, held a criterion nothing blocked (retro 12-16 10:47Z, finding 1)."""
+    lane = re.search(rf"(?m)^- (\w+): agent {builder}\b", STATE.read_text()) if STATE.is_file() else None
+    if not lane or lane.group(1) == "speed":
+        return
+    for issue in re.findall(r"#(\d+)@", batch):
+        headings = [section.split("\n", 1)[0] for section in (entry_for(issue) or "").split("\n## ")]
+        if headings[0] and all(heading.startswith("Speed:") for heading in headings):
+            deny(f"#{issue}'s intake entry is a `Speed:` entry, which only the speed lane builds (loop.md section 6). "
+                 f"Put it in the speed lane's `next:`, and give the {lane.group(1)} lane its goal item or bug.")
 
 
 def api_body(command: str) -> str:
@@ -554,18 +568,6 @@ def research_parts(issue: str, seen: frozenset) -> int:
             if earlier not in seen:
                 parts += research_parts(earlier, seen | {earlier})
     return parts
-
-
-def require_research_ends(issue: str) -> None:
-    """Refuses a dispatch once the issue holds RESEARCH research parts since its last Agent Brief, counted across the
-    issues it continues: a speed entry, once its cost is located, gets a change (loop.md section 2). From 22:30Z to 02:30Z on
-    12-01 16 of 27 batch reports committed nothing, #1394 alone running parts 30 to 43 (retro 12-02 02:3xZ)."""
-    # The part the post check lets through past the limit, one that measures a design's unmeasured fact, is dispatched:
-    # on 12-09 #1935's part 11 was posted at 19:21 and its dispatch refused, idling the speed lane.
-    parts = research_parts(issue, frozenset({issue}))
-    if parts > RESEARCH + 1 or (parts == RESEARCH + 1 and not failing_facts(entry_for(issue) or "")):
-        deny(f"#{issue} holds {parts} research briefs since its last Agent Brief, counting the issues it continues. Brief "
-             "the change its parts located as a whole `## Agent Brief` (loop.md section 2).")
 
 
 def require_work(issue: str, stamp: str) -> None:
