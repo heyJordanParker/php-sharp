@@ -6372,3 +6372,47 @@ fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_eng
         }
     }
 }
+
+/// A host that fails to start doesn't stop `sharp format`: a project whose host loads a file with an `emit` in a
+/// method that isn't `async` is upgraded by one `sharp format`, which makes the method `async` and awaits the `emit`
+/// without that host, and the build after it starts the host and passes.
+#[test]
+fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
+                  internal void raise()\n    {\n        emit new Happened(1);\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
+        ("app/Mago/Naming.sharp", naming),
+        ("app/Mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let upgraded = std::fs::read_to_string(root.join("app/Mago/Naming.sharp")).unwrap();
+    assert!(upgraded.contains("internal async void raise()"), "{upgraded}\n{}", printed(&formatted));
+    assert!(upgraded.contains("await emit new Happened(1);"), "{upgraded}\n{}", printed(&formatted));
+    assert!(built.status.success(), "{}", printed(&built));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
+}
