@@ -343,6 +343,8 @@ def main(event: dict) -> None:
              "stdin (`gh issue comment <n> --body-file -`), write a design in proposals/, and put a probe or download "
              "in docs/agents/<YYYYMMDD>-<slug>/.")
         return
+    if path in (str(INTAKE), str(STATE)):
+        require_generic_reasons(written_text(event))
     if path == str(INTAKE):
         require_one_in_progress(event)
         return
@@ -1166,6 +1168,22 @@ def require_true_merges(text: str) -> None:
         if status not in ("behind", "identical"):
             deny(f"{sha} is not on master (GitHub compares it as `{status or 'unknown'}`), so nothing merged as it. "
                  "Name the commit `git log origin/master` holds.")
+
+
+REASONED = re.compile(r"^- (?:\[.\] (?:ruling|design|outcome|built on|consistent|precedent|api|root cause)\b|(?:engine|laws|speed):)",
+                      re.MULTILINE)
+ONE_CONSUMER = re.compile("|".join([r"\bconsumers?\b", r"\b" + "De" + r"nt\b"]), re.IGNORECASE)
+
+
+def require_generic_reasons(text: str) -> None:
+    """Refuses a ruling, design, outcome or lane line that rests on one consumer. The language owner, 12-16: one
+    consumer is never a reason for anything; PHP# is built for every consumer, and a bug one of them hits is triaged
+    and planned as a generic change. It followed #2703's library rule, split off because no consumer waiting on it
+    published a library. A `source:` line still names who reported a problem."""
+    for line in text.splitlines():
+        if REASONED.match(line) and ONE_CONSUMER.search(line):
+            deny("A ruling, design, outcome or lane line judges the change for every project, never one consumer: give "
+                 f"the reason any project that hits it has. This one names one: {line[:160]}")
 
 
 def written_text(event: dict) -> str:

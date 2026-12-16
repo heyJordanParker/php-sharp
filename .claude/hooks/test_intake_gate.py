@@ -501,6 +501,21 @@ class BoardHandOff(unittest.TestCase):
         self.assertEqual(seen, [("comment", "2863", "Brief update: x")])
 
 
+class GenericReasons(unittest.TestCase):
+    def test_a_ruling_or_lane_line_never_rests_on_one_consumer(self):
+        # 12-16: #2703's library rule was split off because no consumer waiting on the change published a library.
+        gate = loaded_gate()
+        for line, refused in (("- [x] ruling 12-16 14:5x (#2703): splits off, since no consumer waiting on it is a library", True),
+                              ("- engine: agent 54c8503a | now: #2705@15:06 (before the consumer's upgrade)", True),
+                              ("- [x] ruling 12-16 15:1x (#2703): stays, since sharp format rewrites every library's API", False),
+                              ("source: the consumer's agent reported it on its thread", False)):
+            try:
+                gate["require_generic_reasons"](line)
+                self.assertFalse(refused, line)
+            except gate["Refused"]:
+                self.assertTrue(refused, line)
+
+
 class OwnNumbers(unittest.TestCase):
     def test_a_research_brief_restating_a_builders_number_needs_a_run_of_mine_that_printed_it(self):
         # 12-11: #2324's part 3 rested on part 2's "14.3 s of imports", which part 3 measured at 0.56 s (retro 00:50Z,
