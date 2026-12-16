@@ -404,13 +404,27 @@ jobs:
           cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
-      # php-http, the server an app runs in, built in release against the engine the build links, as the runtime image's
-      # build stage builds it (sharp/docker/runtime/runtime.Dockerfile). Its build.rs links a Linux build with its
-      # architecture's sapi/http/text-order-<architecture>.txt through lld, since GNU ld cannot read it, so a Linux runner has lld.
-      - name: Install lld
+      # php-http, the server an app runs in. A Linux archive ships the one the staging run's ARCHIVE built against the
+      # engine this build links, which the platform's runtime image holds too, as it ships that run's sharp (#2825). The
+      # Mac has no staging build, so it builds its own in release against the engine the build links.
+      - name: Download the php-http the staging run built for this platform
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends lld
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: php-http-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+          path: ${{ runner.temp }}/php-http
+          run-id: ${{ inputs.staging }}
+          github-token: ${{ github.token }}
+      - name: Take the staging run's php-http
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          chmod 755 "$RUNNER_TEMP/php-http/php-http"
+          echo "PHP_HTTP=$RUNNER_TEMP/php-http/php-http" >> "$GITHUB_ENV"
+          echo "ENGINE_PHP=$GITHUB_WORKSPACE/sharp/build/linux-$(uname -m)-engine/install/bin/php" >> "$GITHUB_ENV"
       - name: Build php-http against the engine
+        if: runner.os == 'macOS'
         shell: bash
         working-directory: ${{ github.workspace }}/sapi/http
         run: |
@@ -924,9 +938,9 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      # The archive and the image ship one sharp, the one the staging run tested, so a release whose two differ stops
-      # here, before PUBLISH makes it public (#2825).
-      - name: The archive's sharp is the image's
+      # The archive and the image ship one sharp, the one the staging run tested, and one php-http, the one its ARCHIVE built,
+      # so a release whose two differ stops here, before PUBLISH makes it public (#2825).
+      - name: The archive's sharp and php-http are the image's
         env:
           ARCHIVE: ${{ steps.archive.outputs.archive }}
           IMAGE: ${{ steps.archive.outputs.image }}
@@ -934,13 +948,15 @@ jobs:
           unpacked="$RUNNER_TEMP/unpacked"
           mkdir -p "$unpacked"
           tar -xzf "$ARCHIVE" -C "$unpacked"
-          archived=$(sha256sum "$unpacked"/*/bin/sharp | cut -d ' ' -f 1)
-          imaged=$(docker run --rm --entrypoint sha256sum "$IMAGE" /usr/local/bin/sharp | cut -d ' ' -f 1)
-          if [[ $archived != "$imaged" ]]; then
-            echo "::error::The archive's sharp has the sha256 $archived and the image's has $imaged: a release ships one sharp."
-            exit 1
-          fi
-          echo "The archive's and the image's sharp are one binary, $archived."
+          for file in bin/sharp libexec/sharp/php-http; do
+            archived=$(sha256sum "$unpacked"/*/"$file" | cut -d ' ' -f 1)
+            imaged=$(docker run --rm --entrypoint sha256sum "$IMAGE" "/usr/local/$file" | cut -d ' ' -f 1)
+            if [[ $archived != "$imaged" ]]; then
+              echo "::error::The archive's $file has the sha256 $archived and the image's has $imaged: a release ships one $file."
+              exit 1
+            fi
+            echo "The archive's and the image's $file are one binary, $archived."
+          done
       - name: Build an app image on the staging image with the release's archive, request its page and stop it
         uses: ./.github/actions/boot-image
         with:
