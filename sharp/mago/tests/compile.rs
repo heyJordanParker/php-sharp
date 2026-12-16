@@ -4058,6 +4058,31 @@ fn compile_writes_files_with_the_mode_of_a_new_file() {
     }
 }
 
+/// A build whose object store refuses writes names the file it could not create, in the store's folder, and not the
+/// folder, which exists.
+#[cfg(unix)]
+#[test]
+fn a_build_whose_object_store_refuses_writes_names_the_pack_file_it_could_not_create() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let objects = root.join(".sharp/objects");
+    let chmod = |mode: &str| {
+        let status = process::status(Command::new("chmod").args(["-R", mode]).arg(&objects)).unwrap();
+        assert!(status.success());
+    };
+    chmod("a-w");
+    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
+
+    let output = compile(root);
+    chmod("u+w");
+
+    let shown = printed(&output);
+    assert!(!output.status.success(), "{shown}");
+    let objects = objects.canonicalize().unwrap();
+    assert!(shown.contains(&format!("can't create the file `{}/tmp_obj_", objects.display())), "{shown}");
+}
+
 /// A compile leaves every compiled file current, as the engine checks it, a file whose namespace holds a class named
 /// like a default class included: its compiled file stamps the PHP file that class's name could name as an input.
 #[test]

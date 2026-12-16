@@ -16,7 +16,9 @@ use mago_objects::Batch;
 use mago_objects::Kind;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
+use mago_objects::Operation;
 use mago_objects::Tree;
+use mago_objects::at;
 use mago_objects::read_ref;
 use mago_objects::write_ref;
 
@@ -229,7 +231,8 @@ fn edit_tree(
 ///
 /// # Errors
 ///
-/// Returns the error of reading a tree, of writing a tree, the pack or the ref.
+/// Returns the error of reading a tree, of writing a tree, the pack or the ref, or of creating the `generations`
+/// folder, each naming its operation and its path.
 pub fn publish_generation(
     objects: &Objects,
     batch: Batch<'_>,
@@ -262,7 +265,8 @@ pub fn publish_generation(
     } else {
         newest
     };
-    std::fs::create_dir_all(compiled_folder.join(GENERATIONS))?;
+    let generations = compiled_folder.join(GENERATIONS);
+    std::fs::create_dir_all(&generations).map_err(at(Operation::CreateFolder, &generations))?;
     write_ref(&published, tree)?;
 
     Ok(published)
