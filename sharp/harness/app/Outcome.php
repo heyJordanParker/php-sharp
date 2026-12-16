@@ -10,14 +10,11 @@ final class Outcome
         self::record(['line' => $line, 'kind' => 'value', 'type' => gettype($value), 'value' => is_string($value) ? $value : null, 'export' => var_export($value, true)]);
     }
 
-    /** Runs the statement, and awaits the call it gives when the statement is an `await`ed call's lambda. */
+    /** Runs the statement. */
     public static function attempt(int $line, callable $statement): void
     {
         try {
-            $result = $statement();
-            if ($result instanceof \Generator) {
-                \Sharp\Internal\drive($result);
-            }
+            $statement();
             self::ran($line);
         } catch (\Throwable $e) {
             self::threw($line, $e);
