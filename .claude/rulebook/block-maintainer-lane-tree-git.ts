@@ -1,5 +1,6 @@
 import { defineRule } from '@cmodjs/rulebook'
 import { fromBuilder } from '../rulebook-lib/lanes.ts'
+import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // Each lane's tree is its builder's alone (implement/references/test-host.md). On 12-03 at 20:02Z the maintainer ran
 // `git switch` in the CI lane's tree as its builder started a batch there, and the builder spent its first minutes
@@ -18,8 +19,8 @@ export default defineRule({
     if (fromBuilder(context.call)) return {}
     return {
       Command(command) {
-        const program = command.program.split('/').pop()
-        if (program !== 'ssh' && program !== 'git') return
+        const { name } = program(command)
+        if (name !== 'ssh' && name !== 'git') return
         const text = `${command.folder ?? ''} ${command.argv.join(' ')}`
         if (LANE_TREE.test(text) && GIT_WRITE.test(text)) context.report({ node: command })
       },
