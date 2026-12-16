@@ -514,6 +514,9 @@ const HOST_COMPILED: &str = "SHARP_COMPILED";
 /// The checker's report of the files a compile refused, in the hosts' folder and in each build generation whose compile
 /// refused a file, which the engine reads for a request's refusal of such a file.
 const REPORT: &str = "report.json";
+/// The errors of the hosts' folder's files that the lowering accepted, whose code a host would run, so the hosts start
+/// only while it lists none.
+const HOST_ERRORS: &str = "host-errors.json";
 
 /// Compiles every PHP# file of the project for its extension hosts, so a host loads the project's own classes as on
 /// plain PHP, on a fresh or read-only tree and after any change. Returns the project's hosts, each enabled one given
@@ -1773,7 +1776,7 @@ fn write_hosts_reach(
 ) -> Result<HostsReach, Error> {
     let mut reach = hosts_reach(configuration, root, hosts, database, restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
-        reach.erroneous = reports_a_refusal(&hosts.folder);
+        reach.erroneous = reports_a_host_error(&hosts.folder);
         return Ok(reach);
     }
     let alone = database.clone();
@@ -1786,10 +1789,9 @@ fn write_hosts_reach(
     if let Some(restored) = restored {
         server.start_from(restored.server)?;
     }
-    // A host runs the code of each file it loads, so it starts only while none of them has an error. Each error of a
-    // file it loads goes into the generation's report beside the files the lowering refused, so a later run that holds
-    // the generation knows it too, and the compile of the whole project reports the error.
-    let errors: IssueCollection = server
+    // A host runs the code of each file it loads, so it starts only while none of the files it runs has an error. A
+    // file the lowering refuses runs no code: a worker that loads it gets the checker's errors from the folder's report.
+    let errors: Vec<Issue> = server
         .analyze_changed()?
         .issues
         .into_iter()
@@ -1840,10 +1842,14 @@ fn write_hosts_reach(
     std::panic::set_hook(printing);
     drop((compiled, intact, write));
     let ((compilations, compiled_files), _) = compilations?;
-    let mut refused = errors;
+    let mut refused = IssueCollection::default();
+    let mut runs = HashSet::default();
     #[cfg(test)]
     let mut lowered = BTreeSet::new();
     for (file_id, compilation) in compilations {
+        if !matches!(compilation, Compilation::Refused(_)) {
+            runs.insert(file_id);
+        }
         match compilation {
             Compilation::Accepted(written) => {
                 #[cfg(test)]
@@ -1860,9 +1866,12 @@ fn write_hosts_reach(
     }
     #[cfg(test)]
     HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), lowered));
-    reach.erroneous = !refused.is_empty();
+    let run: IssueCollection =
+        errors.into_iter().filter(|issue| reported_file(issue).is_some_and(|file| runs.contains(&file))).collect();
+    reach.erroneous = !run.is_empty();
     generation_of_hosts.record_inputs(compiled_files.inputs());
     let current = generation_of_hosts.current.clone();
+    generation_of_hosts.write(&current.join(HOST_ERRORS), &refusal_report(server.database().read_only(), run)?)?;
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
     // compile of the whole project publishes the folder's other files. The generation lists the inputs every compiled
@@ -1872,12 +1881,16 @@ fn write_hosts_reach(
     Ok(reach)
 }
 
-/// Whether the newest generation of the hosts' `folder` reports a file it refused or a file with an error, whose code a
-/// host would run as it starts.
-fn reports_a_refusal(folder: &Path) -> bool {
-    let report = std::fs::read(unit::newest_generation(folder).join(REPORT)).unwrap_or_default();
-    serde_json::from_slice::<serde_json::Value>(&report)
-        .map_or(true, |report| report["issues"].as_array().is_none_or(|issues| !issues.is_empty()))
+/// Whether the newest generation of the hosts' `folder` holds a file with an error whose code a host would run, as its
+/// [`HOST_ERRORS`] says.
+fn reports_a_host_error(folder: &Path) -> bool {
+    let newest = unit::newest_generation(folder);
+    let objects = Objects::at(folder.join(sharp::OBJECTS));
+    generation_files(&objects, &newest, read_ref(&newest))
+        .ok()
+        .and_then(|held| held.get(HOST_ERRORS.as_bytes()).and_then(|(id, _)| objects.read_blob(*id).ok()))
+        .and_then(|report| serde_json::from_slice::<serde_json::Value>(&report).ok())
+        .is_some_and(|report| report["issues"].as_array().is_some_and(|issues| !issues.is_empty()))
 }
 
 /// The checker's report of `refused`, the issues of each file a compile refused, with the files of `database` they
@@ -3767,8 +3780,8 @@ fn compiled(
     refused.extend(unreadable);
     let outcome = Outcome::new(refused, database, errors, summary, failed)
         .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
-    // A host's file with an error refuses the run as a file outside the project's shape does, so no run starts the hosts
-    // while the record holds, and the run reports the file's error.
+    // A file a host would run that has an error refuses the run as a file outside the project's shape does, so no run
+    // starts the hosts while the record holds, and the run reports the file's error.
     let outcome = Outcome { refused: reach.as_ref().is_some_and(|reach| reach.erroneous), ..outcome };
     let record = record.filter(|_| outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
@@ -3902,7 +3915,7 @@ pub(crate) struct Outcome {
     /// Whether the compile failed, which its exit status says.
     failed: bool,
     /// Whether the compile refused the project before any analysis, for its standard library, the summary, or for a
-    /// file outside its shape, or refused a file an extension host loads for its error, so the run starts no extension
+    /// file outside its shape, or holds a file with an error an extension host would run, so the run starts no extension
     /// host, whose code compiles against the library, and reports the refusal alone.
     refused: bool,
 }
