@@ -338,7 +338,9 @@ impl<'ctx, 'arena> Safety<'ctx, 'arena> {
         ))
         .with_annotation(Annotation::primary(span).with_message("Changed here."))
         .with_help(format!("Declare `{class}` synchronized."));
-        if let Some(keyword) = self.class_keyword() {
+        if receiver.is_none()
+            && let Some(keyword) = self.class_keyword()
+        {
             issue = issue.with_file_edits(self.lines.id, vec![TextEdit::insert(keyword, "synchronized ")]);
         }
         self.findings.push((IssueCode::AsyncSharedState, issue));

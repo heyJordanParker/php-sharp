@@ -6517,6 +6517,76 @@ fn format_declares_a_class_synchronized_that_changes_a_field_after_an_await() {
     assert!(built.status.success(), "{}", printed(&built));
 }
 
+/// `sharp format` writes `synchronized` once on a class that has two such errors, one in each of two async methods,
+/// and the next build prints no `async-shared-state` error.
+#[test]
+fn format_declares_a_class_synchronized_once_for_every_error_it_has() {
+    let directory = library_project(&[
+        ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
+        (
+            "app/Counter.sharp",
+            "namespace App;\n\ninternal class Counter\n{\n    public Counter(private Feed feed, private int total, private int calls) {}\n\n    internal async void add()\n    {\n        let count = await this.feed.next();\n        this.total = this.total + count;\n    }\n\n    internal async void count()\n    {\n        let count = await this.feed.next();\n        this.calls = this.calls + count;\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let counter = std::fs::read_to_string(root.join("app/Counter.sharp")).unwrap();
+    assert_eq!(counter.matches("synchronized").count(), 1, "{counter}\n{}", printed(&formatted));
+    assert!(counter.contains("internal synchronized class Counter"), "{counter}");
+    assert!(!printed(&built).contains("async-shared-state"), "{}", printed(&built));
+    assert!(built.status.success(), "{}", printed(&built));
+}
+
+/// `sharp format` leaves a class as it is when its async method changes, after an `await`, the object a field holds
+/// through a call, since declaring the class `synchronized` doesn't keep another holder of that object out: the build
+/// after it still prints the error, and `sharp format` settles.
+#[test]
+fn format_writes_no_synchronized_for_a_change_through_a_fields_object() {
+    let directory = library_project(&[
+        ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
+        (
+            "app/Tally.sharp",
+            "namespace App;\n\ninternal class Tally\n{\n    public Tally(private int total) {}\n\n    internal void add(int count)\n    {\n        this.total = this.total + count;\n    }\n}\n",
+        ),
+        (
+            "app/Counter.sharp",
+            "namespace App;\n\ninternal class Counter\n{\n    public Counter(private Feed feed, private Tally tally) {}\n\n    internal async void add()\n    {\n        let count = await this.feed.next();\n        this.tally.add(count);\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let counter = std::fs::read_to_string(root.join("app/Counter.sharp")).unwrap();
+    assert!(!counter.contains("synchronized"), "{counter}\n{}", printed(&formatted));
+    assert!(!printed(&formatted).contains("did not settle"), "{}", printed(&formatted));
+    assert!(printed(&built).contains("async-shared-state"), "{}", printed(&built));
+}
+
 /// `sharp format` makes a whole caller chain `async` at once: a five-level chain whose last method `emit`s, each level
 /// calling the one below and none `async`, is upgraded by one `sharp format`, every level `async` and every call
 /// awaited, in one pass of fixes, not one pass per level.
