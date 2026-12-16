@@ -1505,7 +1505,7 @@ jobs:
       - *upload-test-report
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for the failed nightly run
-        if: failure()
+        if: failure() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
         uses: ./.github/actions/red-master-issue
         with:
           title: The nightly ASAN run failed
