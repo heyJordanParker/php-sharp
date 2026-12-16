@@ -1216,7 +1216,43 @@ function callEndpoint(object $context, int $depth, \Closure $next): \Generator {
  *
  * @return T
  */
-function drive(\Generator $async): mixed {}
+function drive(mixed $async): mixed {}
+
+/**
+ * Runs the Async a `Clock.timeout` was given under its limit, `$nanoseconds` of the machine's clock, or under the limit
+ * a fake clock ends, when it is negative. It gives `true` and what the call returned, or `false` and null when the limit ended
+ * the call, once the cleanup of the call ran to its end.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $async
+ *
+ * @return array{0: bool, 1: T}
+ */
+function timeout(\Generator $async, int $nanoseconds): array {}
+
+/**
+ * Ends the `Clock.timeout` that is `$levels` out from the innermost one, as a fake clock does when a sleep passes its
+ * limit: the call that sleeps stops, its cleanup runs, and the `timeout` gives `Err`.
+ */
+function expire(int $levels): void {}
+
+/**
+ * Gives `$call`, which holds `$value` under `$key` for each call it awaits, directly or through others, until it
+ * ends. `Database.transaction` holds its open transaction so.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $call
+ *
+ * @return \Sharp\Async<T>
+ */
+function scoped(string $key, mixed $value, \Generator $call): \Generator {}
+
+/**
+ * What the nearest `scoped` call up the chain of the calling `async` method holds under `$key`, null when none does.
+ */
+function scopeValue(string $key): mixed {}
 
 /**
  * Makes `$request` on the engine's I/O thread and gives its answer, while the calling thread sleeps, as a synchronous
@@ -1234,9 +1270,11 @@ function suspend(string $request): string {}
 /**
  * What `emit` runs: hands `$event` and one function per listener of it to the app's dispatcher, the service named
  * `$dispatcher`, or holds it while a `Database.transaction` is open. The standard library's `Jobs` runs it for the event
- * it stored, which `emit` can't name statically.
+ * it stored, which `emit` can't name statically. Gives the Async `await emit` awaits, which runs the listeners.
+ *
+ * @return \Sharp\Async<void>
  */
-function emit(object $event, string $dispatcher): void {}
+function emit(object $event, string $dispatcher): \Generator {}
 
 /**
  * Opens a hold, inside any hold already open, in which each `emit` waits instead of reaching the app's dispatcher.
@@ -1246,9 +1284,12 @@ function holdEmits(): void {}
 
 /**
  * Closes the newest hold once its transaction commits: each emit it held joins the hold around it, or, when none is
- * open, reaches the app's dispatcher in emit order.
+ * open, reaches the app's dispatcher in emit order. Gives the Async `Database.transaction` awaits, which runs each
+ * dispatch in order.
+ *
+ * @return \Sharp\Async<void>
  */
-function releaseEmits(): void {}
+function releaseEmits(): \Generator {}
 
 /**
  * Closes the newest hold once its transaction rolls back, so no dispatcher hears the emits it held.

@@ -13,14 +13,14 @@ use Sharp\Net\MailMessage;
 
 $mail = new Sharp\Net\SystemMail();
 $from = new MailAddress('shop@example.com', 'The "Tea" Shop');
-$mail->send(new MailMessage($from, [new MailAddress('ann@example.com')], 'Your receipt', "Thanks for the tea.\n"));
+Sharp\Internal\drive($mail->send(new MailMessage($from, [new MailAddress('ann@example.com')], 'Your receipt', "Thanks for the tea.\n")));
 $sent = file_get_contents(__DIR__ . '/effect_mail.eml');
 foreach (['To: ann@example.com', 'Subject: Your receipt', 'From: The \"Tea\" Shop <shop@example.com>', 'Content-Type: text/plain; charset=UTF-8', "Thanks for the tea."] as $line) {
     var_dump(str_contains($sent, $line));
 }
 unlink(__DIR__ . '/effect_mail.eml');
 
-$mail->send(new MailMessage(
+Sharp\Internal\drive($mail->send(new MailMessage(
     $from,
     [new MailAddress('ann@example.com'), new MailAddress('bo@example.com', 'Bo')],
     'Thé',
@@ -28,7 +28,7 @@ $mail->send(new MailMessage(
     htmlBody: '<p>rich</p>',
     cc: [new MailAddress('cc@example.com')],
     replyTo: new MailAddress('help@example.com'),
-));
+)));
 $sent = file_get_contents(__DIR__ . '/effect_mail.eml');
 foreach (['To: ann@example.com, Bo <bo@example.com>', 'Cc: cc@example.com', 'Reply-To: help@example.com', 'Subject: =?UTF-8?B?', 'multipart/alternative', 'text/html; charset=UTF-8', '<p>rich</p>'] as $line) {
     var_dump(str_contains($sent, $line));

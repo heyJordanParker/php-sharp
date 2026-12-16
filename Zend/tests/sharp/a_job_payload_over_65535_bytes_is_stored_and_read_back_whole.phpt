@@ -7,6 +7,7 @@ pcntl
 database
 --FILE--
 <?php
+require __DIR__ . '/test_database.inc';
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/install_tables.inc';
 
@@ -40,33 +41,34 @@ $root = container_project('jobs-large-payload', [
 // A clock whose sleep ends the worker: the worker sleeps only when no job is due.
 final class IdleClock extends Sharp\Testing\FakeClock
 {
-    public function sleep(Sharp\Time\Duration $duration): void
+    public function sleep(Sharp\Time\Duration $duration): Generator
     {
         throw new LogicException('the worker found no job due');
+        yield;
     }
 }
 
 $databases = ['sqlite' => new Sharp\Data\SystemSqliteDatabase(':memory:')];
 if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'postgres');
     $databases['postgres'] = new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
 }
 if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-    [$connection, $user, $password] = explode('|', $named);
+    [$connection, $user, $password] = test_database($named, 'mysql');
     $databases['mysql'] = new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
 }
 
 $body = str_repeat('0123456789', 7000);
 $runs = [];
 foreach ($databases as $provider => $database) {
-    $database->execute('DROP TABLE IF EXISTS sharp_jobs');
-    $database->execute('DROP TABLE IF EXISTS sharp_scheduled');
+    Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS sharp_jobs'));
+    Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS sharp_scheduled'));
     install_tables($database, jobs: true, locks: false);
     App\Reports\Log::$body = '';
     $jobs = new Sharp\Jobs\Jobs($database, new IdleClock(new Sharp\Time\Instant(1_000_000)), new Sharp\Testing\FakeConsole(), new Sharp\Testing\FakeRandom(1));
-    $jobs->enqueue(new App\Reports\Report(1, $body));
+    Sharp\Internal\drive($jobs->enqueue(new App\Reports\Report(1, $body)));
     try {
-        $jobs->work(new Sharp\Jobs\WorkOptions());
+        Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions()));
     } catch (LogicException $e) {
     }
     $runs[$provider] = 'the listener read ' . strlen(App\Reports\Log::$body) . ' bytes, whole: ' . (App\Reports\Log::$body === $body ? 'yes' : 'no');

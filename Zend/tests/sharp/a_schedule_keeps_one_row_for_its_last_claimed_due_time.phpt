@@ -38,23 +38,24 @@ $root = container_project('jobs-schedule-rows', [
 // A clock whose sleep ends the worker: the worker sleeps only when no job is due, so one `work` call is one round.
 final class IdleClock extends Sharp\Testing\FakeClock
 {
-    public function sleep(Sharp\Time\Duration $duration): void
+    public function sleep(Sharp\Time\Duration $duration): Generator
     {
         throw new RuntimeException('the worker found no job due');
+        yield;
     }
 }
 
 function workOnce(Sharp\Jobs\Jobs $jobs): void
 {
     try {
-        $jobs->work(new Sharp\Jobs\WorkOptions());
+        Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions()));
     } catch (RuntimeException $e) {
     }
 }
 
 function rows(Sharp\Data\SystemSqliteDatabase $database, string $name): int
 {
-    return $database->scalar('SELECT COUNT(*) FROM sharp_scheduled WHERE name = ?', [$name]);
+    return Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM sharp_scheduled WHERE name = ?', [$name]));
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
@@ -73,9 +74,9 @@ echo 'after 5 due times: ran ', count(App\Reports\Log::$lines), ', rows ', rows(
 // The rows a schedule piled up before this release: the 100 minutes before the clock's minute, and one of another schedule.
 $now = $clock->now()->epochSeconds;
 for ($minute = 1; $minute <= 100; $minute++) {
-    $database->execute('INSERT INTO sharp_scheduled (name, due_at) VALUES (?, ?)', ['piled-up', $now - $minute * 60]);
+    Sharp\Internal\drive($database->execute('INSERT INTO sharp_scheduled (name, due_at) VALUES (?, ?)', ['piled-up', $now - $minute * 60]));
 }
-$database->execute('INSERT INTO sharp_scheduled (name, due_at) VALUES (?, ?)', ['other', $now - 60]);
+Sharp\Internal\drive($database->execute('INSERT INTO sharp_scheduled (name, due_at) VALUES (?, ?)', ['other', $now - 60]));
 echo 'piled up: rows ', rows($database, 'piled-up'), "\n";
 $jobs->schedule('piled-up', new App\Reports\Tick(), Sharp\Jobs\Cron::parse('* * * * *')->unwrap());
 $clock->advance(Sharp\Time\Duration::ofSeconds(60));

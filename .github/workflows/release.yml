@@ -1113,7 +1113,7 @@ jobs:
     needs: [VERSION, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH, COMPOSER]
     if: failure()
     permissions:
-      contents: read
+      contents: write
       issues: write
     steps:
       - name: checkout source code
@@ -1122,3 +1122,23 @@ jobs:
         uses: ./.github/actions/red-master-issue
         with:
           title: A release run failed PHP# CI
+      # RELEASE makes the draft of v<version> that targets this run's commit, and a job after it that fails leaves it: the
+      # next run takes the next version, so no run fills it again, and 13 of the 17 drafts the repository held were
+      # such (#2884). Only a draft that targets this commit goes, and a release PUBLISH made public stays. Only a token
+      # that may write sees a draft.
+      - name: Delete the draft release this run made
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.VERSION.outputs.version }}
+        run: |
+          [[ -n $VERSION ]] || exit 0
+          tag="v$VERSION"
+          if ! release=$(sharp/bin/network gh release view "$tag" --json isDraft,targetCommitish \
+            --jq '[.isDraft, .targetCommitish] | @tsv' 2> view-error.txt); then
+            grep -q "release not found" view-error.txt || { cat view-error.txt >&2; exit 1; }
+            exit 0
+          fi
+          IFS=$'\t' read -r is_draft target <<< "$release"
+          if [[ $is_draft == true && $target == "$GITHUB_SHA" ]]; then
+            sharp/bin/network gh release delete "$tag" --yes
+          fi

@@ -1,5 +1,5 @@
 --TEST--
-A test module's binding serves every class while its test runs, whatever namespace its header names: a listener of App.Orders takes the test module's FakeFiles for Files, and the test reads what the listener wrote from the same instance
+A test module's binding serves every class while its test runs, whatever namespace its header names: a listener of App.Orders takes the test module's FakeConsole for Console, and the test reads what the listener wrote from the same instance
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -9,15 +9,15 @@ $root = container_project('test-module-serves-every-class', [
     'app/Orders/Archive.sharp' => <<<'SHARP'
 namespace App.Orders;
 
-import Sharp.IO.Files;
+import Sharp.IO.Console;
 
 public class Archive
 {
-    public Archive(private Files files) { }
+    public Archive(private Console console) { }
 
     public void keep(Placed placed) on Placed
     {
-        this.files.write(placed.path, "kept");
+        this.console.write("kept");
     }
 }
 SHARP,
@@ -26,9 +26,9 @@ namespace App.Orders;
 
 public class Placer
 {
-    public void place(string path)
+    public async void place(string path)
     {
-        emit new Placed(path);
+        await emit new Placed(path);
     }
 }
 SHARP,
@@ -38,37 +38,35 @@ namespace Tests.Feature.Orders;
 
 import App.Orders.Placer;
 import PHPUnit.Framework.TestCase;
-import Sharp.IO.Files;
-import Sharp.Testing.FakeFiles;
+import Sharp.IO.Console;
+import Sharp.Testing.FakeConsole;
 
 module : Tests.Feature.Orders
 {
-    singleton FakeFiles = new FakeFiles();
-    singleton Files(FakeFiles fake) = fake;
+    singleton FakeConsole = new FakeConsole();
+    singleton Console(FakeConsole fake) = fake;
 }
 
 public class ArchiveTest : TestCase
 {
-    public ArchiveTest(private FakeFiles fake) { }
+    public ArchiveTest(private FakeConsole fake) { }
 
-    public string placing(string path)
+    public async string placing(string path)
     {
-        new Placer().place(path);
+        await new Placer().place(path);
 
-        return this.fake.files.get(path) ?? "nothing";
+        return this.fake.written.count() == 0 ? "nothing" : this.fake.written[0];
     }
 }
 SHARP,
 ]);
 require "$root/tests/Feature/Orders/ArchiveTest.sharp";
 
-$path = "$root/archived.txt";
+$path = "archived";
 $test = new Tests\Feature\Orders\ArchiveTest('placing');
 $test->__sharpStartTest();
-echo 'the fake files hold: ', $test->placing($path), "\n";
+echo 'the fake console holds: ', Sharp\Internal\drive($test->placing($path)), "\n";
 $test->__sharpEndTest();
-echo 'the real file: ', is_file($path) ? 'written' : 'absent', "\n";
 ?>
 --EXPECT--
-the fake files hold: kept
-the real file: absent
+the fake console holds: kept

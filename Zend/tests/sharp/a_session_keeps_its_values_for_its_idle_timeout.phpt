@@ -10,11 +10,11 @@ $root = sign_in_project('session-idle-timeout', <<<'SHARP'
         for (const minutes of [719, 721]) {
             const sessions = new Sessions(this.cache, new FakeRandom(1), new SessionOptions(idleTimeout: Duration.ofMinutes(720)));
             const first = new FakeHttpResponseFeature();
-            sessions.of(Probe.context(first)).set("cart", "three".toBytes());
+            await (await sessions.of(Probe.context(first))).set("cart", "three".toBytes());
             const cookie = Probe.pair(first);
 
             clock.advance(Duration.ofMinutes(minutes));
-            const kept = sessions.of(Probe.context(new FakeHttpResponseFeature(), cookie)).get("cart");
+            const kept = (await sessions.of(Probe.context(new FakeHttpResponseFeature(), cookie))).get("cart");
             this.console.writeLine(`${minutes} minutes idle: ${kept?.toText() ?? "lost"}`);
             clock.advance(Duration.ofMinutes(-minutes));
         }
@@ -55,7 +55,7 @@ public effect class ExpiringCache : Cache
         private Clock clock,
     ) {}
 
-    public override Bytes? get(string key)
+    public override async Bytes? get(string key)
     {
         const end = this.ends.get(key);
         if (end != null && end <= this.clock.now()) {
@@ -65,7 +65,7 @@ public effect class ExpiringCache : Cache
         return this.values.get(key);
     }
 
-    public override void set(string key, Bytes value, Duration? expiresAfter = null, List<string> tags = [])
+    public override async void set(string key, Bytes value, Duration? expiresAfter = null, List<string> tags = [])
     {
         this.values[key] = value;
         if (expiresAfter is Duration after) {
@@ -75,28 +75,28 @@ public effect class ExpiringCache : Cache
         }
     }
 
-    public override void remove(string key)
+    public override async void remove(string key)
     {
         this.values.remove(key);
         this.ends.remove(key);
     }
 
-    public override int increment(string key, int by = 1, Duration? expiresAfter = null) => 0;
+    public override async int increment(string key, int by = 1, Duration? expiresAfter = null) => 0;
 
-    public override void removeByTag(string tag) {}
+    public override async void removeByTag(string tag) {}
 
-    public override Bytes getOrCreate(
+    public override async Bytes getOrCreate(
         string key,
-        Function<Bytes()> create,
+        Function<Async<Bytes>()> create,
         Duration? expiresAfter = null,
         List<string> tags = [],
     ) {
-        const held = this.get(key);
+        const held = await this.get(key);
         if (held != null) {
             return held;
         }
-        const made = create();
-        this.set(key, made, expiresAfter, tags);
+        const made = await create();
+        await this.set(key, made, expiresAfter, tags);
 
         return made;
     }

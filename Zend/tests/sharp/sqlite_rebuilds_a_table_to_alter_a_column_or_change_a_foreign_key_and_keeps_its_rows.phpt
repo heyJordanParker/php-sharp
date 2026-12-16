@@ -59,21 +59,21 @@ $migrations = fn (int $count) => new Sharp\Data\Migrations($database, $console, 
     array_slice($ids, 0, $count),
 ));
 $state = function (string $label) use ($database) {
-    $title = array_values(array_filter($database->query('PRAGMA table_info(books)'), fn ($c) => $c['name'] === 'title'))[0];
-    $keys = array_map(fn ($k) => "{$k['from']}->{$k['table']}.{$k['to']} on delete {$k['on_delete']}", $database->query('PRAGMA foreign_key_list(books)'));
-    $indexes = array_column($database->query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'books' AND sql IS NOT NULL"), 'name');
-    $rows = array_map(fn ($r) => "{$r['id']}:{$r['author_id']}:" . ($r['title'] ?? 'null'), $database->query('SELECT * FROM books ORDER BY id'));
+    $title = array_values(array_filter(Sharp\Internal\drive($database->query('PRAGMA table_info(books)')), fn ($c) => $c['name'] === 'title'))[0];
+    $keys = array_map(fn ($k) => "{$k['from']}->{$k['table']}.{$k['to']} on delete {$k['on_delete']}", Sharp\Internal\drive($database->query('PRAGMA foreign_key_list(books)')));
+    $indexes = array_column(Sharp\Internal\drive($database->query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'books' AND sql IS NOT NULL")), 'name');
+    $rows = array_map(fn ($r) => "{$r['id']}:{$r['author_id']}:" . ($r['title'] ?? 'null'), Sharp\Internal\drive($database->query('SELECT * FROM books ORDER BY id')));
     echo "$label: title ", $title['notnull'] ? 'not null' : 'nullable', '; keys ', implode(',', $keys) ?: 'none', '; indexes ', implode(',', $indexes), '; rows ', implode(' ', $rows), "\n";
 };
 
-$migrations(1)->migrate(new Sharp\Data\MigrateOptions());
-$database->execute("INSERT INTO authors (name) VALUES ('Ada'), ('Grace')");
-$database->execute("INSERT INTO books (author_id, title) VALUES (1, 'Notes'), (2, 'Compilers')");
+Sharp\Internal\drive($migrations(1)->migrate(new Sharp\Data\MigrateOptions()));
+Sharp\Internal\drive($database->execute("INSERT INTO authors (name) VALUES ('Ada'), ('Grace')"));
+Sharp\Internal\drive($database->execute("INSERT INTO books (author_id, title) VALUES (1, 'Notes'), (2, 'Compilers')"));
 $state('created');
-$migrations(2)->migrate(new Sharp\Data\MigrateOptions());
-$database->execute('INSERT INTO books (author_id, title) VALUES (2, NULL)');
+Sharp\Internal\drive($migrations(2)->migrate(new Sharp\Data\MigrateOptions()));
+Sharp\Internal\drive($database->execute('INSERT INTO books (author_id, title) VALUES (2, NULL)'));
 $state('linked');
-$migrations(3)->migrate(new Sharp\Data\MigrateOptions());
+Sharp\Internal\drive($migrations(3)->migrate(new Sharp\Data\MigrateOptions()));
 $state('unlinked');
 remove_project($root);
 ?>

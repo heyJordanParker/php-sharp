@@ -12,9 +12,9 @@ public class Receipts
         OrderNotices.heard.add(`deliver ${e.orderId}`);
     }
 
-    public void reissue(OrderRefunded e) on OrderRefunded
+    public async void reissue(OrderRefunded e) on OrderRefunded
     {
         OrderNotices.heard.add(`reissue ${e.orderId}`);
-        emit new OrderPaid(e.orderId + 100, 0);
+        await emit new OrderPaid(e.orderId + 100, 0);
     }
 }

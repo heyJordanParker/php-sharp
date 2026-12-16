@@ -6492,6 +6492,10 @@ static bool sharp_class_uses_trait(const zend_class_entry *ce, const zend_class_
  * class it extends or implements. */
 static bool sharp_object_is(zend_object *object, const sharp_type *type)
 {
+	/* An `Async<T>` is the generator that runs the call, whatever its `T` is, spec section 34. */
+	if (object->ce == zend_ce_generator && zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")) {
+		return true;
+	}
 	/* An object of the class itself holds its type arguments for that class, interned, so equal ones are one pointer. A
 	 * plain PHP class holds none. A subclass, a name written in another case, or a member that differs, as one a call
 	 * from plain PHP left unresolved, takes the walk below. */
@@ -11125,9 +11129,11 @@ static bool sharp_type_holds(
 			break;
 	}
 	if (type->class_name) {
-		/* Spec section 34: the compiler lowers every Async<T> to PHP's generator, which a call of an async method gives. */
+		/* Spec section 34: the compiler lowers every Async<T> to PHP's generator, which a call of an async method gives.
+		 * Plain PHP's call of one ran to its end and gave its result, which stands for an Async that has ended, as a
+		 * sync body does, and `await` takes it so. */
 		if (zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")) {
-			return Z_TYPE_P(value) == IS_OBJECT && instanceof_function(Z_OBJCE_P(value), zend_ce_generator);
+			return true;
 		}
 		return Z_TYPE_P(value) == IS_OBJECT && sharp_object_is(Z_OBJ_P(value), type);
 	}
@@ -13131,10 +13137,37 @@ ZEND_COLD void sharp_refuse_named_variadic(const zend_function *func, const Hash
 	smart_str_free(&message);
 }
 
+/* Puts in `value`, a sync call's result where an `Async` is awaited, the Async that ends at once with it, spec section
+ * 34: a sync body, a lambda or a plain PHP callable, is awaited as a call that completes at once. */
+ZEND_API void sharp_async_settled(zval *value)
+{
+	zend_string *name = zend_string_init("Sharp\\Internal\\Settled", sizeof("Sharp\\Internal\\Settled") - 1, 0);
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_string_release(name);
+	if (!ce) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Internal\\Settled is missing: install the standard library.");
+		}
+		return;
+	}
+	zend_function *of = zend_hash_str_find_ptr_lc(&ce->function_table, "of", sizeof("of") - 1);
+	ZEND_ASSERT(of != NULL && "Settled has the method");
+	zval settled;
+	zend_call_known_function(of, NULL, ce, &settled, 1, value, NULL);
+	zval_ptr_dtor(value);
+	ZVAL_COPY_VALUE(value, &settled);
+}
+
 /* Whether `value`, renumbered where `type` is a List, is of `type`, which `target` takes. A value of another type
  * throws a TypeError worded as PHP's for a function's return value, which names `shown`, the type the code wrote. */
 static bool sharp_type_verified(const sharp_type *type, const sharp_type *shown, zval *value, const char *target)
 {
+	if (type->kind == SHARP_TYPE_NAMED && type->class_name
+		&& zend_string_equals_literal_ci(type->class_name, "Sharp\\Async")
+		&& !(Z_TYPE_P(value) == IS_OBJECT && instanceof_function(Z_OBJCE_P(value), zend_ce_generator))) {
+		sharp_async_settled(value);
+		return !EG(exception);
+	}
 	sharp_type_renumber(type, value);
 	if (!sharp_type_accepts(type, value, NULL)) {
 		if (!EG(exception)) {
@@ -20182,7 +20215,43 @@ ZEND_FUNCTION(Sharp_Internal_parseAs)
 /* Runs a listener on event. A table listener runs on a new object of its class, which the container builds with the
  * services of its namespace's modules, so every event gets a new one whatever lifetime a module gives the class. A
  * scoped listener whose handle is gone runs nothing. */
-static void sharp_listener_call(sharp_listener *listener, zval *event)
+/* Spec section 15: the standard library's Sharp\Internal\Emitted::`method`, an `async` method, called with `argument`
+ * when it isn't NULL, so `result` holds the Async<void> the caller awaits: `none`, which ends at once, or `each`, which
+ * awaits each dispatch of a list in order. */
+static void sharp_emitted(const char *method, size_t length, zval *argument, zval *result)
+{
+	zend_string *name = zend_string_init("Sharp\\Internal\\Emitted", sizeof("Sharp\\Internal\\Emitted") - 1, 0);
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_function *function;
+
+	zend_string_release(name);
+	ZVAL_NULL(result);
+	if (!ce) {
+		if (!EG(exception)) {
+			zend_throw_error(NULL, "Sharp\\Internal\\Emitted is missing: install the standard library.");
+		}
+		return;
+	}
+	function = zend_hash_str_find_ptr_lc(&ce->function_table, method, length);
+	ZEND_ASSERT(function != NULL && "Emitted has the method");
+	zend_call_known_function(function, NULL, ce, result, argument ? 1 : 0, argument, NULL);
+}
+
+/* A listener's call gives the Async<void> its dispatcher awaits: an `async` listener's own, and for a sync one, which
+ * has run by then, one that ends at once. */
+static void sharp_listener_result(zval *result)
+{
+	if (Z_TYPE_P(result) == IS_OBJECT && instanceof_function(Z_OBJCE_P(result), zend_ce_generator)) {
+		return;
+	}
+	zval_ptr_dtor(result);
+	ZVAL_NULL(result);
+	if (!EG(exception)) {
+		sharp_emitted("none", sizeof("none") - 1, NULL, result);
+	}
+}
+
+static void sharp_listener_call(sharp_listener *listener, zval *event, zval *return_value)
 {
 	zend_class_entry *ce;
 	zend_string *class, *name;
@@ -20200,6 +20269,7 @@ static void sharp_listener_call(sharp_listener *listener, zval *event)
 			zval_ptr_dtor(&result);
 			zval_ptr_dtor(&function);
 		}
+		sharp_listener_result(return_value);
 		return;
 	}
 	if (Z_TYPE(listener->row) != IS_ARRAY) {
@@ -20226,9 +20296,10 @@ static void sharp_listener_call(sharp_listener *listener, zval *event)
 	if (!sharp_container_build(ce, &object)) {
 		return;
 	}
-	zend_call_known_instance_method(method, Z_OBJ(object), NULL,
+	zend_call_known_instance_method(method, Z_OBJ(object), return_value,
 		Z_TYPE_P(zend_hash_index_find(Z_ARRVAL(listener->row), 3)) == IS_TRUE ? 1 : 0, event);
 	zval_ptr_dtor(&object);
+	sharp_listener_result(return_value);
 }
 
 ZEND_METHOD(Sharp_Internal_Listener, hear)
@@ -20239,7 +20310,7 @@ ZEND_METHOD(Sharp_Internal_Listener, hear)
 		Z_PARAM_OBJECT(event)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_listener_call(sharp_listener_from(Z_OBJ_P(ZEND_THIS)), event);
+	sharp_listener_call(sharp_listener_from(Z_OBJ_P(ZEND_THIS)), event, return_value);
 }
 
 ZEND_METHOD(Sharp_Internal_Listener, __construct)
@@ -20275,14 +20346,17 @@ static zend_string *sharp_dispatcher_namespace(zend_class_entry *event)
 	return ZSTR_EMPTY_ALLOC();
 }
 
-/* Hands `event` to the app's dispatcher with one function per listener. id is the dispatcher's service, the interface
- * the standard library marks DispatchesEmits, which mago compile names at each emit, so the engine names no class. */
-static void sharp_dispatch(zval *event, zend_string *id)
+/* Hands `event` to the app's dispatcher with one function per listener, and gives in `result` the Async<void> its
+ * `async` dispatch gives, which runs the listeners once awaited, or one that ends at once when no dispatch runs. id is
+ * the dispatcher's service, the interface the standard library marks DispatchesEmits, which mago compile names at each
+ * emit, so the engine names no class. */
+static void sharp_dispatch(zval *event, zend_string *id, zval *result)
 {
 	zval listeners, dispatcher;
 	zend_string *namespace;
 	bool found;
 
+	ZVAL_NULL(result);
 	if (!sharp_listeners_for(event, &listeners)) {
 		return;
 	}
@@ -20302,7 +20376,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 		ZVAL_COPY_VALUE(&arguments[0], event);
 		ZVAL_COPY_VALUE(&arguments[1], &listeners);
 		if (dispatch) {
-			zend_call_known_instance_method(dispatch, Z_OBJ(dispatcher), NULL, 2, arguments);
+			zend_call_known_instance_method(dispatch, Z_OBJ(dispatcher), result, 2, arguments);
 		} else {
 			zend_undefined_method(Z_OBJCE(dispatcher), name);
 		}
@@ -20310,6 +20384,7 @@ static void sharp_dispatch(zval *event, zend_string *id)
 		zval_ptr_dtor(&dispatcher);
 	}
 	zval_ptr_dtor(&listeners);
+	sharp_listener_result(result);
 }
 
 /* The newest hold, which the next emit joins, or NULL while no Database.transaction is open. */
@@ -20321,8 +20396,9 @@ static zval *sharp_newest_hold(void)
 }
 
 /* emit hands the event to the app's dispatcher, which sees every event, one no listener hears included, whoever
- * emits it: an app class, a PHP# package in vendor/ or plain PHP. While a Database.transaction is open, spec section
- * 29, the event waits in its hold instead, so every dispatcher, the app's own included, hears only emits that landed. */
+ * emits it: an app class, a PHP# package in vendor/ or plain PHP, and gives the Async<void> `await emit` awaits, which
+ * runs the listeners. While a Database.transaction is open, spec section 29, the event waits in its hold instead, so
+ * every dispatcher, the app's own included, hears only emits that landed, and the Async ends at once. */
 ZEND_FUNCTION(Sharp_Internal_emit)
 {
 	zval *event, *hold, held;
@@ -20335,7 +20411,7 @@ ZEND_FUNCTION(Sharp_Internal_emit)
 
 	hold = sharp_newest_hold();
 	if (!hold) {
-		sharp_dispatch(event, id);
+		sharp_dispatch(event, id, return_value);
 		return;
 	}
 	array_init_size(&held, 2);
@@ -20343,6 +20419,7 @@ ZEND_FUNCTION(Sharp_Internal_emit)
 	add_next_index_zval(&held, event);
 	add_next_index_str(&held, zend_string_copy(id));
 	add_next_index_zval(hold, &held);
+	sharp_emitted("none", sizeof("none") - 1, NULL, return_value);
 }
 
 /* Opens a hold for the transaction Database.transaction begins, inside any hold already open. */
@@ -20372,16 +20449,18 @@ static bool sharp_close_hold(zval *hold)
 }
 
 /* Closes the newest hold once its transaction commits: each emit it held joins the hold around it, or, when none is
- * open, reaches the app's dispatcher in emit order. An exception a dispatch throws drops the emits after it. */
+ * open, reaches the app's dispatcher in emit order. Gives the Async<void> Database.transaction awaits, which runs each
+ * dispatch in order, so an exception a dispatch throws drops the emits after it. */
 ZEND_FUNCTION(Sharp_Internal_releaseEmits)
 {
-	zval hold, *held;
+	zval hold, *held, dispatches, dispatched;
 
 	ZEND_PARSE_PARAMETERS_NONE();
 
 	if (!sharp_close_hold(&hold)) {
 		RETURN_THROWS();
 	}
+	array_init(&dispatches);
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL(hold), held) {
 		zval *outer = sharp_newest_hold();
 		if (outer) {
@@ -20389,12 +20468,18 @@ ZEND_FUNCTION(Sharp_Internal_releaseEmits)
 			add_next_index_zval(outer, held);
 			continue;
 		}
-		sharp_dispatch(zend_hash_index_find(Z_ARRVAL_P(held), 0), Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(held), 1)));
+		sharp_dispatch(zend_hash_index_find(Z_ARRVAL_P(held), 0), Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(held), 1)),
+			&dispatched);
 		if (EG(exception)) {
 			break;
 		}
+		add_next_index_zval(&dispatches, &dispatched);
 	} ZEND_HASH_FOREACH_END();
 	zval_ptr_dtor(&hold);
+	if (!EG(exception)) {
+		sharp_emitted("each", sizeof("each") - 1, &dispatches, return_value);
+	}
+	zval_ptr_dtor(&dispatches);
 }
 
 /* Closes the newest hold once its transaction rolls back, so no dispatcher hears the emits it held. */
@@ -22588,6 +22673,7 @@ static PHP_RINIT_FUNCTION(sharp)
 /* Runs after the request's destructors and before its objects are freed. */
 static PHP_RSHUTDOWN_FUNCTION(sharp)
 {
+	sharp_scopes_end();
 	/* A route a call recorded outside a program's run, as a script that calls Internal.endpoint does, ends with the
 	 * request. */
 	zval_ptr_dtor(&SHARP_G(route_groups));

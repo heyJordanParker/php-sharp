@@ -9044,17 +9044,17 @@ fn a_listener_lowers_to_its_method_alone() {
 }
 
 /// ```php
-/// \Sharp\Internal\emit(new \App\OrderPaid(1), 'Sharp\Dispatcher');
-/// \Sharp\Internal\emit($paid, 'Sharp\Dispatcher');
+/// yield from \Sharp\Internal\claim(\Sharp\Internal\emit(new \App\OrderPaid(1), 'Sharp\Dispatcher'));
+/// yield from \Sharp\Internal\claim(\Sharp\Internal\emit($paid, 'Sharp\Dispatcher'));
 /// ```
 ///
 /// Spec section 15: `emit` raises the event its expression gives, through the one function the engine adds, which hands
 /// it to the app's binding of the dispatcher, the interface the standard library marks `DispatchesEmits`, with every
-/// listener of the event before it returns.
+/// listener of the event, and gives the `Async` that `await emit` waits for, as `await` waits for a call's.
 #[test]
 fn emit_is_a_call_of_the_engine_emit() {
     let lowered = Lowered::with(
-        "namespace App;\n\npublic class Order\n{\n    public void run(OrderPaid paid)\n    {\n        emit new OrderPaid(1);\n        emit paid;\n    }\n}\n",
+        "namespace App;\n\npublic class Order\n{\n    public async void run(OrderPaid paid)\n    {\n        await emit new OrderPaid(1);\n        await emit paid;\n    }\n}\n",
         &[("src/OrderPaid.sharp", "namespace App;\n\npublic event OrderPaid(int orderId);\n"), DISPATCHER_LIBRARY],
     );
 
@@ -9062,20 +9062,28 @@ fn emit_is_a_call_of_the_engine_emit() {
         lowered.body(),
         indoc! {r#"
             STMT_LIST
-              CALL
-                ZVAL "Sharp\\Internal\\emit"
-                ARG_LIST
-                  NEW
-                    ZVAL "App\\OrderPaid"
-                    ARG_LIST
-                      ZVAL 1
-                  ZVAL "Sharp\\Dispatcher"
-              CALL
-                ZVAL "Sharp\\Internal\\emit"
-                ARG_LIST
-                  VAR
-                    ZVAL "paid"
-                  ZVAL "Sharp\\Dispatcher"
+              YIELD_FROM
+                CALL
+                  ZVAL "Sharp\\Internal\\claim"
+                  ARG_LIST
+                    CALL
+                      ZVAL "Sharp\\Internal\\emit"
+                      ARG_LIST
+                        NEW
+                          ZVAL "App\\OrderPaid"
+                          ARG_LIST
+                            ZVAL 1
+                        ZVAL "Sharp\\Dispatcher"
+              YIELD_FROM
+                CALL
+                  ZVAL "Sharp\\Internal\\claim"
+                  ARG_LIST
+                    CALL
+                      ZVAL "Sharp\\Internal\\emit"
+                      ARG_LIST
+                        VAR
+                          ZVAL "paid"
+                        ZVAL "Sharp\\Dispatcher"
         "#}
     );
 }

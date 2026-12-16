@@ -208,7 +208,7 @@ const DATABASE_UPDATE_FILE: &str = ".sharp/database-update/SharpDatabaseUpdate.s
 /// The generated class, with `options` as the arguments of the `MigrateOptions` it passes to `migrate`.
 fn database_update_source(options: &str) -> String {
     format!(
-        "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{{\n    public SharpDatabaseUpdate(private Migrations migrations) {{}}\n\n    public ExitCode main() => this.migrations.migrate(new MigrateOptions({options}));\n}}\n"
+        "namespace App;\n\nimport Sharp.Data.MigrateOptions;\nimport Sharp.Data.Migrations;\nimport Sharp.System.ExitCode;\n\npublic class SharpDatabaseUpdate\n{{\n    public SharpDatabaseUpdate(private Migrations migrations) {{}}\n\n    public async ExitCode main() => await this.migrations.migrate(new MigrateOptions({options}));\n}}\n"
     )
 }
 

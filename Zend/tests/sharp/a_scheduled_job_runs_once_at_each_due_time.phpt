@@ -38,9 +38,10 @@ $root = container_project('jobs-schedule', [
 // A clock whose sleep ends the worker: the worker sleeps only when no job is due, so one `work` call is one poll.
 final class IdleClock extends Sharp\Testing\FakeClock
 {
-    public function sleep(Sharp\Time\Duration $duration): void
+    public function sleep(Sharp\Time\Duration $duration): Generator
     {
         throw new RuntimeException('the worker found no job due');
+        yield;
     }
 
     public function moveTo(string $instant): void
@@ -52,14 +53,14 @@ final class IdleClock extends Sharp\Testing\FakeClock
 function poll(Sharp\Jobs\Jobs $jobs): void
 {
     try {
-        $jobs->work(new Sharp\Jobs\WorkOptions());
+        Sharp\Internal\drive($jobs->work(new Sharp\Jobs\WorkOptions()));
     } catch (RuntimeException $e) {
     }
 }
 
 function report(string $label, Sharp\Data\SystemSqliteDatabase $database): void
 {
-    echo $label, ': ran ', count(App\Reports\Log::$lines), ', rows ', $database->scalar('SELECT COUNT(*) FROM sharp_scheduled'), "\n";
+    echo $label, ': ran ', count(App\Reports\Log::$lines), ', rows ', Sharp\Internal\drive($database->scalar('SELECT COUNT(*) FROM sharp_scheduled')), "\n";
 }
 
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
@@ -86,7 +87,7 @@ $clock->moveTo('2026-12-12T00:31:00Z');
 poll($second);
 poll($first);
 report('00:31:00', $database);
-echo 'latest due: ', Sharp\Time\Instant::ofEpochMilliseconds($database->scalar('SELECT MAX(due_at) FROM sharp_scheduled') * 1000)->toString(), "\n";
+echo 'latest due: ', Sharp\Time\Instant::ofEpochMilliseconds(Sharp\Internal\drive($database->scalar('SELECT MAX(due_at) FROM sharp_scheduled')) * 1000)->toString(), "\n";
 
 try {
     $first->schedule('every5', new App\Reports\Tick(), Sharp\Jobs\Cron::parse('0 * * * *')->unwrap());

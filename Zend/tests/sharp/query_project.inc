@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/test_database.inc';
 
 // The entities and context the query lambda tests share: users with a nullable note, their posts, and orders with a
 // `Decimal`, and the tables each database holds for them.
@@ -135,11 +136,11 @@ function query_connections(): array
 {
     $connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase(':memory:')];
     if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
-        [$connection, $user, $password] = explode('|', $named);
+        [$connection, $user, $password] = test_database($named, 'postgres');
         $connections['pgsql'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
     }
     if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
-        [$connection, $user, $password] = explode('|', $named);
+        [$connection, $user, $password] = test_database($named, 'mysql');
         $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
     }
 
@@ -170,9 +171,9 @@ function query_tables(Sharp\Data\Database $database, string $driver): void
         ],
     ];
     foreach (['orders', 'comments', 'posts', 'users'] as $table) {
-        $database->execute("DROP TABLE IF EXISTS $table");
+        Sharp\Internal\drive($database->execute("DROP TABLE IF EXISTS $table"));
     }
     foreach ($tables[$driver] as $statement) {
-        $database->execute($statement);
+        Sharp\Internal\drive($database->execute($statement));
     }
 }

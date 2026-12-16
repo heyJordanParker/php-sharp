@@ -2185,16 +2185,21 @@ fn class_line(codebase: &CodebaseMetadata, class: Word) -> (Word, Word) {
     (codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name), empty_word())
 }
 
-/// The effect an object of `class` has, spec section 29: the abstract effect class it is or extends, nearest first, by
-/// its original name. Code that reaches such an object has that effect, whatever its members do and whichever class,
-/// the real one or a fake, is behind it.
+/// The effect an object of `class` has, spec section 29: the outermost abstract effect class it is or extends, the root
+/// of its chain of effect classes, by its original name. Each member of a `PostgresDatabase` has the effect `Database`,
+/// so a caller's `uses` stays the same whichever database the app runs on. Code that reaches such an object has that
+/// effect, whatever its members do and whichever class, the real one or a fake, is behind it.
 fn effect_class(codebase: &CodebaseMetadata, class: Word) -> Option<Word> {
     let metadata = codebase.get_class_like(class)?;
-
-    std::iter::once(metadata)
+    let effects: Vec<&ClassLikeMetadata> = std::iter::once(metadata)
         .chain(metadata.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
-        .find(|metadata| metadata.flags.is_abstract_effect())
-        .map(|metadata| metadata.original_name)
+        .filter(|metadata| metadata.flags.is_abstract_effect())
+        .collect();
+
+    effects
+        .iter()
+        .find(|effect| !effects.iter().any(|other| effect.all_parent_classes.contains(&other.name)))
+        .map(|effect| effect.original_name)
 }
 
 /// The index of the parameter of `parameters` that `argument`, at `position` in its call, is given to: the one it

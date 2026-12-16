@@ -7,27 +7,27 @@ require __DIR__ . '/vendor/autoload.php';
 $process = new Sharp\System\SystemProcess();
 
 $cat = $process->start('cat');
-$cat->writeInput("one line\n");
-$cat->closeInput();
-var_dump($cat->readOutput(), $cat->wait(), $cat->wait());
+Sharp\Internal\drive($cat->writeInput("one line\n"));
+Sharp\Internal\drive($cat->closeInput());
+var_dump(Sharp\Internal\drive($cat->readOutput()), Sharp\Internal\drive($cat->wait()), Sharp\Internal\drive($cat->wait()));
 
 $shell = $process->start('sh', ['-c', 'read name; echo "out $name"; echo "err $name" >&2; exit 3']);
-$shell->writeInput(str_repeat('x', 3) . "\n");
-var_dump($shell->readError(), $shell->readOutput(), $shell->wait());
+Sharp\Internal\drive($shell->writeInput(str_repeat('x', 3) . "\n"));
+var_dump(Sharp\Internal\drive($shell->readError()), Sharp\Internal\drive($shell->readOutput()), Sharp\Internal\drive($shell->wait()));
 
 $waiting = $process->start('cat');
-var_dump($waiting->wait());
+var_dump(Sharp\Internal\drive($waiting->wait()));
 try {
-    $waiting->writeInput('late');
+    Sharp\Internal\drive($waiting->writeInput('late'));
 } catch (RuntimeException $e) {
     echo get_class($e), ': ', $e->getMessage(), "\n";
 }
 
 $sleeper = $process->start('sleep', ['30']);
 $started = hrtime(true);
-$sleeper->kill();
-var_dump($sleeper->wait(), (hrtime(true) - $started) < 5_000_000_000);
-$sleeper->kill();
+Sharp\Internal\drive($sleeper->kill());
+var_dump(Sharp\Internal\drive($sleeper->wait()), (hrtime(true) - $started) < 5_000_000_000);
+Sharp\Internal\drive($sleeper->kill());
 
 $environment = new Sharp\System\SystemEnvironment();
 var_dump(is_int($environment->processorCount()) && $environment->processorCount() >= 1, $environment->machineName() === gethostname());

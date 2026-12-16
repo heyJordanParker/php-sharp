@@ -1,5 +1,6 @@
 namespace Sharp.Data;
 
+import Sharp.Async;
 import Sharp.Random;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
@@ -21,30 +22,30 @@ public effect abstract class Locks
     // gives. A lock held elsewhere is tried again every 100 milliseconds until `wait` has passed, and then `run` throws
     // `LockTakenError`. The lock holds for `holdFor`, so one whose holder died is taken again after it. Each take keeps
     // a random owner, so only the run that took the lock releases it.
-    public T run<T>(string name, Duration holdFor, Function<T()> body, Duration wait = Duration.zero)
+    public async T run<T>(string name, Duration holdFor, Function<Async<T>()> body, Duration wait = Duration.zero)
     {
         if (name == "") {
             throw new ValueError("Locks.run: the name is empty");
         }
         const owner = global.bin2hex(this.random.nextBytes(16).data);
         const giveUp = this.clock.now().epochMilliseconds + wait.milliseconds;
-        while (!this.take(name, owner, holdFor)) {
+        while (!await this.take(name, owner, holdFor)) {
             if (this.clock.now().epochMilliseconds >= giveUp) {
                 throw new LockTakenError(name);
             }
-            this.clock.sleep(Duration.ofMilliseconds(Locks.RETRY_MILLISECONDS));
+            await this.clock.sleep(Duration.ofMilliseconds(Locks.RETRY_MILLISECONDS));
         }
         try {
-            return body();
+            return await body();
         } finally {
-            this.release(name, owner);
+            await this.release(name, owner);
         }
     }
 
     // Takes the lock `name` for `owner` when nothing holds it, or when its holder's `holdFor` has passed, and gives
     // whether it did.
-    protected abstract bool take(string name, string owner, Duration holdFor);
+    protected abstract async bool take(string name, string owner, Duration holdFor);
 
     // Releases the lock `name` while `owner` holds it, and leaves a lock another owner took as it is.
-    protected abstract void release(string name, string owner);
+    protected abstract async void release(string name, string owner);
 }

@@ -213,6 +213,7 @@ jobs:
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
+            /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
             /.gitignore
             /sharp/.gitignore
             /sharp/.cargo/
@@ -472,6 +473,7 @@ jobs:
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
+            /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
             /sharp/mago/Cargo.toml
             /sharp/mago/crates/objects/
             /buildconf

@@ -9,8 +9,8 @@ require __DIR__ . '/vendor/autoload.php';
 
 $path = sys_get_temp_dir() . '/sharp-transaction-concurrent-' . getmypid() . '.sqlite';
 $setup = new Sharp\Data\SystemSqliteDatabase($path);
-$setup->execute('CREATE TABLE stock (sku TEXT PRIMARY KEY, count INTEGER)');
-$setup->execute("INSERT INTO stock (sku, count) VALUES ('tea', 10)");
+Sharp\Internal\drive($setup->execute('CREATE TABLE stock (sku TEXT PRIMARY KEY, count INTEGER)'));
+Sharp\Internal\drive($setup->execute("INSERT INTO stock (sku, count) VALUES ('tea', 10)"));
 unset($setup);
 
 // On its first run each process tells the other it read the count, then reads until the other one has read it too,
@@ -21,7 +21,7 @@ function sell(string $path, $peer): int
 {
     $database = new Sharp\Data\SystemSqliteDatabase($path);
     $runs = 0;
-    $database->transaction(function () use ($database, $peer, &$runs): void {
+    Sharp\Internal\drive($database->transaction(function () use ($database, $peer, &$runs): void {
         $runs++;
         if ($runs === 2) {
             fread($peer, 1);
@@ -32,7 +32,7 @@ function sell(string $path, $peer): int
             fread($peer, 1);
         }
         $database->execute("UPDATE stock SET count = ? WHERE sku = 'tea'", [$count - 1]);
-    });
+    }));
     if ($runs === 1) {
         fwrite($peer, 'c');
     }
@@ -52,7 +52,7 @@ pcntl_waitpid($child, $status);
 $childRuns = pcntl_wexitstatus($status);
 
 $database = new Sharp\Data\SystemSqliteDatabase($path);
-echo 'count: ', $database->scalar("SELECT count FROM stock WHERE sku = 'tea'"), "\n";
+echo 'count: ', Sharp\Internal\drive($database->scalar("SELECT count FROM stock WHERE sku = 'tea'")), "\n";
 echo 'runs: ', min($runs, $childRuns), ' and ', max($runs, $childRuns), "\n";
 unset($database);
 unlink($path);

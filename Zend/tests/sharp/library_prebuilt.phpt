@@ -11,10 +11,10 @@ use Prebuilt\Basket;
 
 $listening = Basket::watch();
 $basket = new Basket();
-$basket->sell('tea', 2);
-$basket->sell('cake', 1);
+Sharp\Internal\drive($basket->sell('tea', 2));
+Sharp\Internal\drive($basket->sell('cake', 1));
 $listening = null;
-$basket->sell('pie', 3);
+Sharp\Internal\drive($basket->sell('pie', 3));
 echo implode(', ', Basket::$log), "\n";
 echo $basket->counted(), "\n";
 $library = 'vendor/heyjordanparker/php-sharp-composer';

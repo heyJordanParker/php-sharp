@@ -2079,7 +2079,7 @@ fn an_uncaught_throw_is_logged_through_the_apps_logger() {
     assert!(!stderr.contains("Uncaught"), "{stderr}");
 }
 
-/// A module that binds a `Logger` which writes `reported: <message>` to the file `REPORTS` names.
+/// A module that binds a `Logger` which writes `reported: <message>` to the standard error.
 const REPORTING_MODULE: &str = r#"namespace App;
 
 import Sharp.Logging.Logger;
@@ -2092,13 +2092,12 @@ module
 
 const REPORTER: &str = r#"namespace App;
 
-import Sharp.IO.Files;
+import Sharp.IO.Console;
 import Sharp.Logging.Logger;
-import Sharp.System.Environment;
 
 public effect class Reporter : Logger
 {
-    public Reporter(private Files files, private Environment environment) {}
+    public Reporter(private Console console) {}
 
     public override void trace(string message, Map<string, Any> fields = [:]) {}
 
@@ -2110,7 +2109,7 @@ public effect class Reporter : Logger
 
     public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
     {
-        this.files.append(this.environment.variable("REPORTS") ?? "reports", `reported: ${message}\n`);
+        this.console.writeError(`reported: ${message}\n`);
     }
 
     public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
@@ -2121,17 +2120,17 @@ public effect class Reporter : Logger
 fn an_app_binding_of_the_logger_gets_the_throw_and_none_for_a_request_that_succeeds() {
     let project =
         throwing_project("bound-logger", &[("app/Module.sharp", REPORTING_MODULE), ("app/Reporter.sharp", REPORTER)]);
-    let reports = project.root.join("reports");
-    let server =
-        Server::serving(&project.root.join("app/Web.sharp"), &[("REPORTS", reports.to_str().expect("a path"))]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
     let fine = server.get("/", &[]);
+    assert_eq!((fine.status, fine.body.as_str()), (200, "fine"));
     let thrown = server.get("/throw", &[]);
 
-    assert_eq!((fine.status, fine.body.as_str()), (200, "fine"));
     assert_eq!(thrown.status, 500);
-    let reports = std::fs::read_to_string(reports).unwrap_or_default();
-    assert_eq!(reports, "reported: An unhandled exception has occurred while executing the request.\n");
+    let reported = "reported: An unhandled exception has occurred while executing the request.";
+    assert!(server.writes_to_stderr(reported), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let stderr = server.stderr.lock().expect("the stderr buffer");
+    assert_eq!(stderr.matches("reported: ").count(), 1, "{stderr}");
 }
 
 /// A module whose `Logger` throws from `error`.
@@ -2223,15 +2222,18 @@ public class Web
 {
     public Web(private Files files, private Environment environment) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
         const folder = this.environment.variable("TENANTS") ?? ".";
-        Tenants.run(new Tenant(`${folder}/job.test.sqlite`), () => {
-            emit new Hit(1);
+        await Tenants.run(new Tenant(`${folder}/job.test.sqlite`), this.hit);
+        context.response.write(`job hits: ${await this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    }
 
-            return 0;
-        });
-        context.response.write(`job hits: ${this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
+    private async int hit()
+    {
+        await emit new Hit(1);
+
+        return 0;
     }
 }
 "#;
@@ -2248,12 +2250,12 @@ internal class HitCounter
 {
     public HitCounter(private Database database, private Files files, private Environment environment) {}
 
-    internal void count(Hit hit) on Hit
+    internal async void count(Hit hit) on Hit
     {
-        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
-        this.database.execute("INSERT INTO hits (n) VALUES (1)");
-        const hits = this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
-        this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
+        await this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        await this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        const hits = await this.database.scalar("SELECT count(*) FROM hits") as int ?? 0;
+        await this.files.write(`${this.environment.variable("TENANTS") ?? "."}/job-hits.txt`, `${hits}`);
     }
 }
 "#;
@@ -2448,11 +2450,11 @@ public class Web
 {
     public Web(private Database database) {}
 
-    public void main(HttpContext context)
+    public async void main(HttpContext context)
     {
-        this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
-        this.database.execute("INSERT INTO hits (n) VALUES (1)");
-        context.response.write(`hits: ${this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
+        await this.database.execute("CREATE TABLE IF NOT EXISTS hits (n INTEGER)");
+        await this.database.execute("INSERT INTO hits (n) VALUES (1)");
+        context.response.write(`hits: ${await this.database.scalar("SELECT count(*) FROM hits") as int ?? 0}`);
     }
 }
 "#;

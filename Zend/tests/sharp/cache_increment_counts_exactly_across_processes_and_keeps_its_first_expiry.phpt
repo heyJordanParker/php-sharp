@@ -11,7 +11,7 @@ use Sharp\Time\Duration;
 
 $path = sys_get_temp_dir() . '/sharp-cache-increment-' . getmypid() . '.sqlite';
 $cache = new Sharp\Data\SystemCache($path);
-$cache->increment('warm');
+Sharp\Internal\drive($cache->increment('warm'));
 
 // Two processes, 1,000 increments of one key each, and every value each call returned.
 $children = [];
@@ -22,7 +22,7 @@ foreach ([1, 2] as $child) {
         $mine = new Sharp\Data\SystemCache($path);
         $values = [];
         for ($i = 0; $i < 1000; $i++) {
-            $values[] = $mine->increment('count');
+            $values[] = Sharp\Internal\drive($mine->increment('count'));
         }
         file_put_contents($seen, implode(',', $values));
         exit(0);
@@ -36,34 +36,34 @@ foreach ($children as $pid => $seen) {
     unlink($seen);
 }
 sort($returned, SORT_NUMERIC);
-echo 'count: ', $cache->get('count'), ', distinct values: ', count(array_unique($returned)), ', first ', $returned[0], ', last ', $returned[1999], "\n";
+echo 'count: ', Sharp\Internal\drive($cache->get('count')), ', distinct values: ', count(array_unique($returned)), ', first ', $returned[0], ', last ', $returned[1999], "\n";
 
 // A missing key starts from 0 and takes the expiry, a later increment adds and keeps it, and the next one after the expiry starts again.
 $store = new PDO("sqlite:$path");
 $expiry = fn (string $key) => $store->query("SELECT expires FROM cache WHERE key = '$key'")->fetchColumn();
-echo 'first: ', $cache->increment('window', 1, Duration::ofSeconds(60));
+echo 'first: ', Sharp\Internal\drive($cache->increment('window', 1, Duration::ofSeconds(60)));
 $first = $expiry('window');
-echo ', second: ', $cache->increment('window', 1, Duration::ofSeconds(3600));
-echo ', by 5: ', $cache->increment('window', 5), ', expiry kept: ', $expiry('window') === $first ? 'yes' : 'no', "\n";
+echo ', second: ', Sharp\Internal\drive($cache->increment('window', 1, Duration::ofSeconds(3600)));
+echo ', by 5: ', Sharp\Internal\drive($cache->increment('window', 5)), ', expiry kept: ', $expiry('window') === $first ? 'yes' : 'no', "\n";
 $store->exec("UPDATE cache SET expires = " . (time() - 1) . " WHERE key = 'window'");
-echo 'after the expiry: ', $cache->increment('window', 1, Duration::ofSeconds(60)), ', new expiry set: ', $expiry('window') > time() ? 'yes' : 'no', "\n";
-echo 'no expiry: ', $cache->increment('plain'), ', expires: ', var_export($expiry('plain'), true), ', get: ', $cache->get('plain'), "\n";
-echo 'down: ', $cache->increment('plain', -3), "\n";
+echo 'after the expiry: ', Sharp\Internal\drive($cache->increment('window', 1, Duration::ofSeconds(60))), ', new expiry set: ', $expiry('window') > time() ? 'yes' : 'no', "\n";
+echo 'no expiry: ', Sharp\Internal\drive($cache->increment('plain')), ', expires: ', var_export($expiry('plain'), true), ', get: ', Sharp\Internal\drive($cache->get('plain')), "\n";
+echo 'down: ', Sharp\Internal\drive($cache->increment('plain', -3)), "\n";
 
 // A key whose value is no number throws, and its value stays.
 foreach (['SystemCache' => $cache, 'FakeCache' => new Sharp\Testing\FakeCache()] as $name => $each) {
-    $each->set('text', 'abc');
+    Sharp\Internal\drive($each->set('text', 'abc'));
     try {
-        $each->increment('text');
+        Sharp\Internal\drive($each->increment('text'));
     } catch (UnexpectedValueException $e) {
-        echo "$name: ", $e->getMessage(), ', kept: ', $each->get('text'), "\n";
+        echo "$name: ", $e->getMessage(), ', kept: ', Sharp\Internal\drive($each->get('text')), "\n";
     }
 }
 
 $fake = new Sharp\Testing\FakeCache();
-echo 'FakeCache: ', $fake->increment('hits'), ',', $fake->increment('hits', 2, Duration::ofSeconds(60)), ',', $fake->increment('hits'), ', get: ', $fake->get('hits'), "\n";
+echo 'FakeCache: ', Sharp\Internal\drive($fake->increment('hits')), ',', Sharp\Internal\drive($fake->increment('hits', 2, Duration::ofSeconds(60))), ',', Sharp\Internal\drive($fake->increment('hits')), ', get: ', Sharp\Internal\drive($fake->get('hits')), "\n";
 try {
-    $cache->increment('');
+    Sharp\Internal\drive($cache->increment(''));
 } catch (ValueError $e) {
     echo get_class($e), ': ', $e->getMessage(), "\n";
 }

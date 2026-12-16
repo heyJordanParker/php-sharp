@@ -10,6 +10,8 @@ fn main() {
     for input in ["crates", "src", "Cargo.lock", "Cargo.toml", "build.rs"] {
         println!("cargo:rerun-if-changed={}", root.join(input).display());
     }
+    let engine = std::env::var("DEP_PHP_ARCHIVE").expect("mago-engine's build script names the archive it links");
+    println!("cargo:rerun-if-changed={engine}");
 
     let rustc = std::env::var("RUSTC").expect("cargo sets RUSTC");
     #[allow(
@@ -25,5 +27,6 @@ fn main() {
     );
 
     let output = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("build_id.rs");
-    std::fs::write(output, format!("{:#034x}", digest(&root, &toolchain))).expect("OUT_DIR is writable");
+    std::fs::write(output, format!("{:#034x}", digest(&root, Path::new(&engine), &toolchain)))
+        .expect("OUT_DIR is writable");
 }

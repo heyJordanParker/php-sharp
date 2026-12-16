@@ -8,12 +8,12 @@ require __DIR__ . '/vendor/autoload.php';
 
 $path = tempnam(sys_get_temp_dir(), 'sharp_yield');
 file_put_contents($path, "A1,tea,3\n\nA2,cake,5\n");
-$files = new Sharp\IO\SystemFiles();
+$lines = fn (string $file) => is_file($file) ? file($file, FILE_IGNORE_NEW_LINES) : null;
 
-foreach (Demo\Import::rows($files, $path) as $row) {
+foreach (Demo\Import::rows($lines($path), $path) as $row) {
     echo implode('|', $row), "\n";
 }
-echo Demo\Import::fields(Demo\Import::rows($files, $path)), "\n";
+echo Demo\Import::fields(Demo\Import::rows($lines($path), $path)), "\n";
 
 $import = new Demo\Import([new Demo\Row('P1'), new Demo\Row('P2')], new Demo\Row('L1'));
 foreach ($import->all() as $row) {
@@ -26,7 +26,7 @@ echo Demo\Import::last([new Demo\Row('X1')]), "\n";
 echo implode(',', array_map(fn ($row) => $row->number, iterator_to_array($import->all()))), "\n";
 echo implode(',', array_keys(iterator_to_array($import->all()))), "\n";
 
-$missing = Demo\Import::rows($files, __DIR__ . '/missing.csv');
+$missing = Demo\Import::rows($lines(__DIR__ . '/missing.csv'), __DIR__ . '/missing.csv');
 echo get_class($missing), "\n";
 try {
     Demo\Import::fields($missing);
@@ -36,7 +36,7 @@ try {
 
 // A PHP# generator carries the type it yields, so the test reads none of it, and a plain PHP one holds any value.
 $all = $import->all();
-var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', $all), \Demo\Reach::stat(\Demo\Import::class, 'holdsTexts', $all), \Demo\Reach::stat(\Demo\Import::class, 'holdsRows', Demo\Import::rows($files, $path)));
+var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', $all), \Demo\Reach::stat(\Demo\Import::class, 'holdsTexts', $all), \Demo\Reach::stat(\Demo\Import::class, 'holdsRows', Demo\Import::rows($lines($path), $path)));
 echo $all->current()->number, "\n";
 var_dump(\Demo\Reach::stat(\Demo\Import::class, 'holdsRows', (function () { yield new Demo\Row('G1'); })()));
 // A generic method's generator yields the type its call gave it, and a call from plain PHP gives none, so `T` is `Any?`.

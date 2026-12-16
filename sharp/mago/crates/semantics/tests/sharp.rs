@@ -1002,7 +1002,7 @@ fn a_statement_at_file_level_is_an_error() {
         "return;",
         "{ }",
         "echo 1;",
-        "emit new OrderPaid(1);",
+        "await emit new OrderPaid(1);",
         ";",
     ] {
         let code = leak(format!("namespace App.Tenant;\n\n{statement}\n\nclass Report\n{{\n}}\n"));
@@ -1658,8 +1658,8 @@ fn another_modifier_on_an_interface_method_is_an_error() {
     assert_eq!(
         issues(code),
         [
-            "5:5 An interface method takes no modifier but `override`: every interface method is public.",
-            "6:5 An interface method takes no modifier but `override`: every interface method is public.",
+            "5:5 An interface method takes no modifier but `override` and `async`: every interface method is public.",
+            "6:5 An interface method takes no modifier but `override` and `async`: every interface method is public.",
         ]
     );
 }

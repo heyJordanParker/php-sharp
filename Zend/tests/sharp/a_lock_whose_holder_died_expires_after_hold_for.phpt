@@ -9,19 +9,25 @@ require __DIR__ . '/install_tables.inc';
 
 use Sharp\Time\Duration;
 
+function done(mixed $value): Generator
+{
+    return $value;
+    yield;
+}
+
 $database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 install_tables($database, jobs: false, locks: true);
 $clock = new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000));
 $locks = new Sharp\Data\SystemLocks($database, $clock, new Sharp\Testing\FakeRandom(1));
 $hold = Duration::ofSeconds(30);
 
-$locks->run('report', $hold, fn () => null);
-$database->execute('INSERT INTO sharp_locks (name, owner, expires_at) VALUES (?, ?, ?)', ['report', 'a dead worker', 1_000_030]);
+Sharp\Internal\drive($locks->run('report', $hold, fn () => done(null)));
+Sharp\Internal\drive($database->execute('INSERT INTO sharp_locks (name, owner, expires_at) VALUES (?, ?, ?)', ['report', 'a dead worker', 1_000_030]));
 
 foreach ([29, 1, 1] as $seconds) {
     $clock->advance(Duration::ofSeconds($seconds));
     try {
-        $outcome = $locks->run('report', $hold, fn () => 'taken');
+        $outcome = Sharp\Internal\drive($locks->run('report', $hold, fn () => done('taken')));
     } catch (Sharp\Data\LockTakenError $e) {
         $outcome = 'held by the dead worker';
     }
