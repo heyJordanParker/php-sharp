@@ -95,7 +95,8 @@ def copy(message: dict, record: dict) -> None:
             github("DELETE", f"issues/{entry['issue']}/labels/{name}")
     if wanted - held:
         github("POST", f"issues/{entry['issue']}/labels", {"labels": sorted(wanted - held)})
-    closed = {"complete": "completed", "cancelled": "not_planned"}.get(state)
+    closed = {"complete": "completed", "completed": "completed", "canceled": "not_planned",
+              "failed": "not_planned"}.get(state)
     if closed and issue["state"] == "open":
         github("PATCH", f"issues/{entry['issue']}", {"state": "closed", "state_reason": closed})
 
