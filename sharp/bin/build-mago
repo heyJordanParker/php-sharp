@@ -208,6 +208,15 @@ publish_packages() {
             problem="$package: a clean copy of this checkout didn't install it"
           fi
           ;;
+        engine-crates)
+          if ! grep -qF "installed from their package $package" "$log"; then
+            grep -F "package" "$log" >&2 || true
+            problem="$package: a clean copy of this checkout didn't install it"
+          else
+            first="$(grep -E '^ *Compiling [^ ]+ v[^ ]+$' "$log" | head -n 1 || true)"
+            [[ -z $first ]] || problem="$package: a clean copy of this checkout installed it and still compiled${first}"
+          fi
+          ;;
         crates)
           if ! grep -qF "installed from their package $package" "$log"; then
             grep -F "package" "$log" >&2 || true
@@ -239,6 +248,97 @@ publish_packages() {
     echo "$package" >> "$root/sharp/build/published-packages"
   done
   package_build_notice "$kind" "$started_wall" "$started_cpu"
+}
+
+# Writes the RUSTC_WORKSPACE_WRAPPER at $1, which runs rustc for its probes of the target and refuses every workspace
+# member's compile, so a cargo build with --keep-going builds the third-party units alone.
+refuse_workspace_members() {
+  printf '%s\n' '#!/bin/sh' \
+    '# Runs rustc for its probes of the target, and refuses every workspace member'"'"'s compile.' \
+    'case " $* " in *" --crate-name ___ "*) ;; *" --crate-name "*) exit 1 ;; esac' \
+    'exec "$@"' > "$1"
+  chmod +x "$1"
+}
+
+# The third-party crates of the two cargo builds the engine's build makes outside sharp/mago's workspace, ext/sharp's
+# release library, which make builds, and php-http's tests, are a package each, as third_party_crates' packages hold the
+# workspace's: they compiled from source on every run, 330 registry crates in the engine step of run 49777528563 against
+# 124 in run 49515309108's, since ext/sharp took the dependencies of the database, Redis and TLS drivers (#2940). It takes
+# the package's `name`, the crate's `folder`, the `target_dir` cargo builds in and its `profile` folder, and after them the
+# build itself, which `member` is the one workspace package of. Its name holds a hash of what those units read beside their
+# sources, as third_party_crates' does: the crate's Cargo.toml and Cargo.lock, rust-toolchain.toml, RUSTFLAGS, the C
+# compiler and flags make gives the build scripts, and the platform. A run that finds no install of it installs it from
+# the prerelease of the same name, and builds the crates alone when no such release exists: the RUSTC_WORKSPACE_WRAPPER
+# refuses the member's compile, so the build ends at the first unit that needs it with every unit it needs built. A
+# staging run, whose MAGO_DEPS_PUBLISH is set, publishes the packages it built, which build_engine's end does together.
+engine_crates_pending=()
+engine_crates() {
+  local name=$1 folder=$2 target_dir=$3 profile=$4 member=$5 flags recipe package file url found path line wrapper errors
+  shift 5
+  # shellcheck disable=SC2016 # The variables are make's, which make expands.
+  flags="$(make -s -C "$engine" -f Makefile -f - print-crate-flags <<< 'print-crate-flags: ; @echo $(CC) $(CFLAGS_CLEAN)')"
+  recipe="$({
+      printf 'name=%s\nprofile=%s\nplatform=%s\nflags=%s\nRUSTFLAGS=%s\n' "$name" "$profile" "$upstream_target" "$flags" \
+        "${RUSTFLAGS:-}"
+      for path in "$folder/Cargo.toml" "$folder/Cargo.lock" "$root/rust-toolchain.toml"; do
+        printf '%s\n' "${path#"$root"/}"
+        cat "$path"
+      done
+    } | shasum -a 256 | cut -c1-12)"
+  package="deps-engine-crates-$name-$recipe-$upstream_target"
+  file="$deps/packages/$package.tar.zst"
+  mkdir -p "$deps/packages"
+  for path in "$deps/packages/deps-engine-crates-$name"-*-"$upstream_target".tar.zst; do
+    [[ $path == "$file" || ! -e $path ]] || rm -f -- "$path"
+  done
+  if [[ -f $target_dir/$profile/engine-crates && "$(< "$target_dir/$profile/engine-crates")" == "$package" ]]; then
+    return
+  fi
+  url="https://github.com/$repository/releases/download/$package/$package.tar.zst"
+  if [[ ! -f $file ]]; then
+    found="$(package_status "$url")"
+    if [[ $found == 200 ]]; then
+      temporaries+=("$file.part.$$")
+      "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
+      mv "$file.part.$$" "$file"
+    elif [[ $found != 404 ]]; then
+      echo "$url answered HTTP $found, so the engine's third-party crates' package can't be read" >&2
+      exit 1
+    fi
+  fi
+  if [[ -f $file ]]; then
+    echo "The engine's third-party crates installed from their package $package"
+  else
+    package_clock
+    local started_wall=$clock_wall started_cpu=$clock_cpu
+    wrapper="$target_dir/refuse-workspace-members.$$"
+    errors="$target_dir/errors.$$"
+    mkdir -p "$target_dir"
+    temporaries+=("$wrapper" "$errors")
+    refuse_workspace_members "$wrapper"
+    (cd "$folder" && RUSTC_WORKSPACE_WRAPPER=$wrapper "$@") > /dev/null 2> "$errors" || true
+    # Only the member, which the wrapper refused, may fail.
+    # shellcheck disable=SC2016 # The backticks are cargo's, matched as they are.
+    local failure='^error: (could not compile|failed to run custom build command for) `([^` ]+)'
+    while IFS= read -r line; do
+      if [[ ! $line =~ $failure || ${BASH_REMATCH[2]} != "$member" ]]; then
+        cat "$errors" >&2
+        echo "the engine's third-party crates of $name failed to build, so they have no package" >&2
+        exit 1
+      fi
+    done < <(grep '^error' "$errors" || true)
+    temporaries+=("$file.part.$$")
+    (cd "$target_dir" && tar -cf - "$profile") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
+    mv "$file.part.$$" "$file"
+    echo "The engine's third-party crates built and packed into their package $package"
+    package_build_notice "$package" "$started_wall" "$started_cpu"
+    engine_crates_pending+=("$package" "$file"
+      "The third-party crates of $name's cargo build in an engine's build, built by sharp/bin/build-mago for $upstream_built_for.")
+  fi
+  mkdir -p "$target_dir"
+  "$record" "install the engine's third-party crates package" -- bash -o pipefail -c \
+    'zstd -q -d --long=30 -c "$1" | tar -xf - -C "$2"' bash "$file" "$target_dir"
+  printf '%s\n' "$package" > "$target_dir/$profile/engine-crates"
 }
 
 # The PHP# engine sharp links, which runs the extension hosts inside sharp, one interpreter per analysis thread. It builds
@@ -950,6 +1050,8 @@ build_engine() {
       package_build_notice objects "$started_wall" "$started_cpu"
     fi
   fi
+  engine_crates ext-sharp "$root/ext/sharp" "$engine/ext/sharp/target" release sharp \
+    env CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" make -C "$engine" ext/sharp/target/release/libsharp.a
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" \
     ${modules[@]+"${modules[@]}"} >/dev/null
@@ -1178,12 +1280,15 @@ export SQLITE3_LIB_DIR="${MAGO_ENGINE:-$install}/lib" SQLITE3_INCLUDE_DIR="${MAG
 #     --platform aarch64-unknown-linux-gnu --versioned-dirs vendor
 build_php_http() {
   local http_cargo built tests units
+  local -a cargo_test
   http_cargo="$(cd "$root/sapi/http" && rustup which cargo)"
   mkdir -p "$engine/sapi/http"
-  built="$(cd "$root/sapi/http" && PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" \
-    CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" "cargo build of php-http" -- "$http_cargo" test --no-run --locked \
-    --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
-    --target-dir "$engine/sapi/http/target" --message-format json-render-diagnostics)"
+  cargo_test=(env PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")"
+    "$http_cargo" test --no-run --locked
+    --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'
+    --target-dir "$engine/sapi/http/target")
+  engine_crates php-http "$root/sapi/http" "$engine/sapi/http/target" debug php-http "${cargo_test[@]}"
+  built="$(cd "$root/sapi/http" && "$record" "cargo build of php-http" -- "${cargo_test[@]}" --message-format json-render-diagnostics)"
   tests="$(grep -o '"executable":"[^"]*/deps/http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
   units="$(grep -o '"executable":"[^"]*/deps/php_http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
   if [[ -z $tests || -z $units ]]; then
@@ -1198,6 +1303,7 @@ if [[ $mode == engine ]] && $debug; then
   build_php_http
 fi
 if [[ $mode == engine ]]; then
+  publish_packages engine-crates ${engine_crates_pending[@]+"${engine_crates_pending[@]}"}
   exit 0
 fi
 
@@ -1280,15 +1386,6 @@ crates_commands() {
       ;;
     test-run) profile=test-run commands=("build --profile test-run --bin mago --bin sharp") ;;
   esac
-}
-# Writes the RUSTC_WORKSPACE_WRAPPER at $1, which runs rustc for its probes of the target and refuses every workspace
-# member's compile, so a cargo build with --keep-going builds the third-party units alone.
-refuse_workspace_members() {
-  printf '%s\n' '#!/bin/sh' \
-    '# Runs rustc for its probes of the target, and refuses every workspace member'"'"'s compile.' \
-    'case " $* " in *" --crate-name ___ "*) ;; *" --crate-name "*) exit 1 ;; esac' \
-    'exec "$@"' > "$1"
-  chmod +x "$1"
 }
 third_party_crates() {
   local mode=$1 profile built folder name path recipe target_name built_for shared
