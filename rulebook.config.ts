@@ -40,6 +40,7 @@ export default defineConfig({
     'sharp/require-whole-proposals': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-cat-without-input': 'error',
     'sharp/block-builder-main-checkout-git': { severity: 'error', failurePolicy: 'fail' },
+    'sharp/block-lane-tree-removal': { severity: 'error', failurePolicy: 'fail' },
     'sharp/require-reviewed-proposals': { severity: 'error', failurePolicy: 'fail' },
     'sharp/require-tick-report': { severity: 'error', failurePolicy: 'fail' },
   },
