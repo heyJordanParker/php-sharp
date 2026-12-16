@@ -638,7 +638,7 @@ def lanes():
 
 
 def targets():
-    """The orchestration and speed targets, each measured now, from targets.py. A run that passes 30 s keeps running and
+    """The orchestration and speed targets, each measured now, from targets.py. A run that passes 20 s keeps running and
     writes the next snapshot, and the tick shows the last finished one with its time, as a dashboard shows its newest
     sample: at load 200 to 350 on 12-14 from 21:00Z, another project's 220 browser processes on this MacBook, every
     tick lost its targets and goal board to TICK INPUT MISSING, and the language owner saw the goals disappear."""
@@ -652,7 +652,9 @@ def targets():
         run = subprocess.Popen(["/bin/sh", "-c", f'"$0" "$1" > "$2" 2> "$2.err" && mv "$2" "$3"',
                                 sys.executable, script, part, snapshot], start_new_session=True)
         try:
-            run.wait(timeout=30)
+            # 20 s, not 30: the tick's other reads take 12 to 18 s at load 100 to 170, and on 12-16 17:07Z a 30 s wait
+            # pushed tick.py past hook.py's 50 s, so the tick lost its whole report instead of showing older targets.
+            run.wait(timeout=20)
         except subprocess.TimeoutExpired:
             pass
         if run.returncode not in (None, 0):
@@ -665,7 +667,7 @@ def targets():
     age = (time.time() - os.path.getmtime(snapshot)) / 60
     if age > 1:
         stamp = datetime.datetime.fromtimestamp(os.path.getmtime(snapshot), datetime.timezone.utc)
-        out = (f"TARGETS AS OF {stamp:%H:%M}Z, {age:.0f} min old: this tick's run passed 30 s and writes the next one. "
+        out = (f"TARGETS AS OF {stamp:%H:%M}Z, {age:.0f} min old: this tick's run passed 20 s and writes the next one. "
                f"Find what slows it.\n" + out)
     return out
 
