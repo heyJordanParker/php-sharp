@@ -20,7 +20,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", library.join(archive).display());
     }
     println!("cargo:rustc-link-search=native={}", library.display());
-    // The archive this build links, which mago-build-id's build script reads as `DEP_PHP_ARCHIVE` to hash the engine
+    // The archive this build links, which the build ID's build script reads as `DEP_PHP_ARCHIVE` to hash the engine
     // build into the ID each compiled file names, so the ID and the link never name two engines.
     println!("cargo:archive={}", library.join("libphp.a").display());
     if missing.is_empty() {
