@@ -55,6 +55,7 @@ fn main() {
         let architecture = std::env::var("CARGO_CFG_TARGET_ARCH").expect("cargo sets CARGO_CFG_TARGET_ARCH");
         let order = Path::new(&manifest).join(format!("text-order-{architecture}.txt"));
         println!("cargo:rerun-if-changed={}", order.display());
+        println!("cargo:rustc-link-arg-bins=-fuse-ld=lld");
         println!("cargo:rustc-link-arg-bins=-Wl,--symbol-ordering-file={}", order.display());
         println!("cargo:rustc-link-arg-bins=-Wl,--fatal-warnings");
     }
