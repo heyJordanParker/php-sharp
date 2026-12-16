@@ -792,10 +792,14 @@ pub(crate) fn analyze_returned_value<'ctx, 'arena>(
 ) -> Result<(), AnalysisError> {
     let uses_value = match declared {
         Some(declared) => !declared.is_void(),
-        None => artifacts
-            .lambda_result
-            .as_ref()
-            .is_some_and(|result| !result.is_void() && !result.is_mixed() && !result.has_template_types()),
+        None => artifacts.lambda_result.as_ref().is_some_and(|result| {
+            // Spec section 34: a lambda that isn't `async` and goes where an `Async<void>` is taken gives nothing to
+            // use either, and the argument's check names the `async` it lacks.
+            let gives_nothing =
+                crate::async_call::async_value(context.codebase, result).is_some_and(|value| value.is_void());
+
+            !result.is_void() && !gives_nothing && !result.is_mixed() && !result.has_template_types()
+        }),
     };
     let declared = declared.cloned().or_else(|| artifacts.lambda_result.clone());
     expect_type(context, artifacts, value, declared.as_ref());

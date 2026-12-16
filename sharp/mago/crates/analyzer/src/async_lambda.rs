@@ -126,7 +126,11 @@ pub(crate) fn refuses_lambda_argument(
         return refused;
     }
     if !is_async && expects_async && !gives_async {
-        let shown = given.as_ref().map_or_else(|| "void".to_owned(), |result| display_type(context, result));
+        // A call that returns nothing gives the lambda `null`, which a reader wrote as `void`.
+        let shown = given
+            .as_ref()
+            .filter(|result| !result.is_null() && !result.is_void())
+            .map_or_else(|| "void".to_owned(), |result| display_type(context, result));
         let wanted = expected.as_ref().map_or_else(String::new, |result| display_type(context, result));
         if is_events_on(target) {
             refuse_listener_that_is_not_async(context, &lambda, &shown);
