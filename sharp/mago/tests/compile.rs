@@ -6369,3 +6369,56 @@ fn a_corrected_codex_clears_the_refusal_incrementally() {
     assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
     compile_succeeds(root);
 }
+
+/// A file the analysis refuses never reaches the engine: `sharp build` of a project whose extension host loads a class
+/// whose methods that aren't `async` hold `emit e;` and `await emit e;` skips that file's lowering, so the host that
+/// loads it prints its two refusals, and no engine `Fatal error`, on a cold build and on the warm one after it.
+#[test]
+fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_engine_error() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
+                  internal void raise()\n    {\n        await emit new Happened(1);\n    }\n\n    \
+                  internal void announce()\n    {\n        emit new Happened(2);\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
+        ("app/Mago/Naming.sharp", naming),
+        ("app/Mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let build = || {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("MAGO_REPORTING_FORMAT", "medium")
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    for built in [build(), build()] {
+        assert!(!built.status.success(), "{}", printed(&built));
+        assert!(
+            printed(&built)
+                .contains("`raise` awaits on line 9, so it's async. Declare it `internal async void raise()`."),
+            "{}",
+            printed(&built)
+        );
+        assert!(
+            printed(&built).contains("`emit new Happened(2)` is an Async<void> that is never awaited"),
+            "{}",
+            printed(&built)
+        );
+        assert!(!printed(&built).contains("Fatal error"), "{}", printed(&built));
+    }
+}
