@@ -444,7 +444,10 @@ def main(event: dict) -> None:
     for thread, text in board_calls(command, "edit"):
         require_board_record(thread, text)
     handed = dict(re.findall(r"\bcmod board label (\S+)\b[^\n;&|]*?\bwake=([0-9a-f]{8})", command))
-    for thread, body in board_calls(command, "reply"):
+    for target, body in board_calls(command, "reply"):
+        # A reply to a post goes in that post's thread: on 12-16 at 19:1xZ a Brief update posted with `cmod board
+        # reply <a post's id>` passed every thread check unread, and reached no builder.
+        thread = target if issue_in(target) else read_thread(target)["message"]["id"]
         issue = issue_in(thread)
         if not issue:
             continue

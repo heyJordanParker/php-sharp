@@ -508,6 +508,20 @@ class BoardHandOff(unittest.TestCase):
         gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-1 'Brief update: x'"}})
         self.assertEqual(seen, [("comment", "2863", "Brief update: x")])
 
+    def test_a_reply_to_a_post_is_checked_as_its_threads(self):
+        gate = loaded_gate()
+        gate["issue_in"] = lambda thread: "2975" if thread == "t-1" else None
+        gate["read_thread"] = lambda target: {"message": {"id": "t-1"}}
+        gate["wake_of"] = lambda thread: "345d8519"
+        gate["check"] = lambda event, verb, issue, text: None
+        gate["STATE"] = Path(tempfile.mkdtemp(), "state.md")
+        gate["STATE"].write_text("- laws: agent 7c1e9e6d php-sharp-builder\n")
+        denied = []
+        gate["deny"] = lambda reason: denied.append(reason) or (_ for _ in ()).throw(SystemExit)
+        with self.assertRaises(SystemExit):
+            gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-1-29 'Brief update: x'"}})
+        self.assertIn("cmod board label t-1 wake=", denied[0])
+
     def test_a_brief_update_goes_to_a_thread_whose_wake_names_a_builder(self):
         gate = loaded_gate()
         gate["issue_in"] = lambda thread: "2703"
