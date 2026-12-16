@@ -39,13 +39,13 @@ container_project('events-scoped', [
         {
             public async void watch(int orderId)
             {
-                using listening = Events.on<Paid>(e => Notices.log.add(`screen ${e.orderId}`));
+                using listening = Events.on<Paid>(async e => Notices.log.add(`screen ${e.orderId}`));
                 await emit new Paid(orderId);
             }
 
             public async void stopEarly(int orderId)
             {
-                using listening = Events.on<Paid>(e => Notices.log.add(`early ${e.orderId}`));
+                using listening = Events.on<Paid>(async e => Notices.log.add(`early ${e.orderId}`));
                 await emit new Paid(orderId);
                 listening.dispose();
                 await emit new Paid(orderId + 1);
@@ -53,7 +53,7 @@ container_project('events-scoped', [
 
             public async void watchEvery(int orderId)
             {
-                using listening = Events.on<OrderEvent>(e => Notices.log.add(`any ${e.orderId}`));
+                using listening = Events.on<OrderEvent>(async e => Notices.log.add(`any ${e.orderId}`));
                 await emit new Paid(orderId);
             }
         }

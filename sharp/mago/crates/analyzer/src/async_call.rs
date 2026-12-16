@@ -18,7 +18,6 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::UnaryPrefix;
 use mago_text_edit::TextEdit;
-use mago_word::Word;
 use mago_word::word;
 
 use crate::code::IssueCode;
@@ -87,18 +86,17 @@ pub(crate) fn analyze_await<'ctx, 'arena>(
             report_await_in_constructor(context, unary, block_context, &awaited);
         }
         Some(function) if function.kind == FunctionLikeKind::Method => {
-            match plain_php_interface(context, block_context, function) {
-                Some(interface) => report_await_in_plain_php_method(context, unary, block_context, function, interface),
-                None => report_await_outside_async(context, unary.span(), function),
+            if overrides_plain_php(context, block_context, function) {
+                report_await_in_plain_php_method(context, unary, block_context, function);
+            } else {
+                report_await_outside_async(context, unary.span(), function);
             }
         }
         None if block_context.scope.get_property_hook().is_some() => {
             report_await_in_property(context, unary, block_context);
         }
-        _ => match plain_php_callee(context, unary) {
-            Some(callee) => report_await_in_plain_php_lambda(context, unary, callee),
-            None => report_await_in_lambda(context, unary),
-        },
+        Some(lambda) => report_await_in_lambda(context, unary, lambda),
+        None => {}
     }
     report_second_await(context, block_context, unary);
 
@@ -182,67 +180,62 @@ fn report_await_in_property(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'
     context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
 }
 
-fn report_await_in_plain_php_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, callee: Word) {
-    let issue = Issue::error(format!(
-        "this lambda awaits, and `{callee}` is plain PHP, which can't await it. Await the values before the call."
-    ))
-    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a lambda of plain PHP."));
-
-    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
-}
-
+/// Reports the `await` in `method`, which implements or overrides a method of plain PHP, with the fix that declares it
+/// `async`: plain PHP's call of an `async` method runs it to its end, spec section 34.
 fn report_await_in_plain_php_method(
     context: &mut Context<'_, '_>,
     unary: &UnaryPrefix<'_>,
     block_context: &BlockContext<'_>,
     method: &FunctionLikeMetadata,
-    interface: Word,
 ) {
     let class = class_name(context, block_context);
     let name = method.original_name;
-    let interface = display_class_like_name(context, interface);
-    let issue = Issue::error(format!(
-        "`{class}.{name}` implements plain PHP's `{interface}`, which plain PHP calls without waiting, so it can't await. Await the value before."
-    ))
-    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a method plain PHP calls."));
+    let Some((declaration, insert_at)) = async_declaration(context, method) else {
+        return;
+    };
+    let name_text = name.as_str().unwrap_or_default();
+    let signature = match declaration.find(&format!("{name_text}(")) {
+        Some(at) => format!("{}{name_text}(…)", &declaration[..at]),
+        None => declaration,
+    };
+    let issue = Issue::error(format!("`{class}.{name}` awaits, so it is async. Declare it `{signature}`."))
+        .with_annotation(
+            Annotation::primary(unary.span()).with_message("This `await` is in a method that isn't async."),
+        );
 
-    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+    context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
+        edits.push(TextEdit::insert(insert_at, "async "));
+    });
 }
 
-/// The interface of plain PHP that `method`'s class implements and that declares a method of its name.
-fn plain_php_interface(
+/// Whether `method` implements a method of a plain PHP interface, or overrides one of a plain PHP parent class, which
+/// plain PHP calls.
+pub(crate) fn overrides_plain_php(
     context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     method: &FunctionLikeMetadata,
-) -> Option<Word> {
-    let class = block_context.scope.get_class_like()?;
-    class.all_parent_interfaces.iter().find_map(|name| {
-        let interface = context.codebase.get_class_like(*name)?;
+) -> bool {
+    let Some(class) = block_context.scope.get_class_like() else {
+        return false;
+    };
 
-        (!interface.flags.is_sharp() && interface.methods.contains(&method.name)).then_some(interface.original_name)
+    class.all_parent_interfaces.iter().chain(class.all_parent_classes.iter()).any(|name| {
+        context
+            .codebase
+            .get_class_like(*name)
+            .is_some_and(|parent| !parent.flags.is_sharp() && parent.methods.contains(&method.name))
     })
 }
 
-/// The plain PHP function or method a lambda around `unary` is written as an argument of.
-fn plain_php_callee(context: &Context<'_, '_>, unary: &UnaryPrefix<'_>) -> Option<Word> {
-    context
-        .plain_php_lambdas
-        .iter()
-        .filter(|(lambda, _)| {
-            lambda.start.offset <= unary.span().start.offset && unary.span().end.offset <= lambda.end.offset
-        })
-        .min_by_key(|(lambda, _)| lambda.end.offset - lambda.start.offset)
-        .map(|(_, callee)| *callee)
-}
+/// Reports the `await` in `lambda`, which isn't `async`, with the fix that writes `async` before it.
+fn report_await_in_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, lambda: &FunctionLikeMetadata) {
+    let issue = Issue::error("This lambda awaits. Write `async` before it.").with_annotation(
+        Annotation::primary(unary.span()).with_message("This `await` is in a lambda that isn't async."),
+    );
 
-fn report_await_in_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>) {
-    let line = context.source_file.line_number(unary.span().start.offset) + 1;
-    let issue = Issue::error(format!(
-        "This lambda awaits on line {line}. Move its body into an async method and pass that method's call."
-    ))
-    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` is in a lambda."));
-
-    context.collector.report_with_code(IssueCode::AwaitOutsideAsync, issue);
+    context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
+        edits.push(TextEdit::insert(lambda.span.start.offset, "async "));
+    });
 }
 
 fn report_second_await<'ctx>(
@@ -319,7 +312,7 @@ pub(crate) fn in_old_migration_up(context: &Context<'_, '_>, block_context: &Blo
     })
 }
 
-fn text(context: &Context<'_, '_>, span: Span) -> String {
+pub(crate) fn text(context: &Context<'_, '_>, span: Span) -> String {
     let contents = context.source_file.contents();
 
     String::from_utf8_lossy(contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
@@ -482,7 +475,7 @@ fn needed_await(read: &AsyncRead, position: &str, wrap: bool, fix: bool) -> (Str
 
 /// Whether `await` written before `expression` would await only a part of it, as the condition of `first ? a : b`, or
 /// would not parse, as before a `match`, so the fix awaits it in parentheses.
-fn is_compound(expression: &mago_syntax::cst::Expression<'_>) -> bool {
+pub(crate) fn is_compound(expression: &mago_syntax::cst::Expression<'_>) -> bool {
     use mago_syntax::cst::Expression;
 
     !matches!(
@@ -508,7 +501,7 @@ fn is_compound(expression: &mago_syntax::cst::Expression<'_>) -> bool {
 
 /// The edits that await the expression at `origin`: `await` before it, around it in parentheses when it is `compound`,
 /// and the whole `await` in parentheses too when it is `wrapped`, as the receiver of a member read is.
-fn await_edits(origin: Span, compound: bool, wrapped: bool) -> Vec<TextEdit> {
+pub(crate) fn await_edits(origin: Span, compound: bool, wrapped: bool) -> Vec<TextEdit> {
     let (open, close) = match (wrapped, compound) {
         (false, false) => ("await ", ""),
         (false, true) => ("await (", ")"),

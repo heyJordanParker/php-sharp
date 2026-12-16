@@ -87,6 +87,14 @@ pub fn configure_colors(color_choice: ColorChoice) {
     colored::control::set_override(use_colors);
 }
 
+/// Whether the project in `workspace` is a package other projects install: its `composer.json` `type` is `library`.
+fn is_library_package(workspace: &Path) -> bool {
+    std::fs::read_to_string(workspace.join("composer.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|composer| composer.get("type").and_then(serde_json::Value::as_str) == Some("library"))
+}
+
 pub(crate) fn create_orchestrator<'a>(
     configuration: &'a Configuration,
     color_choice: ColorChoice,
@@ -102,6 +110,7 @@ pub(crate) fn create_orchestrator<'a>(
         analyzer_settings: AnalyzerSettings {
             use_colors: should_use_colors(color_choice),
             diff: enable_diff,
+            library_package: is_library_package(&configuration.source.workspace),
             ..AnalyzerSettings::new(configuration.php_version)
         },
         linter_settings,

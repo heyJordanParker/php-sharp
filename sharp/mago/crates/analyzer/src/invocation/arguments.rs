@@ -467,6 +467,17 @@ pub fn verify_argument_type<'arena>(
         |name| format!("Argument `{}`", display_variable_name(context, name.as_bytes())),
     );
     let shown_parameter_type = shown_parameter_type(context, invocation_target, parameter_type);
+    if crate::async_lambda::refuses_lambda_argument(
+        context,
+        artifacts,
+        input_type,
+        parameter_type,
+        input_expression,
+        invocation_target,
+        argument_offset,
+    ) {
+        return false;
+    }
 
     if input_type.is_never() {
         let target_name_str = invocation_target.guess_name(context);

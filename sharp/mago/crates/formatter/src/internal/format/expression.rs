@@ -852,6 +852,11 @@ impl<'arena> Format<'arena> for ArrowFunction<'arena> {
                 contents.push(Document::Line(Line::default()));
             }
 
+            if let Some(r#async) = &self.r#async {
+                contents.push(r#async.format(f));
+                contents.push(Document::space());
+            }
+
             if let Some(s) = &self.r#static {
                 contents.push(s.format(f));
                 contents.push(Document::space());

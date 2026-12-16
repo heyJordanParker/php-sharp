@@ -81,6 +81,7 @@ use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
+use mago_word::word;
 
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::substitution::Substitution;
@@ -860,8 +861,8 @@ fn scope_to(
 
 /// The codes of the async fixes, whose edits make a method `async` and await what it calls or emits, so the methods that
 /// call it need the same fixes in turn.
-const CHAIN_CODES: [IssueCode; 3] =
-    [IssueCode::AwaitOutsideAsync, IssueCode::AsyncNotAwaited, IssueCode::AsyncNeedsAwait];
+const CHAIN_CODES: [IssueCode; 4] =
+    [IssueCode::AwaitOutsideAsync, IssueCode::AsyncNotAwaited, IssueCode::AsyncNeedsAwait, IssueCode::InvalidArgument];
 
 impl AnalyzeCommand {
     /// Applies the async fixes of `issues` and rechecks the files they change, until no async fix is left, so one fix
@@ -893,6 +894,15 @@ impl AnalyzeCommand {
         let mut changed = Vec::new();
         let mut last = Vec::new();
         loop {
+            let rewritten = rewrite_async_parameters(server, issues)?;
+            if !rewritten.is_empty() {
+                *issues = server.analyze_incremental(&rewritten)?.issues;
+                for file in rewritten {
+                    if !changed.contains(&file) {
+                        changed.push(file);
+                    }
+                }
+            }
             let mut chain: IssueCollection = issues
                 .iter()
                 .filter(|issue| !issue.edits.is_empty() && issue.code.as_ref().is_some_and(|code| codes.contains(code)))
@@ -995,6 +1005,113 @@ fn make_callers_async(server: &mut Server, before: &HashSet<(Word, Word)>) -> Re
     database.commit(change_log, true)?;
 
     Ok(changed)
+}
+
+/// Rewrites each project method's `Function<X(P)>` parameter that an issue of `issues` names, by its
+/// [`mago_analyzer::ASYNC_PARAMETER`] data, as `Function<Async<X>(P)>` in each method of its family: the method, every
+/// method it overrides or implements in the project, and every method of the project that overrides one of them. The
+/// analysis after it asks each call of the parameter for its `await` and each caller for an `async` lambda, which the
+/// fixes write. Returns the files it changed.
+///
+/// # Errors
+///
+/// Returns the error of writing a file.
+fn rewrite_async_parameters(server: &mut Server, issues: &IssueCollection) -> Result<Vec<FileId>, Error> {
+    let codebase = server.codebase();
+    let mut families: HashSet<(Word, Word, usize)> = HashSet::default();
+    for data in issues.iter().filter_map(|issue| issue.data.as_deref()) {
+        let Some((member, position)) =
+            data.strip_prefix(mago_analyzer::ASYNC_PARAMETER).and_then(|named| named.rsplit_once('#'))
+        else {
+            continue;
+        };
+        let (Some((class, method)), Ok(position)) = (member.split_once("::"), position.parse::<usize>()) else {
+            continue;
+        };
+        let (mut class, method) = (word(class), word(method));
+        while let Some(parent) = codebase
+            .get_class_like(class)
+            .and_then(|metadata| metadata.overridden_method_ids.get(&method))
+            .and_then(|parents| parents.first())
+            .filter(|parent| {
+                codebase.get_class_like(parent.get_class_name()).is_some_and(|parent| parent.flags.is_user_defined())
+            })
+        {
+            class = parent.get_class_name();
+        }
+        families.insert((class, method, position));
+    }
+    let mut hints: HashMap<FileId, Vec<(u32, u32)>> = HashMap::default();
+    for (top, method, position) in families {
+        for (name, class) in &codebase.class_likes {
+            let in_family =
+                *name == top || class.all_parent_classes.contains(&top) || class.all_parent_interfaces.contains(&top);
+            if !in_family || !class.flags.is_user_defined() {
+                continue;
+            }
+            let Some(span) = codebase
+                .get_method(*name, method)
+                .and_then(|member| member.parameters.get(position))
+                .and_then(|parameter| {
+                    parameter.get_type_declaration_metadata().or_else(|| parameter.get_type_metadata())
+                })
+                .map(|hint| hint.span)
+            else {
+                continue;
+            };
+            hints.entry(span.file_id).or_default().push((span.start.offset, span.end.offset));
+        }
+    }
+    let database = server.database_mut();
+    let change_log = ChangeLog::new();
+    for (file_id, mut spans) in hints {
+        let Ok(file) = database.get_ref(&file_id) else {
+            continue;
+        };
+        if file.path.is_none() || file.file_type != FileType::Host {
+            continue;
+        }
+        spans.sort_unstable();
+        spans.dedup();
+        let mut contents = file.contents().to_vec();
+        for (start, end) in spans.into_iter().rev() {
+            let Some(hint) = contents.get(start as usize..end as usize) else {
+                continue;
+            };
+            if let Some(rewritten) = async_function_type(hint) {
+                contents.splice(start as usize..end as usize, rewritten);
+            }
+        }
+        change_log.update(file_id, Cow::Owned(contents))?;
+    }
+    let changed = change_log.changed_file_ids()?;
+    database.commit(change_log, true)?;
+
+    Ok(changed)
+}
+
+/// The function type `hint`, `Function<X(P)>`, written as `Function<Async<X>(P)>`, or none when it is another type or
+/// its result is an `Async` already.
+fn async_function_type(hint: &[u8]) -> Option<Vec<u8>> {
+    let result = hint.strip_prefix(b"Function<")?;
+    if result.starts_with(b"Async<") {
+        return None;
+    }
+    let mut depth = 0usize;
+    let open = result.iter().position(|byte| match byte {
+        b'<' | b'[' => {
+            depth += 1;
+            false
+        }
+        b'>' | b']' => {
+            depth = depth.saturating_sub(1);
+            false
+        }
+        b'(' => depth == 0,
+        _ => false,
+    })?;
+
+    Some([b"Function<Async<", &result[..open], b">", &result[open..]].concat())
 }
 
 /// `issues`, each one reported outside `scope` without its edits, so `--fix` writes only the named files.
