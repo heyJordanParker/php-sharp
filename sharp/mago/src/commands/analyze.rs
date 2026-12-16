@@ -892,8 +892,13 @@ fn scope_to(
 
 /// The codes of the async fixes, whose edits make a method `async` and await what it calls or emits, so the methods that
 /// call it need the same fixes in turn.
-const CHAIN_CODES: [IssueCode; 4] =
-    [IssueCode::AwaitOutsideAsync, IssueCode::AsyncNotAwaited, IssueCode::AsyncNeedsAwait, IssueCode::InvalidArgument];
+const CHAIN_CODES: [IssueCode; 5] = [
+    IssueCode::AwaitOutsideAsync,
+    IssueCode::AsyncNotAwaited,
+    IssueCode::AsyncNeedsAwait,
+    IssueCode::InvalidArgument,
+    IssueCode::InvalidReturnStatement,
+];
 
 impl AnalyzeCommand {
     /// Applies the async fixes of `issues` and rechecks the files they change, until no async fix is left, so one fix
