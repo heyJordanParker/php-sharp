@@ -917,7 +917,7 @@ function write_project(string $root, string $folder, array $harness, array $file
         mkdir(dirname("$folder/" . PACKAGE_FOLDER), 0777, true);
     }
     symlink("$root/" . PACKAGE, "$folder/" . PACKAGE_FOLDER);
-    put("$folder/mago.toml", "[source]\npaths = [\".\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\", \"sharphtml\", \"php\"]\n");
+    put("$folder/mago.toml", "[source]\npaths = [\".\"]\nincludes = [\"vendor\"]\n");
     put("$folder/composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n");
     foreach ($files as $file) {
         put("$folder/$file[path]", $file['contents']);
