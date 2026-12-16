@@ -1209,7 +1209,12 @@ mod tests {
     use crate::config::Environment;
 
     /// The configuration of the project in `root`, whose `composer.json` holds `manifest`.
-    fn load_project(root: &Path, manifest: &str, cli_overrides: CliOverrides, environment: Environment) -> Configuration {
+    fn load_project(
+        root: &Path,
+        manifest: &str,
+        cli_overrides: CliOverrides,
+        environment: Environment,
+    ) -> Configuration {
         std::fs::write(root.join("composer.json"), manifest).unwrap();
         Configuration::load(
             CliOverrides { workspace: Some(root.to_path_buf()), no_version_check: true, ..cli_overrides },
