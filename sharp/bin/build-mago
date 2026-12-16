@@ -120,18 +120,23 @@ package_build_notice() {
   echo "package build: seconds=$seconds cpu_seconds=$cpu_seconds package=$name"
 }
 
-# Creates a package's release, as a prerelease never marked latest, with its file as the asset, through sharp/bin/network,
-# which runs the create again when GitHub answers a 5xx or a connection fails. A create that made the release before it
-# failed is refused on its retry, as is one a concurrent run made first, so the package then counts as published when
-# the release lists its file, and otherwise its file uploads to the release it made, over a partial upload (#2884).
+# Publishes a package's release, a prerelease never marked latest, through sharp/bin/network, which runs a call again
+# when GitHub answers a 5xx or a connection fails. The release is created with no file, since gh makes a draft first when
+# the create names one, uploads the file and publishes the draft, and a create that fails then leaves the draft beside
+# the published release or alone: no draft exists at any step here (#2884). The file then uploads with --clobber, so a
+# retry after a create or an upload that failed finds the release and adds the file. A create a concurrent run made
+# first is refused, and the package counts as published when the release lists its file, as it does after the upload.
 publish_package() {
-  local package=$1 file=$2 notes=$3
-  if ! "$root/sharp/bin/network" gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false \
-    --title "$package" --notes "$notes"; then
-    "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' \
-      | grep -qx "${file##*/}" \
-      || "$root/sharp/bin/network" gh release upload "$package" "$file" --repo "$repository" --clobber
+  local package=$1 file=$2 notes=$3 listing='.assets[].name'
+  if ! "$root/sharp/bin/network" gh release create "$package" --repo "$repository" --prerelease --latest=false \
+    --title "$package" --notes "$notes" \
+    && "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets --jq "$listing" \
+      | grep -qx "${file##*/}"; then
+    return 0
   fi
+  "$root/sharp/bin/network" gh release upload "$package" "$file" --repo "$repository" --clobber || return 1
+  "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets --jq "$listing" \
+    | grep -qx "${file##*/}"
 }
 
 # Publishes the packages a staging run built, whose MAGO_DEPS_PUBLISH is set, each a prerelease never marked latest, and
