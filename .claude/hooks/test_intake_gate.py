@@ -502,8 +502,26 @@ class BoardHandOff(unittest.TestCase):
         gate["issue_in"] = lambda thread: "2863" if thread == "t-1" else None
         seen = []
         gate["check"] = lambda event, verb, issue, text: seen.append((verb, issue, text))
+        gate["wake_of"] = lambda thread: "54c8503a"
+        gate["STATE"] = Path(tempfile.mkdtemp(), "state.md")
+        gate["STATE"].write_text("- engine: agent 54c8503a php-sharp-builder\n")
         gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-1 'Brief update: x'"}})
         self.assertEqual(seen, [("comment", "2863", "Brief update: x")])
+
+    def test_a_brief_update_goes_to_a_thread_whose_wake_names_a_builder(self):
+        gate = loaded_gate()
+        gate["issue_in"] = lambda thread: "2703"
+        gate["check"] = lambda event, verb, issue, text: None
+        gate["wake_of"] = lambda thread: "345d8519"
+        gate["STATE"] = Path(tempfile.mkdtemp(), "state.md")
+        gate["STATE"].write_text("- laws: agent 7c1e9e6d php-sharp-builder\n")
+        denied = []
+        gate["deny"] = lambda reason: denied.append(reason) or (_ for _ in ()).throw(SystemExit)
+        with self.assertRaises(SystemExit):
+            gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-8 'Brief update: push it'"}})
+        self.assertIn("cmod board label t-8 wake=", denied[0])
+        gate["main"]({"tool_name": "Bash", "tool_input": {
+            "command": "cmod board label t-8 wake=7c1e9e6d && cmod board reply t-8 'Brief update: push it'"}})
 
 
 class GenericReasons(unittest.TestCase):
