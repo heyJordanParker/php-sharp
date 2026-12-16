@@ -1601,8 +1601,8 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
     steps:
       # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint, greps
-      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check
-      # reads sharp/mago/Cargo.toml.
+      # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin and benchmark/speed.php's
+      # refusal of --project without --edit, and sharp/bin/check reads sharp/mago/Cargo.toml.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1611,6 +1611,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /.github/workflows/
+            /benchmark/speed.php
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/
