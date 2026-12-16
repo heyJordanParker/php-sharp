@@ -1051,6 +1051,7 @@ fn deleted_key(table: &toml::Table, content: &str) -> Option<String> {
                     Some("list what the project leaves out in composer.json's autoload.exclude-from-classmap")
                 }
                 ("source", "patches") => Some("fix the package's types in the package"),
+                ("source", "extensions") => Some("PHP# reads every .php, .sharp and .sharphtml file of the sources"),
                 _ => None,
             };
             if let Some(replaced) = replaced {
