@@ -2033,6 +2033,53 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
 }
 
+/// A host that fails as it loads leaves `sharp build` with the errors that explain it, on a cold build and on the warm
+/// one after it: `Naming` names `Words.Words` with no import of `App.Words`, so no compile writes its file and the host
+/// fails on its `require`, and the build prints that file's error beneath the host's failure.
+#[test]
+fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.Words.first();\n}\n";
+    let words = "namespace App.Words;\n\npublic static class Words\n{\n    public static string first() => \"first\";\n}\n";
+    let directory = library_project(&[
+        ("app/Mago/Naming.sharp", naming),
+        ("app/Mago/worker.php", &host),
+        ("app/Words/Words.sharp", words),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+    );
+    write(
+        root,
+        "composer.json",
+        "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let build = || {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("MAGO_REPORTING_FORMAT", "medium")
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    for built in [build(), build()] {
+        assert!(!built.status.success(), "{}", printed(&built));
+        assert!(printed(&built).contains("error[non-existent-class-like]"), "{}", printed(&built));
+        assert!(printed(&built).contains("app/Mago/Naming.sharp"), "{}", printed(&built));
+    }
+}
+
 /// An editor's `mago analyze` and a terminal's start together after an edit, and each compiles the project into the one
 /// hosts' folder. One compiles while the others wait and then reuse its tree, so each run passes and each host reads
 /// the file compiled from the current source. Each round edits every source first, so every run finds the folder
