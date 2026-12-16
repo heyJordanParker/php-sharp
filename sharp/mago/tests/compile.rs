@@ -1757,9 +1757,9 @@ fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rul
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first,second\n");
 }
 
-/// A rule a host asks as it loads, whose code isn't PHP#, so it doesn't lower, is refused in the hosts' folder by its
-/// language errors before the hosts start, spec section 27, so the first compile with an empty cache names the rule's
-/// errors, as every later compile does, and never says the rule isn't compiled yet.
+/// A rule a host asks as it loads, whose code isn't PHP#, is refused by its language errors before the hosts start,
+/// spec section 27, so the first compile with an empty cache names the rule's errors, as every later compile does, and
+/// never says the rule isn't compiled yet.
 #[test]
 fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an_empty_cache() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1774,8 +1774,13 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
 
     assert!(!printed(&first).contains("isn't compiled for the extension hosts yet"), "{}", printed(&first));
-    assert!(printed(&second).contains("app/Rules/Naming.sharp has"), "{}", printed(&second));
-    assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
+    for output in [&first, &second] {
+        assert!(
+            printed(output).contains("app/Rules/Naming.sharp:7:9: error[semantics]: `nope` can't be written to."),
+            "{}",
+            printed(output)
+        );
+    }
 }
 
 /// A project whose standard library is another release than mago's, as a project halfway through an upgrade is, starts
@@ -6320,4 +6325,48 @@ fn a_corrected_codex_clears_the_refusal_incrementally() {
     assert!(!refused.status.success(), "{}", printed(&refused));
     assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
     compile_succeeds(root);
+}
+
+/// A file the analysis refuses never reaches the engine: `sharp build` of a project whose extension host loads a class
+/// whose methods that aren't `async` hold `emit e;` and `await emit e;` prints `async-not-awaited` and
+/// `await-outside-async`, and no engine `Fatal error`, on a cold build and on the warm one after it.
+#[test]
+fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_engine_error() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
+                  internal void raise()\n    {\n        await emit new Happened(1);\n    }\n\n    \
+                  internal void announce()\n    {\n        emit new Happened(2);\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
+        ("app/Mago/Naming.sharp", naming),
+        ("app/Mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let build = || {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
+                .env("MAGO_REPORTING_FORMAT", "medium")
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    for built in [build(), build()] {
+        assert!(!built.status.success(), "{}", printed(&built));
+        assert!(printed(&built).contains("error[async-not-awaited]"), "{}", printed(&built));
+        assert!(printed(&built).contains("error[await-outside-async]"), "{}", printed(&built));
+        assert!(!printed(&built).contains("Fatal error"), "{}", printed(&built));
+    }
 }

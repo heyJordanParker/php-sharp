@@ -108,6 +108,7 @@ use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
+use mago_orchestrator::service::incremental_analysis::compile::refuses_lowering;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::Annotation;
@@ -1416,6 +1417,9 @@ struct HostsReach {
     files: HashSet<FileId>,
     folders: BTreeMap<String, String>,
     written: Vec<FileId>,
+    /// Whether a file of the reach has an error that says it doesn't lower, whose code the hosts would run as they
+    /// start, so the hosts don't start and the compile reports the file's error.
+    erroneous: bool,
 }
 
 impl HostsReach {
@@ -1677,7 +1681,7 @@ fn hosts_reach(
             .collect(),
     ));
 
-    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new() }
+    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new(), erroneous: false }
 }
 
 /// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] parses
@@ -1782,7 +1786,17 @@ fn write_hosts_reach(
     if let Some(restored) = restored {
         server.start_from(restored.server)?;
     }
-    server.analyze_changed()?;
+    let analysis = server.analyze_changed()?;
+    // A host runs the code of each file it loads, so it starts only while none of them has an error that says the file
+    // doesn't lower, whose code the engine can't compile. The folder stays as it was, and the compile of the whole
+    // project reports the error.
+    reach.erroneous = analysis
+        .issues
+        .iter()
+        .any(|issue| refuses_lowering(issue) && reported_file(issue).is_some_and(|file| reach.files.contains(&file)));
+    if reach.erroneous {
+        return Ok(reach);
+    }
     let held = server.database().read_only();
     #[cfg(test)]
     HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).push((
@@ -3427,7 +3441,9 @@ fn compiled(
             )
         })?);
         phase.end();
-        started = start();
+        if !reach.as_ref().is_some_and(|reach| reach.erroneous) {
+            started = start();
+        }
     }
     // Each file the hosts' reach wrote this run is lowered again for the hosts' folder, as the record holds it no more.
     if let (Some(last), Some(reach)) = (hosts_last.as_mut(), &reach) {
@@ -3744,6 +3760,9 @@ fn compiled(
     refused.extend(unreadable);
     let outcome = Outcome::new(refused, database, errors, summary, failed)
         .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
+    // A host's file with an error refuses the run as a file outside the project's shape does, so no run starts the hosts
+    // while the record holds, and the run reports the file's error.
+    let outcome = Outcome { refused: reach.as_ref().is_some_and(|reach| reach.erroneous), ..outcome };
     let record = record.filter(|_| outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
@@ -3876,8 +3895,8 @@ pub(crate) struct Outcome {
     /// Whether the compile failed, which its exit status says.
     failed: bool,
     /// Whether the compile refused the project before any analysis, for its standard library, the summary, or for a
-    /// file outside its shape, so the run starts no extension host, whose code compiles against the library, and
-    /// reports the refusal alone.
+    /// file outside its shape, or refused a file an extension host loads for its error, so the run starts no extension
+    /// host, whose code compiles against the library, and reports the refusal alone.
     refused: bool,
 }
 
